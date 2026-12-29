@@ -1,6 +1,7 @@
 use crate::{Principal, PrincipalKind, UserStatus};
 use core_types::{
-    AccountId, CallId, GrantId, GroupId, InstantUtc, JobId, OrderId, RefundId, UserId,
+    AccountId, CallId, GrantId, GroupId, InstantUtc, JobId, OrderId, RefundId, SubscriptionId,
+    UserId,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,7 +44,7 @@ pub enum ResourceId {
     Order(OrderId),
     Refund(RefundId),
     Setting(String),
-    Subscription(u64),
+    Subscription(SubscriptionId),
     Site,
 }
 

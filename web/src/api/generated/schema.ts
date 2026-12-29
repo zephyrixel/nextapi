@@ -541,6 +541,8 @@ export interface components {
             proxy_id?: string | null;
             revision: string;
         };
+        /** @enum {string} */
+        Action: "read" | "list" | "create" | "update" | "revoke" | "delete" | "export" | "self_check" | "consume" | "retrieve" | "cancel" | "preview_route" | "set_price" | "publish" | "diagnose" | "view_cost" | "adjust" | "request_refund" | "approve_refund" | "fulfill" | "resolve_review" | "delegate" | "audit" | "install" | "backup";
         Adjustment: {
             change: components["schemas"]["Money"];
             original_id?: string | null;
@@ -715,7 +717,7 @@ export interface components {
             revision: string;
         };
         Me: {
-            actions: string[];
+            actions: components["schemas"]["Action"][];
             authority_revision: string;
             display_name: string;
             groups: string[];

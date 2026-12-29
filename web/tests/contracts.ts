@@ -1,6 +1,8 @@
 // These assertions run in tsc against the regenerated API.
 import type { Output, Params, ReadOperation, Schema } from '../src/api/http'
 import type { QueryKey, Scope } from '../src/api/query-client'
+import type { RouteSpec } from '../src/app/navigation'
+import type { AccountScope } from '../src/features/accounts/types'
 import type { PaymentMethod } from '../src/features/checkout/types'
 import type { Page } from '../src/shared/tables'
 
@@ -9,6 +11,10 @@ type Accepts<T, Input> = Input extends T ? true : false
 type Rejects<T, Input> = Input extends T ? false : true
 
 export type ContractChecks = [
+  Expect<Accepts<AccountScope['actions'], readonly ['list', 'create', 'update']>>,
+  Expect<Rejects<AccountScope['actions'], ['udpate']>>,
+  Expect<Rejects<RouteSpec['handle']['actions'], ['approveRefund']>>,
+  Expect<Rejects<Schema['Me']['actions'], string[]>>,
   Expect<Accepts<PaymentMethod, 'simulated'>>,
   Expect<Accepts<Page<Schema['CallView']>, Output<'listUsage'>>>,
   Expect<Accepts<QueryKey<'publicSite'>, readonly ['public', 'publicSite']>>,

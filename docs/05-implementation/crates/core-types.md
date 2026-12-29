@@ -6,9 +6,9 @@
 
 | 模块 | 类型与入口 | 约束 |
 |---|---|---|
-| `id` | `CallId::try_from(i64) → Result<CallId, IdError>`，其余编号同构 | 每类独立私有新类型，值为正。区分 UserId、GrantId、GroupId、AccountId、CapacityId、CallId、AttemptId、SessionId、JobId、ItemId、OrderId、RefundId 和 SettlementId。各域独占的标识留在本域 |
+| `id` | `CallId::try_from(i64) → Result<CallId, IdError>`，其余编号同构 | 每类独立私有新类型，值为正。区分 UserId、GrantId、GroupId、AccountId、CapacityId、CallId、AttemptId、SessionId、JobId、ItemId、OrderId、RefundId、SettlementId 和 SubscriptionId。各域独占的编号在本域用 `core_types::define_ids!` 声明 |
 | `time` | `InstantUtc::from_micros(i64) → Result<InstantUtc, TimeError>`，`Period::new(start, end) → Result<Period, TimeError>`，`contains(at) → bool` | 持久时点只用 UTC 微秒，拒绝超范围和空区间。开始包含，结束排除。时区、日历日与窗口由规则所有者解释 |
-| `money` | `Currency::parse(code) → Result<Currency, UnitError>`，`Amount::from_atoms(currency, i128) → Result<Amount, RangeError>` | 账本粒度为十的负八次方，缩放到八位小数后的整数绝对值最多 28 位。币种用规范代码，支持范围由配置收窄 |
+| `money` | `Currency::parse(code) → Result<Currency, UnitError>`，`Amount::from_atoms(currency, i128) → Result<Amount, RangeError>` | 账本粒度为十的负八次方，缩放到八位小数后的整数绝对值最多 28 位。币种按三位大写字母校验格式，支持范围由配置收窄 |
 | `money` | `Amount::parse_exact(currency, decimal) → Result<Amount, AmountError>`，`checked_add(rhs)`、`checked_sub(rhs) → Result<Amount, AmountError>` | 超精度的非零尾数拒绝，零统一表示。运算先验币种，再验结果上限。金额允许为负，占用非负由 ledger 保证 |
 
 ## 先固定跨层往返

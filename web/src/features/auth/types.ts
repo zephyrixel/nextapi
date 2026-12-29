@@ -1,4 +1,4 @@
-import type { Schema } from '../../api/http'
+import type { Action, Schema } from '../../api/http'
 
 export type AuthStep =
   | { step: 'anonymous' }
@@ -16,9 +16,9 @@ export interface PendingIdentity {
 
 export interface DelegationConsent {
   client: string
-  actions: readonly string[]
+  actions: readonly Action[]
   resources: readonly string[]
-  writeActions: readonly string[]
+  writeActions: readonly Action[]
   expiresAt: string
 }
 

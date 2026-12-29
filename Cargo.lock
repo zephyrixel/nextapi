@@ -209,6 +209,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "chrono"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "combine"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -239,6 +248,11 @@ checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
 [[package]]
 name = "core-types"
 version = "0.1.0"
+dependencies = [
+ "bigdecimal",
+ "chrono",
+ "thiserror",
+]
 
 [[package]]
 name = "cpufeatures"
@@ -499,9 +513,11 @@ version = "0.1.0"
 dependencies = [
  "access",
  "core-types",
+ "getset",
  "inference",
  "ledger",
  "pool",
+ "thiserror",
 ]
 
 [[package]]
@@ -551,6 +567,17 @@ dependencies = [
  "r-efi 7.2.0",
  "rand_core 0.10.1",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "getset"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f44bc5025378c345a2ac9b9522255226fa256ddf005b2670cac0e4304ea4dda7"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -885,6 +912,7 @@ name = "ledger"
 version = "0.1.0"
 dependencies = [
  "core-types",
+ "thiserror",
 ]
 
 [[package]]

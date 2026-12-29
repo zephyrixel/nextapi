@@ -1,9 +1,9 @@
-import type { Schema } from '../../api/http'
+import type { Action, Schema } from '../../api/http'
 import type { Change, EditMode, FormSpec, NullableChange } from '../../shared/forms'
 import type { Selection } from '../../shared/tables'
 
 export interface AccountScope {
-  actions: readonly string[]
+  actions: readonly Action[]
   groupIds: readonly string[]
   proxyIds: readonly string[]
 }

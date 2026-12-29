@@ -1,4 +1,5 @@
 import type { RouteObject } from 'react-router'
+import type { Action } from '../api/http'
 import type { Scope } from '../api/query-client'
 
 export type Layout = 'setup' | 'public' | 'user' | 'admin' | 'checkout'
@@ -11,7 +12,7 @@ export interface RouteSpec {
   handle: {
     layout: Layout
     parseSearch: (url: URL) => Filters
-    actions: readonly string[]
+    actions: readonly Action[]
   }
   lazy: NonNullable<RouteObject['lazy']>
   ErrorBoundary: NonNullable<RouteObject['ErrorBoundary']>

@@ -20,6 +20,8 @@ bun run typecheck
 bun run build
 ```
 
+Run the shared control tests with `bun run test:ui` in `web/`. Install Chromium once with `bunx playwright install chromium` if needed. Playwright serves the test page on loopback and closes the server after the suite.
+
 After editing the control API, run `bun run generate` in `web/` to regenerate the TypeScript schema and endpoint map. The generator uses `cargo run --locked -p nextapi -- export-contract` and needs no database or service configuration.
 
 ## Design and implementation plans

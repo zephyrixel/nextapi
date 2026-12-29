@@ -1,11 +1,13 @@
 import { useTranslation } from 'react-i18next'
 import type { ReactNode } from 'react'
+import type { Action } from '../api/http'
 import type { Session } from '../api/session'
 import type { Preferences } from '../shared/theme/types'
+import { Notice } from '../shared/ui/Notice'
 
 export interface SessionBoundaryProps {
   session: Session
-  actions: readonly string[]
+  actions: readonly Action[]
   children: ReactNode
 }
 
@@ -26,7 +28,7 @@ export function RouteLoading() {
 
 export function RouteError() {
   const { t } = useTranslation()
-  return <p role="alert">{t('unavailable')}</p>
+  return <Notice kind="danger" title={t('unavailable')} />
 }
 
 export function NotFound() {

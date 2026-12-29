@@ -2,5 +2,11 @@
   "title": "NextAPI",
   "loading": "加载中",
   "unavailable": "暂不可用",
-  "notFound": "页面不存在"
+  "notFound": "页面不存在",
+  "close": "关闭",
+  "empty": "暂无记录",
+  "refreshing": "正在刷新",
+  "stale": "数据已过期",
+  "selectPage": "选择当前页",
+  "selectRow": "选择第 {{id}} 行"
 }

@@ -129,6 +129,14 @@ mod tests {
     use serde_json::{from_value, json, to_value};
 
     #[test]
+    fn actions_use_the_route_vocabulary() {
+        let action = Action::from(access::Action::RequestRefund);
+        assert_eq!(to_value(action).unwrap(), json!("request_refund"));
+        assert!(from_value::<Action>(json!("requestRefund")).is_err());
+        assert!(from_value::<Action>(json!("unknown")).is_err());
+    }
+
+    #[test]
     fn patch_preserves_omission_clear_and_explicit_values() {
         for input in [
             json!({}),

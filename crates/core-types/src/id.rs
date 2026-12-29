@@ -1,23 +1,26 @@
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
 pub enum IdError {
+    #[error("database identifiers must be positive")]
     NonPositive,
 }
 
+/// Declare domain-specific identifiers using the database's positive bigint range.
+#[macro_export]
 macro_rules! define_ids {
     ($($name:ident),+ $(,)?) => {$(
-        /// A positive, database-assigned identifier.
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
         pub struct $name(i64);
 
         impl TryFrom<i64> for $name {
-            type Error = IdError;
+            type Error = $crate::IdError;
 
-            fn try_from(_value: i64) -> Result<Self, Self::Error> {
-                todo!()
+            fn try_from(value: i64) -> Result<Self, Self::Error> {
+                (value > 0).then_some(Self(value)).ok_or($crate::IdError::NonPositive)
             }
         }
 
         impl $name {
-            pub fn get(self) -> i64 { todo!() }
+            pub fn get(self) -> i64 { self.0 }
         }
     )+};
 }
@@ -36,4 +39,20 @@ define_ids!(
     OrderId,
     RefundId,
     SettlementId,
+    SubscriptionId,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_use_positive_bigints_without_loss() {
+        for value in [i64::MIN, -1, 0] {
+            assert_eq!(CallId::try_from(value), Err(IdError::NonPositive));
+        }
+        for value in [1, 9_007_199_254_740_993, i64::MAX] {
+            assert_eq!(CallId::try_from(value).unwrap().get(), value);
+        }
+    }
+}

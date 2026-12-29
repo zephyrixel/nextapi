@@ -6,6 +6,23 @@ export interface ButtonProps extends Omit<ComponentProps<'button'>, 'children'> 
   busy?: boolean
 }
 
-export function Button(_props: ButtonProps) {
-  return null
+const styles = {
+  primary: 'bg-action text-on-action',
+  secondary: 'border border-control bg-panel text-primary',
+  danger: 'bg-danger text-on-action',
+}
+
+export function Button({ label, intent, busy, disabled, type = 'button', className = '', ...props }: ButtonProps) {
+  return (
+    <button
+      {...props}
+      type={type}
+      disabled={busy || disabled}
+      aria-busy={busy}
+      className={`inline-flex min-h-touch items-center justify-center gap-2 rounded-control px-4 font-medium disabled:opacity-60 ${styles[intent]} ${className}`}
+    >
+      {busy && <span aria-hidden="true" className="size-4 rounded-full border-2 border-r-transparent motion-safe:animate-spin" />}
+      {label}
+    </button>
+  )
 }

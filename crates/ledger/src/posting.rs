@@ -3,13 +3,21 @@ use core_types::{
     Amount, AttemptId, CallId, GroupId, InstantUtc, ItemId, OrderId, RefundId, SettlementId, UserId,
 };
 
+core_types::define_ids!(
+    RegistrationId,
+    RedemptionId,
+    ReferralId,
+    AdjustmentId,
+    CorrectionId
+);
+
 pub enum BusinessRef {
     Call(CallId),
     Attempt(AttemptId),
     Item(ItemId),
     Order(OrderId),
     Refund(RefundId),
-    Adjustment(u64),
+    Adjustment(AdjustmentId),
 }
 
 pub enum FeeKind {
@@ -39,12 +47,19 @@ pub enum Benefit {
     Adjustment(Amount),
 }
 
+/// Grant references are specific to the originating business operation.
+///
+/// ```compile_fail
+/// use ledger::{GrantSource, RedemptionId};
+/// let redemption = RedemptionId::try_from(1).unwrap();
+/// let _ = GrantSource::Registration(redemption);
+/// ```
 pub enum GrantSource {
     Order { order: OrderId, item: ItemId },
-    Registration(u64),
-    Redemption(u64),
-    Referral(u64),
-    Adjustment(u64),
+    Registration(RegistrationId),
+    Redemption(RedemptionId),
+    Referral(ReferralId),
+    Adjustment(AdjustmentId),
 }
 
 pub struct OriginalGrant {
@@ -55,7 +70,7 @@ pub struct OriginalGrant {
 
 pub enum ReverseAction {
     Refund(RefundId),
-    Correction(u64),
+    Correction(CorrectionId),
 }
 
 pub struct Entry {
@@ -86,7 +101,7 @@ pub struct PostingReceipt {
 }
 
 pub struct Adjustment {
-    pub operation: u64,
+    pub operation: AdjustmentId,
     pub actor: UserId,
     pub authority_revision: u64,
     pub owner: UserId,
@@ -104,22 +119,35 @@ pub enum ReviewReason {
     Overflow,
 }
 
+#[derive(Debug, thiserror::Error)]
 pub enum GrantError {
+    #[error("invalid grant source")]
     InvalidSource,
+    #[error("invalid benefit")]
     InvalidBenefit,
+    #[error("grant amount overflow")]
     Overflow,
 }
 
+#[derive(Debug, thiserror::Error)]
 pub enum ReverseError {
+    #[error("benefit cannot be recovered")]
     NonRecoverable,
+    #[error("reversal exceeds the remaining benefit")]
     ExceedsRemaining,
+    #[error("missing reversal evidence")]
     MissingEvidence,
 }
 
+#[derive(Debug, thiserror::Error)]
 pub enum LedgerError {
+    #[error("posting denied")]
     Denied,
+    #[error("conflicting posting")]
     Conflict,
+    #[error("ledger unavailable")]
     Unavailable,
+    #[error("posting commit outcome unknown")]
     CommitUnknown,
 }
 

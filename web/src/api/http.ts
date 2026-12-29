@@ -2,6 +2,7 @@ import type { endpoints } from './generated/endpoints'
 import type { components, operations } from './generated/schema'
 
 export type Schema = components['schemas']
+export type Action = Schema['Me']['actions'][number]
 export type Operation = keyof operations
 export type ReadOperation = {
   [Op in Operation]: (typeof endpoints)[Op]['method'] extends 'GET' ? Op : never

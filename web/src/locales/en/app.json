@@ -2,5 +2,11 @@
   "title": "NextAPI",
   "loading": "Loading",
   "unavailable": "Unavailable",
-  "notFound": "Page not found"
+  "notFound": "Page not found",
+  "close": "Close",
+  "empty": "No records",
+  "refreshing": "Refreshing",
+  "stale": "Data is out of date",
+  "selectPage": "Select current page",
+  "selectRow": "Select row {{id}}"
 }

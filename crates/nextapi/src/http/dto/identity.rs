@@ -8,12 +8,58 @@ pub struct Site {
     pub revision: String,
 }
 
+// Keep HTTP names in the adapter. The exhaustive conversion makes new policy
+// actions a compile-time decision for the control API.
+macro_rules! actions {
+    ($($action:ident),+ $(,)?) => {
+        #[derive(Serialize, Deserialize, ToSchema)]
+        #[serde(rename_all = "snake_case")]
+        pub enum Action { $($action),+ }
+
+        impl From<access::Action> for Action {
+            fn from(action: access::Action) -> Self {
+                match action {
+                    $(access::Action::$action => Self::$action),+
+                }
+            }
+        }
+    };
+}
+
+actions! {
+    Read,
+    List,
+    Create,
+    Update,
+    Revoke,
+    Delete,
+    Export,
+    SelfCheck,
+    Consume,
+    Retrieve,
+    Cancel,
+    PreviewRoute,
+    SetPrice,
+    Publish,
+    Diagnose,
+    ViewCost,
+    Adjust,
+    RequestRefund,
+    ApproveRefund,
+    Fulfill,
+    ResolveReview,
+    Delegate,
+    Audit,
+    Install,
+    Backup,
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct Me {
     pub id: String,
     pub display_name: String,
     pub groups: Vec<String>,
-    pub actions: Vec<String>,
+    pub actions: Vec<Action>,
     pub authority_revision: String,
 }
 

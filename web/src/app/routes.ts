@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react'
 import { createBrowserRouter, replace } from 'react-router'
+import type { Action } from '../api/http'
 import { loadSetupAuth, loadPublicAuth, loadUserAuth } from '../features/auth'
 import { loadPublicJobs, loadUserJobs } from '../features/jobs'
 import { loadPublicUsage, loadUserUsage } from '../features/usage'
@@ -13,7 +14,7 @@ function pages<Page extends string>(
   namespace: string,
   load: () => Promise<Record<Page, ComponentType>>,
 ) {
-  return (id: string, path: string, page: Page, ...actions: string[]): RouteSpec => ({
+  return (id: string, path: string, page: Page, ...actions: Action[]): RouteSpec => ({
     id,
     path,
     handle: { layout, actions, parseSearch },

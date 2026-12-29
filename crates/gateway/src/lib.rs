@@ -2,16 +2,20 @@
 pub mod attempt;
 pub mod finish;
 pub mod jobs;
+pub mod leases;
 pub mod meter;
 pub mod plan;
 pub mod relay;
+pub mod rpm;
 pub mod runs;
 pub use attempt::*;
 pub use finish::*;
 pub use jobs::*;
+pub use leases::*;
 pub use meter::*;
 pub use plan::*;
 pub use relay::*;
+pub use rpm::*;
 pub use runs::*;
 
 use access::Principal;

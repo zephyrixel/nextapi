@@ -1,11 +1,12 @@
-use core_types::{AccountId, Amount, GrantId, GroupId, InstantUtc, Period, UserId};
+use core_types::{AccountId, Amount, GrantId, GroupId, InstantUtc, Period, SubscriptionId, UserId};
 
+#[derive(Eq, PartialEq)]
 pub enum Funding {
     Wallet(UserId),
     Subscription {
         user: UserId,
         group: GroupId,
-        root: u64,
+        root: SubscriptionId,
     },
     MeterOnly,
 }
@@ -15,7 +16,7 @@ pub enum Subject {
     Invocation(GrantId),
     Platform(String),
     Account(AccountId),
-    Subscription(u64),
+    Subscription(SubscriptionId),
 }
 
 pub enum WindowKind {
@@ -50,7 +51,7 @@ pub struct Window {
 }
 
 pub struct Subscription {
-    pub root: u64,
+    pub root: SubscriptionId,
     pub user: UserId,
     pub group: GroupId,
     pub valid: Period,

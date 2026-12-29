@@ -11,9 +11,12 @@
 | `Button(intent, busy, disabled, label)` | 原生类型、禁用、忙碌反馈、焦点和图标名称 | 提交意图、授权和操作号。跳转使用链接 |
 | `Field(label, hint, error, required, control)` | 关联标签、说明和错误，暴露无效状态，转交输入引用 | 值、失焦、验证、服务端错误与敏感字段策略 |
 | `Dialog(title, description, open, onOpenChange)` | 初始焦点、焦点约束、关闭与还原。长内容可滚动 | 未保存确认、危险操作解释、成功后定位和替代焦点 |
+| `Switch(label, checked, onCheckedChange)` | 可访问名称、键盘切换和禁用态 | 受控值和持久化 |
 | `ActionMenu(trigger, items)` | 键盘移动、关闭和触发器焦点 | 动作范围、不可用原因、二次确认。菜单关闭后再打开对话框 |
 | `DataTable(columns, rows, sort, selection)` | 标题、表头、行操作位置、滚动容器和空态 | 列值、稳定行号、服务端选择、筛选与分页 |
 | `StatusText(kind, label, detail)`、`Notice(kind, title, action)` | 文字与图标、适度的读屏播报、错误定位 | 状态解释、可恢复动作和反馈保留时间 |
+
+表格启用明确选择时提供 `getRowRevision`，再次整页选择保留已选项的原修订。快照模式由调用方提供 `isInSnapshot` 判定原成员，当前页新增记录不会自动入选。过期状态由调用方传入 `stale`。
 
 ## 反馈与焦点
 
