@@ -1,23 +1,24 @@
 pub mod catalog;
+pub mod control;
+pub mod entitlements;
+mod finish;
 pub mod identity;
+mod import;
 pub mod jobs;
 pub mod ledger;
 pub mod orders;
+pub mod rebuild;
+mod recovery;
+mod refunds;
 pub mod runs;
 mod slots;
+pub mod usage;
 pub mod work;
 
-use sqlx::{PgPool, Postgres, Transaction};
+use StorageError as Error;
+use sqlx::{Connection, PgPool, Postgres, Transaction, postgres::PgPoolOptions};
+use std::time::Duration;
 
-pub struct StoreConfig {
-    pub normal: u32,
-    pub renewal: u32,
-    pub settlement: u32,
-    pub callback: u32,
-    pub recovery: u32,
-}
-
-#[allow(dead_code)]
 pub struct PgStore {
     ordinary: PgPool,
     renewal: PgPool,
@@ -26,26 +27,163 @@ pub struct PgStore {
     recovery: PgPool,
 }
 type Tx<'a> = Transaction<'a, Postgres>;
+type Result<T> = std::result::Result<T, Error>;
+type Time = chrono::DateTime<chrono::Utc>;
 
+#[derive(Debug, thiserror::Error)]
 pub enum StorageError {
+    #[error("database unavailable")]
     Unavailable,
-    LockTimeout,
-    Precondition,
-    UniqueConflict,
-    Serialization,
+    #[error("invalid input")]
+    Invalid,
+    #[error("not authenticated")]
+    Authentication,
+    #[error("insufficient scope")]
+    Forbidden,
+    #[error("resource not found")]
+    Missing,
+    #[error("revision changed")]
+    Stale,
+    #[error("conflicting operation")]
+    Conflict,
+    #[error("not eligible")]
+    Denied,
+    #[error("rate exceeded")]
+    Rate,
+    #[error("commit not confirmed")]
     CommitUnknown,
-    InvalidValue,
 }
 
-impl PgStore {
-    pub async fn connect(_endpoint: &str, _config: StoreConfig) -> Result<Self, StorageError> {
-        todo!()
+impl From<sqlx::Error> for Error {
+    fn from(error: sqlx::Error) -> Self {
+        match error {
+            sqlx::Error::PoolTimedOut => {
+                eprintln!("database pool timeout");
+                Self::Unavailable
+            }
+            sqlx::Error::RowNotFound => Self::Missing,
+            sqlx::Error::Database(e) if e.is_unique_violation() => Self::Conflict,
+            sqlx::Error::Database(e) if e.is_foreign_key_violation() || e.is_check_violation() => {
+                Self::Invalid
+            }
+            sqlx::Error::Database(e) => {
+                // Never include SQL parameters, server detail or connection strings.
+                eprintln!("database error code {:?}", e.code());
+                Self::Unavailable
+            }
+            _ => Self::Unavailable,
+        }
     }
 }
 
 pub static MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!();
 
-/// Only validated, already quantized amounts may be bound to numeric(28,8).
 pub fn numeric(amount: &core_types::Amount) -> sqlx::types::BigDecimal {
     sqlx::types::BigDecimal::new(amount.atoms().into(), core_types::Amount::SCALE)
+}
+
+impl PgStore {
+    pub async fn connect(endpoint: &str) -> Result<Self> {
+        let pool = |limit| {
+            PgPoolOptions::new()
+                .max_connections(limit)
+                // SQLx checks the connection on return. Avoid a second
+                // round trip on immediate reuse, but probe idle sockets.
+                .test_before_acquire(false)
+                .before_acquire(|conn, meta| {
+                    Box::pin(async move {
+                        if meta.idle_for >= Duration::from_secs(1) {
+                            conn.ping().await?;
+                        }
+                        Ok(true)
+                    })
+                })
+                .acquire_timeout(Duration::from_secs(8))
+                .connect_lazy(endpoint)
+        };
+        let store = Self {
+            ordinary: pool(24)?,
+            renewal: pool(4)?,
+            settlement: pool(8)?,
+            callback: pool(2)?,
+            recovery: pool(2)?,
+        };
+        store.ping().await?;
+        Ok(store)
+    }
+    pub async fn ping(&self) -> Result<()> {
+        sqlx::query("SELECT 1").execute(&self.ordinary).await?;
+        Ok(())
+    }
+}
+
+// A command and its result reference commit together. A competing insert waits
+// for the first writer before the separate fingerprint read.
+pub struct Command {
+    pub actor: i64,
+    pub action: &'static str,
+    pub operation: String,
+    pub digest: Vec<u8>,
+    pub target: Option<i64>,
+}
+struct Write<'a> {
+    tx: Tx<'a>,
+    id: i64,
+    fresh: bool,
+    command: Command,
+}
+
+impl PgStore {
+    // A session snapshot can become stale while an operation waits on
+    // another writer. Hold the admin revision until this command commits.
+    async fn begin_admin(&self, command: Command, revision: i64) -> Result<Write<'static>> {
+        let mut write = self.begin(command).await?;
+        sqlx::query(
+            "SELECT 1 FROM users WHERE id=$1 AND (admin OR $3=ANY(scopes)) AND enabled AND revision=$2 FOR SHARE",
+        )
+        .bind(write.command.actor)
+        .bind(revision).bind(write.command.action)
+        .fetch_optional(&mut *write.tx)
+        .await?
+        .ok_or(Error::Stale)?;
+        Ok(write)
+    }
+
+    async fn begin(&self, command: Command) -> Result<Write<'static>> {
+        let mut tx = self.ordinary.begin().await?;
+        let inserted:Option<i64>=sqlx::query_scalar("INSERT INTO operations(principal_id,operation,operation_id,fingerprint,result_id)
+            VALUES($1,$2,$3,$4,coalesce($5,nextval('entity_id'))) ON CONFLICT DO NOTHING RETURNING result_id")
+            .bind(command.actor).bind(command.action).bind(&command.operation).bind(&command.digest).bind(command.target)
+            .fetch_optional(&mut *tx).await?;
+        let id=match inserted {
+            Some(id)=>id,
+            None=>sqlx::query_scalar("SELECT result_id FROM operations WHERE principal_id=$1 AND operation=$2 AND operation_id=$3 AND fingerprint=$4")
+                .bind(command.actor).bind(command.action).bind(&command.operation).bind(&command.digest)
+                .fetch_optional(&mut *tx).await?.ok_or(Error::Conflict)?,
+        };
+        Ok(Write {
+            tx,
+            id,
+            fresh: inserted.is_some(),
+            command,
+        })
+    }
+}
+
+impl Write<'_> {
+    async fn commit(mut self) -> Result<i64> {
+        if self.fresh {
+            sqlx::query(
+                "WITH a AS (INSERT INTO audit(actor,action,subject) VALUES($1,$2,$3) RETURNING id)
+                INSERT INTO outbox(source,kind) SELECT id,'changed' FROM a",
+            )
+            .bind(self.command.actor)
+            .bind(self.command.action)
+            .bind(self.id)
+            .execute(&mut *self.tx)
+            .await?;
+        }
+        self.tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        Ok(self.id)
+    }
 }

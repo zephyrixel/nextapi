@@ -1,4 +1,3 @@
-use crate::PgStore;
 use core_types::InstantUtc;
 
 pub struct MigrationRun {
@@ -53,12 +52,14 @@ pub struct Batch {
     pub revision: u64,
 }
 
+#[derive(Debug)]
 pub struct Counts {
     pub imported: u64,
     pub existing: u64,
     pub exceptions: u64,
 }
 
+#[derive(Debug)]
 pub enum ImportError {
     RevisionConflict,
     MappingConflict,
@@ -66,14 +67,4 @@ pub enum ImportError {
     InvalidBatch,
     Unavailable,
     CommitUnknown,
-}
-
-impl PgStore {
-    pub async fn import_batch(
-        &self,
-        _run: &MigrationRun,
-        _batch: Batch,
-    ) -> Result<Counts, ImportError> {
-        todo!()
-    }
 }

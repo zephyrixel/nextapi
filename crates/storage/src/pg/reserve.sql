@@ -1,0 +1,13 @@
+WITH funds AS MATERIALIZED (
+  SELECT subscription,windows FROM reserve_funds($7,$9,$13,$3,$8,$15)
+), q AS (
+  INSERT INTO quotes(id,price_id,reserved,route_id,revision,excluded,subscription_id)
+  SELECT $1,$2,$3,$4,$5,$6,subscription FROM funds RETURNING id
+), c AS (
+  INSERT INTO calls(id,user_id,grant_id,group_id,model,stream,state,generation,expires_at,dimension)
+  SELECT id,$7,$8,$9,$10,$11,'running',1,$12,$14 FROM q RETURNING id
+), h AS (INSERT INTO holds(id) SELECT id FROM c RETURNING id)
+INSERT INTO hold_lines(hold_id,line_no,owner_id,amount,window_id)
+SELECT h.id,1,$7,$3,NULL FROM h,funds WHERE subscription IS NULL
+UNION ALL SELECT h.id,ordinality::int+1,NULL,$3,window_id
+  FROM h,funds,unnest(funds.windows) WITH ORDINALITY w(window_id,ordinality)

@@ -1,33 +1,362 @@
-use super::PgStore;
-use access::{AuditIntent, Grant};
-use pool::{CatalogError, CatalogScope, CatalogStore, Revision, RevisionPlan, Snapshot};
+use super::*;
+use core_types::{AccountId, Amount};
+use gateway::chat::{ServiceTier, Usage};
+use pool::selection::{OptionState, Selection, select};
 
-pub struct Publish {
-    pub grant: Grant,
-    pub plan: RevisionPlan,
-    pub audit: AuditIntent,
+#[derive(sqlx::FromRow)]
+pub struct Group {
+    pub platform: String,
+    pub id: i64,
+    pub name: String,
+    pub revision: i64,
+    pub models: Vec<String>,
+}
+#[derive(sqlx::FromRow)]
+pub struct Account {
+    pub platform: String,
+    pub id: i64,
+    pub name: String,
+    pub revision: i64,
+    pub enabled: bool,
+    pub ceiling: i32,
+    pub groups: Vec<i64>,
+    pub cost: String,
+}
+pub struct Change {
+    pub platform: Option<String>,
+    pub name: Option<String>,
+    pub enabled: Option<bool>,
+    pub capacity: Option<i32>,
+    pub groups: Option<Vec<i64>>,
+    pub cost: Option<Amount>,
+}
+#[derive(Clone, sqlx::Type)]
+#[sqlx(type_name = "price_step")]
+pub struct PriceStep {
+    pub units_from: i64,
+    pub unit_price: String,
 }
 
-pub enum WriteError {
-    Conflict,
-    Invalid,
-    Denied,
-    Unavailable,
-    CommitUnknown,
+#[derive(sqlx::FromRow, Clone)]
+pub struct Rate {
+    pub unit: String,
+    pub output_unit: Option<String>,
+    pub cached_unit: Option<String>,
+    pub flex_multiplier: Option<String>,
+    pub denominator: i64,
+    pub factors: Vec<String>,
+    pub steps: Vec<PriceStep>,
 }
 
-impl PgStore {
-    pub async fn publish(&self, _cmd: Publish) -> Result<Revision, WriteError> {
-        todo!()
+impl Rate {
+    pub fn charge(&self, usage: Usage) -> Result<Amount> {
+        use ::ledger::charge::{scaled, usd, weighted};
+        let units = usage.total;
+        if usage.input.is_some_and(|n| n > units)
+            || usage
+                .cached_input
+                .is_some_and(|n| usage.input.is_none_or(|input| n > input))
+        {
+            return Err(Error::Invalid);
+        }
+        let unit = self
+            .steps
+            .iter()
+            .rev()
+            .find(|s| s.units_from <= i64::from(units))
+            .map_or(&self.unit, |step| &step.unit_price);
+        let price = usd(unit).map_err(|_| Error::Invalid)?;
+        let mut factors = self
+            .factors
+            .iter()
+            .map(|s| usd(s))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|_| Error::Invalid)?;
+        if usage.tier == Some(ServiceTier::Flex)
+            && let Some(discount) = &self.flex_multiplier
+        {
+            factors.push(usd(discount).map_err(|_| Error::Invalid)?);
+        }
+        match &self.output_unit {
+            None => scaled(&price, units, self.denominator, &factors),
+            Some(output) => {
+                let input = usage.input.ok_or(Error::Invalid)?;
+                let output = usd(output).map_err(|_| Error::Invalid)?;
+                let cached = usage.cached_input.unwrap_or(0);
+                let cache_price = self
+                    .cached_unit
+                    .as_deref()
+                    .map(usd)
+                    .transpose()
+                    .map_err(|_| Error::Invalid)?;
+                weighted(
+                    &[
+                        (&price, input - cached),
+                        (cache_price.as_ref().unwrap_or(&price), cached),
+                        (&output, units - input),
+                    ],
+                    self.denominator,
+                    &factors,
+                )
+            }
+        }
+        .map_err(|_| Error::Invalid)
+    }
+
+    // Reserve before any provider discount.
+    // Volume pricing applies one rate to the full quantity. With discounts
+    // the maximum can be immediately before a boundary, not at the bound.
+    pub fn maximum(&self, bound: u32) -> Result<Amount> {
+        // The prompt size is unknown at admission. For a linear split rate
+        // the maximum over all decompositions lies at one of the two ends.
+        let mut highest = self.charge(Usage {
+            cached_input: None,
+            tier: None,
+            total: bound,
+            input: Some(bound),
+        })?;
+        if self.output_unit.is_some() {
+            let output = self.charge(Usage {
+                cached_input: None,
+                tier: None,
+                total: bound,
+                input: Some(0),
+            })?;
+            if output.atoms() > highest.atoms() {
+                highest = output;
+            }
+        }
+        for step in &self.steps {
+            if step.units_from > i64::from(bound) {
+                break;
+            }
+            let end = u32::try_from(step.units_from)
+                .map_err(|_| Error::Invalid)?
+                .checked_sub(1)
+                .ok_or(Error::Invalid)?;
+            let charge = self.charge(Usage {
+                cached_input: None,
+                tier: None,
+                total: end,
+                input: None,
+            })?;
+            if charge.atoms() > highest.atoms() {
+                highest = charge;
+            }
+        }
+        Ok(highest)
     }
 }
 
-impl CatalogStore for PgStore {
-    async fn snapshot(
+pub struct Price {
+    pub group: i64,
+    pub model: String,
+    pub rate: Rate,
+    pub source: String,
+    pub dimension: String,
+    pub from: Time,
+    pub to: Time,
+}
+pub struct Catalog {
+    pub platform: String,
+    pub revision: i64,
+    pub route: i64,
+    pub price: i64,
+    pub rate: Rate,
+    pub selection: Selection,
+}
+
+impl PgStore {
+    pub async fn groups(&self, id: Option<i64>) -> Result<Vec<Group>> {
+        Ok(sqlx::query_as("SELECT g.id,g.name,g.revision,c.platform,ARRAY(SELECT model FROM routes WHERE group_id=g.id ORDER BY model) models
+            FROM groups g JOIN channels c ON c.group_id=g.id WHERE $1::bigint IS NULL OR g.id=$1 ORDER BY created_at DESC,id DESC").bind(id).fetch_all(&self.ordinary).await?)
+    }
+    pub async fn create_group(
         &self,
-        _scope: CatalogScope,
-        _revision: Option<Revision>,
-    ) -> Result<Snapshot, CatalogError> {
-        todo!()
+        cmd: Command,
+        name: String,
+        platform: String,
+        models: Vec<String>,
+        members: Vec<i64>,
+    ) -> Result<i64> {
+        let mut w = self.begin(cmd).await?;
+        if w.fresh {
+            sqlx::query("INSERT INTO groups(id,name) VALUES($1,$2)")
+                .bind(w.id)
+                .bind(name)
+                .execute(&mut *w.tx)
+                .await?;
+            sqlx::query("INSERT INTO channels VALUES($1,$2)")
+                .bind(w.id)
+                .bind(platform)
+                .execute(&mut *w.tx)
+                .await?;
+            sqlx::query("INSERT INTO routes(group_id,model) SELECT $1,unnest($2::text[])")
+                .bind(w.id)
+                .bind(models)
+                .execute(&mut *w.tx)
+                .await?;
+            sqlx::query("INSERT INTO memberships(group_id,user_id) SELECT $1,unnest($2::bigint[])")
+                .bind(w.id)
+                .bind(members)
+                .execute(&mut *w.tx)
+                .await?;
+        }
+        w.commit().await
+    }
+    pub async fn accounts(&self, id: Option<i64>) -> Result<Vec<Account>> {
+        Ok(sqlx::query_as("SELECT a.id,a.name,a.platform,a.revision,a.enabled,c.ceiling,a.cost_multiplier::text cost,
+            ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id ORDER BY group_id) groups
+            FROM accounts a JOIN capacity c ON c.kind='account' AND c.resource_id=a.id
+            WHERE $1::bigint IS NULL OR a.id=$1 ORDER BY created_at DESC,id DESC").bind(id).fetch_all(&self.ordinary).await?)
+    }
+    pub async fn save_account(
+        &self,
+        cmd: Command,
+        revision: Option<i64>,
+        change: Change,
+    ) -> Result<i64> {
+        let mut w = self.begin(cmd).await?;
+        if w.fresh {
+            let id = w.id;
+            let tx = &mut *w.tx;
+            let cost = change.cost.as_ref().map(numeric);
+            if let Some(rev) = revision {
+                // Serialize edits before enumerating both old and new groups.
+                let current: i64 = sqlx::query_scalar(
+                    "SELECT revision FROM accounts WHERE id=$1 FOR NO KEY UPDATE",
+                )
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+                if current != rev {
+                    return Err(Error::Stale);
+                }
+            }
+            sqlx::query("SELECT id FROM groups WHERE id IN(SELECT group_id FROM account_groups WHERE account_id=$1) OR id=ANY($2)
+                ORDER BY id FOR NO KEY UPDATE").bind(id).bind(&change.groups).fetch_all(&mut *tx).await?;
+            sqlx::query("UPDATE groups SET revision=revision+1 WHERE id IN(SELECT group_id FROM account_groups WHERE account_id=$1) OR id=ANY($2)")
+                .bind(id).bind(&change.groups).execute(&mut *tx).await?;
+            if revision.is_some() {
+                sqlx::query("UPDATE accounts SET name=coalesce($2,name),enabled=coalesce($3,enabled),cost_multiplier=coalesce($4,cost_multiplier),revision=revision+1 WHERE id=$1")
+                    .bind(id).bind(change.name).bind(change.enabled).bind(cost).execute(&mut *tx).await?;
+                if let Some(limit) = change.capacity {
+                    sqlx::query(
+                        "UPDATE capacity SET ceiling=$2 WHERE kind='account' AND resource_id=$1",
+                    )
+                    .bind(id)
+                    .bind(limit)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            } else {
+                sqlx::query(
+                    "INSERT INTO accounts(id,name,enabled,cost_multiplier,platform) VALUES($1,$2,$3,$4,$5)",
+                )
+                .bind(id)
+                .bind(change.name)
+                .bind(change.enabled)
+                .bind(cost).bind(change.platform)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query("INSERT INTO capacity VALUES('account',$1,$2,100000)")
+                    .bind(id)
+                    .bind(change.capacity)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            if let Some(groups) = change.groups {
+                sqlx::query("DELETE FROM account_groups WHERE account_id=$1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("INSERT INTO account_groups SELECT $1,unnest($2::bigint[])")
+                    .bind(id)
+                    .bind(groups)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        w.commit().await
+    }
+    pub async fn add_price(&self, cmd: Command, revision: i64, price: Price) -> Result<i64> {
+        let mut w = self.begin_admin(cmd, revision).await?;
+        if w.fresh {
+            sqlx::query("UPDATE groups SET revision=revision+1 WHERE id=$1")
+                .bind(price.group)
+                .execute(&mut *w.tx)
+                .await?;
+            sqlx::query("INSERT INTO prices(group_id,id,model,unit_price,starts_at,ends_at,denominator,factors,source,dimension,steps,output_unit_price,flex_multiplier,cached_input_unit_price) VALUES($2,$1,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::text::ledger_amount,$13::text::ledger_amount,$14::text::ledger_amount)")
+                .bind(w.id)
+                .bind(price.group)
+                .bind(price.model)
+                .bind(numeric(&::ledger::charge::usd(&price.rate.unit).map_err(|_|Error::Invalid)?))
+                .bind(price.from)
+                .bind(price.to)
+                .bind(price.rate.denominator).bind(price.rate.factors).bind(price.source).bind(price.dimension).bind(price.rate.steps).bind(price.rate.output_unit).bind(price.rate.flex_multiplier).bind(price.rate.cached_unit)
+                .execute(&mut *w.tx)
+                .await?;
+        }
+        w.commit().await
+    }
+    pub async fn models(
+        &self,
+        groups: &[i64],
+        dimension: &str,
+    ) -> Result<Vec<(i64, String, bool, String)>> {
+        Ok(sqlx::query_as("SELECT g.revision,r.model,EXISTS(SELECT FROM prices p WHERE p.group_id=g.id AND p.model=r.model AND p.dimension=$2 AND now()>=starts_at AND now()<ends_at),ch.platform
+          FROM routes r JOIN channels ch ON ch.group_id=r.group_id JOIN groups g ON g.id=r.group_id WHERE g.id=ANY($1) ORDER BY g.id,r.model").bind(groups).bind(dimension).fetch_all(&self.ordinary).await?)
+    }
+    pub async fn catalog(&self, group: i64, model: &str, at: Option<Time>) -> Result<Catalog> {
+        self.catalog_for(group, model, at, "total_tokens").await
+    }
+    pub async fn catalog_for(
+        &self,
+        group: i64,
+        model: &str,
+        at: Option<Time>,
+        dimension: &str,
+    ) -> Result<Catalog> {
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            platform: String,
+            revision: i64,
+            route: i64,
+            price: i64,
+            #[sqlx(flatten)]
+            rate: Rate,
+            id: i64,
+            enabled: bool,
+            ceiling: i32,
+            used: i64,
+        }
+        let rows:Vec<Row>=sqlx::query_as("SELECT ch.platform,g.revision,r.id route,p.id price,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,a.id,a.enabled,c.ceiling,
+            (SELECT count(*) FROM slot s WHERE s.kind='account' AND s.resource_id=a.id AND (s.expires_at>now() OR s.hold_until_confirmed)) used
+            FROM groups g JOIN channels ch ON ch.group_id=g.id JOIN routes r ON r.group_id=g.id
+            JOIN LATERAL (SELECT id,unit_price,output_unit_price,cached_input_unit_price,flex_multiplier,denominator,factors,steps FROM prices WHERE group_id=g.id AND model=r.model AND dimension=$4
+                 AND starts_at<=coalesce($3,now()) AND ends_at>coalesce($3,now()) ORDER BY priority,id DESC LIMIT 1) p ON true
+            JOIN account_groups ag ON ag.group_id=g.id JOIN accounts a ON a.id=ag.account_id
+            JOIN capacity c ON c.kind='account' AND c.resource_id=a.id
+            WHERE g.id=$1 AND r.model=$2").bind(group).bind(model).bind(at).bind(dimension).fetch_all(&self.ordinary).await?;
+        let info = rows.first().ok_or(Error::Denied)?;
+        let mut options = rows
+            .iter()
+            .map(|r| {
+                Ok(OptionState {
+                    account: AccountId::try_from(r.id).map_err(|_| Error::Invalid)?,
+                    enabled: r.enabled,
+                    ceiling: r.ceiling as u32,
+                    in_use: r.used as u32,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Catalog {
+            platform: info.platform.clone(),
+            revision: info.revision,
+            route: info.route,
+            price: info.price,
+            rate: info.rate.clone(),
+            selection: select(&mut options, None),
+        })
     }
 }

@@ -1,0 +1,159 @@
+use super::*;
+
+#[derive(sqlx::FromRow)]
+pub struct Settings {
+    pub revision: i64,
+    pub title: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+impl PgStore {
+    pub async fn settings(
+        &self,
+        section: &str,
+        actor: Option<&identity::Actor>,
+    ) -> Result<Settings> {
+        sqlx::query_as(
+            "SELECT revision,title,enabled FROM operator_settings WHERE section=$1
+            AND (($2::bigint IS NULL AND section='site')
+                OR section IN (SELECT visible_setting_sections($2,$3)))",
+        )
+        .bind(section)
+        .bind(actor.map(|a| a.id))
+        .bind(actor.map(|a| a.revision))
+        .fetch_optional(&self.ordinary)
+        .await?
+        .ok_or(Error::Forbidden)
+    }
+
+    pub async fn configure(
+        &self,
+        cmd: Command,
+        actor_revision: i64,
+        section: &str,
+        edit: Settings,
+    ) -> Result<()> {
+        let mut write = self.begin_admin(cmd, actor_revision).await?;
+        sqlx::query("SELECT 1 WHERE $1 IN (SELECT visible_setting_sections($2,$3))")
+            .bind(section)
+            .bind(write.command.actor)
+            .bind(actor_revision)
+            .fetch_optional(&mut *write.tx)
+            .await?
+            .ok_or(Error::Forbidden)?;
+        if write.fresh {
+            let changed = sqlx::query(
+                "WITH prior AS (
+                    SELECT section,title,enabled FROM operator_settings
+                    WHERE section=$1 AND revision=$2 FOR UPDATE
+                ), changed AS (
+                    UPDATE operator_settings s SET revision=revision+1,title=$3,enabled=$4
+                    FROM prior p WHERE s.section=p.section
+                    RETURNING s.section,s.revision,p.title previous_title,s.title,
+                              p.enabled previous_enabled,s.enabled
+                ) INSERT INTO setting_changes SELECT $5,* FROM changed",
+            )
+            .bind(section)
+            .bind(edit.revision)
+            .bind(edit.title)
+            .bind(edit.enabled)
+            .bind(write.id)
+            .execute(&mut *write.tx)
+            .await?;
+            if changed.rows_affected() != 1 {
+                return Err(Error::Stale);
+            }
+        }
+        write.commit().await?;
+        Ok(())
+    }
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Snapshot {
+    pub id: i64,
+    pub expires_at: Time,
+    pub ids: Vec<i64>,
+    pub revisions: Vec<i64>,
+}
+pub struct Scheduling {
+    pub enabled: Option<bool>,
+    pub ceiling: Option<i32>,
+}
+
+impl PgStore {
+    pub async fn preview_schedule(
+        &self,
+        actor: &identity::Actor,
+        ids: &[i64],
+        revisions: &[i64],
+        edit: Scheduling,
+    ) -> Result<Snapshot> {
+        let snapshot=sqlx::query_as("INSERT INTO account_batches(actor,revision,ids,revisions,enabled,ceiling)
+            SELECT $1,$2,array_agg(id ORDER BY id),array_agg(revision ORDER BY id),$5,$6 FROM accounts
+            WHERE (id,revision) IN (SELECT * FROM unnest($3::bigint[],$4::bigint[]))
+              AND EXISTS(SELECT FROM users WHERE id=$1 AND revision=$2 AND enabled FOR SHARE)
+              AND batch_in_scope($1,$2,$3)
+            HAVING count(*)=cardinality($3) AND count(*) BETWEEN 1 AND 100
+            RETURNING id,expires_at,ids,revisions")
+            .bind(actor.id).bind(actor.revision).bind(ids).bind(revisions)
+            .bind(edit.enabled).bind(edit.ceiling).fetch_optional(&self.ordinary).await?;
+        snapshot.ok_or(Error::Stale)
+    }
+
+    pub async fn schedule(
+        &self,
+        cmd: Command,
+        id: i64,
+        revision: i64,
+        edit: Scheduling,
+    ) -> Result<Snapshot> {
+        let mut w = self.begin_admin(cmd, revision).await?;
+        let batch:Snapshot=sqlx::query_as("SELECT id,expires_at,ids,revisions FROM account_batches
+            WHERE id=$1 AND actor=$2 AND revision=$3 AND enabled IS NOT DISTINCT FROM $4
+              AND ceiling IS NOT DISTINCT FROM $5 AND (applied_by=$6 OR (applied_by IS NULL AND expires_at>clock_timestamp()))
+            FOR UPDATE")
+            .bind(id).bind(w.command.actor).bind(revision).bind(edit.enabled).bind(edit.ceiling).bind(w.id)
+            .fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+        if w.fresh {
+            let tx = &mut *w.tx;
+            // Same order as an individual edit. Validate the whole set before writing.
+            let current: Vec<i64> = sqlx::query_scalar(
+                "SELECT revision FROM accounts WHERE id=ANY($1)
+                ORDER BY id FOR NO KEY UPDATE",
+            )
+            .bind(&batch.ids)
+            .fetch_all(&mut *tx)
+            .await?;
+            // Association edits take the account lock too. Take a fresh
+            // snapshot after waiting for them, before changing any group.
+            let allowed: bool = sqlx::query_scalar("SELECT batch_in_scope($1,$2,$3)")
+                .bind(w.command.actor)
+                .bind(revision)
+                .bind(&batch.ids)
+                .fetch_one(&mut *tx)
+                .await?;
+            if current != batch.revisions || !allowed {
+                return Err(Error::Stale);
+            }
+            sqlx::query("WITH changed AS (
+                SELECT id FROM groups WHERE id IN(SELECT group_id FROM account_groups WHERE account_id=ANY($1))
+                ORDER BY id FOR NO KEY UPDATE)
+                UPDATE groups g SET revision=g.revision+1 FROM changed c WHERE g.id=c.id")
+                .bind(&batch.ids).execute(&mut *tx).await?;
+            sqlx::query("UPDATE accounts SET enabled=coalesce($2,enabled),revision=revision+1 WHERE id=ANY($1)")
+                .bind(&batch.ids).bind(edit.enabled).execute(&mut *tx).await?;
+            if let Some(ceiling) = edit.ceiling {
+                sqlx::query("WITH changed AS (
+                    SELECT resource_id FROM capacity WHERE kind='account' AND resource_id=ANY($1)
+                    ORDER BY resource_id FOR UPDATE)
+                    UPDATE capacity c SET ceiling=$2 FROM changed WHERE c.kind='account' AND c.resource_id=changed.resource_id")
+                    .bind(&batch.ids).bind(ceiling).execute(&mut *tx).await?;
+            }
+            sqlx::query("UPDATE account_batches SET applied_by=$1 WHERE id=$2 AND expires_at>clock_timestamp() RETURNING id")
+                .bind(w.id).bind(id).fetch_optional(&mut *tx).await?.ok_or(Error::Stale)?;
+        }
+        w.commit().await?;
+        Ok(batch)
+    }
+}

@@ -1,27 +1,177 @@
-use super::PgStore;
-use commerce::{
-    Confirm, Confirmation, Fulfill, FulfillError, Fulfilled, OrderError, Orders, Place, Placed,
-    PrepareRefund, RefundError, RefundPlan, RefundState, ResolveRefund,
-};
+use super::*;
+use commerce::top_up::{self, Decision, Payment};
+use core_types::OrderId;
 
-impl Orders for PgStore {
-    async fn place(&self, _cmd: Place) -> Result<Placed, OrderError> {
-        todo!()
+#[derive(sqlx::FromRow)]
+pub struct Order {
+    pub id: i64,
+    pub owner_id: i64,
+    pub instance_id: i64,
+    pub product: String,
+    pub minor_units: i64,
+    pub created_at: Time,
+    pub expires_at: Time,
+    pub paid_at: Option<Time>,
+    pub cancelled_at: Option<Time>,
+}
+
+impl PgStore {
+    pub async fn place(&self, cmd: Command, method: &str) -> Result<i64> {
+        let mut w = self.begin(cmd).await?;
+        if w.fresh {
+            sqlx::query(
+                "SELECT 1 FROM operator_settings WHERE section='billing' AND enabled FOR SHARE",
+            )
+            .fetch_optional(&mut *w.tx)
+            .await?
+            .ok_or(Error::Denied)?;
+            sqlx::query("INSERT INTO orders(id,owner_id,instance_id,product,minor_units,currency) SELECT $1,$2,id,$4,$5,'USD' FROM simulated_instances WHERE method=$3 RETURNING id")
+                .bind(w.id).bind(w.command.actor).bind(method).bind(top_up::PRODUCT).bind(top_up::PRICE_MINOR).fetch_optional(&mut *w.tx).await?.ok_or(Error::Invalid)?;
+        }
+        w.commit().await
     }
 
-    async fn confirm(&self, _cmd: Confirm) -> Result<Confirmation, OrderError> {
-        todo!()
+    pub async fn order(&self, owner: i64, id: i64) -> Result<Order> {
+        Ok(sqlx::query_as("SELECT id,owner_id,instance_id,product,minor_units,created_at,expires_at,paid_at,cancelled_at FROM orders WHERE owner_id=$1 AND id=$2")
+            .bind(owner).bind(id).fetch_one(&self.ordinary).await?)
     }
 
-    async fn fulfill(&self, _cmd: Fulfill) -> Result<Fulfilled, FulfillError> {
-        todo!()
+    pub async fn cancel_order(&self, owner: i64, id: i64) -> Result<()> {
+        sqlx::query(
+            "UPDATE orders SET cancelled_at=coalesce(cancelled_at,clock_timestamp())
+            WHERE owner_id=$1 AND id=$2 AND paid_at IS NULL RETURNING id",
+        )
+        .bind(owner)
+        .bind(id)
+        .fetch_one(&self.ordinary)
+        .await?;
+        Ok(())
     }
 
-    async fn prepare_refund(&self, _cmd: PrepareRefund) -> Result<RefundPlan, RefundError> {
-        todo!()
+    /// The simulated payer can complete an already opened checkout after
+    /// cancellation. A query alone never creates a successful transaction.
+    pub async fn simulate_capture(&self, owner: i64, id: i64) -> Result<Payment> {
+        sqlx::query(
+            "INSERT INTO simulated_captures(order_id,instance_id,minor_units,currency)
+            SELECT id,instance_id,minor_units,currency FROM orders WHERE owner_id=$1 AND id=$2
+            ON CONFLICT(order_id) DO NOTHING",
+        )
+        .bind(owner)
+        .bind(id)
+        .execute(&self.callback)
+        .await?;
+        self.capture(owner, id).await?.ok_or(Error::Missing)
     }
 
-    async fn resolve_refund(&self, _cmd: ResolveRefund) -> Result<RefundState, RefundError> {
-        todo!()
+    pub async fn capture(&self, owner: i64, id: i64) -> Result<Option<Payment>> {
+        let row: Option<(i64, i64, i64)> = sqlx::query_as(
+            "SELECT c.instance_id,c.transaction_id,c.minor_units
+            FROM simulated_captures c JOIN orders o ON o.id=c.order_id
+            WHERE o.owner_id=$1 AND o.id=$2 AND c.currency=o.currency",
+        )
+        .bind(owner)
+        .bind(id)
+        .fetch_optional(&self.callback)
+        .await?;
+        let order = OrderId::try_from(id).map_err(|_| Error::Invalid)?;
+        Ok(row.map(|(instance, transaction, minor)| Payment {
+            order,
+            instance,
+            transaction,
+            minor,
+        }))
+    }
+
+    pub async fn confirm(&self, fact: Payment) -> Result<()> {
+        let mut tx = self.callback.begin().await?;
+        let row:Order=sqlx::query_as("SELECT id,owner_id,instance_id,product,minor_units,created_at,expires_at,paid_at,cancelled_at FROM orders WHERE id=$1 FOR UPDATE")
+            .bind(fact.order.get()).fetch_one(&mut *tx).await?;
+        let transaction = sqlx::query_scalar(
+            "SELECT transaction_id FROM simulated_captures
+            WHERE order_id=$1 AND instance_id=$2 AND minor_units=$3 AND currency='USD'",
+        )
+        .bind(row.id)
+        .bind(row.instance_id)
+        .bind(row.minor_units)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Error::Conflict)?;
+        let expected = Payment {
+            order: OrderId::try_from(row.id).map_err(|_| Error::Invalid)?,
+            transaction,
+            instance: row.instance_id,
+            minor: row.minor_units,
+        };
+        let principal = match top_up::confirm(expected, fact, row.paid_at.is_some()) {
+            Decision::Duplicate => return Ok(()),
+            Decision::Mismatch => return Err(Error::Conflict),
+            Decision::Post(amount) => amount,
+        };
+        sqlx::query("INSERT INTO receipts(instance_id,transaction_id,order_id,minor_units) VALUES($1,$2,$3,$4)")
+            .bind(fact.instance).bind(fact.transaction).bind(row.id).bind(fact.minor).execute(&mut *tx).await?;
+        let settlement = ledger::post(
+            &mut tx,
+            row.owner_id,
+            "order",
+            row.id,
+            "principal",
+            &principal,
+        )
+        .await?;
+        sqlx::query("INSERT INTO fulfillments VALUES($1,'principal',$2)")
+            .bind(row.id)
+            .bind(settlement)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "WITH paid AS (UPDATE orders SET paid_at=clock_timestamp() WHERE id=$1 RETURNING id)
+            INSERT INTO outbox(source,kind) SELECT id,'funded' FROM paid",
+        )
+        .bind(row.id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await.map_err(|_| Error::CommitUnknown)
+    }
+}
+
+impl PgStore {
+    pub async fn orders(
+        &self,
+        actor: &identity::Actor,
+        cursor: (Option<i64>, Time),
+        from: Option<Time>,
+        to: Option<Time>,
+        paid: Option<bool>,
+        limit: i64,
+    ) -> Result<Vec<Order>> {
+        Ok(sqlx::query_as("SELECT id,owner_id,instance_id,product,minor_units,created_at,expires_at,paid_at,cancelled_at
+            FROM orders WHERE ($1::bigint IS NULL OR id<$1) AND created_at<=$2
+              AND ($3::timestamptz IS NULL OR created_at>=$3) AND ($4::timestamptz IS NULL OR created_at<$4)
+              AND ($5::boolean IS NULL OR (paid_at IS NOT NULL)=$5)
+              AND instance_id IN (SELECT visible_order_instances($7,$8))
+            ORDER BY id DESC LIMIT $6").bind(cursor.0).bind(cursor.1).bind(from).bind(to).bind(paid).bind(limit)
+            .bind(actor.id).bind(actor.revision)
+            .fetch_all(&self.ordinary).await?)
+    }
+
+    /// Only reconnect a missing projection to the original receipt and
+    /// settlement. Absence of a receipt is never payment confirmation.
+    pub async fn restore_fulfillment(&self, cmd: Command, order: i64) -> Result<i64> {
+        let mut w = self.begin(cmd).await?;
+        if w.fresh {
+            sqlx::query("SELECT 1 FROM orders WHERE id=$1 FOR UPDATE")
+                .bind(order)
+                .fetch_one(&mut *w.tx)
+                .await?;
+            let settlement:i64=sqlx::query_scalar("SELECT s.id FROM orders o
+                JOIN receipts r ON r.order_id=o.id AND r.instance_id=o.instance_id AND r.minor_units=o.minor_units
+                JOIN settlements s ON s.business_kind='order' AND s.business_id=o.id AND s.fee_kind='principal'
+                JOIN entries e ON e.settlement_id=s.id AND e.owner_id=o.owner_id AND e.change=s.amount
+                WHERE o.id=$1 AND o.paid_at IS NOT NULL AND s.amount*100=o.minor_units")
+                .bind(order).fetch_optional(&mut *w.tx).await?.ok_or(Error::Conflict)?;
+            sqlx::query("INSERT INTO fulfillments VALUES($1,'principal',$2) ON CONFLICT(order_id,benefit_id) DO NOTHING")
+                .bind(order).bind(settlement).execute(&mut *w.tx).await?;
+        }
+        w.commit().await
     }
 }

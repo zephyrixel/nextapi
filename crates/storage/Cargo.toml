@@ -5,6 +5,10 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+tokio.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+thiserror.workspace = true
+futures-util.workspace = true
 core-types.workspace = true
 access.workspace = true
 ledger.workspace = true
