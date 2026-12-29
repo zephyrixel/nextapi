@@ -30,6 +30,8 @@ pub struct CapabilityCatalog {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct GroupCreate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
     pub name: String,
     pub models: Vec<String>,
     pub member_ids: Vec<String>,
@@ -38,6 +40,7 @@ pub struct GroupCreate {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct GroupView {
+    pub platform: String,
     pub id: String,
     pub name: String,
     pub models: Vec<String>,

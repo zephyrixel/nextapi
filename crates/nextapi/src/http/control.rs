@@ -1,17 +1,22 @@
-//! Declarative control-plane contract. The operation names are the TypeScript client keys.
+//! Control handlers and the forward contract for later milestones. The operation names are the TypeScript client keys.
 pub mod catalog;
 pub mod commerce;
+pub mod finance;
 pub mod identity;
 pub mod pricing;
 pub mod settings;
 pub mod usage;
-use super::dto::{ErrorEnvelope, OperationView};
+use super::{
+    common::*,
+    dto::{ErrorEnvelope, OperationView, Reference},
+};
 use utoipa::OpenApi;
 
 #[derive(OpenApi)]
 #[openapi(paths(
     identity::public_site,
     identity::current_user,
+    identity::set_permissions,
     catalog::capabilities,
     identity::create_session,
     identity::refresh_session,
@@ -26,6 +31,7 @@ use utoipa::OpenApi;
     catalog::list_accounts,
     catalog::create_account,
     catalog::update_account,
+    catalog::get_account,
     catalog::preview_accounts,
     catalog::change_accounts,
     pricing::create_price,
@@ -33,9 +39,21 @@ use utoipa::OpenApi;
     pricing::preview_price,
     commerce::create_order,
     commerce::get_order,
+    commerce::wallet,
+    commerce::confirm_order,
+    commerce::cancel_order,
+    commerce::simulate_notice,
     usage::list_usage,
     usage::get_call,
     usage::list_subscriptions,
+    finance::grant_subscription,
+    finance::create_limit,
+    finance::reconcile,
+    finance::notices,
+    finance::windows,
+    finance::rebuild_window,
+    finance::archive,
+    finance::rebuild,
     usage::diagnose_call,
     commerce::adjust_balance,
     commerce::request_refund,
@@ -50,7 +68,7 @@ use utoipa::OpenApi;
 ))]
 pub struct ControlApi;
 
-#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[derive(serde::Deserialize, serde::Serialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListQuery {
     pub cursor: Option<String>,
@@ -78,8 +96,23 @@ pub struct CapabilityQuery {
     )
 )]
 pub async fn get_operation(
-    _id: String,
-    _operation: String,
-) -> Result<OperationView, ErrorEnvelope> {
-    todo!()
+    State(app): State<Services>,
+    User(actor): User,
+    Path(id): Path<String>,
+    Query(q): Query<OperationQuery>,
+) -> Result<Json<OperationView>> {
+    let resource = app.store.operation(actor.id, &q.operation, &id).await?;
+    Ok(Json(OperationView {
+        id,
+        operation: q.operation,
+        status: "committed".into(),
+        resource: Some(Reference {
+            id: resource.to_string(),
+            revision: "1".into(),
+        }),
+    }))
+}
+#[derive(serde::Deserialize)]
+pub struct OperationQuery {
+    operation: String,
 }

@@ -1,0 +1,239 @@
+use super::dto::*;
+pub(crate) use crate::Services;
+pub(crate) use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
+use axum::{
+    extract::{FromRequestParts, Request},
+    http::request::Parts,
+    middleware::Next,
+};
+use chrono::{DateTime, Utc};
+use rand::{Rng, rngs::OsRng};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use storage::{
+    StorageError,
+    pg::{Command, identity::Actor},
+};
+
+pub type Result<T, E = ErrorCode> = std::result::Result<T, E>;
+tokio::task_local! {static REQUEST_ID:String;}
+
+pub async fn context(req: Request, next: Next) -> Response {
+    let request_id = rand::random::<u64>().to_string();
+    REQUEST_ID
+        .scope(request_id.clone(), async move {
+            let mut res = next.run(req).await;
+            if res.status().is_client_error()
+                && !res.headers().contains_key("x-request-id")
+                && !res.headers().contains_key("x-call-id")
+            {
+                let code = if res.status() == StatusCode::NOT_FOUND {
+                    ErrorCode::NotFound
+                } else {
+                    ErrorCode::InvalidInput
+                };
+                let status = res.status();
+                res = code.into_response();
+                if matches!(
+                    status,
+                    StatusCode::METHOD_NOT_ALLOWED | StatusCode::PAYLOAD_TOO_LARGE
+                ) {
+                    *res.status_mut() = status
+                }
+            }
+            res.headers_mut()
+                .insert("x-request-id", request_id.parse().unwrap());
+            res.headers_mut()
+                .insert("cache-control", "no-store".parse().unwrap());
+            res.headers_mut()
+                .insert("x-content-type-options", "nosniff".parse().unwrap());
+            res
+        })
+        .await
+}
+
+pub async fn origin(State(app): State<Services>, req: Request, next: Next) -> Result<Response> {
+    if !req.method().is_safe()
+        && req.headers().get("origin").and_then(|v| v.to_str().ok()) != Some(&app.origin)
+    {
+        return Err(ErrorCode::Forbidden);
+    }
+    Ok(next.run(req).await)
+}
+
+impl From<StorageError> for ErrorCode {
+    fn from(err: StorageError) -> Self {
+        match err {
+            StorageError::Invalid => Self::InvalidInput,
+            StorageError::Authentication => Self::Unauthenticated,
+            StorageError::Forbidden => Self::Forbidden,
+            StorageError::Missing => Self::NotFound,
+            StorageError::Conflict => Self::Conflict,
+            StorageError::Stale => Self::RevisionMismatch,
+            StorageError::Denied => Self::Unsatisfied,
+            StorageError::Rate => Self::RateLimited,
+            StorageError::CommitUnknown | StorageError::Unavailable => Self::Unavailable,
+        }
+    }
+}
+impl IntoResponse for ErrorCode {
+    fn into_response(self) -> Response {
+        use ErrorCode::*;
+        let status = match self {
+            InvalidInput => 400,
+            Unauthenticated => 401,
+            Forbidden => 403,
+            NotFound => 404,
+            Conflict => 409,
+            RevisionMismatch => 412,
+            Unsatisfied => 422,
+            PreconditionRequired => 428,
+            RateLimited | Capacity => 429,
+            Upstream => 502,
+            Unavailable => 503,
+            Timeout => 504,
+        };
+        let status = StatusCode::from_u16(status).unwrap();
+        let request_id = REQUEST_ID.try_with(Clone::clone).unwrap_or_default();
+        let message = status
+            .canonical_reason()
+            .unwrap_or("Request failed")
+            .to_owned();
+        (
+            status,
+            [("x-request-id", request_id.clone())],
+            Json(ErrorEnvelope {
+                error: ApiError {
+                    code: self,
+                    message,
+                    request_id,
+                    field_errors: None,
+                    retry_after_ms: None,
+                },
+            }),
+        )
+            .into_response()
+    }
+}
+
+pub fn random_value() -> String {
+    hex::encode(OsRng.r#gen::<[u8; 32]>())
+}
+pub fn digest(data: impl AsRef<[u8]>) -> Vec<u8> {
+    Sha256::digest(data).to_vec()
+}
+
+pub fn session_digest(headers: &HeaderMap) -> Result<Vec<u8>> {
+    headers
+        .get("cookie")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(';').find_map(|v| v.trim().strip_prefix("session=")))
+        .map(digest)
+        .ok_or(ErrorCode::Unauthenticated)
+}
+pub struct User(pub Actor);
+pub struct Admin(pub Actor);
+
+impl FromRequestParts<Services> for User {
+    type Rejection = ErrorCode;
+    async fn from_request_parts(parts: &mut Parts, app: &Services) -> Result<Self> {
+        Ok(Self(
+            app.store.session(&session_digest(&parts.headers)?).await?,
+        ))
+    }
+}
+impl FromRequestParts<Services> for Admin {
+    type Rejection = ErrorCode;
+    async fn from_request_parts(parts: &mut Parts, app: &Services) -> Result<Self> {
+        let User(user) = User::from_request_parts(parts, app).await?;
+        if !user.admin {
+            return Err(ErrorCode::Forbidden);
+        }
+        Ok(Self(user))
+    }
+}
+
+pub fn command(
+    actor: i64,
+    headers: &HeaderMap,
+    action: &'static str,
+    target: Option<i64>,
+    body: &impl Serialize,
+) -> Result<Command> {
+    let operation = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.trim().is_empty() && s.len() <= 128)
+        .ok_or(ErrorCode::InvalidInput)?
+        .to_owned();
+    let precondition = headers.get("if-match").map(|h| h.as_bytes());
+    let digest = digest(
+        serde_json::to_vec(&(target, precondition, body)).map_err(|_| ErrorCode::InvalidInput)?,
+    );
+    Ok(Command {
+        actor,
+        action,
+        operation,
+        digest,
+        target,
+    })
+}
+pub fn revision(headers: &HeaderMap) -> Result<i64> {
+    let tag = headers
+        .get("if-match")
+        .ok_or(ErrorCode::PreconditionRequired)?
+        .to_str()
+        .map_err(|_| ErrorCode::InvalidInput)?;
+    id(tag
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .ok_or(ErrorCode::InvalidInput)?)
+}
+pub fn tagged(rev: &str, value: impl Serialize) -> Response {
+    ([("etag", format!("\"{rev}\""))], Json(value)).into_response()
+}
+pub fn id(value: &str) -> Result<i64> {
+    value
+        .parse::<i64>()
+        .ok()
+        .filter(|&v| v > 0)
+        .ok_or(ErrorCode::InvalidInput)
+}
+pub fn ids(values: &[String]) -> Result<Vec<i64>> {
+    values.iter().map(|s| id(s)).collect()
+}
+pub fn text(value: String) -> Result<String> {
+    if value.trim().is_empty() || value.len() > 128 {
+        return Err(ErrorCode::InvalidInput);
+    }
+    Ok(value)
+}
+pub fn instant(value: &str) -> Result<DateTime<Utc>> {
+    parse_instant(value)?;
+    value.parse().map_err(|_| ErrorCode::InvalidInput)
+}
+pub fn money(amount: String) -> Money {
+    Money {
+        amount,
+        currency: "USD".into(),
+    }
+}
+pub fn page<T>(items: impl IntoIterator<Item = T>) -> Json<Page<T>> {
+    Json(Page {
+        items: items.into_iter().collect(),
+        next_cursor: None,
+        as_of: Utc::now().to_rfc3339(),
+    })
+}
+
+pub fn amount(money: Money) -> Result<core_types::Amount> {
+    if money.currency != "USD" {
+        return Err(ErrorCode::InvalidInput);
+    }
+    ledger::charge::usd(&money.amount).map_err(|_| ErrorCode::InvalidInput)
+}

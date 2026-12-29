@@ -82,3 +82,22 @@ pub struct Adjustment {
     pub change: Money,
     pub reason: String,
 }
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct WalletView {
+    pub booked: String,
+    pub held: String,
+    pub available: String,
+    pub currency: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SimulatedNotice {
+    pub order_id: String,
+    pub instance_id: String,
+    pub transaction_id: String,
+    pub minor_units: String,
+    pub currency: String,
+    pub proof: String,
+}

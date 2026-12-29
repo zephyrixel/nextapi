@@ -1,4 +1,36 @@
-use crate::http::dto::*;
+use crate::http::{common::*, dto::*};
+use storage::pg::{control::Settings, identity::Actor};
+
+fn field(section: &Section) -> Result<(&'static str, &'static str)> {
+    match section {
+        Section::Site => Ok(("site", "title")),
+        Section::Billing => Ok(("billing", "orders_open")),
+        Section::Gateway => Ok(("gateway", "admission_open")),
+        _ => Err(ErrorCode::Unsatisfied),
+    }
+}
+
+async fn view(app: &Services, actor: &Actor, section: Section) -> Result<Response> {
+    let (key, name) = field(&section)?;
+    let row = app.store.settings(key, Some(actor)).await?;
+    let value = match (row.title, row.enabled) {
+        (Some(title), None) => SettingValue::Text(title),
+        (None, Some(enabled)) => SettingValue::Flag(enabled),
+        _ => return Err(ErrorCode::Unavailable),
+    };
+    let rev = row.revision.to_string();
+    Ok(tagged(
+        &rev,
+        SettingsView {
+            section,
+            revision: rev.clone(),
+            fields: vec![Setting::Value {
+                name: name.into(),
+                value,
+            }],
+        },
+    ))
+}
 
 #[utoipa::path(
     get, path = "/api/v2/admin/settings/{section}", operation_id = "getSettings",
@@ -8,8 +40,13 @@ use crate::http::dto::*;
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn get_settings(_section: Section) -> Result<SettingsView, ErrorEnvelope> {
-    todo!()
+pub async fn get_settings(
+    State(app): State<Services>,
+    User(actor): User,
+    Path(section): Path<Section>,
+) -> Result<Response> {
+    actor.require("read_settings")?;
+    view(&app, &actor, section).await
 }
 
 #[utoipa::path(
@@ -25,10 +62,49 @@ pub async fn get_settings(_section: Section) -> Result<SettingsView, ErrorEnvelo
     )
 )]
 pub async fn update_settings(
-    _section: Section,
-    _operation_id: String,
-    _revision: String,
-    _body: SettingsPatch,
-) -> Result<SettingsView, ErrorEnvelope> {
-    todo!()
+    State(app): State<Services>,
+    User(actor): User,
+    Path(section): Path<Section>,
+    headers: HeaderMap,
+    Json(body): Json<SettingsPatch>,
+) -> Result<Response> {
+    actor.require("settings")?;
+    let (key, name) = field(&section)?;
+    let rev = revision(&headers)?;
+    let cmd = command(actor.id, &headers, "settings", None, &(key, &body))?;
+    let [change] = body.fields.as_slice() else {
+        return Err(ErrorCode::InvalidInput);
+    };
+    if change.name != name {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let (title, enabled) = match (&section, &change.change) {
+        (
+            Section::Site,
+            NullableEdit::Set {
+                value: SettingValue::Text(v),
+            },
+        ) => (Some(text(v.clone())?), None),
+        (Section::Site, NullableEdit::Clear {}) => (Some("NextAPI".into()), None),
+        (
+            Section::Billing | Section::Gateway,
+            NullableEdit::Set {
+                value: SettingValue::Flag(b),
+            },
+        ) => (None, Some(*b)),
+        _ => return Err(ErrorCode::InvalidInput),
+    };
+    app.store
+        .configure(
+            cmd,
+            actor.revision,
+            key,
+            Settings {
+                revision: rev,
+                title,
+                enabled,
+            },
+        )
+        .await?;
+    view(&app, &actor, section).await
 }

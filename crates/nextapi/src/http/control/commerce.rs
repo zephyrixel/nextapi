@@ -1,4 +1,5 @@
 use super::ListQuery;
+use crate::http::common::*;
 use crate::http::dto::*;
 
 #[utoipa::path(
@@ -13,10 +14,24 @@ use crate::http::dto::*;
     )
 )]
 pub async fn create_order(
-    _operation_id: String,
-    _body: OrderCreate,
-) -> Result<OrderView, ErrorEnvelope> {
-    todo!()
+    State(app): State<Services>,
+    User(actor): User,
+    headers: HeaderMap,
+    Json(body): Json<OrderCreate>,
+) -> Result<(StatusCode, Json<OrderView>)> {
+    if body.product_id != commerce::top_up::PRODUCT || body.product_revision != "1" {
+        return Err(ErrorCode::Unsatisfied);
+    }
+    let cmd = command(actor.id, &headers, "place", None, &body)?;
+    let method = serde_json::to_value(body.method).map_err(|_| ErrorCode::InvalidInput)?;
+    let id = app
+        .store
+        .place(cmd, method.as_str().ok_or(ErrorCode::InvalidInput)?)
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(order(app.store.order(actor.id, id).await?)),
+    ))
 }
 
 #[utoipa::path(
@@ -27,8 +42,13 @@ pub async fn create_order(
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn get_order(_id: String) -> Result<OrderView, ErrorEnvelope> {
-    todo!()
+pub async fn get_order(
+    State(app): State<Services>,
+    User(actor): User,
+    Path(id): Path<i64>,
+) -> Result<Response> {
+    let view = order(app.store.order(actor.id, id).await?);
+    Ok(tagged(&view.revision, &view))
 }
 
 #[utoipa::path(
@@ -42,10 +62,29 @@ pub async fn get_order(_id: String) -> Result<OrderView, ErrorEnvelope> {
     )
 )]
 pub async fn adjust_balance(
-    _operation_id: String,
-    _body: Adjustment,
-) -> Result<Reference, ErrorEnvelope> {
-    todo!()
+    State(app): State<Services>,
+    Admin(actor): Admin,
+    headers: HeaderMap,
+    Json(body): Json<Adjustment>,
+) -> Result<(StatusCode, Json<Reference>)> {
+    let cmd = command(actor.id, &headers, "adjust", None, &body)?;
+    let result = app
+        .store
+        .adjust(
+            cmd,
+            id(&body.owner_id)?,
+            body.original_id.as_deref().map(id).transpose()?,
+            amount(body.change)?,
+            text(body.reason)?,
+        )
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(Reference {
+            id: result.to_string(),
+            revision: "1".into(),
+        }),
+    ))
 }
 
 #[utoipa::path(
@@ -59,11 +98,32 @@ pub async fn adjust_balance(
     )
 )]
 pub async fn request_refund(
-    _id: String,
-    _operation_id: String,
-    _body: RefundRequest,
-) -> Result<Reference, ErrorEnvelope> {
-    todo!()
+    State(app): State<Services>,
+    User(actor): User,
+    Path(order): Path<i64>,
+    headers: HeaderMap,
+    Json(body): Json<RefundRequest>,
+) -> Result<(StatusCode, Json<Reference>)> {
+    if body.amount.scale != 2 || body.amount.currency != "USD" {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let cmd = command(actor.id, &headers, "refund_request", None, &(order, &body))?;
+    let row = app
+        .store
+        .request_refund(
+            cmd,
+            order,
+            id(&body.amount.minor_units)?,
+            text(body.reason)?,
+        )
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(Reference {
+            id: row.to_string(),
+            revision: "1".into(),
+        }),
+    ))
 }
 
 #[utoipa::path(
@@ -77,10 +137,31 @@ pub async fn request_refund(
     )
 )]
 pub async fn approve_refund(
-    _operation_id: String,
-    _body: RefundApproval,
-) -> Result<Reference, ErrorEnvelope> {
-    todo!()
+    State(app): State<Services>,
+    User(actor): User,
+    headers: HeaderMap,
+    Json(body): Json<RefundApproval>,
+) -> Result<(StatusCode, Json<Reference>)> {
+    actor.require("approve_refund")?;
+    let cmd = command(actor.id, &headers, "approve_refund", None, &body)?;
+    let reason = text(body.reason)?;
+    let row = app
+        .store
+        .approve_refund(
+            cmd,
+            actor.revision,
+            id(&body.order_id)?,
+            id(&body.request_id)?,
+            reason,
+        )
+        .await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(Reference {
+            id: row.to_string(),
+            revision: "1".into(),
+        }),
+    ))
 }
 
 #[utoipa::path(
@@ -93,10 +174,20 @@ pub async fn approve_refund(
     )
 )]
 pub async fn retry_fulfillment(
-    _id: String,
-    _operation_id: String,
-) -> Result<Reference, ErrorEnvelope> {
-    todo!()
+    State(app): State<Services>,
+    Admin(actor): Admin,
+    Path(order): Path<i64>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<Reference>)> {
+    let cmd = command(actor.id, &headers, "fulfill", None, &order)?;
+    let result = app.store.restore_fulfillment(cmd, order).await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(Reference {
+            id: result.to_string(),
+            revision: "1".into(),
+        }),
+    ))
 }
 
 #[utoipa::path(
@@ -107,6 +198,145 @@ pub async fn retry_fulfillment(
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn list_admin_orders(_query: ListQuery) -> Result<Page<OrderView>, ErrorEnvelope> {
-    todo!()
+pub async fn list_admin_orders(
+    State(app): State<Services>,
+    User(actor): User,
+    Query(mut q): Query<ListQuery>,
+) -> Result<Json<Page<OrderView>>> {
+    actor.require("read_orders")?;
+    let limit = q.limit.unwrap_or(50);
+    if !(1..=100).contains(&limit) || q.group_id.is_some() || q.model.is_some() {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let paid = match q.status.as_deref() {
+        None => None,
+        Some("paid") => Some(true),
+        Some("pending") => Some(false),
+        _ => return Err(ErrorCode::InvalidInput),
+    };
+    let cursor = q.cursor.take();
+    let scope = hex::encode(digest(
+        serde_json::to_vec(&(actor.id, actor.revision, &q)).map_err(|_| ErrorCode::InvalidInput)?,
+    ));
+    let (at, before) = if let Some(cursor) = cursor {
+        let mut it = cursor.split('|');
+        if it.next() != Some(scope.as_str()) {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let at = instant(it.next().ok_or(ErrorCode::InvalidInput)?)?;
+        let before = id(it.next().ok_or(ErrorCode::InvalidInput)?)?;
+        if it.next().is_some() {
+            return Err(ErrorCode::InvalidInput);
+        }
+        (at, Some(before))
+    } else {
+        (chrono::Utc::now(), None)
+    };
+    let mut rows = app
+        .store
+        .orders(
+            &actor,
+            (before, at),
+            q.from.as_deref().map(instant).transpose()?,
+            q.to.as_deref().map(instant).transpose()?,
+            paid,
+            i64::from(limit) + 1,
+        )
+        .await?;
+    let more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    let next_cursor = rows
+        .last()
+        .filter(|_| more)
+        .map(|r| format!("{}|{}|{}", scope, at.to_rfc3339(), r.id));
+    Ok(Json(Page {
+        items: rows.into_iter().map(order).collect(),
+        as_of: at.to_rfc3339(),
+        next_cursor,
+    }))
+}
+
+fn order(o: storage::read::Order) -> OrderView {
+    let paid = o.paid_at.is_some();
+    let expired = o.expires_at <= chrono::Utc::now();
+    let cancelled = o.cancelled_at.is_some();
+    OrderView {
+        id: o.id.to_string(),
+        product_id: o.product,
+        status: if o.paid_at.is_some_and(|t| t >= o.expires_at || cancelled) {
+            OrderStatus::Late
+        } else if paid {
+            OrderStatus::Paid
+        } else if cancelled {
+            OrderStatus::Cancelled
+        } else if expired {
+            OrderStatus::Expired
+        } else {
+            OrderStatus::Pending
+        },
+        total: Tender {
+            minor_units: o.minor_units.to_string(),
+            currency: "USD".into(),
+            scale: 2,
+        },
+        fulfillment: if paid {
+            FulfillmentStatus::Granted
+        } else {
+            FulfillmentStatus::Pending
+        },
+        next_action: (!paid && !expired && !cancelled).then_some(CheckoutAction::Pending),
+        created_at: o.created_at.to_rfc3339(),
+        expires_at: o.expires_at.to_rfc3339(),
+        revision: (1 + i32::from(paid) + i32::from(cancelled)).to_string(),
+    }
+}
+#[utoipa::path(post,path="/api/v2/orders/{id}/cancel",operation_id="cancelOrder",params(("id"=String,Path)),
+ responses((status=200,body=OrderView),(status="default",body=ErrorEnvelope)))]
+pub async fn cancel_order(
+    State(app): State<Services>,
+    User(actor): User,
+    Path(id): Path<i64>,
+) -> Result<Json<OrderView>> {
+    app.store.cancel_order(actor.id, id).await?;
+    Ok(Json(order(app.store.order(actor.id, id).await?)))
+}
+#[utoipa::path(post,path="/api/v2/orders/{id}/confirm",operation_id="confirmOrder",params(("id"=String,Path)),
+ responses((status=200,body=OrderView),(status="default",body=ErrorEnvelope)))]
+pub async fn confirm_order(
+    State(app): State<Services>,
+    User(actor): User,
+    Path(id): Path<i64>,
+) -> Result<Json<OrderView>> {
+    if let Some(payment) = app.store.capture(actor.id, id).await? {
+        app.store.confirm(payment).await?;
+    }
+    Ok(Json(order(app.store.order(actor.id, id).await?)))
+}
+#[utoipa::path(post,path="/api/v2/orders/{id}/notice",operation_id="simulateNotice",params(("id"=String,Path)),
+ responses((status=200,body=SimulatedNotice),(status="default",body=ErrorEnvelope)))]
+pub async fn simulate_notice(
+    State(app): State<Services>,
+    User(actor): User,
+    Path(id): Path<i64>,
+) -> Result<Json<SimulatedNotice>> {
+    let payment = app.store.simulate_capture(actor.id, id).await?;
+    let proof = app.rail.issue_notice(payment);
+    Ok(Json(SimulatedNotice {
+        order_id: id.to_string(),
+        instance_id: payment.instance.to_string(),
+        transaction_id: payment.transaction.to_string(),
+        minor_units: payment.minor.to_string(),
+        currency: "USD".into(),
+        proof,
+    }))
+}
+#[utoipa::path(get,path="/api/v2/wallet",operation_id="getWallet",responses((status=200,body=WalletView),(status="default",body=ErrorEnvelope)))]
+pub async fn wallet(State(app): State<Services>, User(actor): User) -> Result<Json<WalletView>> {
+    let w = app.store.wallet(actor.id).await?;
+    Ok(Json(WalletView {
+        booked: w.booked,
+        held: w.held,
+        available: w.available,
+        currency: "USD".into(),
+    }))
 }

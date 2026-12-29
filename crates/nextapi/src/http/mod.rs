@@ -1,37 +1,143 @@
 pub mod assets;
+mod common;
 pub mod control;
 pub mod dto;
-pub mod health;
-pub mod identity;
-pub mod inference;
+pub mod federation;
+mod health;
+mod images;
+mod inference;
+pub(crate) use inference::AdmissionLanes;
 pub mod mcp;
-pub mod payment;
+mod payment;
+use crate::Services;
+use axum::{
+    Router,
+    extract::DefaultBodyLimit,
+    middleware,
+    routing::{delete, get, post},
+};
+use control::{catalog, commerce, identity, pricing, usage};
+use utoipa::{OpenApi, openapi};
 
-use crate::adapters::{ModelMaterials, RailInstances};
-use axum::Router;
-pub use inference::infer;
-use std::sync::Arc;
-use utoipa::openapi::OpenApi;
-
-pub enum Connectors {
-    Production(providers::ModelConnector<ModelMaterials>),
-    Simulation(providers::simulated::SimulatedConnector),
-}
-
-pub struct Services {
-    pub store: Arc<storage::PgStore>,
-    pub waiting: Arc<storage::RedisWaitRoom>,
-    pub models: Arc<Connectors>,
-    pub rails: Arc<payments::Rail>,
-    pub instances: Arc<RailInstances>,
-    pub assets: Arc<assets::Manifest>,
-}
-
-pub fn routes(_services: Services) -> Router {
-    todo!()
-}
-
-pub fn contract() -> OpenApi {
-    use utoipa::OpenApi as _;
+pub fn contract() -> openapi::OpenApi {
     control::ControlApi::openapi()
+}
+
+pub fn routes(app: Services) -> Router {
+    let control = Router::new()
+        .route("/public/site", get(identity::public_site))
+        .route("/me", get(identity::current_user))
+        .route("/sessions", post(identity::create_session))
+        .route("/sessions/refresh", post(identity::refresh_session))
+        .route("/sessions/current", delete(identity::end_session))
+        .route("/keys", get(identity::list_keys).post(identity::create_key))
+        .route(
+            "/keys/{id}",
+            get(identity::get_key)
+                .patch(identity::update_key)
+                .delete(identity::revoke_key),
+        )
+        .route("/capabilities", get(catalog::capabilities))
+        .route(
+            "/admin/groups",
+            get(catalog::list_groups).post(catalog::create_group),
+        )
+        .route(
+            "/admin/accounts",
+            get(catalog::list_accounts).post(catalog::create_account),
+        )
+        .route(
+            "/admin/accounts/{id}",
+            get(catalog::get_account).patch(catalog::update_account),
+        )
+        .route(
+            "/admin/settings/{section}",
+            get(control::settings::get_settings).patch(control::settings::update_settings),
+        )
+        .route(
+            "/admin/accounts/batch-preview",
+            post(catalog::preview_accounts),
+        )
+        .route("/admin/accounts/batches", post(catalog::change_accounts))
+        .route("/admin/orders", get(commerce::list_admin_orders))
+        .route(
+            "/admin/orders/{id}/fulfill",
+            post(commerce::retry_fulfillment),
+        )
+        .route("/admin/limits", post(control::finance::create_limit))
+        .route(
+            "/admin/users/{id}/permissions",
+            axum::routing::put(identity::set_permissions),
+        )
+        .route("/admin/prices", post(pricing::create_price))
+        .route("/admin/routes/preview", post(pricing::preview_route))
+        .route("/admin/prices/preview", post(pricing::preview_price))
+        .route(
+            "/admin/wallets/{id}/rebuild",
+            post(control::finance::rebuild),
+        )
+        .route("/admin/operations/archive", post(control::finance::archive))
+        .route("/operations/{id}", get(control::get_operation))
+        .route(
+            "/orders/{id}/refund-requests",
+            post(commerce::request_refund),
+        )
+        .route("/admin/refunds", post(commerce::approve_refund))
+        .route("/orders", post(commerce::create_order))
+        .route("/orders/{id}", get(commerce::get_order))
+        .route("/orders/{id}/cancel", post(commerce::cancel_order))
+        .route("/orders/{id}/confirm", post(commerce::confirm_order))
+        .route("/orders/{id}/notice", post(commerce::simulate_notice))
+        .route("/wallet", get(commerce::wallet))
+        .route("/usage", get(usage::list_usage))
+        .route("/calls/{id}", get(usage::get_call))
+        .route(
+            "/admin/subscriptions",
+            post(control::finance::grant_subscription),
+        )
+        .route("/admin/reconciliation", get(control::finance::reconcile))
+        .route("/notices", get(control::finance::notices))
+        .route(
+            "/admin/reconciliation/windows",
+            get(control::finance::windows),
+        )
+        .route(
+            "/admin/windows/{id}/rebuild",
+            post(control::finance::rebuild_window),
+        )
+        .route("/admin/adjustments", post(commerce::adjust_balance))
+        .route("/subscriptions", get(usage::list_subscriptions))
+        .route("/admin/calls/{id}", get(usage::diagnose_call))
+        .route("/admin/reviews", get(usage::list_reviews))
+        .route("/admin/reviews/{id}/resolve", post(usage::resolve_review))
+        .route_layer(middleware::from_fn_with_state(app.clone(), common::origin));
+    Router::new()
+        .nest("/api/v2", control)
+        .route("/v1/chat/completions", post(inference::infer))
+        .route("/v1/images/generations/async", post(images::create))
+        .route(
+            "/v1/images/tasks/{id}",
+            get(images::task).delete(images::task),
+        )
+        .route("/v1/images/tasks/{id}/cancel", post(images::task))
+        .route("/v1/images/tasks/{id}/content", get(images::content))
+        .route(
+            "/v1/responses",
+            post(inference::responses).get(inference::socket::responses),
+        )
+        .route(
+            "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+            get(inference::socket::live),
+        )
+        .route("/v1/messages", post(inference::messages))
+        .route(
+            "/payments/simulated/notify",
+            post(payment::receive).layer(DefaultBodyLimit::max(2048)),
+        )
+        .route("/health/ready", get(health::ready))
+        .route("/health/live", get(|| async { "ok" }))
+        .fallback(assets::serve)
+        .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(middleware::from_fn(common::context))
+        .with_state(app)
 }

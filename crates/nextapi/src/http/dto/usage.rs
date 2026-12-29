@@ -30,6 +30,11 @@ pub enum BillingStatus {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct CallView {
+    /// Included in input_tokens. Absent when the provider did not attest a cache read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
     pub id: String,
     pub model: String,
     pub delivery: Delivery,
@@ -70,6 +75,7 @@ pub struct Diagnostic {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct SubscriptionWindow {
+    pub dimension: String,
     pub from: String,
     pub to: String,
     pub limit: Money,
@@ -88,6 +94,13 @@ pub struct Subscription {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct Review {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmed_cached_input: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmed_tier: Option<String>,
+    pub confirmed_units: Option<i64>,
+    pub confirmed_input: Option<i64>,
+    pub requires_input: bool,
     pub id: String,
     pub call_id: String,
     pub reason: String,
@@ -96,8 +109,53 @@ pub struct Review {
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReviewDecision {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_units: Option<u32>,
+    pub units: Option<u32>,
     pub decision: String,
     pub evidence_ids: Vec<String>,
     pub reason: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubscriptionRequest {
+    pub user_id: String,
+    pub group_id: String,
+    pub days: i32,
+    pub timezone: String,
+    pub daily: Money,
+    pub weekly: Option<Money>,
+    pub monthly: Option<Money>,
+}
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct BalanceCheck {
+    pub owner_id: String,
+    pub currency: String,
+    pub booked: String,
+    pub held: String,
+    pub expected_booked: String,
+    pub expected_held: String,
+    pub matched: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct WindowCheck {
+    pub id: String,
+    pub scope: String,
+    pub dimension: String,
+    pub used: String,
+    pub held: String,
+    pub expected_used: String,
+    pub expected_held: String,
+    pub matched: bool,
+}
+#[derive(Serialize, ToSchema)]
+pub struct Notice {
+    pub id: String,
+    pub call_id: String,
+    pub kind: String,
+    pub created_at: String,
 }

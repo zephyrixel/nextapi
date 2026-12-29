@@ -1,35 +1,35 @@
-//! Composition root. No service is started by this scaffold.
-pub mod adapters;
-pub mod bootstrap;
-pub mod cli;
-pub mod config;
+mod adapters;
+mod bootstrap;
+mod cli;
+mod config;
 pub mod http;
-pub mod workers;
+mod workers;
 
-use config::Config;
-use gateway::Clock;
+use payments::simulated::Simulated;
+use providers::simulated::SimulatedConnector;
+use std::sync::Arc;
+use storage::{PgStore, RedisWaitRoom};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+type Services = Arc<Application>;
 pub struct Application {
-    pub router: axum::Router,
-    pub workers: workers::Supervisor,
+    store: PgStore,
+    waiting: RedisWaitRoom,
+    models: SimulatedConnector,
+    rail: Simulated,
+    origin: String,
+    shutdown: CancellationToken,
+    tasks: TaskTracker,
+    login_budget: tokio::sync::Semaphore,
+    lanes: http::AdmissionLanes,
+    admission: Arc<tokio::sync::Semaphore>,
 }
 
-pub enum StartupError {
-    Config(config::ConfigError),
-    Init(bootstrap::InitError),
-    Dependency,
-    InvalidCatalog,
-}
-
-pub async fn build(_config: Config, _clock: impl Clock) -> Result<Application, StartupError> {
-    todo!()
-}
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Contract generation works without loading configuration or starting services.
-    if std::env::args_os().skip(1).eq(["export-contract"]) {
-        println!("{}", http::contract().to_json()?);
-        return Ok(());
+#[tokio::main]
+async fn main() -> std::process::ExitCode {
+    if let Err(problem) = cli::run().await {
+        eprintln!("{problem}");
+        return std::process::ExitCode::FAILURE;
     }
-    Err("only export-contract is available in the scaffold".into())
+    std::process::ExitCode::SUCCESS
 }

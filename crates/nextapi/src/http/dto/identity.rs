@@ -60,12 +60,30 @@ pub struct Me {
     pub display_name: String,
     pub groups: Vec<String>,
     pub actions: Vec<Action>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delegated_actions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub batch_group_ids: Vec<String>,
+    /// Required for delegated review access, independently of scheduling groups.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_group_ids: Vec<String>,
+    /// Merchant instances for delegated order reads and refund approvals.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order_instance_ids: Vec<String>,
+    /// Wallet owners for reconciliation, including personal quota windows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reconciliation_owner_ids: Vec<String>,
+    /// Delegated settings access requires explicit site, billing or gateway sections.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setting_sections: Vec<String>,
     pub authority_revision: String,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SessionRequest {
-    pub flow_id: String,
+    pub name: String,
+    pub password: String,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -75,7 +93,7 @@ pub enum SessionResult {
     Verify { flow_id: String },
     CompleteProfile { flow_id: String },
     Bind { flow_id: String },
-    Authenticated { user: Me },
+    Authenticated { user: Box<Me> },
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -117,4 +135,25 @@ patch! {
         active: bool,
         address_policy: Vec<String>,
     }
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Delegation {
+    pub actions: Vec<String>,
+    /// Required only for batch scheduling. Include every affected group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub batch_group_ids: Vec<String>,
+    /// Required for delegated review access, independently of scheduling groups.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_group_ids: Vec<String>,
+    /// Merchant instances for delegated order reads and refund approvals.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order_instance_ids: Vec<String>,
+    /// Wallet owners for reconciliation, including personal quota windows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reconciliation_owner_ids: Vec<String>,
+    /// Delegated settings access requires explicit site, billing or gateway sections.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setting_sections: Vec<String>,
 }

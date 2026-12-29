@@ -12,7 +12,25 @@ pub enum ModelBasis {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct PriceStep {
+    pub units_from: String,
+    pub unit_price: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PriceCreate {
+    /// Optional token discount in (0, 1] for provider-confirmed Flex service.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flex_multiplier: Option<String>,
+    /// With a separate output rate, price is the input rate. Shares currency, denominator and factors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_unit_price: Option<String>,
+    /// Optional price for cache reads within input. Cannot exceed the ordinary input price.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_input_unit_price: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<PriceStep>,
     pub model_basis: ModelBasis,
     pub dimension: String,
     pub tier: Option<String>,
@@ -32,6 +50,12 @@ pub struct PriceCreate {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct PreviewRequest {
+    /// Hypothetical cached subset of input_tokens. Never added to the total.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u32>,
+    /// Hypothetical delivered tier for this preview only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
     pub group_id: String,
     pub operation: String,
     pub model: String,
@@ -67,4 +91,13 @@ pub struct Preview {
     pub exclusions: Vec<Exclusion>,
     pub price: Option<Money>,
     pub profit: Option<Money>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HardLimit {
+    pub scope_kind: String,
+    pub scope_id: String,
+    pub period: String,
+    pub ceiling: Money,
 }

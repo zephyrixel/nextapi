@@ -1,22 +1,23 @@
-pub enum Callback {
-    EasypayGet,
-    EasypayPost,
-    Alipay,
-    Wxpay,
-    Stripe,
-    Airwallex,
-}
-
-pub struct Notification {
-    pub entry: Callback,
-    pub instance: commerce::InstanceId,
-    pub notice: commerce::BoundedNotice,
-}
+use super::{
+    common::*,
+    dto::{ErrorCode, SimulatedNotice},
+};
 
 pub async fn receive(
-    _notification: Notification,
-    _instances: &crate::adapters::RailInstances,
-    _rail: &payments::Rail,
-) -> commerce::RailReply {
-    todo!()
+    State(app): State<Services>,
+    Json(notice): Json<SimulatedNotice>,
+) -> Result<StatusCode> {
+    let order = core_types::OrderId::try_from(id(&notice.order_id)?)
+        .map_err(|_| ErrorCode::InvalidInput)?;
+    let payment = commerce::top_up::Payment {
+        order,
+        instance: id(&notice.instance_id)?,
+        transaction: id(&notice.transaction_id)?,
+        minor: id(&notice.minor_units)?,
+    };
+    if notice.currency != "USD" || !app.rail.verify_notice(payment, &notice.proof) {
+        return Err(ErrorCode::Forbidden);
+    }
+    app.store.confirm(payment).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

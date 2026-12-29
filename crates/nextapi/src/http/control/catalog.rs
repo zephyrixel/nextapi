@@ -1,6 +1,56 @@
 use super::CapabilityQuery;
 use super::ListQuery;
+use crate::http::common::*;
 use crate::http::dto::*;
+use storage::pg::catalog::{Account, Change, Group};
+use storage::pg::control::Scheduling;
+
+// Keep the protocol and transport paired. Advertising one combined list
+// would incorrectly promise Messages over WS and Live over HTTP.
+pub(super) struct InputProfile {
+    pub transports: &'static [&'static str],
+    required: &'static [&'static str],
+    pub optional: &'static [&'static str],
+}
+
+pub(super) fn profiles(operation: &str) -> Result<&'static [InputProfile]> {
+    const HTTP: &[&str] = &["json", "sse"];
+    Ok(match operation {
+        "chat" => &[InputProfile {
+            transports: HTTP,
+            required: &["model", "messages"],
+            optional: &["stream", "max_tokens", "tools"],
+        }],
+        "responses" => &[
+            InputProfile {
+                transports: HTTP,
+                required: &["model", "input"],
+                optional: &["stream", "instructions", "max_output_tokens", "tools"],
+            },
+            InputProfile {
+                transports: &["ws"],
+                required: &["type", "event_id", "response"],
+                optional: &["response.tools"],
+            },
+        ],
+        "messages" => &[InputProfile {
+            transports: HTTP,
+            required: &["model", "messages", "max_tokens"],
+            optional: &["stream", "system", "tools"],
+        }],
+        "live" => &[InputProfile {
+            transports: &["ws"],
+            required: &["setup.model", "requestId", "clientContent"],
+            optional: &["setup.tools"],
+        }],
+        "images" => &[InputProfile {
+            transports: &["json"],
+            required: &["model", "prompt"],
+            optional: &[],
+        }],
+        _ => return Err(ErrorCode::Unsatisfied),
+    })
+}
 
 #[utoipa::path(
     get, path = "/api/v2/capabilities", operation_id = "capabilities",
@@ -10,8 +60,67 @@ use crate::http::dto::*;
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn capabilities(_query: CapabilityQuery) -> Result<CapabilityCatalog, ErrorEnvelope> {
-    todo!()
+pub async fn capabilities(
+    State(app): State<Services>,
+    User(actor): User,
+    Query(query): Query<CapabilityQuery>,
+) -> Result<Response> {
+    let operation = query.operation.as_deref().unwrap_or("chat");
+    let profiles = profiles(operation)?;
+    let images = operation == "images";
+    let groups = match query.group_id {
+        Some(group) if actor.groups.contains(&id(&group)?) => vec![id(&group)?],
+        Some(_) => return Err(ErrorCode::Forbidden),
+        None => actor.groups,
+    };
+    let models = app
+        .store
+        .models(&groups, if images { "images" } else { "total_tokens" })
+        .await?;
+    let revision = models
+        .iter()
+        .map(|r| r.0.to_string())
+        .collect::<Vec<_>>()
+        .join("-");
+    let strings = |values: &[&str]| values.iter().map(|s| (*s).to_owned()).collect();
+    let mut entries = Vec::new();
+    for (_, model, billable, platform) in models {
+        for profile in profiles {
+            let (dimension, unit, value) = if images {
+                ("images", "image", "1")
+            } else {
+                ("total_tokens", "token", "30")
+            };
+            entries.push(Capability {
+                platform: platform.clone(),
+                access_mode: "local".into(),
+                operation: operation.into(),
+                protocols: vec![operation.into()],
+                transports: strings(profile.transports),
+                models: vec![model.clone()],
+                limits: vec![CapabilityLimit {
+                    dimension: dimension.into(),
+                    unit: unit.into(),
+                    value: value.into(),
+                }],
+                required_fields: strings(profile.required),
+                optional_fields: strings(profile.optional),
+                billable,
+                exclusions: if billable {
+                    vec![]
+                } else {
+                    vec!["missing_price".into()]
+                },
+            });
+        }
+    }
+    Ok(tagged(
+        &revision,
+        CapabilityCatalog {
+            revision: revision.clone(),
+            entries,
+        },
+    ))
 }
 
 #[utoipa::path(
@@ -22,8 +131,11 @@ pub async fn capabilities(_query: CapabilityQuery) -> Result<CapabilityCatalog, 
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn list_groups(_query: ListQuery) -> Result<Page<GroupView>, ErrorEnvelope> {
-    todo!()
+pub async fn list_groups(
+    State(app): State<Services>,
+    Admin(_): Admin,
+) -> Result<Json<Page<GroupView>>> {
+    Ok(page(app.store.groups(None).await?.into_iter().map(group)))
 }
 
 #[utoipa::path(
@@ -37,10 +149,32 @@ pub async fn list_groups(_query: ListQuery) -> Result<Page<GroupView>, ErrorEnve
     )
 )]
 pub async fn create_group(
-    _operation_id: String,
-    _body: GroupCreate,
-) -> Result<GroupView, ErrorEnvelope> {
-    todo!()
+    State(app): State<Services>,
+    Admin(actor): Admin,
+    headers: HeaderMap,
+    Json(body): Json<GroupCreate>,
+) -> Result<(StatusCode, Json<GroupView>)> {
+    if body.mixed || body.models.is_empty() || body.member_ids.is_empty() {
+        return Err(ErrorCode::Unsatisfied);
+    }
+    let cmd = command(actor.id, &headers, "create_group", None, &body)?;
+    let id = app
+        .store
+        .create_group(
+            cmd,
+            text(body.name)?,
+            body.platform.unwrap_or_else(|| "simulated".into()),
+            body.models.into_iter().map(text).collect::<Result<_>>()?,
+            ids(&body.member_ids)?,
+        )
+        .await?;
+    let row = app
+        .store
+        .groups(Some(id))
+        .await?
+        .pop()
+        .ok_or(ErrorCode::NotFound)?;
+    Ok((StatusCode::CREATED, Json(group(row))))
 }
 
 #[utoipa::path(
@@ -51,8 +185,13 @@ pub async fn create_group(
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn list_accounts(_query: ListQuery) -> Result<Page<AccountView>, ErrorEnvelope> {
-    todo!()
+pub async fn list_accounts(
+    State(app): State<Services>,
+    Admin(_): Admin,
+) -> Result<Json<Page<AccountView>>> {
+    Ok(page(
+        app.store.accounts(None).await?.into_iter().map(account),
+    ))
 }
 
 #[utoipa::path(
@@ -66,10 +205,30 @@ pub async fn list_accounts(_query: ListQuery) -> Result<Page<AccountView>, Error
     )
 )]
 pub async fn create_account(
-    _operation_id: String,
-    _body: AccountCreate,
-) -> Result<AccountView, ErrorEnvelope> {
-    todo!()
+    State(app): State<Services>,
+    Admin(actor): Admin,
+    headers: HeaderMap,
+    Json(body): Json<AccountCreate>,
+) -> Result<(StatusCode, Json<AccountView>)> {
+    if !matches!(body.platform.as_str(), "simulated" | "compatible")
+        || body.access_mode != "local"
+        || body.proxy_id.is_some()
+        || body.parent_id.is_some()
+        || body.group_ids.is_empty()
+    {
+        return Err(ErrorCode::Unsatisfied);
+    }
+    let cmd = command(actor.id, &headers, "create_account", None, &body)?;
+    let change = Change {
+        platform: Some(body.platform),
+        name: Some(text(body.name)?),
+        enabled: Some(body.enabled),
+        capacity: Some(capacity(body.capacity)?),
+        groups: Some(ids(&body.group_ids)?),
+        cost: Some(multiplier(&body.cost_multiplier)?),
+    };
+    let id = app.store.save_account(cmd, None, change).await?;
+    Ok((StatusCode::CREATED, Json(read(&app, id).await?)))
 }
 
 #[utoipa::path(
@@ -85,12 +244,34 @@ pub async fn create_account(
     )
 )]
 pub async fn update_account(
-    _id: String,
-    _operation_id: String,
-    _revision: String,
-    _body: AccountPatch,
-) -> Result<AccountView, ErrorEnvelope> {
-    todo!()
+    State(app): State<Services>,
+    Admin(actor): Admin,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    Json(body): Json<AccountPatch>,
+) -> Result<Response> {
+    if body.proxy_id.is_some() {
+        return Err(ErrorCode::Unsatisfied);
+    }
+    let cmd = command(actor.id, &headers, "update_account", Some(id), &body)?;
+    let change = Change {
+        platform: None,
+        name: body.name.map(text).transpose()?,
+        enabled: body.enabled,
+        capacity: body.capacity.map(capacity).transpose()?,
+        groups: body.group_ids.as_deref().map(ids).transpose()?,
+        cost: body
+            .cost_multiplier
+            .as_deref()
+            .map(multiplier)
+            .transpose()?,
+    };
+    app.store
+        .save_account(cmd, Some(revision(&headers)?), change)
+        .await?;
+    let view = read(&app, id).await?;
+    app.waiting.wake(id).await;
+    Ok(tagged(&view.revision, &view))
 }
 
 #[utoipa::path(
@@ -101,8 +282,49 @@ pub async fn update_account(
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn preview_accounts(_body: BatchPreviewRequest) -> Result<BatchPreview, ErrorEnvelope> {
-    todo!()
+pub async fn preview_accounts(
+    State(app): State<Services>,
+    User(actor): User,
+    Json(body): Json<BatchPreviewRequest>,
+) -> Result<Json<BatchPreview>> {
+    actor.require("batch")?;
+    let Selection::Explicit { items } = body.selection else {
+        return Err(ErrorCode::Unsatisfied);
+    };
+    if !(1..=100).contains(&items.len()) {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let mut ids = Vec::new();
+    let mut revisions = Vec::new();
+    for item in items {
+        ids.push(id(&item.id)?);
+        revisions.push(id(&item.revision)?);
+    }
+    let batch = app
+        .store
+        .preview_schedule(&actor, &ids, &revisions, scheduling(body.changes)?)
+        .await?;
+    Ok(Json(BatchPreview {
+        snapshot: batch.id.to_string(),
+        revision: actor.revision.to_string(),
+        affected: batch.ids.len() as u32,
+        expires_at: batch.expires_at.to_rfc3339(),
+    }))
+}
+
+fn scheduling(patch: AccountPatch) -> Result<Scheduling> {
+    if patch.name.is_some()
+        || patch.group_ids.is_some()
+        || patch.proxy_id.is_some()
+        || patch.cost_multiplier.is_some()
+        || (patch.capacity.is_none() && patch.enabled.is_none())
+    {
+        return Err(ErrorCode::Unsatisfied);
+    }
+    Ok(Scheduling {
+        enabled: patch.enabled,
+        ceiling: patch.capacity.map(capacity).transpose()?,
+    })
 }
 
 #[utoipa::path(
@@ -116,8 +338,86 @@ pub async fn preview_accounts(_body: BatchPreviewRequest) -> Result<BatchPreview
     )
 )]
 pub async fn change_accounts(
-    _operation_id: String,
-    _body: BatchCommand,
-) -> Result<Vec<BatchResult>, ErrorEnvelope> {
-    todo!()
+    State(app): State<Services>,
+    User(actor): User,
+    headers: HeaderMap,
+    Json(body): Json<BatchCommand>,
+) -> Result<Json<Vec<BatchResult>>> {
+    actor.require("batch")?;
+    let rev = id(&body.revision)?;
+    if actor.revision != rev {
+        return Err(ErrorCode::RevisionMismatch);
+    }
+    let cmd = command(actor.id, &headers, "batch", None, &body)?;
+    let batch = app
+        .store
+        .schedule(cmd, id(&body.snapshot)?, rev, scheduling(body.changes)?)
+        .await?;
+    let mut results = Vec::new();
+    for (id, revision) in batch.ids.into_iter().zip(batch.revisions) {
+        app.waiting.wake(id).await;
+        results.push(BatchResult {
+            id: id.to_string(),
+            revision: Some((revision + 1).to_string()),
+            status: "applied".into(),
+            code: None,
+        });
+    }
+    Ok(Json(results))
+}
+
+fn capacity(value: u32) -> Result<i32> {
+    value.try_into().map_err(|_| ErrorCode::InvalidInput)
+}
+fn multiplier(value: &str) -> Result<core_types::Amount> {
+    ledger::charge::usd(value)
+        .ok()
+        .filter(|n| (0..=100_000_000).contains(&n.atoms()))
+        .ok_or(ErrorCode::InvalidInput)
+}
+fn group(row: Group) -> GroupView {
+    GroupView {
+        platform: row.platform,
+        id: row.id.to_string(),
+        name: row.name,
+        revision: row.revision.to_string(),
+        models: row.models,
+        mixed: false,
+    }
+}
+fn account(row: Account) -> AccountView {
+    AccountView {
+        id: row.id.to_string(),
+        name: row.name,
+        revision: row.revision.to_string(),
+        enabled: row.enabled,
+        capacity: row.ceiling as u32,
+        capacity_id: row.id.to_string(),
+        group_ids: row.groups.iter().map(i64::to_string).collect(),
+        proxy_id: None,
+        parent_id: None,
+        configured: true,
+        cost_multiplier: Some(row.cost),
+        platform: row.platform,
+        access_mode: "local".into(),
+    }
+}
+async fn read(app: &Services, id: i64) -> Result<AccountView> {
+    app.store
+        .accounts(Some(id))
+        .await?
+        .pop()
+        .map(account)
+        .ok_or(ErrorCode::NotFound)
+}
+
+#[utoipa::path(get,path="/api/v2/admin/accounts/{id}",operation_id="getAccount",params(("id"=String,Path)),
+ responses((status=200,body=AccountView),(status="default",body=ErrorEnvelope)))]
+pub async fn get_account(
+    State(app): State<Services>,
+    Admin(_): Admin,
+    Path(id): Path<i64>,
+) -> Result<Response> {
+    let view = read(&app, id).await?;
+    Ok(tagged(&view.revision, &view))
 }
