@@ -8,5 +8,8 @@
   "refreshing": "Refreshing",
   "stale": "Data is out of date",
   "selectPage": "Select current page",
-  "selectRow": "Select row {{id}}"
+  "selectRow": "Select row {{id}}",
+  "prototype": "Local preview",
+  "compact": "Compact",
+  "dark": "Dark"
 }

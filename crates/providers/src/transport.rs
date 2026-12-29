@@ -23,6 +23,7 @@ pub struct ResponseSource {
     remaining_bytes: u64,
 }
 
+#[derive(Debug)]
 pub enum TransportFailure {
     TargetDenied,
     AddressDenied,
@@ -34,8 +35,19 @@ pub enum TransportFailure {
 }
 
 impl Network {
-    pub fn new(_timeout: Duration) -> Result<Self, TransportFailure> {
-        todo!()
+    fn builder(timeout: Duration) -> reqwest::ClientBuilder {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(timeout)
+    }
+
+    pub fn new(timeout: Duration) -> Result<Self, TransportFailure> {
+        let client = Self::builder(timeout)
+            .build()
+            .map_err(|_| TransportFailure::NotSent)?;
+        Ok(Self { client })
     }
 
     pub async fn connect(
@@ -46,3 +58,6 @@ impl Network {
         todo!()
     }
 }
+
+#[cfg(test)]
+mod tests;

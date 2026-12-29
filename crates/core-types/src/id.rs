@@ -5,6 +5,14 @@ pub enum IdError {
 }
 
 /// Declare domain-specific identifiers using the database's positive bigint range.
+///
+/// IDs are nominal even when their physical representation matches.
+///
+/// ```compile_fail
+/// use core_types::{AccountId, UserId};
+/// fn load_user(_: UserId) {}
+/// load_user(AccountId::try_from(1).unwrap());
+/// ```
 #[macro_export]
 macro_rules! define_ids {
     ($($name:ident),+ $(,)?) => {$(

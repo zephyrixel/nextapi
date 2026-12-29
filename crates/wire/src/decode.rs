@@ -52,6 +52,7 @@ pub enum BodyPart {
     Media(inference::MediaRef),
 }
 
+#[derive(Debug)]
 pub enum DecodeError {
     SizeLimit,
     DepthLimit,

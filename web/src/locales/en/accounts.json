@@ -1,3 +1,27 @@
 {
-  "title": "Accounts and proxies"
+  "title": "Upstream accounts",
+  "summary": "Local sample · {{count}} accounts",
+  "search": "Filter accounts",
+  "name": "Account",
+  "capacity": "Concurrency limit",
+  "state": "Status",
+  "active": "Active",
+  "paused": "Paused",
+  "actions": "Actions",
+  "edit": "Edit",
+  "editName": "Edit {{name}}",
+  "save": "Save changes",
+  "prev": "Previous",
+  "next": "Next",
+  "page": "Page {{page}} of {{pages}}",
+  "preview": "Preview changes ({{count}})",
+  "limit": "Enter an integer between 1 and 128.",
+  "readonly": "Paused account cannot be changed",
+  "stale": "Revision changed. Select again.",
+  "apply": "Apply valid changes",
+  "batch": "Change concurrency limits",
+  "affected": "Updated {{count}} accounts.",
+  "cancel": "Cancel",
+  "hint": "Changes apply to this page until you reload.",
+  "clear": "Clear selection"
 }

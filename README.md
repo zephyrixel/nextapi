@@ -2,11 +2,11 @@
 
 A complete, elegant rebuild of the Sub2API AI API gateway: Rust modular monolith backend, Bun + React frontend.
 
-Framework and type scaffold. The Rust workspace lives in [crates/](crates/) and the React application in [web/](web/). Business functions and page components are placeholders.
+The [M0 baseline](docs/05-implementation/m0/README.md) includes contract checks, a local two-replica benchmark and bilingual prototypes. Run `bun run dev` in [web/](web/) and open `/login`, `/checkout/demo` or `/admin/accounts`. These pages use synthetic, in-memory data. Production services remain under development in [crates/](crates/).
 
-## Check the scaffold
+## Check the workspace
 
-Use Rust 1.101, Bun 1.5 and Node 24 for the Vite toolchain.
+Use a current Rust toolchain with rustfmt and Clippy, Bun and a Node release supported by Vite.
 
 ```sh
 cargo fmt --all -- --check

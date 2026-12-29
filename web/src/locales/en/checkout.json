@@ -1,3 +1,12 @@
 {
-  "title": "Checkout"
+  "title": "Review order",
+  "plan": "Individual plan",
+  "benefit": "30 days of model access and 1 million usage units. No automatic renewal.",
+  "due": "Total due",
+  "choose": "Payment method",
+  "card": "Card",
+  "wallet": "Digital wallet",
+  "confirm": "Simulate payment with {{method}}",
+  "simulated": "Selection simulated. No order or charge was made.",
+  "unavailable": "Order unverified. Return to your orders."
 }

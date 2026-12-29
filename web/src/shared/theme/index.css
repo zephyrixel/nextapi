@@ -26,3 +26,19 @@
   body { @apply bg-canvas text-primary; }
   :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 }
+
+@layer components {
+  .panel { @apply rounded-panel border border-subtle bg-panel p-4 sm:p-7; }
+  .control { @apply min-h-touch w-full min-w-0 rounded-control border border-control bg-panel px-3 py-2 text-primary; }
+  .control[aria-invalid="true"] { @apply border-danger; }
+  .page-title { @apply text-2xl font-semibold tracking-tight; }
+}
+
+@layer base {
+  button:not(:disabled), input[type="radio"], input[type="checkbox"] { cursor: pointer; }
+  button:hover:not(:disabled) { filter: brightness(0.93); }
+  input[type="radio"], input[type="checkbox"] { accent-color: var(--action-primary); }
+  @media (pointer: coarse) {
+    input[type="checkbox"] { width: var(--touch-size); height: var(--touch-size); }
+  }
+}

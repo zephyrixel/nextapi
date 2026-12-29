@@ -8,5 +8,8 @@
   "refreshing": "正在刷新",
   "stale": "数据已过期",
   "selectPage": "选择当前页",
-  "selectRow": "选择第 {{id}} 行"
+  "selectRow": "选择第 {{id}} 行",
+  "prototype": "本地原型",
+  "compact": "紧凑",
+  "dark": "深色"
 }

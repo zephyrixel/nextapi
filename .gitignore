@@ -5,3 +5,4 @@
 /web/*.tsbuildinfo
 .env
 .env.*
+/tools/m0/__pycache__/

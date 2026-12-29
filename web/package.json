@@ -2,13 +2,13 @@
   "name": "nextapi-web",
   "private": true,
   "type": "module",
-  "packageManager": "bun@1.5.0",
   "scripts": {
     "dev": "vite",
     "generate": "bun scripts/generate.mjs",
     "typecheck": "tsc --noEmit",
     "test:ui": "playwright test tests/ui.spec.ts",
-    "build": "vite build"
+    "build": "vite build",
+    "measure": "node scripts/measure.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "1.1.15",
@@ -24,14 +24,19 @@
     "react-router": "8.5.5"
   },
   "devDependencies": {
-    "@playwright/test": "1.66.1",
-    "@tailwindcss/vite": "4.3.5",
-    "@types/react": "19.3.4",
-    "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "5.1.2",
-    "openapi-typescript": "7.13.0",
-    "tailwindcss": "4.3.5",
-    "typescript": "5.9.3",
-    "vite": "7.3.0"
+    "@emotion/react": "^11.14.0",
+    "@emotion/styled": "^11.14.1",
+    "@mui/material": "^7.3.6",
+    "@playwright/test": "^1.66.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.1.2",
+    "axe-core": "^4.14.1",
+    "openapi-typescript": "^7.13.0",
+    "react-hook-form": "^7.68.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "*",
+    "vite": "^7.3.0"
   }
 }

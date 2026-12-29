@@ -52,7 +52,7 @@ pub struct Amount {
 }
 
 impl Amount {
-    const SCALE: i64 = 8;
+    pub const SCALE: i64 = 8;
     const LIMIT: u128 = 10_u128.pow(28);
 
     pub fn from_atoms(currency: Currency, atoms: i128) -> Result<Self, RangeError> {
@@ -102,6 +102,13 @@ impl Amount {
         }
         let atoms = op(self.atoms, rhs.atoms).ok_or(RangeError::OutOfRange)?;
         Ok(Self::from_atoms(self.currency.clone(), atoms)?)
+    }
+}
+
+impl std::fmt::Display for Amount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let value = BigDecimal::new(self.atoms.into(), Self::SCALE);
+        f.write_str(&value.to_plain_string())
     }
 }
 

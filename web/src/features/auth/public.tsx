@@ -2,9 +2,7 @@ export function SiteHome() {
   return null
 }
 
-export function SignIn() {
-  return null
-}
+export { SignIn } from './SignIn'
 
 export function Registration() {
   return null

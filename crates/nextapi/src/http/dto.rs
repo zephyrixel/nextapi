@@ -183,3 +183,73 @@ mod tests {
         }
     }
 }
+
+impl From<&core_types::Amount> for Money {
+    fn from(value: &core_types::Amount) -> Self {
+        Self {
+            currency: value.currency().code().to_owned(),
+            amount: value.to_string(),
+        }
+    }
+}
+
+impl TryFrom<Money> for core_types::Amount {
+    type Error = ErrorCode;
+
+    fn try_from(value: Money) -> Result<Self, ErrorCode> {
+        let currency =
+            core_types::Currency::parse(&value.currency).map_err(|_| ErrorCode::InvalidInput)?;
+        Self::parse_exact(currency, &value.amount).map_err(|_| ErrorCode::InvalidInput)
+    }
+}
+
+pub fn parse_instant(value: &str) -> Result<core_types::InstantUtc, ErrorCode> {
+    let time = chrono::DateTime::parse_from_rfc3339(value).map_err(|_| ErrorCode::InvalidInput)?;
+    let nanos = time.timestamp_subsec_nanos();
+    // RFC3339 permits more fractional digits than chrono stores.
+    if nanos >= 1_000_000_000
+        || value.split_once('.').is_some_and(|(_, tail)| {
+            tail.bytes()
+                .take_while(u8::is_ascii_digit)
+                .skip(6)
+                .any(|digit| digit != b'0')
+        })
+    {
+        return Err(ErrorCode::InvalidInput);
+    }
+    core_types::InstantUtc::from_micros(time.timestamp_micros())
+        .map_err(|_| ErrorCode::InvalidInput)
+}
+
+#[cfg(test)]
+mod value_tests {
+    use super::*;
+    use core_types::{Amount, Currency};
+
+    #[test]
+    fn decimal_strings_round_trip_through_json() {
+        for atoms in [0, -1, 1, 10i128.pow(28) - 1, 1 - 10i128.pow(28)] {
+            let original = Amount::from_atoms(Currency::parse("USD").unwrap(), atoms).unwrap();
+            let json = serde_json::to_value(Money::from(&original)).unwrap();
+            assert!(json["amount"].is_string());
+            let dto: Money = serde_json::from_value(json).unwrap();
+            assert_eq!(Amount::try_from(dto).ok(), Some(original));
+        }
+    }
+
+    #[test]
+    fn timestamps_keep_the_supplied_instant() {
+        let at = parse_instant("2026-01-01T00:00:00.123456Z").ok().unwrap();
+        assert_eq!(
+            Some(at),
+            parse_instant("2026-01-01T08:00:00.1234560+08:00").ok()
+        );
+        for invalid in [
+            "2026-02-30T00:00:00Z",
+            "2026-01-01T00:00:00.1234560001Z",
+            "2026-01-01T00:00:00.0000001Z",
+        ] {
+            assert!(parse_instant(invalid).is_err());
+        }
+    }
+}

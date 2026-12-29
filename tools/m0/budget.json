@@ -1,0 +1,12 @@
+{
+  "legacy": "v0.2.33",
+  "near_zero_ms": 1.0,
+  "absolute_limit_ms": 1.1,
+  "relative_limit": 1.1,
+  "concurrency": [1, 256, 2000],
+  "slots": 2048,
+  "rounds": 3,
+  "model_delay_ms": 50,
+  "timeout_s": 45,
+  "drain_s": 4
+}

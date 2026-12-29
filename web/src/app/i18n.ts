@@ -23,7 +23,7 @@ const featureLocales: BackendModule = {
 
 export const i18n = createInstance()
 export const ready = i18n.use(featureLocales).use(initReactI18next).init({
-  lng: 'zh',
+  lng: new URLSearchParams(location.search).get("lang") === "en" ? "en" : "zh",
   fallbackLng: 'en',
   supportedLngs: ['zh', 'en'],
   partialBundledLanguages: true,

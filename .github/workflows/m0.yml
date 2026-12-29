@@ -1,0 +1,30 @@
+name: M0
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - uses: oven-sh/setup-bun@v2
+      - run: cargo fmt --all -- --check
+      - run: python3 tools/m0/matrix.py
+      - run: python3 tools/m0/workspace.py
+      - run: cargo check --locked --workspace --all-targets
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: PG_BIN="$(pg_config --bindir)" python3 tools/m0/postgres.py
+      - working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          python3 ../tools/m0/licenses.py
+          bun run generate --check
+          bun run typecheck
+          bun run build
+          bunx playwright install --with-deps chromium
+          bun run test:ui
+          bun run measure production

@@ -42,3 +42,10 @@ impl PgStore {
         todo!()
     }
 }
+
+pub static MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!();
+
+/// Only validated, already quantized amounts may be bound to numeric(28,8).
+pub fn numeric(amount: &core_types::Amount) -> sqlx::types::BigDecimal {
+    sqlx::types::BigDecimal::new(amount.atoms().into(), core_types::Amount::SCALE)
+}
