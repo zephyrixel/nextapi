@@ -1,4 +1,4 @@
-import type { endpoints } from './generated/endpoints'
+import { endpoints } from './generated/endpoints'
 import type { components, operations } from './generated/schema'
 
 export type Schema = components['schemas']
@@ -30,10 +30,41 @@ export type Result<T, Status extends number = number> =
   | { kind: 'network'; outcome: 'not_sent' | 'unknown' }
   | { kind: 'cancelled'; outcome: 'not_sent' | 'unknown' }
 
-export function request<Op extends Operation>(
-  _operation: Op,
-  _params: Params<NoInfer<Op>>,
-  _signal: AbortSignal,
+export async function request<Op extends Operation>(
+  operation: Op,
+  params: Params<NoInfer<Op>>,
+  signal?: AbortSignal,
 ): Promise<Result<Output<Op>, Success<Op>>> {
-  throw new Error('Not implemented')
+  const endpoint = endpoints[operation]
+  const url = new URL(endpoint.path, location.origin)
+  for (const [key, value] of Object.entries(params.path ?? {})) {
+    url.pathname = url.pathname.replace(encodeURIComponent(`{${key}}`), encodeURIComponent(value))
+  }
+  for (const [key, value] of Object.entries(params.query ?? {})) {
+    if (value !== undefined) url.searchParams.set(key, String(value))
+  }
+  if (signal?.aborted) return { kind: 'cancelled', outcome: 'not_sent' }
+  const headers = new Headers(params.header)
+  const init: RequestInit = { method: endpoint.method, headers, signal: signal ?? null }
+  if (params.body !== undefined) {
+    headers.set('content-type', 'application/json')
+    init.body = JSON.stringify(params.body)
+  }
+  try {
+    const response = await fetch(url, init)
+    const data = response.status === 204 ? undefined : await response.json()
+    if (!response.ok) return { kind: 'rejected', status: response.status, error: data.error }
+    const meta: ResponseMeta = { requestId: response.headers.get('x-request-id') ?? '' }
+    const etag = response.headers.get('etag')
+    if (etag) meta.etag = etag
+    return { kind: 'success', data, status: response.status as Success<Op>, meta }
+  } catch {
+    return { kind: signal?.aborted ? 'cancelled' : 'network', outcome: 'unknown' }
+  }
+}
+
+export async function api<Op extends Operation>(op: Op, params: Params<NoInfer<Op>>, signal?: AbortSignal): Promise<Output<Op>> {
+  const result = await request(op, params, signal)
+  if (result.kind === 'success') return result.data
+  throw new Error(result.kind === 'rejected' ? result.error.code : result.kind)
 }

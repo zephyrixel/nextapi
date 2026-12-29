@@ -1,4 +1,4 @@
-import { Outlet } from 'react-router'
+import { Outlet, useLocation } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { useEffect, useState } from 'react'
 
@@ -6,6 +6,7 @@ export function RootLayout() {
   const { t, i18n } = useTranslation()
   const [dark, setDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches)
   const [compact, setCompact] = useState(false)
+  const simulation = useLocation().pathname === '/simulation'
   const english = i18n.language === 'en'
 
   useEffect(() => {
@@ -32,7 +33,7 @@ export function RootLayout() {
             </svg>
             {t('title')}
             <span className="rounded-control bg-canvas px-2 py-1 text-xs font-medium text-secondary">
-              {t('prototype')}
+              {simulation ? t('simulation:title') : t('prototype')}
             </span>
           </div>
           <div className="flex flex-wrap text-sm text-secondary">

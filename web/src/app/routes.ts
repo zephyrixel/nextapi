@@ -52,7 +52,8 @@ export const setupRoutes = [
 ]
 
 export const publicRoutes = [
-  { id: 'home', path: '/', loader: () => replace('/home') },
+  { id: 'home', path: '/', loader: () => replace('/simulation') },
+  pages('public', 'simulation', () => import('../features/simulation'))('simulation', '/simulation', 'Simulation'),
   publicAuth('site', '/home', 'SiteHome'),
   publicAuth('login', '/login', 'SignIn'),
   publicAuth('register', '/register', 'Registration'),

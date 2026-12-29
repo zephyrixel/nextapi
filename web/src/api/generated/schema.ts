@@ -59,7 +59,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["getAccount"];
         put?: never;
         post?: never;
         delete?: never;
@@ -110,6 +110,38 @@ export interface paths {
         get: operations["listGroups"];
         put?: never;
         post: operations["createGroup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["createLimit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/operations/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["archiveOperations"];
         delete?: never;
         options?: never;
         head?: never;
@@ -174,6 +206,38 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["previewPrice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/reconciliation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["reconcile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/reconciliation/windows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["reconcileWindows"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -260,6 +324,70 @@ export interface paths {
         patch: operations["updateSettings"];
         trace?: never;
     };
+    "/api/v2/admin/subscriptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["grantSubscription"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/users/{id}/permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["setPermissions"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/wallets/{id}/rebuild": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["rebuildWallet"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/windows/{id}/rebuild": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["rebuildWindow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/calls/{id}": {
         parameters: {
             query?: never;
@@ -340,6 +468,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/notices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listNotices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/operations/{id}": {
         parameters: {
             query?: never;
@@ -382,6 +526,54 @@ export interface paths {
         get: operations["getOrder"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/orders/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancelOrder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/orders/{id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["confirmOrder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/orders/{id}/notice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["simulateNotice"];
         delete?: never;
         options?: never;
         head?: never;
@@ -500,6 +692,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/wallet": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getWallet"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -566,6 +774,15 @@ export interface components {
             /** Format: int32 */
             sequence: number;
         };
+        BalanceCheck: {
+            booked: string;
+            currency: string;
+            expected_booked: string;
+            expected_held: string;
+            held: string;
+            matched: boolean;
+            owner_id: string;
+        };
         BatchCommand: {
             changes: components["schemas"]["AccountPatch"];
             revision: string;
@@ -593,11 +810,17 @@ export interface components {
         CallView: {
             amount: string | null;
             billing_status: components["schemas"]["BillingStatus"];
+            /**
+             * Format: int64
+             * @description Included in input_tokens. Absent when the provider did not attest a cache read.
+             */
+            cached_input_tokens?: number | null;
             created_at: string;
             currency: string;
             delivery: components["schemas"]["Delivery"];
             id: string;
             model: string;
+            service_tier?: string | null;
             units: components["schemas"]["MeterValue"][] | null;
         };
         Candidate: {
@@ -646,6 +869,19 @@ export interface components {
             /** @enum {string} */
             kind: "pending";
         };
+        Delegation: {
+            actions: string[];
+            /** @description Required only for batch scheduling. Include every affected group. */
+            batch_group_ids?: string[];
+            /** @description Merchant instances for delegated order reads and refund approvals. */
+            order_instance_ids?: string[];
+            /** @description Wallet owners for reconciliation, including personal quota windows. */
+            reconciliation_owner_ids?: string[];
+            /** @description Required for delegated review access, independently of scheduling groups. */
+            review_group_ids?: string[];
+            /** @description Delegated settings access requires explicit site, billing or gateway sections. */
+            setting_sections?: string[];
+        };
         /** @enum {string} */
         Delivery: "unsent" | "headers_only" | "bound" | "ended";
         Diagnostic: {
@@ -678,13 +914,21 @@ export interface components {
             mixed: boolean;
             models: string[];
             name: string;
+            platform?: string | null;
         };
         GroupView: {
             id: string;
             mixed: boolean;
             models: string[];
             name: string;
+            platform: string;
             revision: string;
+        };
+        HardLimit: {
+            ceiling: components["schemas"]["Money"];
+            period: string;
+            scope_id: string;
+            scope_kind: string;
         };
         KeyCreate: {
             address_policy: string[];
@@ -719,9 +963,19 @@ export interface components {
         Me: {
             actions: components["schemas"]["Action"][];
             authority_revision: string;
+            batch_group_ids?: string[];
+            delegated_actions?: string[];
             display_name: string;
             groups: string[];
             id: string;
+            /** @description Merchant instances for delegated order reads and refund approvals. */
+            order_instance_ids?: string[];
+            /** @description Wallet owners for reconciliation, including personal quota windows. */
+            reconciliation_owner_ids?: string[];
+            /** @description Required for delegated review access, independently of scheduling groups. */
+            review_group_ids?: string[];
+            /** @description Delegated settings access requires explicit site, billing or gateway sections. */
+            setting_sections?: string[];
         };
         MeterValue: {
             dimension: string;
@@ -733,6 +987,12 @@ export interface components {
         Money: {
             amount: string;
             currency: string;
+        };
+        Notice: {
+            call_id: string;
+            created_at: string;
+            id: string;
+            kind: string;
         };
         NullableEdit_Money: {
             /** @enum {string} */
@@ -805,16 +1065,35 @@ export interface components {
             }[];
             next_cursor: string | null;
         };
+        Page_BalanceCheck: {
+            as_of: string;
+            items: {
+                booked: string;
+                currency: string;
+                expected_booked: string;
+                expected_held: string;
+                held: string;
+                matched: boolean;
+                owner_id: string;
+            }[];
+            next_cursor: string | null;
+        };
         Page_CallView: {
             as_of: string;
             items: {
                 amount: string | null;
                 billing_status: components["schemas"]["BillingStatus"];
+                /**
+                 * Format: int64
+                 * @description Included in input_tokens. Absent when the provider did not attest a cache read.
+                 */
+                cached_input_tokens?: number | null;
                 created_at: string;
                 currency: string;
                 delivery: components["schemas"]["Delivery"];
                 id: string;
                 model: string;
+                service_tier?: string | null;
                 units: components["schemas"]["MeterValue"][] | null;
             }[];
             next_cursor: string | null;
@@ -826,6 +1105,7 @@ export interface components {
                 mixed: boolean;
                 models: string[];
                 name: string;
+                platform: string;
                 revision: string;
             }[];
             next_cursor: string | null;
@@ -841,6 +1121,16 @@ export interface components {
                 label: string;
                 quota?: null | components["schemas"]["Money"];
                 revision: string;
+            }[];
+            next_cursor: string | null;
+        };
+        Page_Notice: {
+            as_of: string;
+            items: {
+                call_id: string;
+                created_at: string;
+                id: string;
+                kind: string;
             }[];
             next_cursor: string | null;
         };
@@ -863,9 +1153,17 @@ export interface components {
             as_of: string;
             items: {
                 call_id: string;
+                /** Format: int64 */
+                confirmed_cached_input?: number | null;
+                /** Format: int64 */
+                confirmed_input?: number | null;
+                confirmed_tier?: string | null;
+                /** Format: int64 */
+                confirmed_units?: number | null;
                 created_at: string;
                 id: string;
                 reason: string;
+                requires_input: boolean;
                 status: string;
             }[];
             next_cursor: string | null;
@@ -878,6 +1176,20 @@ export interface components {
                 timezone: string;
                 valid_until: string;
                 windows: components["schemas"]["SubscriptionWindow"][];
+            }[];
+            next_cursor: string | null;
+        };
+        Page_WindowCheck: {
+            as_of: string;
+            items: {
+                dimension: string;
+                expected_held: string;
+                expected_used: string;
+                held: string;
+                id: string;
+                matched: boolean;
+                scope: string;
+                used: string;
             }[];
             next_cursor: string | null;
         };
@@ -896,29 +1208,47 @@ export interface components {
         };
         PreviewRequest: {
             at?: string | null;
+            /**
+             * Format: int32
+             * @description Hypothetical cached subset of input_tokens. Never added to the total.
+             */
+            cached_input_tokens?: number | null;
             group_id: string;
             meter?: components["schemas"]["MeterValue"][] | null;
             model: string;
             operation: string;
             required_features: string[];
+            /** @description Hypothetical delivered tier for this preview only. */
+            service_tier?: string | null;
             transport: string;
         };
         PriceCreate: {
+            /** @description Optional price for cache reads within input. Cannot exceed the ordinary input price. */
+            cached_input_unit_price?: string | null;
             denominator: string;
             dimension: string;
+            /** @description Optional token discount in (0, 1] for provider-confirmed Flex service. */
+            flex_multiplier?: string | null;
             from: string;
             group_id: string;
             model: string;
             model_basis: components["schemas"]["ModelBasis"];
             multipliers: string[];
+            /** @description With a separate output rate, price is the input rate. Shares currency, denominator and factors. */
+            output_unit_price?: string | null;
             price: components["schemas"]["Money"];
             source: string;
+            steps?: components["schemas"]["PriceStep"][];
             tier?: string | null;
             timezone: string;
             to: string;
             unit: string;
             units_from: string;
             units_to?: string | null;
+        };
+        PriceStep: {
+            unit_price: string;
+            units_from: string;
         };
         Reference: {
             id: string;
@@ -935,15 +1265,27 @@ export interface components {
         };
         Review: {
             call_id: string;
+            /** Format: int64 */
+            confirmed_cached_input?: number | null;
+            /** Format: int64 */
+            confirmed_input?: number | null;
+            confirmed_tier?: string | null;
+            /** Format: int64 */
+            confirmed_units?: number | null;
             created_at: string;
             id: string;
             reason: string;
+            requires_input: boolean;
             status: string;
         };
         ReviewDecision: {
             decision: string;
             evidence_ids: string[];
+            /** Format: int32 */
+            input_units?: number | null;
             reason: string;
+            /** Format: int32 */
+            units?: number | null;
         };
         /** @enum {string} */
         Section: "site" | "identity" | "mail" | "gateway" | "billing" | "operations";
@@ -962,7 +1304,8 @@ export interface components {
             snapshot: string;
         };
         SessionRequest: {
-            flow_id: string;
+            name: string;
+            password: string;
         };
         SessionResult: {
             flow_id: string;
@@ -1009,6 +1352,14 @@ export interface components {
             revision: string;
             section: components["schemas"]["Section"];
         };
+        SimulatedNotice: {
+            currency: string;
+            instance_id: string;
+            minor_units: string;
+            order_id: string;
+            proof: string;
+            transaction_id: string;
+        };
         Site: {
             registration_open: boolean;
             revision: string;
@@ -1027,7 +1378,18 @@ export interface components {
             valid_until: string;
             windows: components["schemas"]["SubscriptionWindow"][];
         };
+        SubscriptionRequest: {
+            daily: components["schemas"]["Money"];
+            /** Format: int32 */
+            days: number;
+            group_id: string;
+            monthly?: null | components["schemas"]["Money"];
+            timezone: string;
+            user_id: string;
+            weekly?: null | components["schemas"]["Money"];
+        };
         SubscriptionWindow: {
+            dimension: string;
             from: string;
             held: components["schemas"]["Money"];
             limit: components["schemas"]["Money"];
@@ -1039,6 +1401,22 @@ export interface components {
             minor_units: string;
             /** Format: int32 */
             scale: number;
+        };
+        WalletView: {
+            available: string;
+            booked: string;
+            currency: string;
+            held: string;
+        };
+        WindowCheck: {
+            dimension: string;
+            expected_held: string;
+            expected_used: string;
+            held: string;
+            id: string;
+            matched: boolean;
+            scope: string;
+            used: string;
         };
     };
     responses: never;
@@ -1185,6 +1563,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountView"];
                 };
             };
             default: {
@@ -1403,6 +1810,70 @@ export interface operations {
             };
         };
     };
+    createLimit: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HardLimit"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reference"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    archiveOperations: {
+        parameters: {
+            query: {
+                until: string;
+            };
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reference"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     listAdminOrders: {
         parameters: {
             query?: {
@@ -1537,6 +2008,60 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Preview"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reconcile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_BalanceCheck"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reconcileWindows: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_WindowCheck"];
                 };
             };
             default: {
@@ -1778,6 +2303,137 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    grantSubscription: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubscriptionRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reference"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    setPermissions: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Delegation"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reference"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    rebuildWallet: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reference"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    rebuildWindow: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reference"];
                 };
             };
             default: {
@@ -2101,6 +2757,33 @@ export interface operations {
             };
         };
     };
+    listNotices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Notice"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     getOperation: {
         parameters: {
             query: {
@@ -2200,6 +2883,93 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrderView"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancelOrder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderView"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    confirmOrder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderView"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    simulateNotice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimulatedNotice"];
                 };
             };
             default: {
@@ -2425,6 +3195,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Page_CallView"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getWallet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WalletView"];
                 };
             };
             default: {
