@@ -1,0 +1,27 @@
+# storage · 原子操作与受限投影
+
+[施工顺序](../README.md) · 1A–1E、2B、3B、5A · **直接依赖**　`core-types`、`access`、`ledger`、`pool`、`commerce`、`gateway`。
+
+## 具体类型与端口
+
+| 模块 | 实现或签名 | 范围 |
+|---|---|---|
+| `pg/identity`、`pg/catalog` | `PgStore` 实现 IdentityStore、CatalogStore，`publish(cmd) → Result<Revision, WriteError>` | 读当前授权和配置，验证完整改动，版本与失效事件同写 |
+| `pg/runs`、`pg/slots` | 实现 Runs 的 admit、begin_retry、renew、finish | 只接受 gateway 已裁剪命令和计量摘要，使用 [事务锁序](../transactions.md)。状态和锁行映射私有 |
+| `pg/ledger`、`pg/orders` | 实现 LedgerStore 与 Orders，内部 `apply(tx, plan: PostingPlan) → Result<PostingReceipt, StorageError>` | 只写领域计划。跨表操作复用同一 SQLx 事务，不在子过程提交 |
+| `pg/jobs`、`pg/work` | 实现 MediaJobs，`claim(queue, limit, owner) → Result<Vec<Claim>, WorkError>`，`complete(claim, result) → Result<(), WorkError>` | 领取、交接与终态各自短事务。过期或代次不符作为 `WorkError`，外部结果未知只生成核实工作 |
+| `read` | `calls(scope: ReadScope, filter, cursor) → Result<Page<CallView>, ReadError>` | 先按授权限制可见数据，再分页、汇总、导出。本人和管理视图显式选列 |
+| `redis` | `RedisWaitRoom` 实现 WaitRoom，另提供 `invalidate(scope, revision)` | 等待、短时防滥用、普通亲和和快照。任何结果均不得授予执行权 |
+| `objects`、`migration` | `open(object: AuthorizedObject) → Result<BoundedStream, ObjectError>`，`import_batch(run, batch) → Result<Counts, ImportError>` | 文件按用途隔离，数据库保留关联和校验结果。导入按来源唯一映射与版本复核 |
+
+授权材料的读取和刷新仅提供按身份、目的、版本收窄的操作，由组合根接到 providers。模型和支付 SDK 不进入存储层。SQLx 行映射、连接池、迁移和重试分类不穿出领域签名。
+
+## 实现要点
+
+1. 按 [建库批次](../database.md) 先打通真实查询与约束。普通准入不能耗尽续租、结算、回调和恢复的连接预算。将锁超时、条件不符、唯一冲突、提交未知分别映射。只有确认回滚且可安全重做的本地事务能在预算内重试。
+2. Redis 按资源复用订阅。先订阅后登记，登记后再复核一次。脚本用服务端时间，进入顺序和到期点各一份同槽有序集合。清过期、按请求去重、验人数、登记或退票同步完成。释放提交后按空位唤醒队首，丢信号时最多在下一已知到期点补一次唤醒，受总截止点约束。
+3. 快照带作用域、版本及新鲜度。限量合并同范围回源，丢失失效事件也要在写事务内复核。工作领取按到期点、编号取有限批，过期重新领取推进代次。对象上传与引用分开，未引用项到期清理。
+
+## 集成测试
+
+真实 PostgreSQL 双连接复现锁后旧快照、续期与新增竞争，再跑 16 连接最后一槽和同一结算。真实 Redis 验证双副本先释放后登记、重复退票、丢唤醒、队满和断连。注入领任务后崩溃、旧代次回写、上传成功引用失败、归档后重放。查询测试覆盖过滤前后计数、同时间游标、多主体不可见行。端到端门槛见 [验证](../verification.md)。
