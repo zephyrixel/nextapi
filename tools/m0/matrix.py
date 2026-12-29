@@ -85,8 +85,10 @@ def catalog(source):
                              input=clean(t["InputSchema"])) for i, t in enumerate(schemas, 1)}
 
 
-def verify_legacy(repo, items, refresh):
+def verify_legacy(repo, items, refresh, *, extracted=False):
     def read(path):
+        if extracted:
+            return (repo/path).read_bytes()
         return subprocess.check_output(["git", "-C", repo, "show", f"{VERSION}:{path}"])
 
     registered = {}
@@ -133,14 +135,17 @@ def snapshot():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--legacy", type=Path)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--legacy", type=Path)
+    source.add_argument("--legacy-tree", type=Path, help="local extracted baseline tree without git metadata")
     parser.add_argument("--refresh", action="store_true")
     parser.add_argument("--export", type=Path)
     args = parser.parse_args()
     rows = matrix()
-    if args.legacy:
-        verify_legacy(args.legacy, rows, args.refresh)
+    legacy = args.legacy or args.legacy_tree
+    if legacy:
+        verify_legacy(legacy, rows, args.refresh, extracted=bool(args.legacy_tree))
     assert len(snapshot()) == 37
     if args.export:
         args.export.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows.values()))
-    print("304 cases · 37 tools" + (" · 739 registrations · 66 pages" if args.legacy else ""))
+    print("304 cases · 37 tools" + (" · 739 registrations · 66 pages" if legacy else ""))

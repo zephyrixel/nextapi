@@ -6,7 +6,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 DOMAIN = {"core-types", "inference", "wire", "access", "ledger", "pool", "commerce", "gateway"}
 # Keep framework and vendor types out of the domain, including renamed imports.
-PURE = {"bigdecimal", "chrono", "getset", "thiserror", "serde", "serde_json"}
+PURE = {"bigdecimal", "num-rational", "num-traits", "chrono", "getset", "thiserror", "serde", "serde_json"}
 
 
 def policy():

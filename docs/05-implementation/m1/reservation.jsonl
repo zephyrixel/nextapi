@@ -1,0 +1,6 @@
+{"limits": false, "funding_path": "subscription", "n": 256, "ms": {"roundtrip": [0.141, 2.269, 45.026], "planning": [0.057, 0.13, 0.355], "execution": [1.077, 7.426, 62.549], "funding": [0.527, 2.246, 6.872], "triggers": [0.31, 1.714, 20.799]}, "median_wal_bytes": 3590.0}
+{"limits": false, "funding_path": "wallet", "n": 256, "ms": {"roundtrip": [0.145, 2.937, 56.28], "planning": [0.057, 0.126, 0.372], "execution": [0.89, 4.034, 56.046], "funding": [0.441, 1.193, 50.499], "triggers": [0.226, 0.658, 3.613]}, "median_wal_bytes": 1876.0}
+{"limits": false, "calls": 512, "mean_self_ms": {"hard_windows": 0.081, "reserve_funds": 1.024}}
+{"limits": true, "funding_path": "subscription", "n": 256, "ms": {"roundtrip": [0.178, 2.854, 52.271], "planning": [0.069, 0.132, 0.391], "execution": [3.3, 56.15, 64.928], "funding": [1.966, 7.036, 61.304], "triggers": [0.94, 3.354, 56.161]}, "median_wal_bytes": 8141.0}
+{"limits": true, "funding_path": "wallet", "n": 256, "ms": {"roundtrip": [0.185, 2.097, 55.86], "planning": [0.072, 0.136, 0.481], "execution": [3.149, 58.99, 67.404], "funding": [1.876, 13.136, 63.346], "triggers": [0.844, 3.99, 57.63]}, "median_wal_bytes": 6283.0}
+{"limits": true, "calls": 512, "mean_self_ms": {"hard_windows": 2.087, "reserve_funds": 2.337}}

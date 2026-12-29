@@ -2,6 +2,7 @@
 import os
 import secrets
 import shutil
+from signal import SIGKILL
 import socket
 import subprocess
 import tempfile
@@ -20,7 +21,7 @@ def port():
 
 
 @contextmanager
-def service(argv, directory, ready, **kwargs):
+def service(argv, directory, ready, *, on_line=None, **kwargs):
     with subprocess.Popen(argv, cwd=directory, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, **kwargs) as proc:
         signal = threading.Event()
@@ -29,6 +30,8 @@ def service(argv, directory, ready, **kwargs):
         def drain():
             nonlocal started
             for line in proc.stdout:
+                if on_line:
+                    on_line(line)
                 if ready in line:
                     started = True
                     signal.set()
@@ -50,7 +53,7 @@ def service(argv, directory, ready, **kwargs):
 
 
 @contextmanager
-def postgres():
+def postgres_data():
     with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
         root = Path(tmp)
         bindir = Path(os.environ["PG_BIN"]).resolve()
@@ -67,20 +70,56 @@ def postgres():
         subprocess.run([bindir / "initdb", "-D", "db", "-U", "postgres", "-E", "UTF8",
                         "--no-locale", "--auth=trust"], cwd=root, env=env, **uid,
                        check=True, stdout=subprocess.DEVNULL)
+        yield root, bindir, env, uid
+
+
+def cold_copy(root, name, uid):
+    # The source must be stopped. The server runs as the owner of its copy.
+    copy = shutil.copytree(root / "db", root / name, symlinks=True)
+    if uid:
+        for item in [copy, *copy.rglob("*")]:
+            shutil.chown(item, "nobody", "nogroup")
+    return copy
+
+
+@contextmanager
+def postgres(*, restore=None):
+    with postgres_data() as (root, bindir, env, uid):
         db_port = port()
-        with service([bindir / "postgres", "-D", "db", "-p", str(db_port), "-k", tmp,
+        with service([bindir / "postgres", "-D", "db", "-p", str(db_port), "-k", root,
                       "-h", HOST, "-c", "max_connections=120", "-c", "shared_buffers=64MB"],
                      root, b"ready to accept connections", env=env, **uid):
             yield db_port
+        if restore is not None:
+            cold_copy(root, "restored", uid)
+            restored = port()
+            with service([bindir / "postgres", "-D", "restored", "-p", str(restored),
+                          "-k", root, "-h", HOST], root, b"ready to accept connections", env=env, **uid):
+                restore(restored)
+
+
+@contextmanager
+def redis_server(*, directory=None, crash=False):
+    with ExitStack() as stack:
+        tmp = directory or stack.enter_context(tempfile.TemporaryDirectory())
+        config = []
+        if directory:
+            # A restart drill keeps its own disposable RDB and server
+            # configuration. Reuse them with a fresh loopback port.
+            path = Path(tmp, "redis.conf")
+            path.touch(exist_ok=True)
+            config.append(str(path))
+        cache = port()
+        with service([os.environ["REDIS_BIN"], *config, "--bind", HOST, "--port", str(cache),
+                      "--save", ""], tmp, b"Ready to accept connections") as pid:
+            yield cache
+            if crash:
+                os.kill(pid, SIGKILL)
 
 
 @contextmanager
 def replicas(db_port):
-    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
-        redis_port = port()
-        stack.enter_context(service([os.environ["REDIS_BIN"], "--bind", HOST, "--port",
-                                     str(redis_port), "--save", "", "--appendonly", "no"],
-                                    tmp, b"Ready to accept connections"))
+    with tempfile.TemporaryDirectory() as tmp, redis_server() as redis_port, ExitStack() as stack:
         # Fixed synthetic tariff gives USD 0.00011600 per accepted sample.
         price = Path(tmp, "price.json")
         price.write_text('{"gpt-4o-mini":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002}}')

@@ -4,7 +4,7 @@
 
 这是待实施的工作分解。路径、签名和数据名为目标契约，示例值只用于验收。范围取自 [03 功能矩阵](../03-feature-matrix.md)，冲突按 [02 交付范围](../02-rebuild-plan.md) 与 [04 技术设计](../04-technical-design.md) 定版。[01 调研](../01-research.md) 的风险写作“风险 R01”，单独的 R01 指矩阵功能。旧源码基线为 Sub2API v0.2.33，文中旧路径以其 `backend/internal/` 为根，`backend/`、`frontend/` 开头的路径从仓库根算。
 
-[M0 实施记录](m0/README.md) · [旧版逐组短测](m0/baseline.md) · [前端对照](m0/frontend.md)
+[隔离复验记录](simulation.md) · [M0 实施记录](m0/README.md) · [旧版逐组短测](m0/baseline.md) · [前端对照](m0/frontend.md)
 
 ## 术语约定
 
@@ -16,7 +16,7 @@
 
 | 要做的事 | 先看 | 交付时核对 |
 |---|---|---|
-| 拆任务、查旧功能去向 | [304 项工作归属](coverage.md) | [验证与发布门槛](verification.md) |
+| 拆任务、查旧功能去向 | [304 项工作归属](coverage.md) · [逐项核验](m5/cases.md) | [验证与发布门槛](verification.md) |
 | 建库、并发和核账 | [数据库与迁移批次](database.md) | [原子操作与故障交错](transactions.md) |
 | 联调控制台和外部接口 | [控制面、回调与 MCP](api.md) | [前端分篇计划](frontend/README.md) |
 | 接入客户端、模型和文件 | [协议与传输](protocol.md) | [媒体、实时与任务](media.md) |

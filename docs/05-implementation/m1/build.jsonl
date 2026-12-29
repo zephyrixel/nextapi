@@ -1,0 +1,20 @@
+{"scenario":"cold","cargo":"check -p providers","seconds":39.133,"fresh":0,"rebuilt":122,"workspace":["core_types","inference","providers","wire"]}
+{"scenario":"cold","cargo":"check --workspace","seconds":127.021,"fresh":62,"rebuilt":284,"workspace":["access","build-script-build","commerce","core_types","gateway","inference","ledger","nextapi","payments","pool","providers","storage","wire"]}
+{"scenario":"cold","cargo":"test --workspace","seconds":270.516,"fresh":50,"rebuilt":241,"workspace":["access","commerce","contention","core_types","gateway","inference","ledger","nextapi","payments","pool","postgres","providers","storage","wire"]}
+{"scenario":"cold","cargo":"build -p nextapi --timings","seconds":62.483,"fresh":242,"rebuilt":17,"workspace":["nextapi","payments","providers","storage"]}
+{"scenario":"providers","cargo":"check -p providers","seconds":1.3,"fresh":121,"rebuilt":1,"workspace":["providers"]}
+{"scenario":"providers","cargo":"check --workspace","seconds":2.694,"fresh":344,"rebuilt":2,"workspace":["nextapi","providers"]}
+{"scenario":"providers","cargo":"test --workspace","seconds":19.531,"fresh":285,"rebuilt":6,"workspace":["contention","nextapi","postgres","providers"]}
+{"scenario":"providers","cargo":"build -p nextapi --timings","seconds":10.533,"fresh":257,"rebuilt":2,"workspace":["nextapi","providers"]}
+{"scenario":"commerce","cargo":"check -p commerce","seconds":7.72,"fresh":13,"rebuilt":10,"workspace":["commerce","core_types","ledger"]}
+{"scenario":"commerce","cargo":"check --workspace","seconds":2.784,"fresh":342,"rebuilt":4,"workspace":["commerce","nextapi","payments","storage"]}
+{"scenario":"commerce","cargo":"test --workspace","seconds":16.535,"fresh":281,"rebuilt":10,"workspace":["commerce","contention","nextapi","payments","postgres","storage"]}
+{"scenario":"commerce","cargo":"build -p nextapi --timings","seconds":5.932,"fresh":256,"rebuilt":3,"workspace":["nextapi","payments","storage"]}
+{"scenario":"core-types","cargo":"check -p core-types","seconds":0.257,"fresh":19,"rebuilt":1,"workspace":["core_types"]}
+{"scenario":"core-types","cargo":"check --workspace","seconds":2.343,"fresh":334,"rebuilt":12,"workspace":["access","commerce","core_types","gateway","inference","ledger","nextapi","payments","pool","providers","storage","wire"]}
+{"scenario":"core-types","cargo":"test --workspace","seconds":12.606,"fresh":265,"rebuilt":26,"workspace":["access","commerce","contention","core_types","gateway","inference","ledger","nextapi","payments","pool","postgres","providers","storage","wire"]}
+{"scenario":"core-types","cargo":"build -p nextapi --timings","seconds":4.408,"fresh":255,"rebuilt":4,"workspace":["nextapi","payments","providers","storage"]}
+{"scenario":"storage","cargo":"check -p storage","seconds":32.397,"fresh":247,"rebuilt":51,"workspace":["gateway","inference","pool","storage"]}
+{"scenario":"storage","cargo":"check --workspace","seconds":2.213,"fresh":344,"rebuilt":2,"workspace":["nextapi","storage"]}
+{"scenario":"storage","cargo":"test --workspace","seconds":10.882,"fresh":285,"rebuilt":6,"workspace":["contention","nextapi","postgres","storage"]}
+{"scenario":"storage","cargo":"build -p nextapi --timings","seconds":6.589,"fresh":257,"rebuilt":2,"workspace":["nextapi","storage"]}

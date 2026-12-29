@@ -90,12 +90,15 @@ class Model:
         return stream
 
 
-async def sample(client, server, model, key, tag, stream):
+async def sample(client, server, model, key, tag, stream, request_header):
     body = dict(CHAT, messages=[*CHAT["messages"], {"role": "user", "content": tag}], stream=stream)
     start = now()
     try:
+        headers = {"x-api-key": key}
+        if stream and request_header == "X-Call-Id":
+            headers["x-nextapi-timing"] = "segments"
         async with client.post(f"http://{HOST}:{server}/v1/chat/completions",
-                               headers={"x-api-key": key}, json=body) as resp:
+                               headers=headers, json=body) as resp:
             if resp.status != 200:
                 if resp.status == 503:
                     raw = await resp.read()
@@ -107,11 +110,19 @@ async def sample(client, server, model, key, tag, stream):
             if stream:
                 first = visible = None
                 content = ""
+                timing = None
+                done = False
                 async for line in resp.content:
+                    if line.startswith(b": nextapi-timing "):
+                        timing = {name: int(value) for name, value in (
+                            item.split("=", 1) for item in line[17:].decode().split()
+                        )}
+                        continue
                     if not line.startswith(b"data:"):
                         continue
                     data = line[5:].strip()
                     if data == b"[DONE]":
+                        done = True
                         break
                     choices = json.loads(data).get("choices")
                     if choices:
@@ -119,15 +130,16 @@ async def sample(client, server, model, key, tag, stream):
                         content += choices[0]["delta"].get("content") or ""
                         if content and visible is None:
                             visible = now() - start
-                else:
+                if not done:
                     return "truncated"
             else:
+                timing = None
                 content = (await resp.json())["choices"][0]["message"]["content"]
                 first = visible = now() - start
             if content != tag or tag not in model.times:
                 return "mismatch"
             event, text = model.times.pop(tag)
-            return "client:" + resp.headers["X-Client-Request-ID"], (first, visible, first - event, visible - text)
+            return "client:" + resp.headers[request_header], (first, visible, first - event, visible - text, timing)
     except TimeoutError:
         return "timeout"
     except (ClientError, OSError, KeyError, ValueError):
@@ -165,13 +177,13 @@ def reconcile(db, records):
     assert not by_id, f"{len(by_id)} unmatched settlements"
 
 
-async def wave(client, model, endpoints, db, cache, keys, case, number):
+async def wave(client, model, endpoints, db, cache, keys, case, number, request_header="X-Client-Request-ID"):
     pool, stream, size = case
     # Distinct users even when running single-file requests.
     rows = keys[pool][:max(128, size)] if size == 1 else keys[pool][:size]
     stats = [resources(endpoints, db, cache)]
     start = now()
-    tasks = [sample(client, endpoints[(i // 2 + number) % 2][0], model, key, f"m{number}-{i}", stream)
+    tasks = [sample(client, endpoints[(i // 2 + number) % 2][0], model, key, f"m{number}-{i}", stream, request_header)
              for i, (_, key) in enumerate(rows)]
     results = [await task for task in tasks] if size == 1 else await asyncio.gather(*tasks)
     elapsed = now() - start
@@ -181,10 +193,28 @@ async def wave(client, model, endpoints, db, cache, keys, case, number):
     ok = [r[1] for r in results if isinstance(r, tuple)]
     requests = [(result[0], row[0]) for row, result in zip(rows, results) if isinstance(result, tuple)]
     errors = Counter(r for r in results if isinstance(r, str))
+    segments = [r[4] for r in ok if r[4] is not None]
+    segment_quantiles = {}
+    if stream and request_header == "X-Call-Id":
+        assert len(segments) == len(ok)
+        # Keep the historical A total and measure each inner interval on
+        # the same request. The first interval includes local queuing/retries.
+        timeline = ("authenticated", "planned", "admitted", "upstream_open", "upstream_frame",
+                    "bind", "first_write", "upstream_end", "finish", "terminal_write")
+        admission = ("requested", "connected", "begun", "validated", "locked", "counted",
+                     "reserved", "staged", "committed", "admitted")
+        for prefix, previous, names in (("", None, timeline), ("a_", "planned_us", admission)):
+            for name in names:
+                point = name + "_us"
+                intervals = [row[point] - (row[previous] if previous else 0) for row in segments]
+                assert all(t >= 0 for t in intervals)
+                segment_quantiles[prefix + name + "_ms"] = quantiles([t / 1_000_000 for t in intervals])
+                previous = point
     return dict(group=[pool, "sse" if stream else "chat", size], samples=len(rows), delivered=len(ok), errors=errors,
                 requests=requests, seconds=round(elapsed, 6), resources=stats,
+                segments=segment_quantiles,
                 **{name: quantiles(column) for name, column in zip(
-                    ("event", "visible", "extra_event", "extra_visible"), zip(*ok))})
+                    ("event", "visible", "extra_event", "extra_visible"), zip(*[r[:4] for r in ok]))})
 
 
 async def run(out, smoke):
