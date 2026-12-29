@@ -50,3 +50,4 @@ impl<C: Connector, R: Runs + MediaJobs, W: WaitRoom, D: CatalogStore, M: Moderat
         todo!()
     }
 }
+pub mod chat;

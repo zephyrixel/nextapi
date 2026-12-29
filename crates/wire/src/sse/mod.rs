@@ -82,7 +82,7 @@ impl FrameState {
         Ok(None)
     }
 
-    pub fn finish(self) -> Result<(), DecodeError> {
+    pub fn finish(&self) -> Result<(), DecodeError> {
         if self.line.is_empty() && self.data.is_none() && self.event.is_none() {
             Ok(())
         } else {

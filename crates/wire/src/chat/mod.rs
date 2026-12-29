@@ -10,3 +10,11 @@ pub struct Parser {
     pub choices: Vec<Choice>,
     pub done: bool,
 }
+
+mod bridge;
+pub use bridge::{Format, MessagesRequest, ResponsesRequest};
+mod calls;
+pub(crate) use calls::Calls;
+mod reply;
+pub(crate) use reply::LIMITS;
+pub use reply::{Part, ResponseDecoder};

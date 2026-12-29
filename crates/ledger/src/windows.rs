@@ -1,6 +1,6 @@
 use core_types::{AccountId, Amount, GrantId, GroupId, InstantUtc, Period, SubscriptionId, UserId};
 
-#[derive(Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Funding {
     Wallet(UserId),
     Subscription {
@@ -11,6 +11,7 @@ pub enum Funding {
     MeterOnly,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Subject {
     User(UserId),
     Invocation(GrantId),
@@ -19,6 +20,7 @@ pub enum Subject {
     Subscription(SubscriptionId),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WindowKind {
     CalendarDay,
     SevenDays,
@@ -26,12 +28,14 @@ pub enum WindowKind {
     Lifetime,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QuotaDimension {
     CustomerCharge,
     PlatformCharge,
     AccountCost,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowRef {
     pub subject: Subject,
     pub dimension: QuotaDimension,
@@ -40,6 +44,7 @@ pub struct WindowRef {
     pub generation: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Window {
     pub reference: WindowRef,
     pub timezone: String,
@@ -50,6 +55,7 @@ pub struct Window {
     pub held: Amount,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Subscription {
     pub root: SubscriptionId,
     pub user: UserId,
@@ -60,6 +66,7 @@ pub struct Subscription {
     pub generation: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wallet {
     pub owner: UserId,
     pub balance: Amount,
@@ -67,6 +74,7 @@ pub struct Wallet {
     pub revision: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entitlements {
     /// Database time sampled after locks are acquired.
     pub at: InstantUtc,

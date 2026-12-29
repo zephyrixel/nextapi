@@ -14,7 +14,7 @@ pub struct EndpointPolicy {
 
 #[allow(dead_code)]
 pub struct Network {
-    client: reqwest::Client,
+    pub(crate) client: reqwest::Client,
 }
 
 #[allow(dead_code)]

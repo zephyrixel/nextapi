@@ -1,0 +1,60 @@
+//! Deterministic ordering shared by the preview and the live selector.
+use core_types::AccountId;
+
+#[derive(Clone, Copy, Debug)]
+pub struct OptionState {
+    pub account: AccountId,
+    pub enabled: bool,
+    pub ceiling: u32,
+    pub in_use: u32,
+}
+
+pub struct Selection {
+    pub candidates: Vec<AccountId>,
+    pub excluded: Vec<AccountId>,
+}
+
+pub fn select(resources: &mut [OptionState], binding: Option<AccountId>) -> Selection {
+    // Compare rational utilization exactly. A full account can still be queued.
+    resources.sort_unstable_by(|a, b| {
+        (u64::from(a.in_use) * u64::from(b.ceiling.max(1)))
+            .cmp(&(u64::from(b.in_use) * u64::from(a.ceiling.max(1))))
+            .then(a.account.cmp(&b.account))
+    });
+    let mut result = Selection {
+        candidates: vec![],
+        excluded: vec![],
+    };
+    for item in resources {
+        if item.enabled && item.ceiling > 0 && binding.is_none_or(|id| id == item.account) {
+            result.candidates.push(item.account)
+        } else {
+            result.excluded.push(item.account)
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stable_selection_and_no_binding_fallback() {
+        let make = |id, enabled| OptionState {
+            account: AccountId::try_from(id).unwrap(),
+            enabled,
+            ceiling: 2,
+            in_use: 1,
+        };
+        let mut accounts = [make(3, false), make(2, true), make(1, true)];
+        let first = select(&mut accounts, None).candidates;
+        accounts.reverse();
+        assert_eq!(first, select(&mut accounts, None).candidates);
+        assert_eq!(first[0].get(), 1);
+        assert!(
+            select(&mut accounts, Some(make(3, false).account))
+                .candidates
+                .is_empty()
+        );
+    }
+}

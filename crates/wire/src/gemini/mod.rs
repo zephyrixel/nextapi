@@ -1,3 +1,6 @@
+mod live;
+pub use live::LiveSession;
+
 pub struct Candidate {
     pub index: u32,
     pub parts: Vec<inference::Part>,

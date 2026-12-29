@@ -1,0 +1,153 @@
+//! The supported text subset. Refuse unknown semantics at the boundary,
+//! before creating a call. Both inputs use the normal Chat authorization path.
+use inference::chat::{Chat, Function, Message, Parameters, Role, Tool};
+mod history;
+use history::{Content, Item, TextMessage};
+use serde::Deserialize;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Format {
+    #[default]
+    Chat,
+    Responses,
+    Messages,
+    Live,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Input {
+    Text(String),
+    History(Vec<Item>),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum ResponseTool {
+    Function {
+        name: String,
+        description: Option<String>,
+        parameters: Parameters,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessageTool {
+    name: String,
+    description: Option<String>,
+    input_schema: Parameters,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResponsesRequest {
+    #[serde(default)]
+    tools: Vec<ResponseTool>,
+    model: String,
+    input: Input,
+    instructions: Option<String>,
+    max_output_tokens: Option<u32>,
+    #[serde(default)]
+    stream: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MessagesRequest {
+    #[serde(default)]
+    tools: Vec<MessageTool>,
+    model: String,
+    messages: Vec<TextMessage>,
+    system: Option<Content>,
+    max_tokens: u32,
+    #[serde(default)]
+    stream: bool,
+}
+
+fn with_system(system: Option<String>, mut messages: Vec<Message>) -> Vec<Message> {
+    if let Some(content) = system {
+        messages.insert(0, Message::System { content });
+    }
+    messages
+}
+
+impl ResponsesRequest {
+    pub fn into_chat(self) -> Option<Chat> {
+        let messages = match self.input {
+            Input::Text(content) => vec![Message::User { content }],
+            Input::History(messages) => history::responses(messages)?,
+        };
+        Some(Chat {
+            service_tier: None,
+            model: self.model,
+            messages: with_system(self.instructions, messages),
+            tools: self
+                .tools
+                .into_iter()
+                .map(
+                    |ResponseTool::Function {
+                         name,
+                         description,
+                         parameters,
+                     }| Tool::Function {
+                        function: Function {
+                            name,
+                            description,
+                            parameters,
+                        },
+                    },
+                )
+                .collect(),
+            max_tokens: self.max_output_tokens,
+            stream: self.stream,
+        })
+    }
+}
+
+impl MessagesRequest {
+    pub fn into_chat(self) -> Option<Chat> {
+        let system = match self.system {
+            Some(value) => Some(value.text(Format::Messages)?),
+            None => None,
+        };
+        Some(Chat {
+            service_tier: None,
+            model: self.model,
+            messages: with_system(system, history::messages(self.messages)?),
+            tools: self
+                .tools
+                .into_iter()
+                .map(|t| Tool::Function {
+                    function: Function {
+                        name: t.name,
+                        description: t.description,
+                        parameters: t.input_schema,
+                    },
+                })
+                .collect(),
+            max_tokens: Some(self.max_tokens),
+            stream: self.stream,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn input_blocks_preserve_order_and_whitespace() {
+        let request: ResponsesRequest = serde_json::from_value(json!({
+            "model":"local","input":[{"role":"user","content":[
+                {"type":"input_text","text":"甲 "},{"type":"input_text","text":"乙"}
+            ]}]
+        }))
+        .unwrap();
+        assert_eq!(
+            request.into_chat().unwrap().messages[0].content(),
+            Some("甲 乙")
+        );
+    }
+}

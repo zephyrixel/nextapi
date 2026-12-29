@@ -82,7 +82,6 @@ pub enum Rail {
 }
 
 rail_skeleton!(Rail);
-rail_skeleton!(simulated::Simulated);
 rail_skeleton!(easypay::Easypay);
 rail_skeleton!(alipay::Alipay);
 rail_skeleton!(wxpay::Wxpay);

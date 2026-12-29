@@ -1,3 +1,4 @@
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dimension {
     Input,
     Output,
@@ -13,6 +14,7 @@ pub enum Dimension {
     Request,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unit {
     Tokens,
     Images,
@@ -23,18 +25,36 @@ pub enum Unit {
     ByteSeconds,
 }
 
+impl Dimension {
+    pub(crate) fn supports(&self, unit: &Unit) -> bool {
+        match self {
+            Self::Input | Self::Output | Self::Reasoning | Self::CacheRead | Self::CacheWrite => {
+                *unit == Unit::Tokens
+            }
+            Self::CacheStorage => *unit == Unit::ByteSeconds,
+            Self::Image { .. } => *unit == Unit::Images,
+            Self::Video | Self::Audio => matches!(unit, Unit::Seconds | Unit::Milliseconds),
+            Self::SearchSuccess | Self::Request => *unit == Unit::Requests,
+            Self::Speech => *unit == Unit::Characters,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quantity {
     pub dimension: Dimension,
     pub unit: Unit,
     pub value: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Completeness {
     Complete,
     Missing(Vec<Dimension>),
     Conflicting,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meter {
     pub quantities: Vec<Quantity>,
     pub completeness: Completeness,
