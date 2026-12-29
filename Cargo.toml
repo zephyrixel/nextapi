@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core-types",
+    "crates/inference",
+    "crates/wire",
+    "crates/access",
+    "crates/ledger",
+    "crates/pool",
+    "crates/commerce",
+    "crates/gateway",
+    "crates/providers",
+    "crates/payments",
+    "crates/storage",
+    "crates/nextapi",
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.101"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+core-types = { path = "crates/core-types" }
+inference = { path = "crates/inference" }
+wire = { path = "crates/wire" }
+access = { path = "crates/access" }
+ledger = { path = "crates/ledger" }
+pool = { path = "crates/pool" }
+commerce = { path = "crates/commerce" }
+gateway = { path = "crates/gateway" }
+providers = { path = "crates/providers" }
+payments = { path = "crates/payments" }
+storage = { path = "crates/storage" }
+
+axum = { version = "0.8", features = ["ws"] }
+redis = { version = "1", default-features = false, features = ["tokio-comp", "script"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "bigdecimal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "signal", "sync", "time"] }
+tower = { version = "0.5", features = ["limit", "timeout"] }
+tracing = "0.1"
+utoipa = "5"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

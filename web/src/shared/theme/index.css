@@ -1,0 +1,28 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+@theme inline {
+  --color-canvas: var(--surface-canvas);
+  --color-panel: var(--surface-panel);
+  --color-primary: var(--text-primary);
+  --color-secondary: var(--text-secondary);
+  --color-action: var(--action-primary);
+  --color-on-action: var(--text-on-action);
+  --color-success: var(--status-success);
+  --color-warning: var(--status-warning);
+  --color-danger: var(--status-danger);
+  --color-info: var(--status-info);
+  --color-subtle: var(--border-subtle);
+  --color-control: var(--border-control);
+  --color-focus: var(--focus-ring);
+  --spacing-row: var(--row-height);
+  --spacing-touch: var(--touch-size);
+  --radius-control: var(--control-radius);
+  --radius-panel: var(--panel-radius);
+  --radius-overlay: var(--overlay-radius);
+}
+
+@layer base {
+  body { @apply bg-canvas text-primary; }
+  :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+}

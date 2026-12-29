@@ -1,0 +1,44 @@
+:root {
+  color-scheme: light;
+  --surface-canvas: #f5f6f8;
+  --surface-panel: #ffffff;
+  --text-primary: #1b1b1b;
+  --text-secondary: #515357;
+  --action-primary: #1455a0;
+  --text-on-action: #ffffff;
+  --status-success: #106435;
+  --status-warning: #804600;
+  --status-danger: #aa1826;
+  --status-info: #15599c;
+  --border-subtle: #d9dce0;
+  --border-control: #777b80;
+  --focus-ring: #004b92;
+  --row-height: 2.5rem;
+  --touch-size: 2.75rem;
+  --control-radius: 0.25rem;
+  --panel-radius: 0.5rem;
+  --overlay-radius: 0.75rem;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-canvas: #161719;
+  --surface-panel: #232528;
+  --text-primary: #fafafa;
+  --text-secondary: #c0c5ca;
+  --action-primary: #91caff;
+  --text-on-action: #101920;
+  --status-success: #78de99;
+  --status-warning: #ffca80;
+  --status-danger: #ff9ca6;
+  --status-info: #96ccff;
+  --border-subtle: #404449;
+  --border-control: #9299a1;
+  --focus-ring: #ade0ff;
+}
+
+[data-density="compact"] { --row-height: 2rem; }
+
+@media (forced-colors: active) {
+  :root { --focus-ring: Highlight; }
+}

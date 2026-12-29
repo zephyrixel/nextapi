@@ -1,0 +1,177 @@
+//! Control-plane DTOs. IDs, exact decimal amounts and instants cross the boundary as strings.
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+// An omitted patch field means unchanged. Only an explicit clear operation
+// can remove a nullable value.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Money {
+    pub amount: String,
+    pub currency: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Tender {
+    pub minor_units: String,
+    pub currency: String,
+    pub scale: u8,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    #[schema(required = true)]
+    pub next_cursor: Option<String>,
+    pub as_of: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct FieldError {
+    pub field: String,
+    pub row_id: Option<String>,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    InvalidInput,
+    Unauthenticated,
+    Forbidden,
+    NotFound,
+    Conflict,
+    RevisionMismatch,
+    Unsatisfied,
+    PreconditionRequired,
+    RateLimited,
+    Capacity,
+    Upstream,
+    Unavailable,
+    Timeout,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct ApiError {
+    pub code: ErrorCode,
+    pub message: String,
+    pub request_id: String,
+    pub field_errors: Option<Vec<FieldError>>,
+    pub retry_after_ms: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct ErrorEnvelope {
+    pub error: ApiError,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Reference {
+    pub id: String,
+    pub revision: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct OperationView {
+    pub id: String,
+    pub operation: String,
+    pub status: String,
+    pub resource: Option<Reference>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum NullableEdit<T> {
+    Clear {},
+    Set { value: T },
+}
+
+// Keep the JSON parser and OpenAPI schema in agreement for all patch fields.
+macro_rules! patch {
+    ($name:ident { $($field:ident: $ty:ty),+ $(,)? }) => {
+        #[derive(Serialize, Deserialize, ToSchema)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name {
+            $(
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+                #[schema(nullable = false)]
+                pub $field: Option<$ty>,
+            )+
+        }
+    };
+}
+
+mod catalog;
+mod commerce;
+mod identity;
+mod pricing;
+mod settings;
+mod usage;
+
+pub use catalog::*;
+pub use commerce::*;
+pub use identity::*;
+pub use pricing::*;
+pub use settings::*;
+pub use usage::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{from_value, json, to_value};
+
+    #[test]
+    fn patch_preserves_omission_clear_and_explicit_values() {
+        for input in [
+            json!({}),
+            json!({"enabled": false, "cost_multiplier": "0"}),
+            json!({"proxy_id": {"mode": "clear"}}),
+            json!({"proxy_id": {"mode": "set", "value": "9007199254740993"}}),
+        ] {
+            let patch = from_value::<AccountPatch>(input.clone()).unwrap();
+            assert_eq!(to_value(patch).unwrap(), input);
+        }
+    }
+
+    #[test]
+    fn patch_rejects_ambiguous_or_read_only_fields() {
+        for input in [
+            json!({"enabled": null}),
+            json!({"proxy_id": null}),
+            json!({"proxy_id": {"mode": "set"}}),
+            json!({"proxy_id": {"mode": "clear", "value": "1"}}),
+            json!({"configured": true}),
+        ] {
+            assert!(from_value::<AccountPatch>(input).is_err());
+        }
+        assert!(from_value::<KeyPatch>(json!({"quota": null})).is_err());
+        assert!(
+            from_value::<SettingsPatch>(json!({
+                "fields": [{"name": "mail", "configured": true}]
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn missing_usage_and_zero_are_distinct() {
+        for amount in [json!(null), json!("0.00000000")] {
+            let input = json!({
+                "id": "9007199254740993", "model": "test", "delivery": "ended",
+                "billing_status": if amount.is_null() { "review" } else { "settled" },
+                "units": if amount.is_null() { json!(null) } else { json!([]) },
+                "amount": amount, "currency": "USD", "created_at": "2026-01-01T00:00:00Z"
+            });
+            let row = from_value::<CallView>(input.clone()).unwrap();
+            assert_eq!(to_value(row).unwrap(), input);
+        }
+    }
+}
