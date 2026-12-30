@@ -1,0 +1,155 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    pub endpoint: String,
+    pub pattern: String,
+    pub prefix: bool,
+    pub priority: u32,
+    pub platforms: Vec<String>,
+    pub rewrite: Option<String>,
+}
+pub fn matching<'a>(rules: &'a [Rule], model: &str, operation: &str) -> Option<&'a Rule> {
+    rules
+        .iter()
+        .filter(|r| {
+            (r.endpoint == "*" || r.endpoint == operation)
+                && if r.prefix {
+                    model.starts_with(&r.pattern)
+                } else {
+                    model == r.pattern
+                }
+        })
+        .min_by_key(|r| {
+            (
+                r.prefix,
+                r.endpoint == "*",
+                std::cmp::Reverse(r.pattern.len()),
+                r.priority,
+            )
+        })
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Publication {
+    pub mixed: bool,
+    pub sort_order: i32,
+    pub rules: Vec<Rule>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Defaults {
+    pub group_id: Option<String>,
+    pub fallback_model: Option<String>,
+}
+
+impl PgStore {
+    pub async fn routing_defaults(&self) -> Result<Value> {
+        Ok(sqlx::query_scalar("SELECT jsonb_build_object('revision',revision::text,'group_id',group_id::text,'fallback_model',fallback_model) FROM routing_defaults")
+            .fetch_one(&self.ordinary).await?)
+    }
+    pub async fn default_group(&self, user: i64) -> Result<i64> {
+        sqlx::query_scalar("SELECT group_id FROM routing_defaults JOIN memberships USING(group_id) WHERE user_id=$1")
+          .bind(user).fetch_optional(&self.ordinary).await?.ok_or(Error::Forbidden)
+    }
+    pub async fn set_defaults(
+        &self,
+        cmd: Command,
+        actor: i64,
+        revision: i64,
+        group: Option<i64>,
+        fallback: Option<String>,
+    ) -> Result<i64> {
+        let mut w = self.begin_admin(cmd, actor).await?;
+        if w.fresh {
+            sqlx::query("UPDATE routing_defaults SET group_id=$2,fallback_model=$3,revision=revision+1 WHERE revision=$1 AND ($3 IS NULL OR ($3<>'default' AND NOT EXISTS(SELECT FROM routes WHERE group_id=$2 AND model='default') AND EXISTS(
+              SELECT FROM prices WHERE group_id=$2 AND model=$3 AND starts_at<=now() AND ends_at>now() AND dimension='total_tokens'))) RETURNING revision")
+            .bind(revision).bind(group).bind(fallback).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+        }
+        w.commit().await
+    }
+    pub async fn group_policy(&self, group: i64) -> Result<Value> {
+        Ok(sqlx::query_scalar("SELECT jsonb_build_object('mixed',composite,'rules',route_rules,'sort_order',sort_order,'revision',revision::text,
+            'grants',ARRAY(SELECT jsonb_build_object('id',id::text,'label',label,'owner',user_id::text,'active',active)
+             FROM grants WHERE group_id=$1 AND NOT revoked ORDER BY id)) FROM groups WHERE id=$1")
+            .bind(group).fetch_one(&self.ordinary).await?)
+    }
+    pub async fn publish_routes(
+        &self,
+        cmd: Command,
+        actor: i64,
+        revision: i64,
+        policy: Publication,
+    ) -> Result<i64> {
+        let mut w = self.begin_admin(cmd, actor).await?;
+        if w.fresh {
+            sqlx::query("UPDATE groups SET route_rules=$3,composite=$4,sort_order=$5,revision=revision+1
+            WHERE id=$1 AND revision=$2 AND ($4 OR NOT EXISTS(SELECT FROM account_groups ag JOIN accounts a ON a.id=ag.account_id
+              JOIN channels ch ON ch.group_id=ag.group_id WHERE ag.group_id=$1 AND a.platform<>ch.platform)) RETURNING id")
+              .bind(w.id).bind(revision).bind(sqlx::types::Json(policy.rules)).bind(policy.mixed).bind(policy.sort_order)
+              .fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+        }
+        w.commit().await
+    }
+    pub async fn copy_group(
+        &self,
+        cmd: Command,
+        actor: i64,
+        source: i64,
+        revision: i64,
+        name: &str,
+    ) -> Result<i64> {
+        let mut w = self.begin_admin(cmd, actor).await?;
+        if w.fresh {
+            // No memberships, grants, prices or upstream accounts follow a copy.
+            sqlx::query("INSERT INTO groups(id,name,sort_order,min_margin_bps,buffer_bps,composite,route_rules)
+                SELECT $1,$2,sort_order,min_margin_bps,buffer_bps,composite,route_rules FROM groups WHERE id=$3 AND revision=$4 FOR SHARE RETURNING id")
+              .bind(w.id).bind(name).bind(source).bind(revision).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+            sqlx::query("INSERT INTO channels SELECT $1,platform FROM channels WHERE group_id=$2")
+                .bind(w.id)
+                .bind(source)
+                .execute(&mut *w.tx)
+                .await?;
+            sqlx::query(
+                "INSERT INTO routes(group_id,model) SELECT $1,model FROM routes WHERE group_id=$2",
+            )
+            .bind(w.id)
+            .bind(source)
+            .execute(&mut *w.tx)
+            .await?;
+        }
+        w.commit().await
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn explicit_endpoint_breaks_ties_after_exact_match() {
+        let make = |pat: &str, prefix, endpoint: &str, priority| Rule {
+            pattern: pat.into(),
+            prefix,
+            endpoint: endpoint.into(),
+            priority,
+            platforms: vec![],
+            rewrite: None,
+        };
+        let rules = [
+            make("a", true, "chat", 1),
+            make("ab", false, "*", 2),
+            make("ab", false, "chat", 4),
+            make("ab", false, "chat", 3),
+        ];
+        assert_eq!(matching(&rules, "ab", "chat").map(|v| v.priority), Some(3));
+        assert_eq!(
+            matching(&rules, "ab", "messages").map(|v| v.priority),
+            Some(2)
+        );
+        assert!(matching(&rules, "abc", "messages").is_none());
+    }
+}

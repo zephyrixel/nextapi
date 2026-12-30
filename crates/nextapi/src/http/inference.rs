@@ -1,7 +1,7 @@
 pub(super) mod history;
 pub(super) mod models;
 mod relay;
-mod routing;
+pub(crate) mod routing;
 use routing::Target;
 pub(super) mod socket;
 mod wait;
@@ -309,24 +309,56 @@ async fn invoke(
                 .catalog(invocation.group.get(), input.model(), None)
                 .await?;
             let operation = input.operation();
-            let route = services
-                .deployment
-                .route(catalog.route.platform.as_str(), input.model(), operation)
-                .ok_or(ErrorCode::Unsatisfied)?;
-            route.select(&mut catalog);
-            planning = false;
-            let upstream = route.model(input.model()).to_owned();
-            let previous =
-                history::restore(&services, &invocation, &mut input, &upstream, previous).await?;
-            let (target, bound) = route.prepare(catalog.route.platform.as_str(), &input)?;
+            let routes = services.deployment.resolve(&mut catalog, operation)?;
+            // Resolve any history pin before selecting the upstream model used
+            // to open it. A previous call may have succeeded on a secondary pool.
+            let pinned = match &input {
+                Input::Conversation(chat, _) => chat.native.previous.or(previous),
+                _ => previous,
+            };
             services
                 .store
-                .personalize(&mut catalog, &invocation, previous, affinity.as_deref())
+                .personalize(&mut catalog, &invocation, pinned, affinity.as_deref())
                 .await?;
-            if catalog.selection.candidates.is_empty() {
-                planning = true;
-                return Err(ErrorCode::Unsatisfied.into());
-            }
+            let first = *catalog
+                .selection
+                .candidates
+                .first()
+                .ok_or(ErrorCode::Unsatisfied)?;
+            let route = routes
+                .iter()
+                .find(|r| r.accepts(catalog.provider(first)))
+                .ok_or(ErrorCode::Unsatisfied)?;
+            planning = false;
+            let upstream = route.model(&catalog.route.model);
+            history::restore(
+                &services,
+                &invocation,
+                &mut input,
+                upstream,
+                previous,
+                &catalog.route.model,
+            )
+            .await?;
+            // All members of an explicit pool must be able to represent the request.
+            // Freeze each prepared request before reserving the largest applicable bound.
+            let (target, bound) = if routes.len() == 1 {
+                route.prepare(catalog.route.platform.as_str(), &input)?
+            } else {
+                let mut entries = std::collections::BTreeMap::new();
+                let mut limit = 0;
+                for &account in &catalog.selection.candidates {
+                    let selected = routes
+                        .iter()
+                        .find(|r| r.accepts(catalog.provider(account)))
+                        .ok_or(ErrorCode::Unsatisfied)?;
+                    let (target, bound) =
+                        selected.prepare(catalog.route.platform.as_str(), &input)?;
+                    entries.insert(account, target);
+                    limit = limit.max(bound);
+                }
+                (Target::Pool(entries), limit)
+            };
             let plan = catalog
                 .into_plan(invocation, input.stream(), bound, turn)?
                 .with_affinity(affinity);

@@ -106,7 +106,7 @@ pub(super) async fn verify(app: &Services, flow: String, code: String) -> Result
     super::identity::issue(app, user, revision, None, Some(generation)).await
 }
 
-pub(super) async fn sensitive(app: &Services, user: i64, h: &HeaderMap) -> Result<()> {
+pub(crate) async fn sensitive(app: &Services, user: i64, h: &HeaderMap) -> Result<()> {
     if let Some(factor) = app.store.factor(Some(user), None, false).await? {
         let code = h
             .get("x-authenticator-code")
@@ -117,10 +117,11 @@ pub(super) async fn sensitive(app: &Services, user: i64, h: &HeaderMap) -> Resul
     Ok(())
 }
 
-pub(super) async fn challenge(
+pub(crate) async fn challenge(
     app: &Services,
     user: i64,
     generation: i64,
+    browser: bool,
 ) -> Result<Option<Response>> {
     let flow_id = random_value();
     if app
@@ -128,6 +129,26 @@ pub(super) async fn challenge(
         .start_factor(user, generation, digest(&flow_id))
         .await?
     {
+        if browser {
+            let secure = if app.origin.starts_with("https:") {
+                "; Secure"
+            } else {
+                ""
+            };
+            let cookie = format!(
+                "pending={flow_id}; HttpOnly; SameSite=Strict; Path=/api/v2/sessions/verify; Max-Age=180{secure}"
+            );
+            return Ok(Some(
+                (
+                    StatusCode::SEE_OTHER,
+                    [
+                        ("set-cookie", cookie),
+                        ("location", "/auth/callback?step=challenge".into()),
+                    ],
+                )
+                    .into_response(),
+            ));
+        }
         return Ok(Some(
             (
                 StatusCode::CREATED,
@@ -139,7 +160,7 @@ pub(super) async fn challenge(
     Ok(None)
 }
 
-pub(super) async fn reauthenticate(
+pub(crate) async fn reauthenticate(
     app: &Services,
     actor: &storage::pg::identity::Actor,
     password: String,

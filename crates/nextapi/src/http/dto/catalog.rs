@@ -2,6 +2,9 @@ use super::*;
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct Capability {
+    /// The default alias is always billed as the listed model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_alias: Option<String>,
     pub platform: String,
     pub access_mode: String,
     pub operation: String,
@@ -72,6 +75,7 @@ pub struct AccountView {
     pub proxy_id: Option<String>,
     pub capacity: u32,
     pub capacity_id: String,
+    pub quota_dimension: String,
     pub parent_id: Option<String>,
     pub cost_multiplier: Option<String>,
     pub configured: bool,

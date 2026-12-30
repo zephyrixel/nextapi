@@ -29,10 +29,11 @@ pub async fn context(State(app): State<Services>, req: Request, next: Next) -> R
     REQUEST_ID
         .scope(request_id.clone(), async move {
             let payment_callback = req.uri().path().starts_with("/payments/");
+            let protocol=req.uri().path().starts_with("/api/v2/mcp");
             let gemini = req.uri().path().starts_with("/v1beta/");
             let messages = req.uri().path().starts_with("/v1/messages");
             let mut res = next.run(req).await;
-            if !payment_callback
+            if !payment_callback && !protocol
                 && res.status().is_client_error()
                 && !res.headers().contains_key("x-request-id")
                 && !res.headers().contains_key("x-call-id")

@@ -52,7 +52,14 @@ pub async fn list(State(app): State<Services>) -> Result<Json<IntegrationOptions
             providers.push(LoginOption {
                 name: name.clone(),
                 platform: provider.upstream().map(String::from),
-                registration: provider.registration(),
+                registration: provider.registration()
+                    && !(provider.social()
+                        && config.email.as_ref().is_some_and(|m| {
+                            !m.config.registration_open
+                                || m.config.require_invitation
+                                || m.config.turnstile.is_some()
+                                || m.config.registration_terms.is_some()
+                        })),
             })
         }
         let publications = app.store.publications().await?;

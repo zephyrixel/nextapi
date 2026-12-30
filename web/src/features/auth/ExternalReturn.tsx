@@ -2,10 +2,19 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { api } from '../../api/http'
+import { VerifySignIn } from './Email'
+import { Organization } from './Organization'
 import { External } from './External'
 import { Notice } from '../../shared/ui/Notice'
 
 export function ExternalReturn() {
+  if (new URLSearchParams(location.search).get('step') === 'challenge') {
+    return <VerifySignIn otp flow="external" back={() => location.replace('/login')} />
+  }
+  return <SignedIn />
+}
+
+function SignedIn() {
   const { t } = useTranslation('auth')
   const session = useQuery({ queryKey: ['currentUser'], queryFn: ({ signal }) => api('currentUser', {}, signal), gcTime: 0 })
   const linked = useQuery({
@@ -28,6 +37,7 @@ export function ExternalReturn() {
         {session.data.actions.includes('audit') && <Link to="/admin/ops">{t('ops')}</Link>}
         {session.data.actions.includes('audit') && <Link to="/admin/audit">{t('audit')}</Link>}
       </nav>
+      <Organization />
       {linked.isPending && <p role="status">{t('loading', { ns: 'app' })}</p>}
       {linked.isError && <Notice kind="danger" title={t('unavailable', { ns: 'app' })} />}
       {linked.isSuccess && <External purpose="bind" linked={linked.data} />}

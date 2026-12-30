@@ -69,7 +69,7 @@ pub(super) async fn queue(
     let code = random_value();
     let (title, message) = super::templates::render(
         app,
-        if purpose == "bind" {
+        if matches!(purpose, "bind" | "notify") {
             "register"
         } else {
             purpose
@@ -89,7 +89,7 @@ pub(super) async fn queue(
     )?;
     app.store
         .challenge(Challenge {
-            user: if purpose == "bind" {
+            user: if matches!(purpose, "bind" | "notify") {
                 Some(id(flow)?)
             } else {
                 None
@@ -238,8 +238,14 @@ pub async fn confirm_email(
     responses((status=201,body=SessionResult),(status="default",body=ErrorEnvelope)))]
 pub async fn verify_session(
     State(app): State<Services>,
-    Json(body): Json<VerifyLogin>,
+    headers: HeaderMap,
+    Json(mut body): Json<VerifyLogin>,
 ) -> Result<Response> {
+    if body.flow_id == "external" && body.code.len() == 6 {
+        body.flow_id = cookie(&headers, "pending")?
+            .ok_or(ErrorCode::Unauthenticated)?
+            .to_owned();
+    }
     if body.flow_id.len() == 64 && body.code.len() == 6 {
         return super::factors::verify(&app, body.flow_id, body.code).await;
     }
@@ -446,7 +452,14 @@ pub async fn bind(
     let flow = actor.id.to_string();
     match body {
         BindEmail::Request { password, .. } => {
-            super::factors::reauthenticate(&app, &actor, password).await?;
+            if !password.is_empty()
+                || !app
+                    .store
+                    .can_complete_email(&session_digest(&h)?, actor.id)
+                    .await?
+            {
+                super::factors::reauthenticate(&app, &actor, password).await?;
+            }
             super::factors::sensitive(&app, actor.id, &h).await?;
             queue(
                 &app,

@@ -56,19 +56,34 @@ async fn discovery(
     };
     let mut data = Vec::new();
     for row in models {
-        if !row.billable || name.as_ref().is_some_and(|name| *name != row.model) {
+        if !row.billable
+            || name
+                .as_ref()
+                .is_some_and(|name| *name != row.model && !(row.is_fallback && name == "default"))
+        {
             continue;
         }
-        if operations.iter().any(|operation| {
-            app.deployment
-                .route(&row.platform, &row.model, operation)
-                .is_some_and(|route| route.available(&row))
-        }) {
+        if operations
+            .iter()
+            .any(|operation| app.deployment.discover(&row, operation).is_some())
+        {
             if codex
-                && matches!(app.deployment.route(&row.platform,&row.model,"responses"),
+                && matches!(app.deployment.discover(&row,"responses"),
                 Some(routing::Route::Remote{model,..}) if model.pinned)
             {
                 pinned.push(row.model.clone());
+            }
+            if row.is_fallback && name.as_deref().is_none_or(|n| n == "default") {
+                data.push(if gemini {
+                    json!({"name":"models/default","displayName":row.model,"pricingModel":row.model,
+                        "supportedGenerationMethods":["generateContent","countTokens"]})
+                } else {
+                    json!({"id":"default","object":"model","created":0,"owned_by":row.platform,
+                        "resolved_model":row.model,"pricing_model":row.model})
+                });
+                if name.is_some() {
+                    continue;
+                }
             }
             data.push(if gemini {
                 json!({"name":format!("models/{}",row.model),"displayName":row.model,
@@ -222,11 +237,15 @@ async fn count_input(
         .await?;
     let route = app
         .deployment
-        .route(
-            catalog.route.platform.as_str(),
-            input.model(),
-            input.operation(),
-        )
+        .resolve(&mut catalog, input.operation())?
+        .into_iter()
+        .find(|r| {
+            catalog
+                .selection
+                .candidates
+                .iter()
+                .any(|id| r.accepts(catalog.provider(*id)))
+        })
         .ok_or(ErrorCode::Unsatisfied)?;
     route.select(&mut catalog);
     let (provider, model) = match route {
@@ -248,6 +267,7 @@ async fn count_input(
         &mut input,
         &model.upstream,
         material.previous,
+        &catalog.route.model,
     )
     .await?;
     app.store

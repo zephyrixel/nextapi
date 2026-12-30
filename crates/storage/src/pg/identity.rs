@@ -142,14 +142,7 @@ impl PgStore {
     }
 
     pub async fn session(&self, digest: &[u8]) -> Result<Actor> {
-        sqlx::query_as("SELECT u.id,u.name,u.avatar,u.display_name,u.password_generation,u.revision,u.admin,u.scopes,
-            ARRAY(SELECT group_id FROM batch_groups WHERE subject=u.id AND revision=u.revision ORDER BY group_id) AS batch_groups,
-            ARRAY(SELECT group_id FROM review_groups WHERE subject=u.id AND revision=u.revision ORDER BY group_id) AS review_groups,
-            ARRAY(SELECT instance_id FROM order_instances WHERE subject=u.id AND revision=u.revision ORDER BY instance_id) AS order_instances,
-            ARRAY(SELECT section FROM setting_sections WHERE subject=u.id AND revision=u.revision ORDER BY section) AS setting_sections,
-            ARRAY(SELECT owner_id FROM reconciliation_owners WHERE subject=u.id AND revision=u.revision ORDER BY owner_id) AS reconciliation_owners,
-            ARRAY(SELECT group_id FROM memberships WHERE user_id=u.id ORDER BY group_id) AS groups
-            FROM sessions s JOIN users u ON u.id=s.user_id WHERE digest=$1 AND s.expires_at>clock_timestamp() AND u.enabled AND s.revision=u.revision")
+        sqlx::query_as(&format!("{}            FROM sessions s JOIN users u ON u.id=s.user_id WHERE digest=$1 AND s.expires_at>clock_timestamp() AND u.enabled AND s.revision=u.revision",ACTOR_COLUMNS))
             .bind(digest).fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)
     }
 
@@ -180,8 +173,9 @@ impl PgStore {
                 return Err(Error::Authentication);
             }
         }
-        sqlx::query("INSERT INTO sessions SELECT $1,id,revision,now()+interval '8 hours' FROM users WHERE id=$2 AND revision=$3 AND enabled")
-            .bind(digest).bind(user).bind(revision).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO sessions(digest,user_id,revision,expires_at,authenticated_at)
+            SELECT $1,id,revision,now()+interval '8 hours',CASE WHEN $4 THEN now() END FROM users WHERE id=$2 AND revision=$3 AND enabled")
+            .bind(digest).bind(user).bind(revision).bind(old.is_none()).execute(&mut *tx).await?;
         tx.commit().await?;
         self.session(digest).await
     }
@@ -339,3 +333,12 @@ impl PgStore {
         w.commit().await
     }
 }
+
+pub(super) const ACTOR_COLUMNS:&str="SELECT u.id,u.name,u.avatar,u.display_name,u.password_generation,u.revision,u.admin,u.scopes,
+            ARRAY(SELECT group_id FROM batch_groups WHERE subject=u.id AND revision=u.revision ORDER BY group_id) AS batch_groups,
+            ARRAY(SELECT group_id FROM review_groups WHERE subject=u.id AND revision=u.revision ORDER BY group_id) AS review_groups,
+            ARRAY(SELECT instance_id FROM order_instances WHERE subject=u.id AND revision=u.revision ORDER BY instance_id) AS order_instances,
+            ARRAY(SELECT section FROM setting_sections WHERE subject=u.id AND revision=u.revision ORDER BY section) AS setting_sections,
+            ARRAY(SELECT owner_id FROM reconciliation_owners WHERE subject=u.id AND revision=u.revision ORDER BY owner_id) AS reconciliation_owners,
+            ARRAY(SELECT group_id FROM memberships WHERE user_id=u.id ORDER BY group_id) AS groups
+";

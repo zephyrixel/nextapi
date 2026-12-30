@@ -6,6 +6,7 @@ use pool::selection::{OptionState, Selection, select};
 
 #[derive(sqlx::FromRow)]
 pub struct Group {
+    pub composite: bool,
     pub platform: String,
     pub id: i64,
     pub name: String,
@@ -14,6 +15,8 @@ pub struct Group {
 }
 #[derive(sqlx::FromRow)]
 pub struct Account {
+    pub parent_id: Option<i64>,
+    pub quota_dimension: String,
     pub configured: bool,
     pub platform: String,
     pub id: i64,
@@ -23,6 +26,13 @@ pub struct Account {
     pub ceiling: i32,
     pub groups: Vec<i64>,
     pub cost: String,
+}
+pub struct NewGroup {
+    pub name: String,
+    pub platform: String,
+    pub models: Vec<String>,
+    pub members: Vec<i64>,
+    pub mixed: bool,
 }
 pub struct Change {
     pub platform: Option<String>,
@@ -171,6 +181,10 @@ pub struct Price {
 }
 #[derive(sqlx::FromRow)]
 pub struct Model {
+    pub is_fallback: bool,
+    pub composite: bool,
+    pub rules: sqlx::types::Json<Vec<routing::Rule>>,
+    pub platforms: Vec<String>,
     pub revision: i64,
     pub model: String,
     pub billable: bool,
@@ -188,6 +202,9 @@ pub(super) fn price_dimension(dimension: &Dimension) -> Result<&'static str> {
 }
 
 pub struct Catalog {
+    pub composite: bool,
+    pub rules: Vec<routing::Rule>,
+    pub platforms: Vec<String>,
     pub(super) group: i64,
     pub basis_name: Option<String>,
     pub basis: String,
@@ -225,6 +242,9 @@ impl Catalog {
         .ok_or(Error::Denied)
     }
 
+    pub fn provider(&self, id: AccountId) -> Option<&str> {
+        self.authorizations.get(&id).map(|(p, _)| p.as_str())
+    }
     pub fn require_provider(&mut self, provider: &str) {
         let Selection {
             candidates,
@@ -247,22 +267,28 @@ impl Catalog {
 
 impl PgStore {
     pub async fn groups(&self, id: Option<i64>) -> Result<Vec<Group>> {
-        Ok(sqlx::query_as("SELECT g.id,g.name,g.revision,c.platform,ARRAY(SELECT model FROM routes WHERE group_id=g.id ORDER BY model) models
-            FROM groups g JOIN channels c ON c.group_id=g.id WHERE $1::bigint IS NULL OR g.id=$1 ORDER BY created_at DESC,id DESC").bind(id).fetch_all(&self.ordinary).await?)
+        Ok(sqlx::query_as("SELECT g.id,g.name,g.revision,g.composite,c.platform,ARRAY(SELECT model FROM routes WHERE group_id=g.id ORDER BY model) models
+            FROM groups g JOIN channels c ON c.group_id=g.id WHERE $1::bigint IS NULL OR g.id=$1 ORDER BY g.sort_order,created_at DESC,id DESC").bind(id).fetch_all(&self.ordinary).await?)
     }
     pub async fn create_group(
         &self,
         cmd: Command,
-        name: String,
-        platform: String,
-        models: Vec<String>,
-        members: Vec<i64>,
+        group: NewGroup,
+        actor_revision: i64,
     ) -> Result<i64> {
-        let mut w = self.begin(cmd).await?;
+        let NewGroup {
+            name,
+            platform,
+            models,
+            members,
+            mixed,
+        } = group;
+        let mut w = self.begin_admin(cmd, actor_revision).await?;
         if w.fresh {
-            sqlx::query("INSERT INTO groups(id,name) VALUES($1,$2)")
+            sqlx::query("INSERT INTO groups(id,name,composite) VALUES($1,$2,$3)")
                 .bind(w.id)
                 .bind(name)
+                .bind(mixed)
                 .execute(&mut *w.tx)
                 .await?;
             sqlx::query("INSERT INTO channels VALUES($1,$2)")
@@ -284,10 +310,10 @@ impl PgStore {
         w.commit().await
     }
     pub async fn accounts(&self, id: Option<i64>) -> Result<Vec<Account>> {
-        Ok(sqlx::query_as("SELECT a.id,a.name,a.platform,a.revision,a.enabled,
-            (a.platform IN ('simulated','compatible') OR EXISTS(SELECT FROM account_authorizations auth WHERE auth.account_id=a.id)) configured,c.ceiling,a.cost_multiplier::text cost,
+        Ok(sqlx::query_as("SELECT a.id,a.name,a.platform,a.revision,a.enabled,a.parent_id,a.quota_dimension,
+            (a.platform IN ('simulated','compatible') OR EXISTS(SELECT FROM account_authorizations auth WHERE auth.account_id=coalesce(a.parent_id,a.id))) configured,c.ceiling,a.cost_multiplier::text cost,
             ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id ORDER BY group_id) groups
-            FROM accounts a JOIN capacity c ON c.kind='account' AND c.resource_id=a.id
+            FROM accounts a JOIN capacity c ON c.kind='account' AND c.resource_id=coalesce(a.parent_id,a.id)
             WHERE $1::bigint IS NULL OR a.id=$1 ORDER BY created_at DESC,id DESC").bind(id).fetch_all(&self.ordinary).await?)
     }
     pub async fn save_account(
@@ -304,9 +330,9 @@ impl PgStore {
             if let Some(rev) = revision {
                 // Serialize edits before enumerating both old and new groups.
                 let current: i64 = sqlx::query_scalar(
-                    "SELECT revision FROM accounts WHERE id=$1 FOR NO KEY UPDATE",
+                    "SELECT revision FROM accounts WHERE id=$1 AND ($2 OR parent_id IS NULL) FOR NO KEY UPDATE",
                 )
-                .bind(id)
+                .bind(id).bind(change.capacity.is_none())
                 .fetch_one(&mut *tx)
                 .await?;
                 if current != rev {
@@ -350,7 +376,7 @@ impl PgStore {
                     .bind(id)
                     .execute(&mut *tx)
                     .await?;
-                sqlx::query("INSERT INTO account_groups SELECT $1,unnest($2::bigint[])")
+                sqlx::query("INSERT INTO account_groups(account_id,group_id) SELECT $1,unnest($2::bigint[])")
                     .bind(id)
                     .bind(groups)
                     .execute(&mut *tx)
@@ -385,7 +411,10 @@ impl PgStore {
         groups: &[i64],
         dimension: Dimension,
     ) -> Result<Vec<Model>> {
-        Ok(sqlx::query_as("SELECT g.revision,r.model,ch.platform,p.id IS NOT NULL billable,p.basis_name,
+        Ok(sqlx::query_as("SELECT g.revision,r.model,ch.platform,g.composite,g.route_rules rules,
+            ($2='total_tokens' AND EXISTS(SELECT FROM routing_defaults d WHERE d.group_id=g.id AND d.fallback_model=r.model)
+              AND NOT EXISTS(SELECT FROM routes named WHERE named.group_id=g.id AND named.model='default')) is_fallback,
+            ARRAY(SELECT DISTINCT a.platform FROM account_groups ag JOIN accounts a ON a.id=ag.account_id WHERE ag.group_id=g.id) platforms,p.id IS NOT NULL billable,p.basis_name,
             ARRAY(SELECT DISTINCT coalesce(a.provider,'') FROM inference_routes a
                   JOIN accounts owner ON owner.id=a.id
                   WHERE a.group_id=g.id AND a.model=r.model
@@ -411,6 +440,10 @@ impl PgStore {
     ) -> Result<Catalog> {
         #[derive(sqlx::FromRow)]
         struct Row {
+            composite: bool,
+            rules: sqlx::types::Json<Vec<routing::Rule>>,
+            claim: String,
+            public_model: String,
             platform: String,
             revision: i64,
             route: i64,
@@ -428,15 +461,17 @@ impl PgStore {
             ceiling: i32,
             used: i64,
         }
-        let rows:Vec<Row>=sqlx::query_as("SELECT ch.platform,g.revision,r.id route,p.id price,p.basis,p.basis_name,(g.min_margin_bps+g.buffer_bps) margin,a.cost_multiplier::text cost,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,a.id,ia.id IS NOT NULL enabled,ia.provider,ia.generation,c.ceiling,
-            (SELECT count(*) FROM slot s WHERE s.kind='account' AND s.resource_id=a.id AND (s.expires_at>now() OR s.hold_until_confirmed)) used
+        let rows:Vec<Row>=sqlx::query_as("SELECT ch.platform,g.composite,g.route_rules rules,a.platform claim,r.model public_model,g.revision,r.id route,p.id price,p.basis,p.basis_name,(g.min_margin_bps+g.buffer_bps) margin,a.cost_multiplier::text cost,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,a.id,ia.id IS NOT NULL enabled,ia.provider,ia.generation,c.ceiling,
+            (SELECT count(*) FROM slot s WHERE s.kind='account' AND s.resource_id=coalesce(a.parent_id,a.id) AND (s.expires_at>now() OR s.hold_until_confirmed)) used
             FROM groups g JOIN channels ch ON ch.group_id=g.id JOIN routes r ON r.group_id=g.id
             JOIN LATERAL (SELECT id,basis,basis_name,unit_price,output_unit_price,cached_input_unit_price,flex_multiplier,denominator,factors,steps FROM prices WHERE group_id=g.id AND model=r.model AND dimension=$4
                  AND starts_at<=coalesce($3,now()) AND ends_at>coalesce($3,now()) ORDER BY priority,id DESC LIMIT 1) p ON true
             JOIN account_groups ag ON ag.group_id=g.id JOIN accounts a ON a.id=ag.account_id
-            JOIN capacity c ON c.kind='account' AND c.resource_id=a.id
+            JOIN capacity c ON c.kind='account' AND c.resource_id=coalesce(a.parent_id,a.id)
             LEFT JOIN inference_routes ia ON ia.id=a.id AND ia.group_id=g.id AND ia.model=r.model
-            WHERE g.id=$1 AND r.model=$2").bind(group).bind(model).bind(at).bind(price_dimension(&dimension)?).fetch_all(&self.ordinary).await?;
+            WHERE g.id=$1 AND r.model=CASE WHEN $2='default' AND $4='total_tokens'
+             AND NOT EXISTS(SELECT FROM routes WHERE group_id=$1 AND model=$2)
+             THEN (SELECT fallback_model FROM routing_defaults WHERE group_id=$1) ELSE $2 END").bind(group).bind(model).bind(at).bind(price_dimension(&dimension)?).fetch_all(&self.ordinary).await?;
         let info = rows.first().ok_or(Error::Denied)?;
         let mut costs = std::collections::BTreeMap::new();
         let mut authorizations = std::collections::BTreeMap::new();
@@ -457,6 +492,14 @@ impl PgStore {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Catalog {
+            composite: info.composite,
+            rules: info.rules.0.clone(),
+            platforms: rows
+                .iter()
+                .map(|r| r.claim.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect(),
             costs,
             margin: info.margin,
             basis_name: info.basis_name.clone(),
@@ -465,7 +508,7 @@ impl PgStore {
             group,
             route: Route {
                 platform: info.platform.parse().map_err(|_| Error::Denied)?,
-                model: model.to_owned(),
+                model: info.public_model.clone(),
                 revision: info.revision,
                 route_id: info.route.try_into()?,
                 price_id: info.price.try_into()?,

@@ -8,16 +8,16 @@ pub(super) const TTL: Delta = Delta::seconds(30);
 
 pub(super) async fn lock(tx: &mut Tx<'_>, user: i64, accounts: &[i64], renew: bool) -> Result<()> {
     let sql = if renew {
-        "SELECT 1 FROM capacity WHERE (kind='user' AND resource_id=$1) OR (kind='account' AND resource_id=ANY($2)) ORDER BY kind,resource_id FOR SHARE"
+        "SELECT 1 FROM capacity WHERE (kind='user' AND resource_id=$1) OR (kind='account' AND resource_id IN (SELECT capacity_owner(v) FROM unnest($2::bigint[]) v)) ORDER BY kind,resource_id FOR SHARE"
     } else {
-        "SELECT 1 FROM capacity WHERE (kind='user' AND resource_id=$1) OR (kind='account' AND resource_id=ANY($2)) ORDER BY kind,resource_id FOR NO KEY UPDATE"
+        "SELECT 1 FROM capacity WHERE (kind='user' AND resource_id=$1) OR (kind='account' AND resource_id IN (SELECT capacity_owner(v) FROM unnest($2::bigint[]) v)) ORDER BY kind,resource_id FOR NO KEY UPDATE"
     };
     let rows = sqlx::query(sql)
         .bind(user)
         .bind(accounts)
         .fetch_all(&mut **tx)
         .await?;
-    if rows.len() != accounts.len() + 1 {
+    if rows.len() < 1 + usize::from(!accounts.is_empty()) {
         return Err(Error::Denied);
     }
     Ok(())
@@ -56,7 +56,7 @@ pub(super) async fn snapshot(
                min(s.expires_at) FILTER (WHERE NOT s.hold_until_confirmed) wake
         FROM capacity c CROSS JOIN t LEFT JOIN slot s ON (s.kind,s.resource_id)=(c.kind,c.resource_id)
           AND (s.expires_at>t.checked OR s.hold_until_confirmed)
-        WHERE (c.kind='user' AND c.resource_id=$1) OR (c.kind='account' AND c.resource_id=$2)
+        WHERE (c.kind='user' AND c.resource_id=$1) OR (c.kind='account' AND c.resource_id=capacity_owner($2))
         GROUP BY c.kind,c.resource_id,t.checked
       ), scopes(kind,id,ceiling) AS (
         SELECT kind,resource_id,rpm FROM occupancy WHERE kind='account' OR NOT $5
@@ -85,7 +85,7 @@ pub(super) async fn snapshot(
 
 pub(super) async fn release(tx: &mut Tx<'_>, lease: Lease, account_only: bool) -> Result<()> {
     sqlx::query(
-        "DELETE FROM slot WHERE holder=$1 AND generation=$2 AND (kind='user' OR resource_id=$3)
+        "DELETE FROM slot WHERE holder=$1 AND generation=$2 AND (kind='user' OR resource_id=capacity_owner($3))
         AND (NOT $4 OR kind='account')",
     )
     .bind(lease.call.get())
@@ -111,7 +111,7 @@ impl PgStore {
         let ids = [lease.account.get()];
         lock(&mut tx, user, if waiting { &[] } else { &ids }, true).await?;
         let members=sqlx::query("SELECT kind FROM slot WHERE holder=$1 AND generation=$2 AND
-            ((kind='user' AND resource_id=$3) OR (kind='account' AND resource_id=$4)) ORDER BY kind FOR UPDATE")
+            ((kind='user' AND resource_id=$3) OR (kind='account' AND resource_id=capacity_owner($4))) ORDER BY kind FOR UPDATE")
             .bind(lease.call.get()).bind(lease.generation).bind(user).bind(lease.account.get()).fetch_all(&mut *tx).await?;
         let count = if waiting { 1 } else { 2 };
         if members.len() != count {

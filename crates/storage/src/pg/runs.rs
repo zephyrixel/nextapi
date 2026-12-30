@@ -49,7 +49,7 @@ async fn revalidate(
           JOIN groups g ON g.id=m.group_id
           JOIN channels ch ON ch.group_id=g.id AND ch.platform=$11
         WHERE k.id=$1 AND k.user_id=$2 AND k.group_id=$3 AND k.active AND k.revision=$4
-          AND u.enabled AND ($9 OR g.revision=$5)
+          AND u.enabled AND g.revision=$5
         FOR SHARE OF k,u,m,g,cfg
     )
     SELECT auth.window_id,auth.membership,auth.group_rpm,factor::text price_factor,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,
@@ -63,7 +63,7 @@ async fn revalidate(
       AND EXISTS(SELECT FROM inference_routes a
         JOIN accounts owner ON owner.id=a.id
         WHERE owner.cost_multiplier*10000<=factor*(10000-auth.margin)
-        AND a.model=$8 AND a.id=$6 AND a.group_id=$3 AND a.platform=$11
+        AND a.model=$8 AND a.id=$6 AND a.group_id=$3
         AND a.generation IS NOT DISTINCT FROM $12)
       AND ($9 OR (p.starts_at<=now() AND NOT EXISTS(
         SELECT FROM prices newer WHERE newer.group_id=$3 AND newer.model=p.model AND newer.dimension=p.dimension
@@ -321,7 +321,7 @@ impl PgStore {
         sqlx::query(
             "WITH owned AS (
                 INSERT INTO slot(kind,resource_id,holder,generation,expires_at) VALUES
-                ('account',$3,$1,$2,$6),('user',$7,$1,$2,$6)
+                ('account',capacity_owner($3),$1,$2,$6),('user',$7,$1,$2,$6)
                 ON CONFLICT(kind,resource_id,holder) DO UPDATE SET generation=$2,expires_at=$6
                 WHERE slot.generation=$2-1 AND slot.expires_at>clock_timestamp() RETURNING 1
             )

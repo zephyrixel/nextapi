@@ -1,3 +1,6 @@
+import { Organization } from './Organization'
+import { Notifications } from './Notifications'
+import { Passkeys } from './Passkeys'
 import { Authenticator } from './Authenticator'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -79,12 +82,14 @@ export function Security() {
       <Button type="submit" intent="primary" label={t('changePassword')} busy={change.isPending} />
     </form>
     <Authenticator />
+    <Passkeys />
+    <Notifications />
+    <Organization />
+    <Link to="/mcp" className="text-action underline">{t('mcp')}</Link>
     <Button intent="danger" label={t('logoutAll')} busy={logout.isPending} onClick={() => logout.mutate()} />
     {(change.isError || logout.isError) && <Notice kind="danger" title={t('failed')} />}
     <Link to="/profile" className="text-action underline">{t('profile')}</Link>
   </section>
 }
 
-export function Delegations() {
-  return null
-}
+export { Delegations, Authorize } from './Delegations'

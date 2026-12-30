@@ -2,7 +2,7 @@ use super::CapabilityQuery;
 use super::ListQuery;
 use crate::http::common::*;
 use crate::http::dto::*;
-use storage::pg::catalog::{Account, Change, Group};
+use storage::pg::catalog::{Account, Change, Group, NewGroup};
 use storage::pg::control::Scheduling;
 
 // Keep the protocol and transport paired. Advertising one combined list
@@ -115,12 +115,9 @@ pub async fn capabilities(
     let strings = |values: &[&str]| values.iter().map(|s| (*s).to_owned()).collect();
     let mut entries = Vec::new();
     for row in models {
-        let Some(route) = app.deployment.route(&row.platform, &row.model, operation) else {
+        let Some(route) = app.deployment.discover(&row, operation) else {
             continue;
         };
-        if !route.available(&row) {
-            continue;
-        }
         let billable = row.billable;
         let limit = route.limit().to_string();
         for profile in profiles {
@@ -130,6 +127,7 @@ pub async fn capabilities(
                 ("total_tokens", "token", limit.as_str())
             };
             entries.push(Capability {
+                default_alias: (row.is_fallback && row.billable).then(|| "default".to_owned()),
                 platform: row.platform.clone(),
                 access_mode: if app.integrations().is_some() {
                     "oauth"
@@ -200,7 +198,7 @@ pub async fn create_group(
     headers: HeaderMap,
     Json(body): Json<GroupCreate>,
 ) -> Result<(StatusCode, Json<GroupView>)> {
-    if body.mixed || body.models.is_empty() || body.member_ids.is_empty() {
+    if body.models.is_empty() || body.member_ids.is_empty() {
         return Err(ErrorCode::Unsatisfied);
     }
     if let Some(config) = app.integrations()
@@ -215,10 +213,14 @@ pub async fn create_group(
         .store
         .create_group(
             cmd,
-            text(body.name)?,
-            body.platform.unwrap_or_else(|| "simulated".into()),
-            body.models.into_iter().map(text).collect::<Result<_>>()?,
-            ids(&body.member_ids)?,
+            NewGroup {
+                name: text(body.name)?,
+                platform: body.platform.unwrap_or_else(|| "simulated".into()),
+                models: body.models.into_iter().map(text).collect::<Result<_>>()?,
+                members: ids(&body.member_ids)?,
+                mixed: body.mixed,
+            },
+            actor.revision,
         )
         .await?;
     let row = app
@@ -433,20 +435,20 @@ pub async fn change_accounts(
 fn capacity(value: u32) -> Result<i32> {
     value.try_into().map_err(|_| ErrorCode::InvalidInput)
 }
-fn multiplier(value: &str) -> Result<core_types::Amount> {
+pub(super) fn multiplier(value: &str) -> Result<core_types::Amount> {
     ledger::charge::usd(value)
         .ok()
         .filter(|n| (0..=100_000_000).contains(&n.atoms()))
         .ok_or(ErrorCode::InvalidInput)
 }
-fn group(row: Group) -> GroupView {
+pub(crate) fn group(row: Group) -> GroupView {
     GroupView {
         platform: row.platform,
         id: row.id.to_string(),
         name: row.name,
         revision: row.revision.to_string(),
         models: row.models,
-        mixed: false,
+        mixed: row.composite,
     }
 }
 fn account(row: Account) -> AccountView {
@@ -456,10 +458,11 @@ fn account(row: Account) -> AccountView {
         revision: row.revision.to_string(),
         enabled: row.enabled,
         capacity: row.ceiling as u32,
-        capacity_id: row.id.to_string(),
+        capacity_id: row.parent_id.unwrap_or(row.id).to_string(),
         group_ids: row.groups.iter().map(i64::to_string).collect(),
         proxy_id: None,
-        parent_id: None,
+        parent_id: row.parent_id.map(|id| id.to_string()),
+        quota_dimension: row.quota_dimension,
         configured: row.configured,
         cost_multiplier: Some(row.cost),
         access_mode: if matches!(row.platform.as_str(), "simulated" | "compatible") {

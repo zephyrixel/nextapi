@@ -105,8 +105,8 @@ impl PgStore {
             CASE WHEN NOT a.enabled THEN 'disabled' WHEN h.next_check>$1 AND h.expires_at>$1
                 AND h.leased_until IS NULL THEN h.health END health,h.checked_at,
             coalesce(s.units,0)::text units
-            FROM accounts a JOIN capacity c ON c.resource_id=a.id AND c.kind='account'
-            LEFT JOIN stats s ON s.account_id=a.id LEFT JOIN busy b ON b.resource_id=a.id
+            FROM accounts a JOIN capacity c ON c.resource_id=coalesce(a.parent_id,a.id) AND c.kind='account'
+            LEFT JOIN stats s ON s.account_id=a.id LEFT JOIN busy b ON b.resource_id=coalesce(a.parent_id,a.id)
             LEFT JOIN account_authorizations h ON h.account_id=a.id
             ORDER BY active DESC,attempts DESC,a.id LIMIT 100")
             .bind(at).fetch_all(&self.ordinary).await?)

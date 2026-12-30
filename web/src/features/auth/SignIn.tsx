@@ -1,3 +1,4 @@
+import { PasskeyLogin } from './Passkeys'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '../../shared/ui/Button'
@@ -22,7 +23,7 @@ export function SignIn() {
   return (
     <section className="panel mx-auto grid max-w-md gap-6 sm:mt-12">
       <form
-        noValidate
+        id="sign-in" noValidate
         className="grid gap-5"
         onSubmit={(event) => {
           event.preventDefault()
@@ -61,6 +62,8 @@ export function SignIn() {
         {login.isError && <p role="alert">{t('failed')}</p>}
         <Button busy={login.isPending} type="submit" intent="primary" label={t('continue')} />
       </form>
+      <PasskeyLogin />
+
       <External purpose="login" />
     </section>
   )

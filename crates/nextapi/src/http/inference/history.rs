@@ -48,6 +48,7 @@ pub(super) async fn restore(
     input: &mut Input,
     upstream: &str,
     mut previous: Option<i64>,
+    resolved_model: &str,
 ) -> Result<Option<i64>> {
     let operation = input.operation();
     let Input::Conversation(chat, _) = input else {
@@ -60,7 +61,7 @@ pub(super) async fn restore(
         if previous.is_some_and(|id| id != call) {
             return Err(ErrorCode::InvalidInput);
         }
-        let mut sealed = app.store.conversation(i, call, &chat.model).await?;
+        let mut sealed = app.store.conversation(i, call, resolved_model).await?;
         let raw = app
             .integrations()
             .ok_or(ErrorCode::Unsatisfied)?
@@ -78,14 +79,15 @@ pub(super) async fn restore(
 }
 
 impl Call {
-    pub(super) fn capture(&self, body: &[u8]) -> Result<()> {
+    pub(super) fn capture(&self, account: core_types::AccountId, body: &[u8]) -> Result<()> {
         let Input::Conversation(chat, format) = &self.input else {
             return Ok(());
         };
         if !chat.native.retain {
             return Ok(());
         }
-        let (mut items, upstream) = match &self.target {
+        let (mut items, upstream) = match self.target.for_account(account)? {
+            Target::Pool(_) => return Err(ErrorCode::Unsatisfied),
             Target::Remote { request, .. } => (
                 request.history().ok_or(ErrorCode::Upstream)?,
                 request.upstream(),

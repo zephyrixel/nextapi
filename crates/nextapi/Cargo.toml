@@ -5,6 +5,10 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+webauthn-rs = { version = "0.5", features = ["danger-allow-state-serialisation"] }
+url.workspace = true
+serde_urlencoded.workspace = true
+semver = { version = "1", features = ["serde"] }
 totp-rs = { version = "5", features = ["gen_secret"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
 zip.workspace = true
@@ -12,6 +16,7 @@ ring.workspace = true
 outbound.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 base64.workspace = true
+futures-util.workspace = true
 
 argon2.workspace = true
 rand.workspace = true

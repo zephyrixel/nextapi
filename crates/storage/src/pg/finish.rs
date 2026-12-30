@@ -167,7 +167,7 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
         RETURNING c.id,c.generation,c.amount
     ), freed AS (
         DELETE FROM slot s USING done d WHERE s.holder=d.id AND s.generation=d.generation
-          AND (s.kind='user' OR s.resource_id=$11) AND ($7<>'review' OR NOT s.hold_until_confirmed)
+          AND (s.kind='user' OR s.resource_id=capacity_owner($11)) AND ($7<>'review' OR NOT s.hold_until_confirmed)
     ), subscription AS (
         INSERT INTO settlements(business_kind,business_id,fee_kind,amount)
         SELECT 'call',id,'subscription',-amount FROM done WHERE $12 AND amount IS NOT NULL
@@ -205,13 +205,13 @@ impl PgStore {
              JOIN operator_settings cfg ON cfg.section='gateway' AND cfg.enabled
              JOIN account_groups ag ON ag.group_id=c.group_id AND ag.account_id=$2
              JOIN accounts a ON a.id=ag.account_id AND a.enabled
-             JOIN channels ch ON ch.group_id=c.group_id AND ch.platform=a.platform
-             JOIN platforms p ON p.name=ch.platform
+             JOIN accounts root ON root.id=coalesce(a.parent_id,a.id) AND root.enabled
+             JOIN platforms p ON p.name=a.platform
              WHERE c.id=$1 AND k.active AND u.enabled AND k.user_id=c.user_id AND k.group_id=c.group_id
                AND k.window_id IS NOT DISTINCT FROM (
                  SELECT w.id FROM hold_lines l JOIN quota_windows w ON w.id=l.window_id
                  WHERE l.hold_id=c.id AND w.scope_kind='invocation' AND w.dimension='charge')
-             FOR SHARE OF k,u,cfg,ag,a,ch,p")
+             FOR SHARE OF k,u,cfg,ag,a,root,p")
             .bind(id).bind(root.account_id).fetch_optional(&mut *tx).await?.ok_or(Error::Denied)?;
         slots::lock(&mut tx, root.user_id, &[root.account_id], true).await?;
         let target = root.rate.maximum(units)?;

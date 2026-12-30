@@ -7,10 +7,13 @@ pub mod dispatch;
 pub mod entitlements;
 pub mod factors;
 mod finish;
+pub mod governance;
 pub mod identity;
 mod import;
 pub mod jobs;
 pub mod ledger;
+mod management;
+pub mod mcp;
 pub mod media;
 pub mod members;
 pub mod metrics;
@@ -19,11 +22,13 @@ pub mod oauth;
 pub mod orders;
 pub mod overview;
 pub mod payments;
+pub mod presence;
 pub mod promotions;
 pub mod proxies;
 pub mod rebuild;
 mod recovery;
 mod refunds;
+pub mod routing;
 pub mod runs;
 pub mod signals;
 mod slots;
@@ -164,8 +169,9 @@ impl PgStore {
         Ok(write)
     }
 
-    async fn begin(&self, command: Command) -> Result<Write<'static>> {
+    async fn begin(&self, mut command: Command) -> Result<Write<'static>> {
         let mut tx = self.ordinary.begin().await?;
+        mcp::guard(&mut tx, &mut command).await?;
         let inserted:Option<i64>=sqlx::query_scalar("INSERT INTO operations(principal_id,operation,operation_id,fingerprint,result_id)
             VALUES($1,$2,$3,$4,coalesce($5,nextval('entity_id'))) ON CONFLICT DO NOTHING RETURNING result_id")
             .bind(command.actor).bind(command.action).bind(&command.operation).bind(&command.digest).bind(command.target)

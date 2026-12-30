@@ -69,7 +69,7 @@ impl PgStore {
             ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id) groups
             FROM accounts a JOIN candidate_versions v ON v.account_id=a.id
             LEFT JOIN candidate_snapshots s ON s.account_id=a.id
-            LEFT JOIN account_authorizations h ON h.account_id=a.id WHERE a.id=$1")
+            LEFT JOIN account_authorizations h ON h.account_id=coalesce(a.parent_id,a.id) WHERE a.id=$1")
             .bind(account).fetch_one(&self.ordinary).await?;
         let samples=sqlx::query_as("SELECT sampled_at AS at,origin,status,duration_ms,proxy_name proxy,directory_status directory,
             quota_source source,remaining,resets_at,remaining IS NOT NULL AND sampled_at>now()-interval '10 minutes'
@@ -90,7 +90,7 @@ impl PgStore {
             }
             let updated=sqlx::query("WITH selected AS MATERIALIZED (
                 SELECT a.id FROM accounts a JOIN unnest($1::bigint[],$2::bigint[]) s(id,revision) USING(id,revision)
-                WHERE a.platform IN ('openai','claude','gemini') AND ($3::text IS NULL OR
+                WHERE a.parent_id IS NULL AND a.platform IN ('openai','claude','gemini') AND ($3::text IS NULL OR
                    (EXISTS(SELECT FROM account_groups WHERE account_id=a.id) AND NOT EXISTS(
                       SELECT FROM account_groups WHERE account_id=a.id AND group_id<>ALL($4))))
                 ORDER BY a.id FOR UPDATE OF a)

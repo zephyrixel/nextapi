@@ -92,7 +92,7 @@ pub async fn create_session(
         app.store.login_consent(login.id, revision).await?;
     }
     if let Some(response) =
-        super::factors::challenge(&app, login.id, login.password_generation).await?
+        super::factors::challenge(&app, login.id, login.password_generation, false).await?
     {
         return Ok(response);
     }
@@ -197,7 +197,11 @@ pub async fn create_key(
     Json(body): Json<KeyCreate>,
 ) -> Result<(StatusCode, Json<KeyCreated>)> {
     let cmd = command(actor.id, &headers, "create_key", None, &body)?;
-    let group = member(&actor, &body.group_ids)?;
+    let group = if body.group_ids.is_empty() {
+        app.store.default_group(actor.id).await?
+    } else {
+        member(&actor, &body.group_ids)?
+    };
     let expiry = body.expires_at.as_deref().map(instant).transpose()?;
     let delivery = random_value();
     let (id, fresh) = app

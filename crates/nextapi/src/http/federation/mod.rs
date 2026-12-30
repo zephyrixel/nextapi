@@ -26,6 +26,7 @@ pub struct AuthorizationLink {
 #[derive(Deserialize)]
 pub struct Callback {
     pub(super) state: String,
+    #[serde(alias = "authCode")]
     pub(super) code: Option<String>,
     pub(super) error: Option<String>,
 }
@@ -121,7 +122,7 @@ pub async fn start(
                 .accounts(Some(account))
                 .await?
                 .iter()
-                .any(|row| row.enabled && row.platform == platform)
+                .any(|row| row.enabled && row.parent_id.is_none() && row.platform == platform)
             {
                 return Err(ErrorCode::Unsatisfied);
             }
@@ -176,6 +177,10 @@ pub async fn callback(
         return Err(ErrorCode::NotFound);
     }
     let browser = cookie(&headers, "flow")?.ok_or(ErrorCode::Unauthenticated)?;
+    let browser_return = headers
+        .get("accept")
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|s| s.contains("text/html"));
     let namespace = provider.namespace();
     let mut flow = app
         .store
@@ -221,8 +226,8 @@ pub async fn callback(
     } else {
         provider
     };
-    let tokens = provider.exchange(&code, &query.state, verifier).await?;
     let mut response = if let Some(platform) = provider.upstream() {
+        let tokens = provider.exchange(&code, &query.state, verifier).await?;
         let account = flow.account_id.ok_or(ErrorCode::Forbidden)?;
         let session = flow.session_digest.ok_or(ErrorCode::Unauthenticated)?;
         let context = format!("{account}/{namespace}");
@@ -242,7 +247,9 @@ pub async fn callback(
             .await?;
         StatusCode::NO_CONTENT.into_response()
     } else {
-        let (subject, display) = provider.subject(&tokens).await?;
+        let external = provider.identity(&code, &query.state, verifier).await?;
+        let subject = external.subject;
+        let display = external.display;
         if let Some(session) = flow.session_digest {
             app.store
                 .bind_identity(
@@ -250,14 +257,24 @@ pub async fn callback(
                     &namespace,
                     &subject,
                     config.publication.first_binding_group,
+                    external.organization,
                 )
                 .await?;
             StatusCode::NO_CONTENT.into_response()
         } else {
-            if flow.register && !provider.registration() {
+            if flow.register
+                && (!provider.registration()
+                    || (provider.social()
+                        && config.email.as_ref().is_some_and(|m| {
+                            !m.config.registration_open
+                                || m.config.require_invitation
+                                || m.config.turnstile.is_some()
+                                || m.config.registration_terms.is_some()
+                        })))
+            {
                 return Err(ErrorCode::Forbidden);
             }
-            let (user, revision) = app
+            let (user, revision, generation) = app
                 .store
                 .external_login(
                     &namespace,
@@ -265,22 +282,21 @@ pub async fn callback(
                     flow.register,
                     display,
                     config.publication.external_group,
+                    external.organization,
                 )
                 .await?;
             if let Some(rev) = config.publication.revision() {
                 app.store.login_consent(user, &rev).await?;
             }
-            if app.store.factor(Some(user), None, false).await?.is_some() {
-                return Err(ErrorCode::Forbidden);
+            if let Some(challenge) =
+                super::control::factors::challenge(&app, user, generation, browser_return).await?
+            {
+                return Ok(challenge);
             }
-            identity::issue(&app, user, revision, None, None).await?
+            identity::issue(&app, user, revision, None, Some(generation)).await?
         }
     };
-    if headers
-        .get("accept")
-        .and_then(|h| h.to_str().ok())
-        .is_some_and(|s| s.contains("text/html"))
-    {
+    if browser_return {
         *response.status_mut() = StatusCode::SEE_OTHER;
         let path = if provider.upstream().is_some() {
             "/admin/accounts"

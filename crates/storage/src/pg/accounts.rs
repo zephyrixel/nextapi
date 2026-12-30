@@ -43,8 +43,9 @@ impl PgStore {
     pub async fn challenge(&self, c: Challenge<'_>) -> Result<()> {
         let result = sqlx::query("INSERT INTO email_challenges(purpose,address,subject,generation,digest,sealed)
             SELECT $1,$2,u.id,u.password_generation,$4,$5
-            FROM (VALUES(1)) seed(n) LEFT JOIN users u ON CASE WHEN $1='bind' THEN u.id=$6 ELSE u.verified_email=$2 END
+            FROM (VALUES(1)) seed(n) LEFT JOIN users u ON CASE WHEN $1 IN ('bind','notify') THEN u.id=$6 ELSE u.verified_email=$2 END
             WHERE ($1='register' AND u.id IS NULL AND NOT EXISTS (SELECT FROM users WHERE lower(name)=$2))
+               OR ($1='notify' AND u.enabled AND u.password_generation=$3)
                OR ($1='bind' AND u.enabled AND u.password_generation=$3 AND NOT EXISTS(SELECT FROM users WHERE verified_email=$2 OR lower(name)=$2))
                OR ($1 IN ('login','reset') AND u.enabled AND ($3::bigint IS NULL OR u.password_generation=$3))
             ON CONFLICT(address,purpose) DO UPDATE SET id=excluded.id,subject=excluded.subject,
@@ -53,7 +54,7 @@ impl PgStore {
             WHERE email_challenges.issued_at < now()-interval '60 seconds'")
             .bind(c.purpose).bind(c.address).bind(c.generation).bind(c.digest).bind(c.sealed).bind(c.user)
             .execute(&self.ordinary).await?;
-        if c.purpose == "login" && result.rows_affected() == 0 {
+        if matches!(c.purpose, "login" | "notify") && result.rows_affected() == 0 {
             return Err(Error::Rate);
         }
         Ok(())
