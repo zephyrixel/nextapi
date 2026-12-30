@@ -51,6 +51,7 @@ pub enum Unit {
     Character,
     Request,
     ByteSecond,
+    TokenSecond,
 }
 
 pub enum MeterMode {

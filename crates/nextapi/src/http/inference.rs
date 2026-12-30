@@ -1,7 +1,10 @@
+pub(super) mod grok;
 pub(super) mod history;
 pub(super) mod models;
+pub(super) mod objects;
 mod relay;
 mod routing;
+pub(super) mod search;
 use routing::Target;
 pub(super) mod socket;
 mod wait;
@@ -102,6 +105,8 @@ impl IntoResponse for DeliveryError {
 type Delivery = Result<Vec<u8>, DeliveryError>;
 
 struct Call {
+    object: OnceLock<storage::pg::provider_objects::Change>,
+    audio: Option<tokio::sync::Mutex<mpsc::Receiver<String>>>,
     history: OnceLock<Vec<u8>>,
     app: Services,
     plan: Plan,
@@ -115,6 +120,7 @@ struct Call {
 /// Carries the verified transport source across upgrades. A socket stores
 /// neither a grant id nor a decision that could outlive a policy change.
 pub(super) struct Credential {
+    dedicated: bool,
     digest: Vec<u8>,
     source: std::net::IpAddr,
     previous: Option<i64>,
@@ -149,6 +155,7 @@ impl axum::extract::FromRequestParts<Services> for Credential {
             })
             .transpose()?;
         Ok(Self {
+            dedicated: parts.uri.path().starts_with("/antigravity/"),
             digest: grant,
             previous,
             affinity,
@@ -165,6 +172,19 @@ impl Credential {
         limit: i64,
     ) -> Result<chat::Invocation> {
         let invocation = app.store.authenticate(&self.digest, self.source).await?;
+        if self.dedicated
+            && !app
+                .store
+                .groups(Some(invocation.group.get()))
+                .await?
+                .iter()
+                .any(|g| {
+                    g.platform == "antigravity"
+                        || g.adapters.iter().any(|(_, p)| p == "antigravity")
+                })
+        {
+            return Err(ErrorCode::Unsatisfied);
+        }
         app.waiting
             .throttle_subject(category, invocation.grant.get(), limit)
             .await?;
@@ -192,6 +212,7 @@ pub async fn infer(
 pub enum ResponseInput {
     Conversation(ResponsesRequest),
     Image(super::images::api::ImageTool),
+    Search(search::Native),
 }
 
 pub async fn responses(
@@ -201,6 +222,7 @@ pub async fn responses(
     Json(input): Json<ResponseInput>,
 ) -> Result<Response> {
     let input = match input {
+        ResponseInput::Search(s) => return run(app, headers, material, s.input()?).await,
         ResponseInput::Image(tool) => {
             return super::images::api::tool(app, headers, material, tool).await;
         }
@@ -243,11 +265,13 @@ async fn run(
     input: Input,
 ) -> Result<Response> {
     let stream = input.stream();
+    let speech = matches!(&input,Input::Action(a) if a.kind==wire::native::action::Kind::Tts);
     let (id, mut rx) = invoke(
         &app,
         &material,
         input,
         headers.contains_key("x-nextapi-timing"),
+        None,
         None,
     )
     .await?;
@@ -259,7 +283,14 @@ async fn run(
                 .map(|item| item.map_err(|_| std::io::Error::other("incomplete response")));
             ("text/event-stream", Body::from_stream(chunks))
         } else {
-            ("application/json", Body::from(first))
+            (
+                if speech {
+                    "audio/mpeg"
+                } else {
+                    "application/json"
+                },
+                Body::from(first),
+            )
         };
         Ok::<_, DeliveryError>(
             ([("content-type", media), ("x-accel-buffering", "no")], body).into_response(),
@@ -279,6 +310,7 @@ async fn invoke(
     mut input: Input,
     diagnostics: bool,
     turn: Option<Vec<u8>>,
+    audio: Option<mpsc::Receiver<String>>,
 ) -> Result<(i64, mpsc::Receiver<Delivery>)> {
     let started = Instant::now();
     if !input.valid() {
@@ -291,6 +323,7 @@ async fn invoke(
         .map_err(|_| ErrorCode::Capacity)?;
     let invocation = material.authenticate(app, "inference", 3000).await?;
     let id = invocation.id.get();
+    let dedicated = material.dedicated;
     let previous = material.previous;
     let affinity = material.affinity.clone();
     let timing = (input.stream() && diagnostics).then(Timing::default);
@@ -304,21 +337,41 @@ async fn invoke(
         let _capacity = capacity;
         let mut planning = true;
         let result = async {
+            let object = objects::resolve(&services, &invocation, &mut input).await?;
+            let operation = input.operation();
+            let (dimension, _, _) = super::control::catalog::meter(operation);
             let mut catalog = services
                 .store
-                .catalog(invocation.group.get(), input.model(), None)
+                .catalog_for(invocation.group.get(), input.model(), None, dimension)
                 .await?;
-            let operation = input.operation();
+            if dedicated && catalog.route.platform != chat::Platform::Antigravity {
+                return Err(ErrorCode::Unsatisfied.into());
+            }
             let route = services
                 .deployment
-                .route(catalog.route.platform.as_str(), input.model(), operation)
+                .route(
+                    invocation.group.get(),
+                    catalog.route.platform.as_str(),
+                    input.model(),
+                    operation,
+                )
                 .ok_or(ErrorCode::Unsatisfied)?;
             route.select(&mut catalog);
             planning = false;
             let upstream = route.model(input.model()).to_owned();
+            if let Some(object) = object {
+                if object.upstream != upstream || previous.is_some_and(|id| id != object.call_id) {
+                    return Err(ErrorCode::Unsatisfied.into());
+                }
+                catalog.pin(object.account_id, object.authorization)?;
+            }
             let previous =
                 history::restore(&services, &invocation, &mut input, &upstream, previous).await?;
-            let (target, bound) = route.prepare(catalog.route.platform.as_str(), &input)?;
+            let (target, bound) = route.prepare(
+                catalog.route.platform.as_str(),
+                &input,
+                catalog.display_upstream,
+            )?;
             services
                 .store
                 .personalize(&mut catalog, &invocation, previous, affinity.as_deref())
@@ -334,6 +387,8 @@ async fn invoke(
                 t.planned.get_or_init(Instant::now);
             }
             let call = Call {
+                object: OnceLock::new(),
+                audio: audio.map(tokio::sync::Mutex::new),
                 history: OnceLock::new(),
                 app: services.clone(),
                 plan,
@@ -414,13 +469,21 @@ impl Runtime for Call {
         let result = self
             .app
             .store
-            .finish_history(cmd, self.history.get().map(Vec::as_slice))
+            .finish_native(
+                cmd,
+                self.history.get().map(Vec::as_slice),
+                self.object.get(),
+            )
             .await;
         if matches!(result, Err(storage::StorageError::CommitUnknown)) {
             // The locked root returns the exact previous result or performs C.
             self.app
                 .store
-                .finish_history(cmd, self.history.get().map(Vec::as_slice))
+                .finish_native(
+                    cmd,
+                    self.history.get().map(Vec::as_slice),
+                    self.object.get(),
+                )
                 .await?;
         } else {
             result?
@@ -487,6 +550,9 @@ pub async fn usage(
 
     if query.is_some() {
         return Err(ErrorCode::InvalidInput);
+    }
+    if material.dedicated {
+        material.authenticate(&app, "discovery", 300).await?;
     }
     let usage = app
         .store

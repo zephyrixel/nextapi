@@ -97,6 +97,7 @@ impl TextMessage {
             Role::System | Role::Developer => return None,
             Role::User => Message::User { content },
             Role::Assistant => Message::Assistant {
+                reasoning_content: None,
                 content: Some(content),
                 text_blocks: vec![],
                 tool_calls: vec![],
@@ -158,6 +159,7 @@ pub(super) fn responses(items: Vec<Item>) -> Option<Vec<Message>> {
                     function: Arguments { name, arguments },
                 };
                 if let Some(Message::Assistant {
+                    reasoning_content: None,
                     content: None,
                     tool_calls,
                     ..
@@ -166,6 +168,7 @@ pub(super) fn responses(items: Vec<Item>) -> Option<Vec<Message>> {
                     tool_calls.push(call);
                 } else {
                     messages.push(Message::Assistant {
+                        reasoning_content: None,
                         content: None,
                         text_blocks: vec![],
                         tool_calls: vec![call],
@@ -216,6 +219,7 @@ pub(super) fn messages(history: Vec<TextMessage>) -> Option<Vec<Message>> {
                     }
                 }
                 messages.push(Message::Assistant {
+                    reasoning_content: None,
                     content,
                     text_blocks,
                     tool_calls,

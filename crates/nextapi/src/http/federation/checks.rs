@@ -160,6 +160,13 @@ async fn probe(
 ) -> Result<providers::oauth::Tokens, Error> {
     let context = format!("{}/{}", auth.account_id, provider.namespace());
     let mut tokens = config.tokens(auth.account_id, provider, std::mem::take(&mut auth.sealed))?;
+    if provider.direct() {
+        if auth.expires_at <= Utc::now() + Duration::seconds(30) {
+            return Err(Error::Revoked);
+        }
+        provider.check(&tokens).await?;
+        return Ok(tokens);
+    }
     if !force && auth.expires_at > Utc::now() + Duration::minutes(2) {
         match provider.check(&tokens).await {
             Err(Error::Revoked) => {}
@@ -208,9 +215,7 @@ async fn inspect(app: &Services, account: i64, mode: Check) -> Result<Health> {
         if client.has_directory() {
             directory = "unknown"
         }
-        if client.has_quota() {
-            quota_source = Some("openai_usage")
-        }
+        quota_source = client.quota_source();
         let policy = app.store.egress(account).await.map_err(|_| Error::Denied)?;
         let (client, active) = config.routed(&app.store, client, &policy).await?;
         proxy = active;
@@ -258,7 +263,10 @@ async fn inspect(app: &Services, account: i64, mode: Check) -> Result<Health> {
                 directory,
                 models: models.as_deref(),
                 quota_source,
-                quota,
+                quota: quota
+                    .as_ref()
+                    .and_then(|q| q.remaining.map(|v| (v, q.resets_at))),
+                native: quota.as_ref().map(|q| (q.unit, q.amount.as_str())),
             },
         )
         .await?;
@@ -291,4 +299,61 @@ pub async fn maintain(app: Services) {
             while checks.join_next().await.is_some() {}
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Binding {
+    provider: String,
+    material: providers::DirectGrant,
+}
+
+/// The same account, session, revision and egress fences as an OAuth callback.
+/// Validate the new material before replacing a functioning authorization.
+pub async fn bind_direct(
+    State(app): State<Services>,
+    Admin(_): Admin,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    Json(binding): Json<Binding>,
+) -> Result<StatusCode> {
+    let config = app.integrations().ok_or(ErrorCode::NotFound)?;
+    let provider = config
+        .oauth
+        .get(&binding.provider)
+        .ok_or(ErrorCode::NotFound)?;
+    let platform = provider.upstream().ok_or(ErrorCode::Unsatisfied)?;
+    if !app
+        .store
+        .accounts(Some(id))
+        .await?
+        .iter()
+        .any(|a| a.enabled && a.direct && a.platform == platform)
+    {
+        return Err(ErrorCode::Unsatisfied);
+    }
+    let session = session_digest(&headers)?;
+    let tokens = provider.material(binding.material)?;
+    let policy = app.store.egress(id).await?;
+    config
+        .routed(&app.store, provider, &policy)
+        .await?
+        .0
+        .check(&tokens)
+        .await?;
+    let sealed = config.seal(
+        format!("{id}/{}", provider.namespace()).as_bytes(),
+        serde_json::to_vec(&tokens).map_err(|_| ErrorCode::InvalidInput)?,
+    )?;
+    app.store
+        .authorize_account(
+            &session,
+            platform,
+            id,
+            &binding.provider,
+            &sealed,
+            tokens.expires_at.ok_or(ErrorCode::InvalidInput)?,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }

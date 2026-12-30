@@ -13,6 +13,7 @@ pub struct Sample<'a> {
     pub proxy: Option<&'a str>,
     pub directory: &'static str,
     pub models: Option<&'a [String]>,
+    pub native: Option<(&'a str, &'a str)>,
     pub quota_source: Option<&'static str>,
     pub quota: Option<(i32, Option<Time>)>,
 }
@@ -26,6 +27,8 @@ pub struct Probe {
     pub proxy: Option<String>,
     pub directory: String,
     pub source: Option<String>,
+    pub quota_unit: Option<String>,
+    pub quota_value: Option<String>,
     pub remaining: Option<i32>,
     pub resets_at: Option<Time>,
     pub fresh: bool,
@@ -72,7 +75,7 @@ impl PgStore {
             LEFT JOIN account_authorizations h ON h.account_id=a.id WHERE a.id=$1")
             .bind(account).fetch_one(&self.ordinary).await?;
         let samples=sqlx::query_as("SELECT sampled_at AS at,origin,status,duration_ms,proxy_name proxy,directory_status directory,
-            quota_source source,remaining,resets_at,remaining IS NOT NULL AND sampled_at>now()-interval '10 minutes'
+            quota_source source,quota_unit,quota_value,remaining,resets_at,(remaining IS NOT NULL OR quota_value IS NOT NULL) AND sampled_at>now()-interval '10 minutes'
             AND (resets_at IS NULL OR resets_at>now()) fresh FROM probe_samples WHERE account_id=$1 ORDER BY id DESC LIMIT 32")
             .bind(account).fetch_all(&self.ordinary).await?;
         Ok((plan, samples))
@@ -90,7 +93,7 @@ impl PgStore {
             }
             let updated=sqlx::query("WITH selected AS MATERIALIZED (
                 SELECT a.id FROM accounts a JOIN unnest($1::bigint[],$2::bigint[]) s(id,revision) USING(id,revision)
-                WHERE a.platform IN ('openai','claude','gemini') AND ($3::text IS NULL OR
+                WHERE a.platform NOT IN ('simulated','compatible') AND ($3::text IS NULL OR
                    (EXISTS(SELECT FROM account_groups WHERE account_id=a.id) AND NOT EXISTS(
                       SELECT FROM account_groups WHERE account_id=a.id AND group_id<>ALL($4))))
                 ORDER BY a.id FOR UPDATE OF a)

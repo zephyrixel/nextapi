@@ -130,6 +130,7 @@ impl PgStore {
 
 #[derive(sqlx::FromRow)]
 pub struct PublicPrice {
+    pub group_id: i64,
     pub platform: String,
     pub model: String,
     pub dimension: String,
@@ -140,9 +141,10 @@ pub struct PublicPrice {
 }
 impl PgStore {
     pub async fn public_prices(&self, groups: &[i64]) -> Result<Vec<PublicPrice>> {
-        Ok(sqlx::query_as("SELECT DISTINCT c.platform,p.model,p.dimension,p.unit_price::text price,p.denominator::text denominator,
+        Ok(sqlx::query_as("SELECT DISTINCT p.group_id,coalesce(r.adapter,c.platform) platform,p.model,p.dimension,p.unit_price::text price,p.denominator::text denominator,
             p.output_unit_price::text output,p.cached_input_unit_price::text cached FROM prices p JOIN channels c ON c.group_id=p.group_id
-            WHERE p.group_id=ANY($1) AND p.starts_at<=now() AND p.ends_at>now() ORDER BY c.platform,p.model,p.dimension LIMIT 500")
+            JOIN routes r ON r.group_id=p.group_id AND r.model=p.model
+            WHERE p.group_id=ANY($1) AND p.starts_at<=now() AND p.ends_at>now() ORDER BY platform,p.model,p.dimension LIMIT 500")
             .bind(groups).fetch_all(&self.ordinary).await?)
     }
     pub async fn login_consent(&self, user: i64, revision: &str) -> Result<()> {

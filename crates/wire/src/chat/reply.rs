@@ -45,6 +45,8 @@ struct Text {
     role: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_content: Option<String>,
 }
 #[derive(Deserialize, Serialize)]
 struct Choice {

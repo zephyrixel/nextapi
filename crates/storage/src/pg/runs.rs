@@ -47,7 +47,7 @@ async fn revalidate(
           JOIN operator_settings cfg ON cfg.section='gateway' AND cfg.enabled
           JOIN memberships m ON m.user_id=u.id AND m.group_id=k.group_id
           JOIN groups g ON g.id=m.group_id
-          JOIN channels ch ON ch.group_id=g.id AND ch.platform=$11
+          JOIN channels ch ON ch.group_id=g.id
         WHERE k.id=$1 AND k.user_id=$2 AND k.group_id=$3 AND k.active AND k.revision=$4
           AND u.enabled AND ($9 OR g.revision=$5)
         FOR SHARE OF k,u,m,g,cfg
@@ -83,7 +83,13 @@ async fn reserve(
     account: AccountId,
 ) -> Result<()> {
     let i = plan.invocation();
-    let amount = checked.rate.maximum(plan.bound())?;
+    let mut amount = checked.rate.maximum(plan.bound())?;
+    // Reads and deletes have zero token-seconds, but still need a positive
+    // provisional hold. Release it in full with the zero-unit settlement.
+    if amount.atoms() == 0 && plan.route().dimension == Dimension::CacheStorage {
+        amount = core_types::Amount::from_atoms(amount.currency().clone(), 1)
+            .map_err(|_| Error::Invalid)?;
+    }
     let held = numeric(&amount);
     // A denied reservation returns no row, so no quote or hold can be
     // created. Returning Denied rolls back all partial debits and RPM.
@@ -165,7 +171,7 @@ impl PgStore {
         previous: Option<Lease>,
         mut timing: Option<&mut AdmissionTiming>,
     ) -> Result<Start> {
-        if plan.route().dimension != Dimension::TotalTokens {
+        if plan.route().dimension == Dimension::ImageCount {
             return Err(Error::Denied);
         }
         if let Some(t) = timing.as_deref_mut() {
@@ -316,6 +322,9 @@ impl PgStore {
         }
         if let Some(t) = timing.as_deref_mut() {
             t.reserved = Some(Instant::now());
+        }
+        if plan.route().platform == gateway::chat::Platform::Grok {
+            grok::admit(tx, plan, lease).await?;
         }
         // Issue one intent only if both same-generation claims succeeded.
         sqlx::query(

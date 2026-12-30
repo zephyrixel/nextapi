@@ -124,6 +124,16 @@ pub fn routes(app: Services) -> Router {
             "/admin/users/{id}/groups/{group}/rpm",
             put(overview::set_rpm),
         )
+        .route(
+            "/admin/accounts/{id}/grok",
+            get(inference::grok::policy).put(inference::grok::set_policy),
+        )
+        .route(
+            "/admin/search/{provider}/{group}",
+            get(inference::search::connector)
+                .post(inference::search::connector)
+                .delete(inference::search::connector),
+        )
         .route("/public/integrations", get(federation::options::list))
         .route("/oauth/{provider}/start", post(federation::start))
         .route("/oauth/{provider}/callback", get(federation::callback))
@@ -208,7 +218,9 @@ pub fn routes(app: Services) -> Router {
         )
         .route(
             "/admin/accounts/{id}/authorization",
-            get(federation::checks::status).delete(federation::checks::disconnect),
+            get(federation::checks::status)
+                .put(federation::checks::bind_direct)
+                .delete(federation::checks::disconnect),
         )
         .route("/public/content", get(control::publication::content))
         .route("/public/site", get(identity::public_site))
@@ -342,6 +354,7 @@ pub fn routes(app: Services) -> Router {
         post(payment::receive).layer(DefaultBodyLimit::max(2048)),
     );
     let responses = Router::new()
+        .route("/alpha/search", post(inference::search::alpha))
         .route("/responses/compact", post(inference::history::compact))
         .route("/models", get(inference::models::list))
         .route("/models/{model}", get(inference::models::get))
@@ -351,6 +364,15 @@ pub fn routes(app: Services) -> Router {
         );
     let openai = responses
         .clone()
+        .route("/tts", post(inference::grok::speech))
+        .route(
+            "/stt",
+            post(inference::grok::transcription).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route("/realtime", get(inference::grok::voice))
+        .route("/videos/generations", post(inference::grok::video))
+        .route("/web_search", post(inference::search::search))
+        .route("/x_search", post(inference::search::search))
         .route("/chat/completions", post(inference::infer));
     routes
         .nest("/api/v2", control)
@@ -374,6 +396,30 @@ pub fn routes(app: Services) -> Router {
             get(inference::models::get).post(inference::models::generate),
         )
         .route("/v1/usage", get(inference::usage))
+        .route("/antigravity/models", get(inference::models::list))
+        .route("/antigravity/v1/models", get(inference::models::list))
+        .route("/antigravity/v1/usage", get(inference::usage))
+        .route("/antigravity/v1/messages", post(inference::messages))
+        .route(
+            "/antigravity/v1/messages/count_tokens",
+            post(inference::models::count),
+        )
+        .route("/antigravity/v1beta/models", get(inference::models::list))
+        .route(
+            "/antigravity/v1beta/models/{model}",
+            get(inference::models::get).post(inference::models::generate),
+        )
+        .route("/v1beta/interactions", post(inference::objects::interact))
+        .route(
+            "/v1beta/cachedContents",
+            post(inference::objects::create).get(inference::objects::list),
+        )
+        .route(
+            "/v1beta/cachedContents/{id}",
+            get(inference::objects::read)
+                .patch(inference::objects::update)
+                .delete(inference::objects::read),
+        )
         .route(
             "/payments/{method}/notify",
             get(payment::notify).post(payment::notify),

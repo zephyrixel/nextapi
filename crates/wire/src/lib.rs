@@ -9,6 +9,7 @@ pub mod gemini;
 pub mod messages;
 pub mod native;
 pub mod responses;
+pub mod search;
 pub mod sse;
 
 pub use decode::*;

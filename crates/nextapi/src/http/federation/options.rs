@@ -46,7 +46,7 @@ pub async fn list(State(app): State<Services>) -> Result<Json<IntegrationOptions
     let mut methods = Vec::new();
     if let Some(config) = app.integrations() {
         for (name, provider) in &config.oauth {
-            if config.publication.admin_only && provider.upstream().is_none() {
+            if provider.direct() || config.publication.admin_only && provider.upstream().is_none() {
                 continue;
             }
             providers.push(LoginOption {

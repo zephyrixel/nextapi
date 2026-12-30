@@ -24,10 +24,18 @@ pub(super) enum Target {
 }
 
 impl Deployment {
-    pub(crate) fn route(&self, platform: &str, alias: &str, operation: &str) -> Option<Route<'_>> {
+    pub(crate) fn route(
+        &self,
+        group: i64,
+        platform: &str,
+        alias: &str,
+        operation: &str,
+    ) -> Option<Route<'_>> {
         match self {
             Self::Integration(config) => config.oauth.iter().find_map(|(name, client)| {
-                if client.upstream()? != platform {
+                if client.upstream()? != platform
+                    || operation == "proxy_search" && client.search_quota(group).is_none()
+                {
                     return None;
                 }
                 let (protocol, model) = client.route(alias, operation)?;
@@ -39,7 +47,10 @@ impl Deployment {
             }),
             #[cfg(feature = "fixtures")]
             Self::Fixtures { .. } => (matches!(platform, "simulated" | "compatible")
-                && !matches!(operation, "embeddings" | "generateContent"))
+                && matches!(
+                    operation,
+                    "chat" | "messages" | "responses" | "images" | "live"
+                ))
             .then_some(Route::Fixture),
         }
     }
@@ -97,7 +108,12 @@ impl<'a> Route<'a> {
         }
     }
 
-    pub(super) fn prepare(&self, _platform: &str, input: &Input) -> Result<(Target, u32)> {
+    pub(super) fn prepare(
+        &self,
+        _platform: &str,
+        input: &Input,
+        display_upstream: bool,
+    ) -> Result<(Target, u32)> {
         match self {
             Self::Remote {
                 provider,
@@ -105,14 +121,19 @@ impl<'a> Route<'a> {
                 model,
             } => {
                 let request = protocol
-                    .prepare(model, input)
+                    .prepare(model, input, _platform, display_upstream)
                     .ok_or(ErrorCode::Unsatisfied)?;
                 Ok((
                     Target::Remote {
                         provider: (*provider).to_owned(),
                         request,
                     },
-                    model.context_tokens,
+                    match input {
+                        Input::Action(a) => a
+                            .bound(model.context_tokens)
+                            .ok_or(ErrorCode::InvalidInput)?,
+                        _ => model.context_tokens,
+                    },
                 ))
             }
             #[cfg(feature = "fixtures")]

@@ -104,6 +104,7 @@ fn assistant(calls: Vec<Call>) -> Message {
         })
         .collect();
     Message::Assistant {
+        reasoning_content: None,
         text_blocks: vec![],
         content: None,
         tool_calls,
@@ -154,6 +155,7 @@ impl Content {
                 messages.push(match turn.role {
                     Role::User => Message::User { content: text },
                     Role::Model => Message::Assistant {
+                        reasoning_content: None,
                         text_blocks: vec![],
                         content: Some(text),
                         tool_calls: Vec::new(),

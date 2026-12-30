@@ -5,10 +5,38 @@ impl Provider {
     /// Project only configured aliases. A partial page cannot replace a directory.
     pub async fn directory(&self, tokens: &Tokens) -> Result<Vec<String>, Error> {
         let url = self.config.models_url.as_ref().ok_or(Error::Denied)?;
-        let request = self.client.get(url).bearer_auth(&tokens.access_token);
-        let value = read(self.headers(request)).await?;
+        if self.config.platform == crate::oauth::Platform::Antigravity {
+            let request = self
+                .client
+                .post(url)
+                .json(&serde_json::json!({"project":self.config.project}));
+            let value = read(self.authorized(request, tokens)).await?;
+            if value.get("error").is_some() || value.get("nextPageToken").is_some_and(|v| v != "") {
+                return Err(Error::Invalid);
+            }
+            let names = value["models"].as_object().ok_or(Error::Invalid)?;
+            return Ok(self
+                .models()
+                .iter()
+                .filter(|(_, m)| names.contains_key(&m.upstream))
+                .map(|(k, _)| k.clone())
+                .collect());
+        }
+        let request = self.client.get(url);
+        let request = if self.config.platform == crate::oauth::Platform::Bedrock {
+            crate::bedrock::sign(
+                request,
+                self.config.region.as_deref().ok_or(Error::Invalid)?,
+                tokens,
+                &[],
+            )?
+        } else {
+            self.authorized(request, tokens)
+        };
+        let value = read(request).await?;
         if value["has_more"] == true
             || value.get("nextPageToken").is_some_and(|v| v != "")
+            || value.get("nextToken").is_some_and(|v| v != "")
             || value.get("error").is_some()
         {
             return Err(Error::Invalid);
@@ -16,12 +44,14 @@ impl Provider {
         let names = value["data"]
             .as_array()
             .or_else(|| value["models"].as_array())
+            .or_else(|| value["modelSummaries"].as_array())
             .ok_or(Error::Invalid)?
             .iter()
             .map(|item| {
                 item["id"]
                     .as_str()
                     .or_else(|| item["name"].as_str())
+                    .or_else(|| item["modelId"].as_str())
                     .filter(|id| !id.is_empty())
                     .map(|id| id.strip_prefix("models/").unwrap_or(id))
                     .ok_or(Error::Invalid)
@@ -34,11 +64,16 @@ impl Provider {
             .map(|(alias, _)| alias.clone())
             .collect())
     }
-    /// OpenAI plan usage. Missing data must never read as a zero balance.
-    pub async fn quota(&self, tokens: &Tokens) -> Result<(i32, Option<DateTime<Utc>>), Error> {
+    /// Authenticated observations keep monetary balances separate from percentages.
+    pub async fn quota(&self, tokens: &Tokens) -> Result<crate::Quota, Error> {
         let url = self.config.quota_url.as_ref().ok_or(Error::Denied)?;
-        let req = self.client.get(url).bearer_auth(&tokens.access_token);
-        let value = read(self.headers(req)).await?;
+        let value = read(self.authorized(self.client.get(url), tokens)).await?;
+        if value.get("error").is_some_and(|e| !e.is_null()) {
+            return Err(Error::Invalid);
+        }
+        if self.config.platform != crate::oauth::Platform::Openai {
+            return crate::quota::parse(&self.config, &value).ok_or(Error::Invalid);
+        }
         if let Some(id) = &self.config.personal_account
             && (value["account_id"] != *id
                 || !matches!(
@@ -64,7 +99,7 @@ impl Provider {
         if reset.is_some_and(|at| at <= Utc::now()) {
             return Err(Error::Invalid);
         }
-        Ok((100 - used as i32, reset))
+        Ok(crate::Quota::percent(100.0 - used as f64, reset))
     }
 
     pub fn has_directory(&self) -> bool {

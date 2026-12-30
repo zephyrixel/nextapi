@@ -198,6 +198,11 @@ impl PgStore {
             ON CONFLICT(account_id) DO UPDATE SET provider=$2,sealed=$3,expires_at=$4,
             generation=nextval('entity_id'),leased_until=NULL,checked_at=NULL,health='unknown',next_check=now(),proposed_models=NULL,sampled_models_at=NULL")
             .bind(account).bind(provider).bind(sealed).bind(expires).execute(&mut *tx).await?;
+        if platform == "grok" {
+            sqlx::query("INSERT INTO grok_access(account_id,authorization) SELECT account_id,generation FROM account_authorizations WHERE account_id=$1
+                ON CONFLICT(account_id) DO UPDATE SET authorization=excluded.authorization,media=false,team=NULL,free_calls=NULL,reset_at=clock_timestamp()")
+                .bind(account).execute(&mut *tx).await?;
+        }
         sqlx::query("DELETE FROM probe_samples WHERE account_id=$1")
             .bind(account)
             .execute(&mut *tx)
@@ -260,8 +265,13 @@ impl PgStore {
         // Lock the grant before recording the failure. A late result cannot
         // disable a successor or shorten a longer concurrent exclusion.
         sqlx::query("INSERT INTO model_pauses(account_id,model,reason,retry_at)
-            SELECT account_id,$3,$4,now()+make_interval(secs=>$5)
-            FROM account_authorizations WHERE account_id=$1 AND generation=$2 FOR UPDATE
+            SELECT h.account_id,$3,$4,now()+make_interval(secs=>$5)
+            FROM account_authorizations h WHERE EXISTS (
+                SELECT FROM account_authorizations src WHERE src.account_id=$1 AND src.generation=$2)
+            AND (h.account_id=$1 OR ($4='limited' AND EXISTS (
+                SELECT FROM grok_access a JOIN grok_access b ON b.team=a.team
+                WHERE a.account_id=$1 AND a.authorization=$2 AND b.account_id=h.account_id AND b.authorization=h.generation)))
+            ORDER BY h.account_id FOR UPDATE
             ON CONFLICT(account_id,model) DO UPDATE SET reason=excluded.reason,retry_at=excluded.retry_at
             WHERE model_pauses.retry_at IS NOT NULL
               AND (excluded.retry_at IS NULL OR excluded.retry_at>model_pauses.retry_at)")
@@ -342,10 +352,10 @@ impl PgStore {
             AND EXISTS(SELECT FROM accounts WHERE id=$1 AND enabled) RETURNING checked_at")
             .bind(auth.account_id).bind(auth.generation).bind(sample.status).bind(sample.models)
             .fetch_optional(&mut *tx).await?.ok_or(Error::Stale)?;
-        sqlx::query("INSERT INTO probe_samples(account_id,sampled_at,origin,status,duration_ms,proxy_name,directory_status,quota_source,remaining,resets_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+        sqlx::query("INSERT INTO probe_samples(account_id,sampled_at,origin,status,duration_ms,proxy_name,directory_status,quota_source,remaining,resets_at,quota_unit,quota_value)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
             .bind(auth.account_id).bind(at).bind(sample.origin).bind(sample.status).bind(sample.duration_ms).bind(sample.proxy)
-            .bind(sample.directory).bind(sample.quota_source).bind(sample.quota.map(|q|q.0)).bind(sample.quota.and_then(|q|q.1))
+            .bind(sample.directory).bind(sample.quota_source).bind(sample.quota.map(|q|q.0)).bind(sample.quota.and_then(|q|q.1)).bind(sample.native.map(|q|q.0)).bind(sample.native.map(|q|q.1))
             .execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(at)

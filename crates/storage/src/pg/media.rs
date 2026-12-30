@@ -70,12 +70,12 @@ impl PgStore {
             let result=sqlx::query("WITH expiry AS (
                 UPDATE calls SET expires_at=clock_timestamp()+interval '10 minutes' WHERE id=$1 RETURNING expires_at
             ) INSERT INTO image_jobs(call_id,batch_id,owner_id,grant_id,group_id,account_id,platform,expires_at,retain_until,provider,upstream,authorization_generation,sealed,storage_profile)
-              SELECT $1,$2,$3,$4,$5,$6,'openai',e.expires_at,now()+make_interval(hours=>s.retention_hours),$7,$8,$9,$10,s.id
+              SELECT $1,$2,$3,$4,$5,$6,$11,e.expires_at,now()+make_interval(hours=>s.retention_hours),$7,$8,$9,$10,s.id
               FROM expiry e CROSS JOIN image_stores s WHERE s.active
               AND (SELECT count(*) FROM image_jobs WHERE owner_id=$3 AND state IN ('queued','sending'))<16
               AND (SELECT count(*) FROM image_jobs WHERE account_id=$6 AND state IN ('queued','sending'))<64")
               .bind(inv.id.get()).bind(w.id).bind(inv.user.get()).bind(inv.grant.get()).bind(inv.group.get()).bind(lease.account.get())
-              .bind(batch.provider).bind(batch.upstream).bind(plan.authorization(lease.account)).bind(&batch.sealed).execute(&mut *w.tx).await?;
+              .bind(batch.provider).bind(batch.upstream).bind(plan.authorization(lease.account)).bind(&batch.sealed).bind(plan.route().platform.as_str()).execute(&mut *w.tx).await?;
             if result.rows_affected() != 1 {
                 return Err(Error::Rate);
             }

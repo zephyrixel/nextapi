@@ -335,3 +335,84 @@ trait ClientAdaptation {
 2. 如后续计划批准公开协议扩展，先做只读规划和配置冲突检查，以 A02、A03、A07、A08 证明无隐式内容变化。不要先建通用改写引擎。
 3. 确有按账号变化的公开能力后，再接单次绑定和响应逆映射，以 A06、A10–A12 验证隔离、重放及生命周期。没有归属存储和失效证据时，父引用保持不可选。
 4. Q26、N19、R15 的取舍若要变化，需单独修订功能矩阵、协议承诺和验收边界。本研究不改变 06 的任务状态。
+
+<a id="p2-a-config"></a>
+
+## 8. P2-A 平台、会话与搜索
+
+### 8.1 配置与授权边界
+
+先按[启动边界](07-integrations.md#启动边界)配置生产集成文件，数据库迁移到 0076。以下按[24 项复验清单](06-gap-plan.md#p2-a)接入，每种模式使用独立的 `oauth` 条目。下文 `{provider}` 指条目名，`platform` 指平台，`{group}` 指分组编号。
+
+1. **登记模型。** 在条目的 `models` 中以公开别名为键，指定 `upstream` 和正整数 `context_tokens`。同一平台的不同条目不能复用一个别名。显式 `operations` 是该别名允许的全部操作，不能为空。普通文本默认使用平台支持的 `chat`、`responses`、`messages`。OpenCode 和 Antigravity 的默认选择见下表。搜索、缓存、交互、Gemini 原生生成和媒体都需显式开启，Antigravity 的模型族默认值除外。
+2. **创建分组与账号。** 管理员依次 POST 到 `/api/v2/admin/groups` 和 `/api/v2/admin/accounts`，分组指定 `platform`、`models`、`member_ids` 和 `mixed`，账号通过 `group_ids` 加入组。账号平台须与实际承载该别名的平台一致。按下述授权方式绑定，探测通过后才能参与调度。
+3. **配置价格和调用权限。** 向 `/api/v2/admin/prices` 按分组、别名和计价维度分别发布有效价格，见第 8.4 节。给组内成员签发调用授权。管理员 POST `/api/v2/admin/routes/preview` 核对价格与候选。成员 GET `/api/v2/capabilities`，传 `group_id` 和 `operation` 核对 `required_fields`、`limits` 与 `billable`。搜索与媒体按各自操作查询，文本模型目录不列出仅有这些能力的别名。
+
+`resource_url` 用于授权核验，须支持 GET 并返回不含 `error` 字段的 JSON 对象。需要独立推理源时，运营方提供无查询串的根地址 `api_url`。目录与额度地址须与这两个配置源之一同源。公网仅接受 HTTPS，回环部署仅访问回环。请求端不能选择上游地址或附加认证头。模型映射、能力、分组、定价、账号授权与出口在调用时分别检查。
+
+- 委托授权使用 `access_mode=oauth`，沿用[授权配置](07-integrations.md#授权)的 `POST /api/v2/oauth/{provider}/start` 账号用途、一次性回调、加密封存、刷新租约和撤销流程。Antigravity 必须使用委托授权并配置授权对应的 `project`。Grok 可用委托或直连。其余七个新增平台必须直连。
+- 直连设置 `direct=true` 和账号 `access_mode=direct`，省略委托的授权、换码、客户端与范围字段。管理员向 `PUT /api/v2/admin/accounts/{id}/authorization` 提交 `provider` 和 `material`。材料含 `access_token` 与 RFC 3339 格式的 `expires_at`，剩余有效期须超过两分钟。Bedrock 另有 `aws_id` 和按需提供的 `aws_session`。通过该账号出口校验后才替换旧授权。直连刷新只重查有效性。Gemini 和 Claude 的直连分别使用各自原生认证头。
+- 创建分组时须有对应基础平台的集成条目。普通组用 `mixed=false`，混合组用 `mixed=true` 和非空 `adapters`。映射键必须是本组的模型别名。Claude 分组可逐模型指定 `antigravity` 或 `bedrock`，Gemini 分组可指定 `antigravity`。每个别名只走一个确定的平台，复用原账号与容量。分组的 `display_upstream` 列表只改变文本或生成回复的模型展示。计价与响应模型核验仍按冻结的映射执行。见 F04、Q16、R27。
+
+**目录与额度观察。** 管理员在 `/api/v2/admin/accounts/{id}` 下 POST `/health` 主动探测，POST `/refresh` 强制刷新，GET `/monitor` 查看结果。通过 `PUT /api/v2/admin/accounts/policy` 的 `seconds` 设置 60–600 秒探测间隔，未指定时按 600 秒安排，临近到期可提前。`models_url` 默认接收 GET，目录是 `data`、`models` 或 `modelSummaries` 数组，按 `id`、`name` 或 `modelId` 匹配上游模型。Antigravity 改用含 `project` 的 POST，按 `models` 对象的键匹配。带下一页标记的部分目录不能覆盖现有范围。先看 `proposed` 和 `sampled`，确认后将 `models` 和同次 `sampled` 提交到该账号的 `PUT /models`。实际生效范围见 `applied`。目录只提出已配置别名，不能自动开放新能力。
+
+`quota_url` 使用已授权的 GET，可用于 OpenAI、Grok、Kimi、智谱、DeepSeek、MiniMax、Ollama Cloud 和 OpenCode。监控样本中的 `at`、`fresh`、`quota_source`、`quota_unit`、`quota_value`、`remaining_percent` 和 `resets_at` 一起读取。样本达到十分钟或复位时间后失效。多窗口取剩余比例最低的有效窗口，余额不折算成百分比。缺少接口、无授权、网页、缺少必需字段或无有效窗口时按未知处理。
+
+<a id="p2-a-platforms"></a>
+
+### 8.2 平台对照
+
+| 矩阵项 | 平台和模式 | 推理与观察规则 |
+| --- | --- | --- |
+| F04、F28、Q16 | `antigravity` | 缺省按 `upstream` 的 `claude`、`gemini` 前缀分别选择 `messages`、`generateContent`。专属入口为 `/antigravity/models`，以及 `/antigravity` 下的 `/v1/models`、`/v1/messages`、`/v1/messages/count_tokens`、`/v1/usage` 和 `/v1beta/models` 的列举、详情、生成、流式生成及计数。只选本平台账号。函数结果按原调用 ID 关联，不补造思考签名。额外积分缺省关闭，仅模型配置 `allow_ai_credits` 后发送许可，记录到具体尝试。缺少上游消费证据时 `consumed` 保持空值。 |
+| F05、F29、F31 | `grok` | Chat、Responses、Web、X 与媒体分别列入 `operations`。团队只保存摘要，同团队同模型共享限流冷却。远端窗口读取 `remaining`、`limit`、`reset_at`。媒体默认关闭，重新授权后须复核。账号策略和计量见第 8.4 节。 |
+| F06、F32 | `kimi` 的 `payg`、`coding` | Chat、Responses、Messages。按量从 `data.available_balance` 读取人民币余额。Coding 使用 `/coding/v1`，从 `limits[].detail` 或 `usage` 读取 `limit`、`remaining` 与 `resetTime`。 |
+| F07、F32 | `zhipu` 的 `payg`、`coding` | Chat 分别用 `/api/paas/v4`、`/api/coding/paas/v4`，Messages 用 `/api/anthropic/v1`。不提供 Responses。Coding 从 `data.limits` 的令牌和积分窗口读取 `percentage` 和 `nextResetTime`。按量余额未知。Coding 的 429 复位时间按 UTC+8 解析，最多向后 35 天。 |
+| F08、F32 | `deepseek` | 按量 Chat、原生 `/responses`、Messages。Chat 可往返 `reasoning_content`，不能把它当成其他协议的签名块。按 `balance_infos` 中的 `currency` 取 `total_balance`，优先人民币、其次美元。 |
+| F09、F32 | `minimax` 的 `payg`、`coding` | Chat、Responses、Messages。Coding 读取 `model_remains` 中 `model_name` 为 `general` 的当前周期和周窗口。按量余额未知。 |
+| F10、F35 | `opencode_go` 的 `go`、`zen` | 分别使用 `/zen/go/v1`、`/zen/v1`。每个别名只允许一个操作。显式配置优先。默认 GPT、Grok、Muse Spark 走 Responses，Go 的 MiniMax、Zen 的 Claude 以及 Qwen 走 Messages，Zen 的 qwen3.8-max 和其余模型走 Chat。从 `usage`、`data` 或根对象读取 `rolling`、`session`、`weekly`、`monthly` 的 `used_percent` 或 `percent`，按已用比例换算。 |
+| F14、F33 | `ollama_cloud` 的 `legacy`、`credits` | 按入站协议选 Chat、Messages 或无状态 Responses。拒绝续接、保留和压缩。旧制与 OpenCode 共用窗口读取规则，积分制读 `credits_remaining`。无价格不得推理。 |
+| F16、R27 | `bedrock` | `region` 必填。控制面与推理域名不同时分别配置 `resource_url` 和 `api_url`。Messages 映射到部署方指定的模型或推理配置 ID。返回模型与该 ID 不同时显式配置 `response_model`。按实际请求体签名，事件流逐帧验证前导和整帧 CRC、消息类型、大小与结束边界，再交给 Messages 验证工具、终态和累计用量。 |
+
+**只读对照范围。** Sub2API 的 `backend/internal/service/` 下核对了 `provider_profile.go`、`opencode_go.go`、`cn_provider_quota_service.go`、`cn_provider_balance_service.go`、`ratelimit_cn_zhipu_quota_reset.go`、`grok_team_rate_limit.go`、`grok_audio.go`、`bedrock_request.go`、`bedrock_signer.go`、`bedrock_stream.go` 和 `antigravity_credits_overages.go`。路由和搜索见 `server/routes/gateway.go`、`service/openai_alpha_search.go`、`handler/gateway_web_search.go` 和 `service/gateway_websearch_emulation.go`。CPA 对照 `sdk/api/handlers/gemini/interactions_handlers.go`、`sdk/cliproxy/auth/antigravity_request_ownership.go`、`antigravity_credits.go` 及第 4 节的执行器。CPA 区分模型与智能体、流与非流请求，NextAPI 本批只接入模型的非流式文本交互。
+
+### 8.3 会话、缓存和搜索
+
+#### Gemini（Q13、Q14）
+
+- `interactions` 对应 `POST /v1beta/interactions`。提交 `model`、文本 `input` 和可选的 `system_instruction`，续接时将上次返回的本地 `id` 填入 `previous_interaction_id`。拒绝流式请求及 `store=false`。关联最多保留 30 天，上游可能提前失效。仅完成的文本结果按输入、输出和思考令牌之和核算，已缓存令牌包含在输入内。
+- `cachedContents` 对应 `/v1beta/cachedContents`。POST 创建时提供 `model` 和纯文本 `contents`，可选 `displayName`、`systemInstruction`、`ttl`。TTL 用带 `s` 后缀的正整数秒，默认 3600 秒，最多 86400 秒。GET 列举使用 `pageSize`（1–100，默认 50）和上页的 `nextPageToken` 作为 `pageToken`。列表只读本地可见对象。
+- 在返回的本地名称前加 `/v1beta/` 后可 GET、PATCH、DELETE。PATCH 只选 `ttl` 或 `expireTime`，指定 `updateMask` 时须与字段一致。生成请求另开 `generateContent`，`cachedContent` 填本地名称。远端名称加密保存。引用须匹配用户、授权及修订、分组、模型映射、原账号与授权代次。
+- 按确认的令牌数乘创建 TTL 或新增存续秒数收费。读取、删除或缩短的最终存储用量为零，仍需通过预留检查。创建时以 `context_tokens` 估算最高令牌数，续期按已知令牌数计算。乘积超过 4,294,967,295 时拒绝预留。并发写以对象版本和调用编号互斥。结果不明时暂停使用，核对为拒绝后解除占用，人工确认收费但缺少可信远端到期信息时停用本地引用。
+
+#### 搜索（Q17–20、R27）
+
+| 操作 | 请求与成功条件 |
+| --- | --- |
+| `alpha_search` | OpenAI 的 `POST /alpha/search`、`/v1/alpha/search` 或 `/backend-api/codex/alpha/search`。传 `model` 和搜索内容。直连使用上游 `/v1/alpha/search`，委托使用 `/backend-api/codex/alpha/search`。须有非空文本输出或非空结果数组 |
+| `web_search`、`x_search` | POST 到同名根路径或 `/v1` 下的同名路径，传 `model`、`query`（也接受 `input`）和可选 `max_results`（1–20，默认 5）。Web 支持 OpenAI 和 Grok，X 只允许 Grok 原生操作。独立查询从工具来源与引用中提取链接、去重并截取 |
+| Responses 内的原生搜索 | `POST /v1/responses` 使用字符串 `input` 和仅含一个上述 Web 或 X 工具的 `tools`。不允许流式和保存，指定 `tool_choice` 时只能为 `required`。Web 可在 `include` 请求 `web_search_call.action.sources`。原生搜索要求响应与对应类型的工具调用均已完成，返回原生结果 |
+| `proxy_search` | 在独立 Web 查询中显式传 `connector=true`。模型允许此操作、提供方配置连接器且调用分组获准时才可用。连接器收到查询和数量上限，使用单独授权。X 搜索和 Responses 原生工具均不走连接器 |
+
+提供方条目的 `search` 是独立对象，字段为 `url`、`authorization`、`groups`（非空的正整数分组编号数组）和 `quota`（每组每周期的正整数上限）。授权内容由受限配置注入。健康检查 GET 同一地址，要求 JSON 对象的 `status` 为 `ok`。POST 查询返回 `results` 数组，条目为 HTTP(S) 地址或含 `url` 的对象。有效的空数组表示查询成功且没有结果。
+
+管理员在 `/api/v2/admin/search/{provider}/{group}` 通过 GET 读取 `quota` 和 `used`，POST 发起健康检查，DELETE 携带 `Idempotency-Key` 重置该提供方在该分组的本地周期。运行、等待和待核对调用占用额度，`used` 只含当期成功调用。重置不改历史结算或上游额度。独立查询与对话工具分别记录，每次成功请求计一次，与链接数无关。
+
+### 8.4 价格和 Grok 媒体（E13、F05、F31）
+
+定价使用 `dimension` 和 `unit` 组合。`price.amount` 填以美元计的单价，`denominator` 使用正整数字符串。例如搜索按千次报价时填每千次金额，分母填 `1000`。同一别名可按不同维度分别定价。
+
+| 模型操作 | dimension | unit | 结算依据 |
+| --- | --- | --- | --- |
+| 文本、`generateContent`、`interactions` | `total_tokens` | `token` | 可信终态的实际用量 |
+| `cachedContents` | `cache_storage` | `token_second` | 第 8.3 节的存储增量 |
+| 四种搜索操作 | `search_success` | `request` | 上游成功执行一次 |
+| `images` | `images` | `image` | 已完成的图片。Grok 仅生成，允许接收 JPEG 并转为 PNG，OpenAI 输出和编辑上传仍限 PNG |
+| `tts` | `speech` | `character` | `POST /v1/tts` 的 `text` 按 Unicode 字符计，最多 10000 个。另传 `model`、`voice_id`，可选 `language` |
+| `stt` | `audio` | `millisecond` | `POST /v1/stt` 以 multipart 提交 `model`、`file` 和可选 `language`。以上游确认的时长向上取整 |
+| `realtime` | `realtime_audio` | `millisecond` | WebSocket 连接 `/v1/realtime`，查询参数指定 `model`。每连接一个回合，收到完成终态后按 24 kHz 单声道 PCM16 双向合计字节数除以 48，向上取整一次 |
+| `video` | `video` | `millisecond` | `POST /v1/videos/generations` 提交 `model`、`prompt` 和 1–15 秒的 `duration`。原账号轮询完成且有产物后按确认时长收费 |
+
+Grok 媒体须同时满足模型操作、价格和账号 `media` 开关，仍受统一 120 秒调用期限约束。管理员 GET `/api/v2/admin/accounts/{id}/grok` 查看本地策略和用量，PUT 同一路径携带 `Idempotency-Key` 全量写入。`free_calls` 为空时不设本地上限，零表示没有可用次数。`team` 读取时仅返回是否配置，写回时提供实际团队标识。运行中和待核对的尝试占用名额，拒绝后释放。成功次数归属已确认的执行账号，含图片和人工核定的尝试。`reset=true` 重新开始本地统计。`quota_url` 观察远端窗口，两者独立。
+
+以上为代码和配置契约。合并前仍需按平台执行有权模型、拒绝、授权撤销、断流、并发与计量核对，验收记录回填到[逐项清单](06-gap-plan.md#p2-a)。

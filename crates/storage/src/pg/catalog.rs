@@ -6,6 +6,8 @@ use pool::selection::{OptionState, Selection, select};
 
 #[derive(sqlx::FromRow)]
 pub struct Group {
+    pub adapters: Vec<(String, String)>,
+    pub display_upstream: Vec<String>,
     pub platform: String,
     pub id: i64,
     pub name: String,
@@ -14,6 +16,7 @@ pub struct Group {
 }
 #[derive(sqlx::FromRow)]
 pub struct Account {
+    pub direct: bool,
     pub configured: bool,
     pub platform: String,
     pub id: i64,
@@ -25,6 +28,7 @@ pub struct Account {
     pub cost: String,
 }
 pub struct Change {
+    pub direct: bool,
     pub platform: Option<String>,
     pub name: Option<String>,
     pub enabled: Option<bool>,
@@ -171,6 +175,7 @@ pub struct Price {
 }
 #[derive(sqlx::FromRow)]
 pub struct Model {
+    pub group_id: i64,
     pub revision: i64,
     pub model: String,
     pub billable: bool,
@@ -183,11 +188,23 @@ pub(super) fn price_dimension(dimension: &Dimension) -> Result<&'static str> {
     match dimension {
         Dimension::TotalTokens => Ok("total_tokens"),
         Dimension::ImageCount => Ok("images"),
+        Dimension::CacheStorage => Ok("cache_storage"),
+        Dimension::SearchSuccess => Ok("search_success"),
+        Dimension::Speech => Ok("speech"),
+        Dimension::Audio => Ok("audio"),
+        Dimension::RealtimeAudio => Ok("realtime_audio"),
+        Dimension::Video => Ok("video"),
         _ => Err(Error::Invalid),
     }
 }
 
+pub struct ChannelOptions {
+    pub adapters: std::collections::BTreeMap<String, String>,
+    pub display_upstream: Vec<String>,
+}
+
 pub struct Catalog {
+    pub display_upstream: bool,
     pub(super) group: i64,
     pub basis_name: Option<String>,
     pub basis: String,
@@ -225,6 +242,20 @@ impl Catalog {
         .ok_or(Error::Denied)
     }
 
+    pub fn pin(&mut self, account: i64, generation: i64) -> Result<()> {
+        let id = AccountId::try_from(account)?;
+        if !self
+            .authorizations
+            .get(&id)
+            .is_some_and(|(_, version)| *version == generation)
+            || !self.selection.candidates.contains(&id)
+        {
+            return Err(Error::Denied);
+        }
+        self.selection.prefer(id, true);
+        Ok(())
+    }
+
     pub fn require_provider(&mut self, provider: &str) {
         let Selection {
             candidates,
@@ -247,7 +278,9 @@ impl Catalog {
 
 impl PgStore {
     pub async fn groups(&self, id: Option<i64>) -> Result<Vec<Group>> {
-        Ok(sqlx::query_as("SELECT g.id,g.name,g.revision,c.platform,ARRAY(SELECT model FROM routes WHERE group_id=g.id ORDER BY model) models
+        Ok(sqlx::query_as("SELECT g.id,g.name,g.revision,c.platform,
+            ARRAY(SELECT ROW(model,adapter) FROM routes WHERE group_id=g.id AND adapter IS NOT NULL ORDER BY model) adapters,
+            ARRAY(SELECT model FROM routes WHERE group_id=g.id AND display_upstream ORDER BY model) display_upstream,ARRAY(SELECT model FROM routes WHERE group_id=g.id ORDER BY model) models
             FROM groups g JOIN channels c ON c.group_id=g.id WHERE $1::bigint IS NULL OR g.id=$1 ORDER BY created_at DESC,id DESC").bind(id).fetch_all(&self.ordinary).await?)
     }
     pub async fn create_group(
@@ -257,6 +290,7 @@ impl PgStore {
         platform: String,
         models: Vec<String>,
         members: Vec<i64>,
+        options: ChannelOptions,
     ) -> Result<i64> {
         let mut w = self.begin(cmd).await?;
         if w.fresh {
@@ -270,9 +304,11 @@ impl PgStore {
                 .bind(platform)
                 .execute(&mut *w.tx)
                 .await?;
-            sqlx::query("INSERT INTO routes(group_id,model) SELECT $1,unnest($2::text[])")
+            let adapters: Vec<_> = models.iter().map(|m| options.adapters.get(m)).collect();
+            sqlx::query("INSERT INTO routes(group_id,model,adapter,display_upstream)
+                SELECT $1,model,adapter,model=ANY($4) FROM unnest($2::text[],$3::text[]) AS item(model,adapter)")
                 .bind(w.id)
-                .bind(models)
+                .bind(&models).bind(adapters).bind(options.display_upstream)
                 .execute(&mut *w.tx)
                 .await?;
             sqlx::query("INSERT INTO memberships(group_id,user_id) SELECT $1,unnest($2::bigint[])")
@@ -284,7 +320,7 @@ impl PgStore {
         w.commit().await
     }
     pub async fn accounts(&self, id: Option<i64>) -> Result<Vec<Account>> {
-        Ok(sqlx::query_as("SELECT a.id,a.name,a.platform,a.revision,a.enabled,
+        Ok(sqlx::query_as("SELECT a.id,a.name,a.platform,a.revision,a.enabled,a.direct,
             (a.platform IN ('simulated','compatible') OR EXISTS(SELECT FROM account_authorizations auth WHERE auth.account_id=a.id)) configured,c.ceiling,a.cost_multiplier::text cost,
             ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id ORDER BY group_id) groups
             FROM accounts a JOIN capacity c ON c.kind='account' AND c.resource_id=a.id
@@ -331,12 +367,12 @@ impl PgStore {
                 }
             } else {
                 sqlx::query(
-                    "INSERT INTO accounts(id,name,enabled,cost_multiplier,platform) VALUES($1,$2,$3,$4,$5)",
+                    "INSERT INTO accounts(id,name,enabled,cost_multiplier,platform,direct) VALUES($1,$2,$3,$4,$5,$6)",
                 )
                 .bind(id)
                 .bind(change.name)
                 .bind(change.enabled)
-                .bind(cost).bind(change.platform)
+                .bind(cost).bind(change.platform).bind(change.direct)
                 .execute(&mut *tx)
                 .await?;
                 sqlx::query("INSERT INTO capacity VALUES('account',$1,$2,100000)")
@@ -385,7 +421,7 @@ impl PgStore {
         groups: &[i64],
         dimension: Dimension,
     ) -> Result<Vec<Model>> {
-        Ok(sqlx::query_as("SELECT g.revision,r.model,ch.platform,p.id IS NOT NULL billable,p.basis_name,
+        Ok(sqlx::query_as("SELECT g.id group_id,g.revision,r.model,coalesce(r.adapter,ch.platform) platform,p.id IS NOT NULL billable,p.basis_name,
             ARRAY(SELECT DISTINCT coalesce(a.provider,'') FROM inference_routes a
                   JOIN accounts owner ON owner.id=a.id
                   WHERE a.group_id=g.id AND a.model=r.model
@@ -412,6 +448,7 @@ impl PgStore {
         #[derive(sqlx::FromRow)]
         struct Row {
             platform: String,
+            display_upstream: bool,
             revision: i64,
             route: i64,
             price: i64,
@@ -428,7 +465,7 @@ impl PgStore {
             ceiling: i32,
             used: i64,
         }
-        let rows:Vec<Row>=sqlx::query_as("SELECT ch.platform,g.revision,r.id route,p.id price,p.basis,p.basis_name,(g.min_margin_bps+g.buffer_bps) margin,a.cost_multiplier::text cost,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,a.id,ia.id IS NOT NULL enabled,ia.provider,ia.generation,c.ceiling,
+        let rows:Vec<Row>=sqlx::query_as("SELECT coalesce(r.adapter,ch.platform) platform,r.display_upstream,g.revision,r.id route,p.id price,p.basis,p.basis_name,(g.min_margin_bps+g.buffer_bps) margin,a.cost_multiplier::text cost,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,a.id,ia.id IS NOT NULL enabled,ia.provider,ia.generation,c.ceiling,
             (SELECT count(*) FROM slot s WHERE s.kind='account' AND s.resource_id=a.id AND (s.expires_at>now() OR s.hold_until_confirmed)) used
             FROM groups g JOIN channels ch ON ch.group_id=g.id JOIN routes r ON r.group_id=g.id
             JOIN LATERAL (SELECT id,basis,basis_name,unit_price,output_unit_price,cached_input_unit_price,flex_multiplier,denominator,factors,steps FROM prices WHERE group_id=g.id AND model=r.model AND dimension=$4
@@ -457,6 +494,7 @@ impl PgStore {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Catalog {
+            display_upstream: info.display_upstream,
             costs,
             margin: info.margin,
             basis_name: info.basis_name.clone(),

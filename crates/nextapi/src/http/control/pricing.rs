@@ -23,7 +23,12 @@ pub async fn create_price(
         ModelBasis::Requested | ModelBasis::Upstream | ModelBasis::Channel | ModelBasis::Response
     ) || !matches!(
         (body.dimension.as_str(), body.unit.as_str()),
-        ("total_tokens", "token") | ("images", "image")
+        ("total_tokens", "token")
+            | ("images", "image")
+            | ("cache_storage", "token_second")
+            | ("search_success", "request")
+            | ("speech", "character")
+            | ("audio" | "video" | "realtime_audio", "millisecond")
     ) || !matches!(
         body.source.as_str(),
         "explicit" | "channel" | "catalog" | "approved"
@@ -94,7 +99,11 @@ pub async fn create_price(
         factors: body.multipliers,
     };
     if rate
-        .maximum(if body.dimension == "images" { 1 } else { 30 })?
+        .maximum(match body.dimension.as_str() {
+            "images" | "search_success" => 1,
+            "cache_storage" => 3600,
+            _ => 30,
+        })?
         .atoms()
         <= 0
     {
@@ -116,7 +125,16 @@ pub async fn create_price(
                 .and_then(|c| {
                     c.oauth
                         .values()
-                        .filter(|p| p.upstream() == Some(&group.platform))
+                        .filter(|p| {
+                            p.upstream()
+                                == Some(
+                                    group
+                                        .adapters
+                                        .iter()
+                                        .find(|(m, _)| m == &body.model)
+                                        .map_or(&group.platform, |(_, p)| p),
+                                )
+                        })
                         .find_map(|p| p.models().get(&body.model))
                 })
                 .ok_or(ErrorCode::Unsatisfied)?;
@@ -196,7 +214,8 @@ pub async fn preview_price(
 }
 
 async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
-    let images = body.operation == "images";
+    let (dimension, name, unit) = super::catalog::meter(&body.operation);
+    let scalar = dimension != ledger::Dimension::TotalTokens;
     let profile = super::catalog::profiles(&body.operation)?
         .iter()
         .find(|p| p.transports.contains(&body.transport.as_str()))
@@ -216,16 +235,17 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
             id(&body.group_id)?,
             &body.model,
             body.at.as_deref().map(instant).transpose()?,
-            if images {
-                ledger::Dimension::ImageCount
-            } else {
-                ledger::Dimension::TotalTokens
-            },
+            dimension,
         )
         .await?;
     let route = app
         .deployment
-        .route(c.route.platform.as_str(), &body.model, &body.operation)
+        .route(
+            id(&body.group_id)?,
+            c.route.platform.as_str(),
+            &body.model,
+            &body.operation,
+        )
         .ok_or(ErrorCode::Unsatisfied)?;
     route.select(&mut c);
     c.apply_margin("1")?;
@@ -258,7 +278,7 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
             reason: "ineligible_account".into(),
         })
         .collect();
-    if body.service_tier.is_some() && (images || body.meter.is_none()) {
+    if body.service_tier.is_some() && (scalar || body.meter.is_none()) {
         return Err(ErrorCode::Unsatisfied);
     }
     let tier = body
@@ -274,8 +294,8 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
     let usage = match body.meter.as_deref() {
         None => None,
         Some([m])
-            if (images && m.dimension == "images" && m.unit == "image")
-                || (!images
+            if (scalar && m.dimension == name && m.unit == unit)
+                || (!scalar
                     && c.rate.output_unit.is_none()
                     && m.dimension == "total_tokens"
                     && m.unit == "token") =>
@@ -288,7 +308,7 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
                 cached_input: None,
             })
         }
-        Some([a, b]) if !images && a.unit == "token" && b.unit == "token" => {
+        Some([a, b]) if !scalar && a.unit == "token" && b.unit == "token" => {
             let (input, output) = match (a.dimension.as_str(), b.dimension.as_str()) {
                 ("input_tokens", "output_tokens") => (count(a)?, count(b)?),
                 ("output_tokens", "input_tokens") => (count(b)?, count(a)?),

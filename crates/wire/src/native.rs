@@ -4,10 +4,12 @@ use crate::chat::Format;
 use inference::chat::{Chat, Tool};
 use serde::{Deserialize, Serialize};
 
+pub mod action;
 pub mod embeddings;
 pub mod generate;
 
 pub enum Input {
+    Action(Box<action::Action>),
     Conversation(Chat, Format),
     Embeddings(Embeddings),
     Generate {
@@ -24,6 +26,8 @@ impl Input {
 
     pub fn operation(&self) -> &'static str {
         match self {
+            Self::Action(a) if a.proxy => "proxy_search",
+            Self::Action(a) => a.kind.operation(),
             Self::Conversation(_, format) => match format {
                 Format::Chat => "chat",
                 Format::Responses => "responses",
@@ -37,6 +41,7 @@ impl Input {
 
     pub fn model(&self) -> &str {
         match self {
+            Self::Action(a) => &a.model,
             Self::Conversation(c, _) => &c.model,
             Self::Embeddings(e) => &e.model,
             Self::Generate { model, .. } => model,
@@ -46,7 +51,7 @@ impl Input {
     pub fn stream(&self) -> bool {
         match self {
             Self::Conversation(c, _) => c.stream,
-            Self::Embeddings(_) => false,
+            Self::Embeddings(_) | Self::Action(_) => false,
             Self::Generate { stream, .. } => *stream,
         }
     }
@@ -59,8 +64,10 @@ impl Input {
     }
 
     pub fn valid(&self) -> bool {
-        (1..=128).contains(&self.model().len())
+        ((1..=128).contains(&self.model().len())
+            || matches!(self,Self::Action(a) if a.reference.is_some()))
             && match self {
+                Self::Action(a) => a.body.is_object(),
                 Self::Conversation(c, _) => c.valid(),
                 Self::Embeddings(e) => {
                     let texts = e.texts();
@@ -108,6 +115,8 @@ impl Embeddings {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Generate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_content: Option<String>,
     contents: Vec<Content>,
     #[serde(skip_serializing_if = "Option::is_none")]
     generation_config: Option<GenerationConfig>,

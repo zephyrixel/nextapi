@@ -55,6 +55,7 @@ pub fn count_request(input: &Chat, model: &str) -> Result<Value, Error> {
         match message {
             Message::User { .. } => messages.push(json!(message)),
             Message::Assistant {
+                reasoning_content: None,
                 content,
                 text_blocks,
                 tool_calls,

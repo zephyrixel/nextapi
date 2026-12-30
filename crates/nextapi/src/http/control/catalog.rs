@@ -14,9 +14,70 @@ pub(crate) struct InputProfile {
     pub optional: &'static [&'static str],
 }
 
+pub(crate) fn meter(operation: &str) -> (ledger::Dimension, &'static str, &'static str) {
+    use ledger::Dimension::*;
+    match operation {
+        "images" => (ImageCount, "images", "image"),
+        "cachedContents" => (CacheStorage, "cache_storage", "token_second"),
+        "web_search" | "alpha_search" | "x_search" | "proxy_search" => {
+            (SearchSuccess, "search_success", "request")
+        }
+        "tts" => (Speech, "speech", "character"),
+        "stt" => (Audio, "audio", "millisecond"),
+        "realtime" => (RealtimeAudio, "realtime_audio", "millisecond"),
+        "video" => (Video, "video", "millisecond"),
+        _ => (TotalTokens, "total_tokens", "token"),
+    }
+}
+
 pub(crate) fn profiles(operation: &str) -> Result<&'static [InputProfile]> {
     const HTTP: &[&str] = &["json", "sse"];
     Ok(match operation {
+        "interactions" => &[InputProfile {
+            transports: &["json"],
+            required: &["model", "input"],
+            optional: &["previous_interaction_id", "system_instruction"],
+        }],
+        "cachedContents" => &[InputProfile {
+            transports: &["json"],
+            required: &["model", "contents"],
+            optional: &["ttl", "displayName", "systemInstruction"],
+        }],
+        "web_search" | "x_search" => &[InputProfile {
+            transports: &["json"],
+            required: &["model", "query"],
+            optional: &["max_results"],
+        }],
+        "proxy_search" => &[InputProfile {
+            transports: &["json"],
+            required: &["model", "query", "connector"],
+            optional: &["max_results"],
+        }],
+        "alpha_search" => &[InputProfile {
+            transports: &["json"],
+            required: &["model", "input"],
+            optional: &["query"],
+        }],
+        "tts" => &[InputProfile {
+            transports: &["json"],
+            required: &["model", "text", "voice_id"],
+            optional: &["language"],
+        }],
+        "stt" => &[InputProfile {
+            transports: &["multipart"],
+            required: &["model", "file"],
+            optional: &["language"],
+        }],
+        "video" => &[InputProfile {
+            transports: &["json"],
+            required: &["model", "prompt", "duration"],
+            optional: &[],
+        }],
+        "realtime" => &[InputProfile {
+            transports: &["ws"],
+            required: &["model"],
+            optional: &[],
+        }],
         "embeddings" => &[InputProfile {
             transports: &["json"],
             required: &["model", "input"],
@@ -94,28 +155,20 @@ pub async fn capabilities(
 ) -> Result<Response> {
     let operation = query.operation.as_deref().unwrap_or("chat");
     let profiles = profiles(operation)?;
-    let images = operation == "images";
+    let (dimension, name, unit) = meter(operation);
     let groups = match query.group_id {
         Some(group) if actor.groups.contains(&id(&group)?) => vec![id(&group)?],
         Some(_) => return Err(ErrorCode::Forbidden),
         None => actor.groups,
     };
-    let models = app
-        .store
-        .models(
-            actor.id,
-            &groups,
-            if images {
-                ledger::Dimension::ImageCount
-            } else {
-                ledger::Dimension::TotalTokens
-            },
-        )
-        .await?;
+    let models = app.store.models(actor.id, &groups, dimension).await?;
     let strings = |values: &[&str]| values.iter().map(|s| (*s).to_owned()).collect();
     let mut entries = Vec::new();
     for row in models {
-        let Some(route) = app.deployment.route(&row.platform, &row.model, operation) else {
+        let Some(route) = app
+            .deployment
+            .route(row.group_id, &row.platform, &row.model, operation)
+        else {
             continue;
         };
         if !route.available(&row) {
@@ -124,15 +177,27 @@ pub async fn capabilities(
         let billable = row.billable;
         let limit = route.limit().to_string();
         for profile in profiles {
-            let (dimension, unit, value) = if images {
-                ("images", "image", "1")
-            } else {
-                ("total_tokens", "token", limit.as_str())
+            let value = match name {
+                "images" | "search_success" => "1".to_owned(),
+                "cache_storage" => u32::MAX.to_string(),
+                "speech" => "10000".to_owned(),
+                "audio" => "600000".to_owned(),
+                "realtime_audio" => "120000".to_owned(),
+                "video" => "15000".to_owned(),
+                _ => limit.clone(),
             };
             entries.push(Capability {
                 platform: row.platform.clone(),
-                access_mode: if app.integrations().is_some() {
-                    "oauth"
+                access_mode: if let Some(config) = app.integrations() {
+                    if config.oauth.values().any(|p| {
+                        p.upstream() == Some(&row.platform)
+                            && p.direct()
+                            && p.models().contains_key(&row.model)
+                    }) {
+                        "direct"
+                    } else {
+                        "oauth"
+                    }
                 } else {
                     "local"
                 }
@@ -142,9 +207,9 @@ pub async fn capabilities(
                 transports: strings(profile.transports),
                 models: vec![row.model.clone()],
                 limits: vec![CapabilityLimit {
-                    dimension: dimension.into(),
+                    dimension: name.into(),
                     unit: unit.into(),
-                    value: value.into(),
+                    value,
                 }],
                 required_fields: strings(profile.required),
                 optional_fields: strings(profile.optional),
@@ -200,7 +265,26 @@ pub async fn create_group(
     headers: HeaderMap,
     Json(body): Json<GroupCreate>,
 ) -> Result<(StatusCode, Json<GroupView>)> {
-    if body.mixed || body.models.is_empty() || body.member_ids.is_empty() {
+    if body.mixed == body.adapters.is_empty()
+        || body.models.is_empty()
+        || body.member_ids.is_empty()
+        || body
+            .display_upstream
+            .iter()
+            .any(|m| !body.models.contains(m))
+        || body.adapters.iter().any(|(name, platform)| {
+            !body.models.contains(name)
+                || !matches!(
+                    (body.platform.as_deref(), platform.as_str()),
+                    (Some("claude"), "antigravity" | "bedrock") | (Some("gemini"), "antigravity")
+                )
+                || !app.integrations().is_some_and(|c| {
+                    c.oauth.values().any(|p| {
+                        p.upstream() == Some(platform.as_str()) && p.models().contains_key(name)
+                    })
+                })
+        })
+    {
         return Err(ErrorCode::Unsatisfied);
     }
     if let Some(config) = app.integrations()
@@ -219,6 +303,10 @@ pub async fn create_group(
             body.platform.unwrap_or_else(|| "simulated".into()),
             body.models.into_iter().map(text).collect::<Result<_>>()?,
             ids(&body.member_ids)?,
+            storage::pg::catalog::ChannelOptions {
+                adapters: body.adapters,
+                display_upstream: body.display_upstream,
+            },
         )
         .await?;
     let row = app
@@ -268,10 +356,10 @@ pub async fn create_account(
             app.integrations().is_none()
                 && matches!(body.platform.as_str(), "simulated" | "compatible")
         }
-        "oauth" => app.integrations().is_some_and(|i| {
-            i.oauth
-                .values()
-                .any(|p| p.upstream() == Some(&body.platform))
+        "oauth" | "direct" => app.integrations().is_some_and(|i| {
+            i.oauth.values().any(|p| {
+                p.upstream() == Some(&body.platform) && p.direct() == (body.access_mode == "direct")
+            })
         }),
         _ => false,
     };
@@ -284,6 +372,7 @@ pub async fn create_account(
     }
     let cmd = command(actor.id, &headers, "create_account", None, &body)?;
     let change = Change {
+        direct: body.access_mode == "direct",
         platform: Some(body.platform),
         name: Some(text(body.name)?),
         enabled: Some(body.enabled),
@@ -319,6 +408,7 @@ pub async fn update_account(
     }
     let cmd = command(actor.id, &headers, "update_account", Some(id), &body)?;
     let change = Change {
+        direct: false,
         platform: None,
         name: body.name.map(text).transpose()?,
         enabled: body.enabled,
@@ -446,7 +536,9 @@ fn group(row: Group) -> GroupView {
         name: row.name,
         revision: row.revision.to_string(),
         models: row.models,
-        mixed: false,
+        mixed: !row.adapters.is_empty(),
+        adapters: row.adapters.into_iter().collect(),
+        display_upstream: row.display_upstream,
     }
 }
 fn account(row: Account) -> AccountView {
@@ -464,6 +556,8 @@ fn account(row: Account) -> AccountView {
         cost_multiplier: Some(row.cost),
         access_mode: if matches!(row.platform.as_str(), "simulated" | "compatible") {
             "local"
+        } else if row.direct {
+            "direct"
         } else {
             "oauth"
         }

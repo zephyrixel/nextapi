@@ -37,7 +37,7 @@ async fn discovery(
             ledger::Dimension::TotalTokens,
         )
         .await?;
-    let gemini = path.starts_with("/v1beta/");
+    let gemini = path.starts_with("/v1beta/") || path.starts_with("/antigravity/v1beta/");
     let codex = path.starts_with("/backend-api/codex/");
     if codex
         && headers
@@ -48,7 +48,9 @@ async fn discovery(
     }
     let mut pinned = Vec::new();
     let operations: &[&str] = if gemini {
-        &["generateContent"]
+        &["generateContent", "interactions"]
+    } else if material.dedicated {
+        &["messages", "generateContent"]
     } else if codex {
         &["responses"]
     } else {
@@ -56,23 +58,35 @@ async fn discovery(
     };
     let mut data = Vec::new();
     for row in models {
-        if !row.billable || name.as_ref().is_some_and(|name| *name != row.model) {
+        if material.dedicated && row.platform != "antigravity"
+            || !row.billable
+            || name.as_ref().is_some_and(|name| *name != row.model)
+        {
             continue;
         }
-        if operations.iter().any(|operation| {
-            app.deployment
-                .route(&row.platform, &row.model, operation)
-                .is_some_and(|route| route.available(&row))
-        }) {
+        let supported: Vec<_> = operations
+            .iter()
+            .copied()
+            .filter(|operation| {
+                app.deployment
+                    .route(row.group_id, &row.platform, &row.model, operation)
+                    .is_some_and(|route| route.available(&row))
+            })
+            .collect();
+        if !supported.is_empty() {
             if codex
-                && matches!(app.deployment.route(&row.platform,&row.model,"responses"),
+                && matches!(app.deployment.route(row.group_id,&row.platform,&row.model,"responses"),
                 Some(routing::Route::Remote{model,..}) if model.pinned)
             {
                 pinned.push(row.model.clone());
             }
             data.push(if gemini {
+                let mut methods = supported;
+                if methods.contains(&"generateContent") {
+                    methods.push("countTokens")
+                }
                 json!({"name":format!("models/{}",row.model),"displayName":row.model,
-                    "supportedGenerationMethods":["generateContent","countTokens"]})
+                    "supportedGenerationMethods":methods})
             } else {
                 json!({"id":row.model,"object":"model","created":0,"owned_by":row.platform})
             });
@@ -204,7 +218,9 @@ async fn count_input(
                     || c.max_tokens.is_some()
                     || c.service_tier.is_some()
             }
-            Input::Generate { body, .. } => body.max_output().is_some(),
+            Input::Generate { body, .. } => {
+                body.max_output().is_some() || body.cached_content.is_some()
+            }
             _ => true,
         }
     {
@@ -220,9 +236,13 @@ async fn count_input(
         .store
         .catalog(invocation.group.get(), input.model(), None)
         .await?;
+    if material.dedicated && catalog.route.platform != chat::Platform::Antigravity {
+        return Err(ErrorCode::Unsatisfied);
+    }
     let route = app
         .deployment
         .route(
+            invocation.group.get(),
             catalog.route.platform.as_str(),
             input.model(),
             input.operation(),

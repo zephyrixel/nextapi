@@ -14,6 +14,15 @@ pub enum Platform {
     Openai,
     Claude,
     Gemini,
+    Antigravity,
+    Grok,
+    Kimi,
+    Zhipu,
+    Deepseek,
+    Minimax,
+    OpencodeGo,
+    OllamaCloud,
+    Bedrock,
     Github,
     Google,
     Linuxdo,
@@ -27,14 +36,25 @@ pub struct Config {
     pub platform: Platform,
     pub issuer: Option<String>,
     pub display_name_field: Option<String>,
+    #[serde(default)]
+    pub direct: bool,
+    pub mode: Option<crate::profile::Mode>,
+    pub region: Option<String>,
+    pub project: Option<String>,
+    pub api_url: Option<String>,
+    #[serde(default)]
     pub authorize_url: String,
+    #[serde(default)]
     pub token_url: String,
     pub models_url: Option<String>,
     pub quota_url: Option<String>,
+    pub search: Option<crate::action::Connector>,
     pub personal_account: Option<String>,
     pub resource_url: String,
+    #[serde(default)]
     pub client_id: String,
     pub client_secret: Option<String>,
+    #[serde(default)]
     pub scope: String,
     #[serde(default)]
     pub allow_registration: bool,
@@ -52,6 +72,7 @@ pub struct Provider {
     pub(crate) local: bool,
     callback: String,
     authorize: Url,
+    pub(crate) api: Url,
     pub(crate) resource: Url,
 }
 
@@ -67,8 +88,12 @@ pub enum Error {
 #[derive(Serialize, Deserialize)]
 pub struct Tokens {
     #[serde(skip)]
-    signed_subject: Option<String>,
+    pub(crate) signed_subject: Option<String>,
     pub access_token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) aws_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) aws_session: Option<String>,
     pub refresh_token: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
 }
@@ -87,10 +112,48 @@ pub fn endpoint(value: &str, local: bool) -> Result<Url, Error> {
 }
 
 impl Provider {
-    pub fn new(config: Config, callback: String, local: bool) -> Result<Self, Error> {
-        let authorize = endpoint(&config.authorize_url, local)?;
-        endpoint(&config.token_url, local)?;
+    pub fn new(mut config: Config, callback: String, local: bool) -> Result<Self, Error> {
         let resource = endpoint(&config.resource_url, local)?;
+        let api = match &config.api_url {
+            Some(url) => {
+                let api = endpoint(url, local)?;
+                if api.path() != "/"
+                    || api.query().is_some()
+                    || config.platform.upstream().is_none()
+                {
+                    return Err(Error::Invalid);
+                }
+                api
+            }
+            None => resource.clone(),
+        };
+        config.validate_profile()?;
+        if config.platform == Platform::OpencodeGo {
+            for model in config.models.values_mut() {
+                model.opencode(config.mode == Some(crate::profile::Mode::Zen));
+            }
+        }
+        if let Some(connector) = &config.search {
+            endpoint(&connector.url, local)?;
+            if config.platform.upstream().is_none()
+                || connector.groups.is_empty()
+                || connector.groups.iter().any(|g| *g <= 0)
+                || connector.quota == 0
+                || connector.authorization.trim().is_empty()
+                || connector
+                    .authorization
+                    .parse::<reqwest::header::HeaderValue>()
+                    .is_err()
+            {
+                return Err(Error::Invalid);
+            }
+        }
+        let authorize = if config.direct {
+            resource.clone()
+        } else {
+            endpoint(&config.token_url, local)?;
+            endpoint(&config.authorize_url, local)?
+        };
         endpoint(&callback, local)?;
         match (&config.issuer, config.platform) {
             (Some(issuer), Platform::Oidc)
@@ -103,27 +166,35 @@ impl Provider {
             .into_iter()
             .flatten()
         {
-            if endpoint(url, local)?.origin() != resource.origin() {
+            if ![resource.origin(), api.origin()].contains(&endpoint(url, local)?.origin()) {
                 return Err(Error::Invalid);
             }
         }
-        if (config.quota_url.is_some() && config.platform != Platform::Openai)
+        if (config.quota_url.is_some()
+            && !matches!(
+                config.platform,
+                Platform::Openai
+                    | Platform::Grok
+                    | Platform::Deepseek
+                    | Platform::Kimi
+                    | Platform::Zhipu
+                    | Platform::Minimax
+                    | Platform::OllamaCloud
+                    | Platform::OpencodeGo
+            ))
             || config.personal_account.as_ref().is_some_and(|id| {
-                config.quota_url.is_none()
+                config.platform != Platform::Openai
+                    || config.quota_url.is_none()
                     || id.is_empty()
                     || id.len() > 128
                     || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
             })
-            || authorize.query().is_some()
+            || (!config.direct && authorize.query().is_some())
             || config
                 .models
                 .iter()
                 .any(|(alias, model)| !model.valid(alias, config.platform))
-            || (!config.models.is_empty()
-                && !matches!(
-                    config.platform,
-                    Platform::Openai | Platform::Claude | Platform::Gemini
-                ))
+            || (!config.models.is_empty() && config.platform.upstream().is_none())
             || config.anthropic_beta.as_deref().is_some_and(|s| {
                 config.platform != Platform::Claude
                     || s.parse::<reqwest::header::HeaderValue>().is_err()
@@ -132,8 +203,8 @@ impl Provider {
                 .display_name_field
                 .as_deref()
                 .is_some_and(|s| config.issuer.is_none() || s.is_empty() || s.len() > 64)
-            || config.scope.trim().is_empty()
-            || config.client_id.trim().is_empty()
+            || (!config.direct
+                && (config.scope.trim().is_empty() || config.client_id.trim().is_empty()))
             || config
                 .client_secret
                 .as_ref()
@@ -148,6 +219,7 @@ impl Provider {
             local,
             callback,
             authorize,
+            api,
             resource,
         })
     }
@@ -158,12 +230,10 @@ impl Provider {
         }
     }
     pub fn upstream(&self) -> Option<&'static str> {
-        match self.config.platform {
-            Platform::Openai => Some("openai"),
-            Platform::Claude => Some("claude"),
-            Platform::Gemini => Some("gemini"),
-            _ => None,
-        }
+        self.config.platform.upstream()
+    }
+    pub fn direct(&self) -> bool {
+        self.config.direct
     }
     pub fn registration(&self) -> bool {
         self.config.allow_registration && self.upstream().is_none()
@@ -175,6 +245,29 @@ impl Provider {
         if let Some(issuer) = &c.issuer {
             return URL_SAFE_NO_PAD
                 .encode(Sha256::digest(format!("oidc\n{issuer}\n{}", c.client_id)));
+        }
+        if c.direct
+            || c.api_url.is_some()
+            || c.project.is_some()
+            || c.mode.is_some()
+            || c.region.is_some()
+        {
+            return URL_SAFE_NO_PAD.encode(Sha256::digest(format!(
+                "{:?}",
+                (
+                    c.platform.upstream(),
+                    c.direct,
+                    c.mode,
+                    &c.authorize_url,
+                    &c.token_url,
+                    &c.resource_url,
+                    &c.api_url,
+                    &c.client_id,
+                    &c.region,
+                    &c.project,
+                    &c.personal_account
+                )
+            )));
         }
         let suffix = c
             .personal_account
@@ -207,7 +300,10 @@ impl Provider {
         if self.config.issuer.is_some() {
             q.append_pair("nonce", &crate::oidc::nonce(verifier));
         }
-        if self.config.platform == Platform::Gemini {
+        if matches!(
+            self.config.platform,
+            Platform::Gemini | Platform::Antigravity
+        ) {
             q.append_pair("access_type", "offline")
                 .append_pair("prompt", "consent")
                 .append_pair("include_granted_scopes", "true");
@@ -217,7 +313,7 @@ impl Provider {
     }
 
     pub async fn exchange(&self, code: &str, state: &str, verifier: &str) -> Result<Tokens, Error> {
-        if code.trim().is_empty() || code.len() > 4096 {
+        if self.direct() || code.trim().is_empty() || code.len() > 4096 {
             return Err(Error::Invalid);
         }
         let mut fields = vec![
@@ -308,6 +404,8 @@ impl Provider {
             Tokens {
                 signed_subject: None,
                 access_token: t.access_token,
+                aws_id: None,
+                aws_session: None,
                 refresh_token: t.refresh_token,
                 expires_at,
             },
@@ -316,9 +414,7 @@ impl Provider {
     }
 
     pub(crate) fn resource(&self, tokens: &Tokens) -> RequestBuilder {
-        self.client
-            .get(self.resource.clone())
-            .bearer_auth(&tokens.access_token)
+        self.authorized(self.client.get(self.resource.clone()), tokens)
             .header("accept", "application/json")
     }
     pub async fn subject(&self, tokens: &Tokens) -> Result<(String, Option<String>), Error> {
@@ -359,12 +455,30 @@ impl Provider {
         if self.upstream().is_none() {
             return Err(Error::Denied);
         }
-        let req = self.headers(self.resource(tokens));
+        let req = if self.config.platform == Platform::Bedrock {
+            crate::bedrock::sign(
+                self.client.get(self.resource.clone()),
+                self.config.region.as_deref().ok_or(Error::Invalid)?,
+                tokens,
+                &[],
+            )?
+        } else {
+            self.resource(tokens)
+        };
         let json = read(req).await?;
         if !json.is_object() || json.get("error").is_some() {
             return Err(Error::Invalid);
         }
         Ok(())
+    }
+
+    pub(crate) fn authorized(&self, req: RequestBuilder, tokens: &Tokens) -> RequestBuilder {
+        let req = match (self.config.platform, self.direct()) {
+            (Platform::Gemini, true) => req.header("x-goog-api-key", &tokens.access_token),
+            (Platform::Claude, true) => req.header("x-api-key", &tokens.access_token),
+            _ => req.bearer_auth(&tokens.access_token),
+        };
+        self.headers(req)
     }
 
     pub(crate) fn headers(&self, mut req: RequestBuilder) -> RequestBuilder {

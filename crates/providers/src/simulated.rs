@@ -87,8 +87,10 @@ impl SimulatedConnector {
         {
             return Err(Proof::Rejected);
         }
-        check_response(&response, input.stream)?;
+        check_response(&response, input.stream, false)?;
         Ok(Exchange {
+            wrapper: None,
+            display: None,
             response,
             pull: (platform == "simulated" && input.stream).then_some((account, call)),
             decoder: Some(decoder),
@@ -109,7 +111,7 @@ impl SimulatedConnector {
             .send()
             .await
             .map_err(|_| Proof::Unknown)?;
-        check_response(&response, true)?;
+        check_response(&response, true, false)?;
         exchange.response = response;
         Ok(())
     }

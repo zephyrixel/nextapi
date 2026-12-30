@@ -83,6 +83,9 @@ pub async fn start(
 ) -> Result<Response> {
     let config = app.integrations().ok_or(ErrorCode::NotFound)?;
     let provider = config.oauth.get(&name).ok_or(ErrorCode::NotFound)?;
+    if provider.direct() {
+        return Err(ErrorCode::Unsatisfied);
+    }
     if let Some(path) = destination.return_to.as_deref()
         && (provider.upstream().is_some()
             || !matches!(
@@ -121,7 +124,7 @@ pub async fn start(
                 .accounts(Some(account))
                 .await?
                 .iter()
-                .any(|row| row.enabled && row.platform == platform)
+                .any(|row| row.enabled && !row.direct && row.platform == platform)
             {
                 return Err(ErrorCode::Unsatisfied);
             }

@@ -60,7 +60,14 @@ impl Plan {
             || selection.candidates.is_empty()
             || !matches!(
                 route.dimension,
-                ledger::Dimension::TotalTokens | ledger::Dimension::ImageCount
+                ledger::Dimension::TotalTokens
+                    | ledger::Dimension::ImageCount
+                    | ledger::Dimension::CacheStorage
+                    | ledger::Dimension::SearchSuccess
+                    | ledger::Dimension::Speech
+                    | ledger::Dimension::Audio
+                    | ledger::Dimension::RealtimeAudio
+                    | ledger::Dimension::Video
             )
             || (!matches!(route.platform, Platform::Compatible | Platform::Simulated)
                 && selection

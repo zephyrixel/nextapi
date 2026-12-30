@@ -29,8 +29,8 @@ pub async fn context(State(app): State<Services>, req: Request, next: Next) -> R
     REQUEST_ID
         .scope(request_id.clone(), async move {
             let payment_callback = req.uri().path().starts_with("/payments/");
-            let gemini = req.uri().path().starts_with("/v1beta/");
-            let messages = req.uri().path().starts_with("/v1/messages");
+            let gemini = req.uri().path().starts_with("/v1beta/") || req.uri().path().starts_with("/antigravity/v1beta/");
+            let messages = req.uri().path().starts_with("/v1/messages") || req.uri().path().starts_with("/antigravity/v1/messages");
             let mut res = next.run(req).await;
             if !payment_callback
                 && res.status().is_client_error()

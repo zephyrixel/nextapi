@@ -21,6 +21,13 @@ pub(super) struct Root {
 }
 
 impl Root {
+    fn evidence_dimension(&self) -> &str {
+        if self.dimension == "total_tokens" {
+            "tokens"
+        } else {
+            &self.dimension
+        }
+    }
     pub(super) async fn lock(tx: &mut Tx<'_>, call: i64) -> Result<Self> {
         Ok(sqlx::query_as("SELECT c.dimension,q.subscription_id,c.user_id,c.state,c.generation,a.id attempt,a.account_id,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,array_append(p.factors,q.price_factor::text) factors,p.steps,
             a.multiplier::text multiplier,c.units,
@@ -70,7 +77,7 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
                 "SELECT input_units,service_tier,cached_input,cache_written FROM observations WHERE attempt_id=$1 AND evidence_no=1 AND dimension=$2",
             )
             .bind(root.attempt)
-            .bind(if root.dimension == "images" { "images" } else { "tokens" })
+            .bind(root.evidence_dimension())
             .fetch_one(&mut **tx).await?;
             if Some(i64::from(usage.total)) != root.units
                 || usage.input.map(i64::from) != input
@@ -98,6 +105,21 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
     if root.bound && released {
         return Err(Error::Conflict);
     }
+    if root.dimension == "cache_storage" {
+        if released {
+            sqlx::query("UPDATE provider_objects SET modifying=NULL WHERE modifying=$1")
+                .bind(id)
+                .execute(&mut **tx)
+                .await?;
+        } else if review {
+            // Manual confirmation proves the charge but supplies no remote
+            // expiry. Retire the affected name instead of reusing stale data.
+            sqlx::query("DELETE FROM provider_objects WHERE modifying=$1")
+                .bind(id)
+                .execute(&mut **tx)
+                .await?;
+        }
+    }
     let mut billed = None;
     let mut spent = None;
     let mut units = None;
@@ -108,7 +130,9 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
 
     let (state, acceptance) = match cmd.proof {
         Proof::Complete(n) => {
-            if (n.input.is_some() || n.tier.is_some()) && root.dimension == "images" {
+            if (n.input.is_some() || n.tier.is_some()) && root.dimension != "total_tokens"
+                || root.dimension == "search_success" && n.total != 1
+            {
                 return Err(Error::Invalid);
             }
             let amount = root.rate.charge(n)?;
@@ -162,7 +186,7 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
         INSERT INTO observations(attempt_id,dimension,evidence_no,units,source,input_units,service_tier,cached_input,cache_written) SELECT id,$10,1,$5,$6,$13,$15,$16,$17 FROM attempt WHERE $5::bigint IS NOT NULL
     ), done AS (
         UPDATE calls c SET state=$7,units=$5,amount=$8,
-            output_attempt=CASE WHEN $5 IS NOT NULL AND NOT $9 AND $10='tokens' THEN a.id ELSE c.output_attempt END
+            output_attempt=CASE WHEN $5 IS NOT NULL AND NOT $9 AND $10<>'images' THEN a.id ELSE c.output_attempt END
         FROM attempt a WHERE c.id=a.call_id
         RETURNING c.id,c.generation,c.amount
     ), freed AS (
@@ -173,7 +197,7 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
         SELECT 'call',id,'subscription',-amount FROM done WHERE $12 AND amount IS NOT NULL
     ) INSERT INTO outbox(source,kind) SELECT id,$7 FROM done RETURNING id")
         .bind(root.attempt).bind(acceptance).bind(spent).bind(cmd.cause).bind(units)
-        .bind(if review { "review" } else { "provider" }).bind(state).bind(billed).bind(review).bind(if root.dimension=="images" {"images"}else{"tokens"})
+        .bind(if review { "review" } else { "provider" }).bind(state).bind(billed).bind(review).bind(root.evidence_dimension())
         .bind(root.account_id).bind(root.subscription_id.is_some()).bind(input).bind(root.bound).bind(tier).bind(cached_input).bind(written)
         .fetch_optional(&mut **tx).await?.ok_or(Error::Conflict)?;
     Ok(())
@@ -307,9 +331,24 @@ impl PgStore {
     }
 
     pub async fn finish_history(&self, cmd: Finish, history: Option<&[u8]>) -> Result<()> {
+        self.finish_native(cmd, history, None).await
+    }
+
+    pub async fn finish_native(
+        &self,
+        cmd: Finish,
+        history: Option<&[u8]>,
+        object: Option<&provider_objects::Change>,
+    ) -> Result<()> {
         let mut tx = self.settlement.begin().await?;
         let root = Root::lock(&mut tx, cmd.lease.call.get()).await?;
         apply(&mut tx, &root, cmd, false).await?;
+        if let Some(change) = object
+            && root.state == "running"
+            && matches!(cmd.proof, Proof::Complete(_))
+        {
+            change.apply(&mut tx, cmd.lease).await?;
+        }
         if let Some(sealed) = history
             && root.state == "running"
             && matches!(cmd.proof, Proof::Complete(_))

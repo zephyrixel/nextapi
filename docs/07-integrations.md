@@ -1,10 +1,10 @@
 # 07 · 集成配置与本地核验
 
-[优先级与范围](06-gap-plan.md) · [回环实验](../tools/m1/integrations.py) · [HTTP 路由](../crates/nextapi/src/http/mod.rs)
+[优先级与范围](06-gap-plan.md) · [扩展平台与搜索](08-client-adaptation.md#p2-a-config) · [回环实验](../tools/m1/integrations.py) · [HTTP 路由](../crates/nextapi/src/http/mod.rs)
 
 ## 启动边界
 
-默认构建只接受 `NEXTAPI_MODE=integration`。设置 `NEXTAPI_INTEGRATIONS` 为受限 JSON 配置文件路径。数据库、Redis 和监听地址沿用 `NEXTAPI_DATABASE`、`NEXTAPI_REDIS`、`NEXTAPI_LISTEN`。监听仍限回环。先运行 `nextapi preflight` 只读检查配置、数据库和 Redis，确认空库或安装状态。再运行 `nextapi init` 应用截至 0068 的迁移，已有安装保留原用户，再运行 `nextapi serve`。首次安装按原 CLI 约定从标准输入接收账号。不要为已运行的仿真库接入真实资金。
+默认构建只接受 `NEXTAPI_MODE=integration`。设置 `NEXTAPI_INTEGRATIONS` 为受限 JSON 配置文件路径。数据库、Redis 和监听地址沿用 `NEXTAPI_DATABASE`、`NEXTAPI_REDIS`、`NEXTAPI_LISTEN`。监听仍限回环。先运行 `nextapi preflight` 只读检查配置、数据库和 Redis，确认空库或安装状态。再运行 `nextapi init` 应用截至 0076 的迁移，已有安装保留原用户，再运行 `nextapi serve`。首次安装按原 CLI 约定从标准输入接收账号。不要为已运行的仿真库接入真实资金。
 
 文件仅挂载给服务进程。未知字段会拒绝启动。不要记录配置、授权回调查询串、收银跳转地址、订单组件引用、EasyPay 查单请求或原始报文。密钥由部署环境提供，不写入仓库。变更配置需重启。测试用例的 `Providers.config` 按需生成完整的临时结构。
 
@@ -25,9 +25,9 @@
 
 ## 授权
 
-每个提供方配置 `platform`、`authorize_url`、`token_url`、`resource_url`、`client_id` 和 `scope`。有需要时注入 `client_secret`。授权 URL 不带查询串，实际回调需注册为站点源加 `/api/v2/oauth/{provider}/callback`。启用 `callback_alias` 则改用 `/api/v2/auth/callback/{provider}`，每个提供方只接受所配置的路径。外部登录 start 查询参数 `return_to` 仅可选 `/auth/callback`、`/profile`、`/dashboard` 或 `/purchase`，账户授权固定回管理页。凭据来源由注册应用及其许可决定，禁止复用第三方 CLI 身份。令牌响应走 JSON，账号授权要求正整数有效秒数。资源端点配置为允许 GET、Bearer 鉴权、返回 JSON 的低成本接口，单次响应上限 512 KiB。
+委托授权的提供方配置 `platform`、`authorize_url`、`token_url`、`resource_url`、`client_id` 和 `scope`。有需要时注入 `client_secret`。授权 URL 不带查询串，实际回调需注册为站点源加 `/api/v2/oauth/{provider}/callback`。启用 `callback_alias` 则改用 `/api/v2/auth/callback/{provider}`，每个委托提供方只接受所配置的路径。外部登录 start 查询参数 `return_to` 仅可选 `/auth/callback`、`/profile`、`/dashboard` 或 `/purchase`，账户授权固定回管理页。凭据来源由注册应用及其许可决定，禁止复用第三方 CLI 身份。令牌响应走 JSON，账号授权要求正整数有效秒数。资源端点配置为允许 GET、Bearer 鉴权、返回 JSON 的低成本接口，单次响应上限 512 KiB。
 
-- 上游选 `openai`、`claude` 或 `gemini`，对应同名分组与账号平台。创建账号时 `access_mode` 为 `oauth`。Claude 可配 `anthropic_beta`。Gemini 请求离线访问。先由管理员建组、建账号，在账号页发起授权，或在 start 请求选择 account 并带字符串 account_id。
+- 基础上游 `openai`、`claude`、`gemini` 对应同名分组与账号平台。委托授权建号时 `access_mode` 为 `oauth`。Claude 可配 `anthropic_beta`。Gemini 请求离线访问。先由管理员建组、建账号，在账号页发起授权，或在 start 请求选择 account 并带字符串 account_id。
 - 用户身份选 `github`、`google`、`linuxdo`、`userinfo` 或 `oidc`。GitHub 和 LinuxDo 取正整数 id，其他取稳定 sub。只接受来自已配置用户信息端点的主体。显式选择 `bind` 需本地会话。默认关闭新建，开启 `allow_registration` 后可选择 `register`，新用户没有管理权限和组。登录选 `login`。外部注册与邮箱注册独立配置。要求所有新用户经过邮箱邀请、协议或站点挑战时，须关闭外部注册。
 - `oidc` 要求 `issuer` 和含 `openid` 的 `scope`。发现文档中的签发方、授权、换码和用户信息端点须与配置一致。每次回调取当前 JWKS，用唯一匹配的 RSA 签名公钥校验 RS256，核对签发方、受众、授权方、有效期、nonce 和 UserInfo 主体。普通 `userinfo` 不做这项验签。
 - GET `/api/v2/public/integrations` 获取非敏感选项。POST `/api/v2/oauth/{provider}/start` 需要同源 Origin。一次流程有效 10 分钟，同一浏览器同一提供方同时只保留最新发起的绑定。浏览器使用返回的授权地址导航。回调只接受对应浏览器，消费后重试需重新发起。主会话 Cookie 保持 SameSite=Strict，流程 Cookie 使用 SameSite=Lax 且仅发送给对应回调路径。跨站顶层 GET 可省略主会话 Cookie。账号授权和身份绑定须通过服务端原会话校验，显式携带其他会话、空值、重名 Cookie 或已退出均拒绝。写入前重验用户、会话版本和有效期。GET `/api/v2/me/identities` 仅返回本人已绑定且当前配置可用的登录提供方名称。更改应用或资源端点会改变授权命名空间，需先安排重新绑定。
@@ -55,6 +55,8 @@
 GET `/api/v2/admin/audit` 按事件编号倒序分页，支持 `before` 和 1–100 的 `limit`。详情在同路径追加事件编号。列表和详情仅含编号、操作者、动作、对象、时间。未提供审计删除或自动保留期配置。运维页 `/admin/ops` 读取 `/api/v2/admin/ingress`，统计本进程启动以来的入口拒绝数和当前依赖就绪状态。重启会重置计数。
 
 ## 推理接入
+
+直连授权、九个扩展平台、混合分组、Gemini 会话与缓存、搜索和 Grok 媒体按 [P2-A 配置说明](08-client-adaptation.md#p2-a-config)接入。下文介绍基础平台的常规配置。
 
 在对应上游的 OAuth 配置内增加 `models` 对象。键为组内公开模型名，每项有两个必填字段。名称只允许 1 到 128 个 ASCII 字母、数字及 `._:-`，同平台同公开名只能属于一个提供方。未配置映射的应用只能做授权和探测。进程不接受 `NEXTAPI_MODEL` 覆盖真实端点。
 
@@ -132,7 +134,7 @@ GET `/v1/usage` 使用和推理相同的调用凭证，不接受查询参数。�
 
 ### 账号探测、图片和备份
 
-- 上游可配置与 `resource_url` 同源的 `models_url` 和 OpenAI `quota_url`。管理员先探测再应用目录，拉取失败保留上次应用结果。额度展示来源和采样时间，样本超过十分钟或超过重置时间按未知处理。可选 `personal_account` 要求匹配个人账户和套餐。账号页可设置 60 至 600 秒探测周期。
+- 目录 `models_url` 与受支持平台的 `quota_url` 需和 `resource_url` 或 `api_url` 同源。管理员先探测再应用目录，拉取失败保留上次应用结果。额度展示来源和采样时间，样本超过十分钟或超过重置时间按未知处理。OpenAI 可选 `personal_account`，要求匹配个人账户和套餐。账号页可设置 60 至 600 秒探测周期。
 - 顶层 `proxies` 按名称配置 `url`、授权组数组 `groups`、可选的 `expires_at` 与 `fallback`。仅绑定到全部关联组均获准的账号。主代理失效时只用获准且有效的指定备选代理，无可用备选则拒绝该出站。不要将代理交给不受信任的运营者。
 - OpenAI 图片模型须在 `operations` 显式启用 `images` 并发布按张计价的价格。同步 `POST /v1/images/generations` 接受 1 张，超过等待期可返回 202 和任务编号。异步 `POST /v1/images/generations/async` 接受 1 至 4 张。两者均需幂等键，支持 1024×1024 PNG。批次取消只释放排队项，单项和 ZIP 下载沿用原授权。对象与入账在 PostgreSQL 同事务发布。保留期按新任务采用的存储配置计算，默认 24 小时，可设 1 至 720 小时。
 - 图片编辑使用 `POST /v1/images/edits`，PNG 图片字段最多 8 MiB。Responses 的图片工具限单一图片调用。批次取消和归档使用批次编号，单图下载使用实际完成项编号。仍在使用或有对象的存储配置不能退役。

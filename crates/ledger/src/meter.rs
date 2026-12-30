@@ -13,6 +13,7 @@ pub enum Dimension {
     SearchSuccess,
     Speech,
     Audio,
+    RealtimeAudio,
     Request,
 }
 
@@ -25,6 +26,7 @@ pub enum Unit {
     Characters,
     Requests,
     ByteSeconds,
+    TokenSeconds,
 }
 
 impl Dimension {
@@ -36,9 +38,11 @@ impl Dimension {
             | Self::Reasoning
             | Self::CacheRead
             | Self::CacheWrite => *unit == Unit::Tokens,
-            Self::CacheStorage => *unit == Unit::ByteSeconds,
+            Self::CacheStorage => matches!(unit, Unit::ByteSeconds | Unit::TokenSeconds),
             Self::ImageCount | Self::Image { .. } => *unit == Unit::Images,
-            Self::Video | Self::Audio => matches!(unit, Unit::Seconds | Unit::Milliseconds),
+            Self::Video | Self::Audio | Self::RealtimeAudio => {
+                matches!(unit, Unit::Seconds | Unit::Milliseconds)
+            }
             Self::SearchSuccess | Self::Request => *unit == Unit::Requests,
             Self::Speech => *unit == Unit::Characters,
         }

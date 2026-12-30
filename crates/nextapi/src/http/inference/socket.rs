@@ -142,6 +142,7 @@ async fn exchange(
         Input::Conversation(chat, format),
         false,
         Some(digest(format!("{key}/{id}"))),
+        None,
     )
     .await?;
     while let Some(frame) = rx.recv().await {

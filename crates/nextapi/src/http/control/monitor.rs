@@ -15,6 +15,8 @@ pub struct ProbeSample {
     directory: String,
     quota_source: Option<String>,
     remaining_percent: Option<i32>,
+    quota_unit: Option<String>,
+    quota_value: Option<String>,
     resets_at: Option<String>,
     fresh: bool,
 }
@@ -96,6 +98,8 @@ pub async fn monitor(
                 directory: s.directory,
                 quota_source: s.source,
                 remaining_percent: s.remaining,
+                quota_unit: s.quota_unit,
+                quota_value: s.quota_value,
                 resets_at: s.resets_at.map(|t| t.to_rfc3339()),
                 fresh: s.fresh,
             })

@@ -62,12 +62,23 @@ pub async fn enforce(
     }
     let inference = path.starts_with("/v1/")
         || path.starts_with("/v1beta/")
+        || path.starts_with("/antigravity/")
         || path.starts_with("/ws/")
         || path.starts_with("/backend-api/codex/")
         || path.starts_with("/models/")
         || matches!(
             path,
-            "/models" | "/chat/completions" | "/responses" | "/responses/compact"
+            "/tts"
+                | "/stt"
+                | "/realtime"
+                | "/videos/generations"
+                | "/models"
+                | "/web_search"
+                | "/x_search"
+                | "/alpha/search"
+                | "/chat/completions"
+                | "/responses"
+                | "/responses/compact"
         );
     if inference
         && (headers.contains_key("anthropic-beta")
@@ -112,8 +123,12 @@ pub async fn enforce(
         ("control", 2400)
     } else if matches!(
         path,
-        "/v1/messages/count_tokens" | "/v1/responses/input_tokens"
-    ) || (path.starts_with("/v1beta/models/") && path.ends_with(":countTokens"))
+        "/v1/messages/count_tokens"
+            | "/antigravity/v1/messages/count_tokens"
+            | "/v1/responses/input_tokens"
+    ) || ((path.starts_with("/v1beta/models/")
+        || path.starts_with("/antigravity/v1beta/models/"))
+        && path.ends_with(":countTokens"))
     {
         ("count", 120)
     } else if inference {

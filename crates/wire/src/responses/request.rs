@@ -13,6 +13,11 @@ pub fn count_request(input: &Chat, model: &str) -> Result<Value, Error> {
                 history.push(json!(message));
             }
             Message::Assistant {
+                reasoning_content: Some(_),
+                ..
+            } => return Err(Error::Unsupported),
+            Message::Assistant {
+                reasoning_content: None,
                 content,
                 text_blocks,
                 tool_calls,

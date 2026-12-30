@@ -99,20 +99,27 @@ pub async fn content(State(app): State<Services>) -> Result<Json<PublicContent>>
             .collect();
         if !p.public_groups.is_empty() {
             for row in app.store.public_prices(&p.public_groups).await? {
-                let ops: &[&str] = if row.dimension == "images" {
-                    &["images"]
-                } else {
-                    &[
+                let ops: &[&str] = match row.dimension.as_str() {
+                    "images" => &["images"],
+                    "total_tokens" => &[
                         "chat",
                         "responses",
                         "messages",
                         "generateContent",
                         "embeddings",
-                    ]
+                        "interactions",
+                    ],
+                    "search_success" => &["web_search", "alpha_search", "x_search", "proxy_search"],
+                    "cache_storage" => &["cachedContents"],
+                    "speech" => &["tts"],
+                    "video" => &["video"],
+                    "audio" => &["stt"],
+                    "realtime_audio" => &["realtime"],
+                    _ => continue,
                 };
                 if !ops.iter().any(|op| {
                     app.deployment
-                        .route(&row.platform, &row.model, op)
+                        .route(row.group_id, &row.platform, &row.model, op)
                         .is_some()
                 }) {
                     continue;

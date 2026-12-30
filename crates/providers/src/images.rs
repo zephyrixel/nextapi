@@ -19,15 +19,16 @@ impl Provider {
         prompt: &str,
         source: Option<Vec<u8>>,
     ) -> Result<Vec<u8>, ImageFailure> {
+        let grok = self.config.platform == crate::oauth::Platform::Grok;
+        if grok && source.is_some() {
+            return Err(ImageFailure::NotSent);
+        }
         let path = if source.is_some() {
             "/v1/images/edits"
         } else {
             "/v1/images/generations"
         };
-        let url = self
-            .resource
-            .join(path)
-            .map_err(|_| ImageFailure::NotSent)?;
+        let url = self.api.join(path).map_err(|_| ImageFailure::NotSent)?;
         let base = self
             .headers(self.client.post(url))
             .bearer_auth(&tokens.access_token)
@@ -47,6 +48,8 @@ impl Provider {
                     .text("size", "1024x1024")
                     .text("output_format", "png"),
             )
+        } else if grok {
+            base.json(&serde_json::json!({"model":model,"prompt":prompt,"n":1,"response_format":"b64_json","aspect_ratio":"1:1"}))
         } else {
             base.json(&serde_json::json!({"model":model,"prompt":prompt,"n":1,"size":"1024x1024","output_format":"png"}))
         };
@@ -88,6 +91,30 @@ impl Provider {
             .filter(|bytes| bytes.len() <= MAX_BYTES)
             .ok_or(ImageFailure::Uncertain)
     }
+}
+
+/// Only Grok outputs may be JPEG. Keep edit uploads and OpenAI outputs PNG-only.
+pub fn clean_output(bytes: Vec<u8>, grok: bool) -> Option<Vec<u8>> {
+    if grok && bytes.starts_with(&[0xff, 0xd8]) {
+        let mut reader =
+            image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(2048);
+        limits.max_image_height = Some(2048);
+        limits.max_alloc = Some(32 * 1024 * 1024);
+        reader.limits(limits);
+        let raster = reader.decode().ok()?;
+        if raster.width() != raster.height() || raster.width() < 512 {
+            return None;
+        }
+        let mut out = Cursor::new(Vec::new());
+        raster
+            .resize_exact(1024, 1024, image::imageops::FilterType::Triangle)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .ok()?;
+        return Some(out.into_inner());
+    }
+    clean_png(bytes)
 }
 
 /// Reject truncated or oversized rasters and remove text chunks/metadata.

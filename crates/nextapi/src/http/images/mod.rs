@@ -50,9 +50,20 @@ async fn submit(
         }
         return Ok(app.store.enqueue_image(cmd, inv, alias).await?);
     };
+    let platform = app
+        .store
+        .groups(Some(inv.group.get()))
+        .await?
+        .pop()
+        .ok_or(ErrorCode::NotFound)?
+        .platform;
+    if platform == "grok" && body.source.is_some() {
+        return Err(ErrorCode::Unsatisfied);
+    }
     let (provider, model) = config
         .oauth
         .iter()
+        .filter(|(_, p)| p.upstream() == Some(platform.as_str()))
         .find_map(|(name, p)| p.route(&alias, "images").map(|(_, m)| (name, m)))
         .ok_or(ErrorCode::Unsatisfied)?;
     let batch = inv.id.get();
@@ -105,7 +116,7 @@ async fn download(app: &Services, inv: &Invocation, id: i64, batch: bool) -> Res
         ("application/zip", bytes)
     } else {
         let task = app.store.image(inv, id, ImageAction::Content).await?;
-        let mime = if task.platform == "openai" {
+        let mime = if matches!(task.platform.as_str(), "openai" | "grok") {
             "image/png"
         } else {
             "image/svg+xml"
@@ -130,7 +141,7 @@ fn zip_batch(items: Vec<Image>) -> zip::result::ZipResult<Vec<u8>> {
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     for item in items {
         if let Some(bytes) = item.output {
-            let extension = if item.platform == "openai" {
+            let extension = if matches!(item.platform.as_str(), "openai" | "grok") {
                 "png"
             } else {
                 "svg"

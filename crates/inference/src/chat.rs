@@ -39,6 +39,8 @@ pub enum Message {
         content: String,
     },
     Assistant {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reasoning_content: Option<String>,
         #[serde(skip)]
         text_blocks: Vec<TextBlock>,
         #[serde(skip_serializing_if = "Option::is_none")]

@@ -41,7 +41,8 @@ async fn produce(app: &Services, mut job: Pending) -> Result<Vec<u8>, Proof> {
             ImageFailure::Rejected => Proof::Rejected,
             ImageFailure::Uncertain => Proof::Unknown,
         })?;
-    tokio::task::spawn_blocking(move || providers::images::clean_png(bytes))
+    let grok = client.upstream() == Some("grok");
+    tokio::task::spawn_blocking(move || providers::images::clean_output(bytes, grok))
         .await
         .map_err(|_| Proof::Unknown)?
         .ok_or(Proof::Unknown)

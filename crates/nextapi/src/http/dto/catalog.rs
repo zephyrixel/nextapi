@@ -36,6 +36,10 @@ pub struct GroupCreate {
     pub models: Vec<String>,
     pub member_ids: Vec<String>,
     pub mixed: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub adapters: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub display_upstream: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -45,6 +49,10 @@ pub struct GroupView {
     pub name: String,
     pub models: Vec<String>,
     pub mixed: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub adapters: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub display_upstream: Vec<String>,
     pub revision: String,
 }
 
