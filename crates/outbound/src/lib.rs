@@ -1,5 +1,8 @@
 //! Direct HTTP for operator-configured integrations. The resolver supplies the
 //! checked addresses to the connection itself, including on later reconnects.
+mod tls;
+pub use tls::TlsProfile;
+
 use reqwest::{
     Client,
     dns::{Addrs, Name, Resolve, Resolving},
@@ -80,20 +83,30 @@ fn validated_url(value: &str, local: bool, browser: bool) -> Option<Url> {
 }
 
 pub fn client(timeout: Duration) -> Result<Client, reqwest::Error> {
-    build(timeout, None)
+    build(timeout, None, None)
 }
 
 /// Only operator-declared, validated proxy destinations. A configured proxy
 /// is mandatory for every request made with this client, including refresh.
 pub fn proxied(timeout: Duration, proxy: Url) -> Result<Client, reqwest::Error> {
-    build(timeout, Some(reqwest::Proxy::all(proxy)?))
+    build(timeout, Some(reqwest::Proxy::all(proxy)?), None)
 }
 
-fn build(timeout: Duration, proxy: Option<reqwest::Proxy>) -> Result<Client, reqwest::Error> {
+fn build(
+    timeout: Duration,
+    proxy: Option<reqwest::Proxy>,
+    tls: Option<rustls::ClientConfig>,
+) -> Result<Client, reqwest::Error> {
     let client = Client::builder().no_proxy();
     let client = match proxy {
         Some(proxy) => client.proxy(proxy),
         None => client,
+    };
+    // Existing integrations advertise only HTTP/1.1. A profile supplies its
+    // own ALPN list and never changes DNS, redirects or the selected proxy.
+    let client = match tls {
+        None => client.http1_only(),
+        Some(tls) => client.use_preconfigured_tls(tls),
     };
     client
         .redirect(reqwest::redirect::Policy::none())

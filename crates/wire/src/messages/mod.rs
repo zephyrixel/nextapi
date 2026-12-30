@@ -183,6 +183,11 @@ impl Parser {
         parser
     }
 
+    pub fn tool_names(mut self, names: crate::adaptation::ToolNames) -> Self {
+        self.calls.names = names;
+        self
+    }
+
     pub fn upstream(mut self, name: &str) -> Self {
         self.upstream = Some(name.to_owned());
         self
@@ -234,6 +239,7 @@ impl Parser {
                             State::Text(*index)
                         }
                         Block::ToolUse { id, name, input } if input.is_empty() => {
+                            self.calls.names.restore(name)?;
                             self.calls.begin(id, name)?;
                             State::Tool(*index)
                         }
@@ -351,7 +357,7 @@ impl Parser {
         if reply.content.is_empty() {
             return Err(Error::Malformed);
         }
-        for (position, block) in reply.content.iter().enumerate() {
+        for (position, block) in reply.content.iter_mut().enumerate() {
             match block {
                 Block::Thinking {
                     thinking,
@@ -368,6 +374,7 @@ impl Parser {
                 Block::Text { .. } => {}
                 Block::ToolUse { id, name, input } => {
                     let index = self.calls.items.len();
+                    self.calls.names.restore(name)?;
                     self.calls.begin(id, name)?;
                     let args = serde_json::to_string(input).map_err(|_| Error::InvalidTool)?;
                     self.calls.append(index, &args)?;

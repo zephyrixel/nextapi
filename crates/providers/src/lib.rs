@@ -1,5 +1,6 @@
 //! Model adapter boundaries. No pool, billing or payment dependencies.
 mod action;
+pub mod adaptation;
 pub mod auth;
 pub mod grok;
 mod profile;

@@ -64,7 +64,7 @@ def matrix():
             item["migration"] = f"交付存量数据与未决责任，完成替代后撤权并复验。{item['acceptance']}"
         items[code] = item
     assert not coverage and not examples
-    assert Counter(i["decision"] for i in items.values()) == {"保留": 191, "简化": 93, "删除": 20}
+    assert Counter(i["decision"] for i in items.values()) == {"保留": 193, "简化": 93, "删除": 18}
     return items
 
 

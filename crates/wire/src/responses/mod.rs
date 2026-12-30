@@ -213,6 +213,7 @@ pub struct Parser {
     call: i64,
     upstream: Option<String>,
     tools: Vec<Tool>,
+    names: crate::adaptation::ToolNames,
     document: Vec<u8>,
     frames: FrameState,
     stream: stream::Stream,
@@ -226,6 +227,7 @@ impl Parser {
             compact: false,
             upstream: None,
             tools: tools.to_vec(),
+            names: Default::default(),
             document: Vec::new(),
             frames: FrameState::default(),
             stream: stream::Stream::default(),
@@ -282,6 +284,20 @@ impl Parser {
         Ok(Part::Final { body, units })
     }
 
+    fn restore_names(&self, items: &mut [Item]) -> Result<(), Error> {
+        for item in items {
+            if let Output::FunctionCall { name, .. } = &mut item.output {
+                self.names.restore(name)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn tool_names(mut self, names: crate::adaptation::ToolNames) -> Self {
+        self.names = names;
+        self
+    }
+
     pub fn upstream(mut self, name: &str) -> Self {
         self.upstream = Some(name.to_owned());
         self
@@ -321,6 +337,7 @@ impl Parser {
         }
         let mut response: Response =
             serde_json::from_slice(&self.document).map_err(|_| Error::Malformed)?;
+        self.restore_names(&mut response.output)?;
         let units = response.validate(&self.tools)?;
         response.project(self.upstream.as_deref().unwrap_or(model), model, self.call)?;
         let body = serde_json::to_vec(&response).map_err(|_| Error::Malformed)?;

@@ -51,6 +51,15 @@ impl Parser {
         model: &str,
     ) -> Result<Part, Error> {
         let mut event: Event = serde_json::from_str(value).map_err(|_| Error::Malformed)?;
+        if let Some(response) = &mut event.response {
+            self.restore_names(&mut response.output)?;
+        }
+        if let Some(item) = &mut event.item {
+            self.restore_names(std::slice::from_mut(item))?;
+        }
+        if let Some(name) = &mut event.name {
+            self.names.restore(name)?;
+        }
         let kind = event.kind.as_str();
         let seq = event.sequence_number;
         let state = &mut self.stream;

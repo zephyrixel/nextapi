@@ -51,6 +51,8 @@ struct MessageTool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResponsesRequest {
+    client_metadata: Option<ClientMetadata>,
+    prompt_cache_key: Option<String>,
     reasoning: Option<Reasoning>,
     previous_response_id: Option<String>,
     #[serde(default)]
@@ -70,7 +72,29 @@ pub struct ResponsesRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ClientMetadata {
+    session_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Metadata {
+    user_id: String,
+}
+
+fn hint(value: Option<String>) -> Option<Option<String>> {
+    value
+        .as_deref()
+        .is_none_or(|s| {
+            (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic() && b != b',')
+        })
+        .then_some(value)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CountRequest {
+    metadata: Option<Metadata>,
     cache_control: Option<Cache>,
     #[serde(default)]
     tools: Vec<MessageTool>,
@@ -82,6 +106,7 @@ pub struct CountRequest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MessagesRequest {
+    metadata: Option<Metadata>,
     thinking: Option<Thinking>,
     previous_message_id: Option<String>,
     #[serde(default)]
@@ -118,6 +143,8 @@ impl ResponsesRequest {
         }
         Some(Chat {
             native: Native {
+                session: hint(self.client_metadata.map(|m| m.session_id))?,
+                cache_key: hint(self.prompt_cache_key)?,
                 reasoning: self.reasoning,
                 previous: previous(self.previous_response_id)?,
                 retain: self.retain_history,
@@ -157,6 +184,7 @@ impl MessagesRequest {
             return None;
         }
         let mut chat = CountRequest {
+            metadata: self.metadata,
             cache_control: self.cache_control,
             model: self.model,
             messages: self.messages,
@@ -190,6 +218,7 @@ impl CountRequest {
         };
         Some(Chat {
             native: Native {
+                session: hint(self.metadata.map(|m| m.user_id))?,
                 cache: self.cache_control,
                 tool_cache,
                 ..Native::default()

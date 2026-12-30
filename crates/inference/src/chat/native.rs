@@ -4,6 +4,8 @@ use serde_json::Value;
 
 #[derive(Default, Debug)]
 pub struct Native {
+    pub session: Option<String>,
+    pub cache_key: Option<String>,
     pub previous: Option<i64>,
     pub retain: bool,
     pub compact: bool,

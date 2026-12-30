@@ -31,7 +31,7 @@ fn native_history_replays_calls_not_provider_handles() {
 #[test]
 fn interleaved_tools_require_contiguous_events_and_matching_final_snapshot() {
     let tools: Vec<Tool> = serde_json::from_value(json!([{"type":"function","function":{
-        "name":"read","parameters":{"type":"object","properties":{},"additionalProperties":false}
+        "name":"read-file","parameters":{"type":"object","properties":{},"additionalProperties":false}
     }}]))
     .unwrap();
     let start = json!({"object":"response","id":"source","created_at":1,"model":"upstream","status":"in_progress","output":[]});
@@ -39,7 +39,7 @@ fn interleaved_tools_require_contiguous_events_and_matching_final_snapshot() {
     let mut output = vec![];
     for index in 0..2 {
         let mut item = json!({"type":"function_call","id":format!("item{index}"),"call_id":index.to_string(),
-            "name":"read","arguments":"","status":"in_progress"});
+            "name":"read_file","arguments":"","status":"in_progress"});
         frames.push(json!({"type":"response.output_item.added","item":item,"output_index":index}));
         item["arguments"] = json!("{}");
         item["status"] = json!("completed");
@@ -59,7 +59,9 @@ fn interleaved_tools_require_contiguous_events_and_matching_final_snapshot() {
         frame["sequence_number"] = json!(i);
     }
     let parse = |frames: &[Value]| {
-        let mut parser = Parser::new(17, &tools).upstream("upstream");
+        let mut parser = Parser::new(17, &tools)
+            .upstream("upstream")
+            .tool_names(crate::adaptation::ToolNames::restricted(&tools)?);
         let mut visible = Vec::new();
         for frame in frames {
             for chunk in format!("data: {frame}\r\n\r\n").as_bytes().chunks(3) {
@@ -75,6 +77,27 @@ fn interleaved_tools_require_contiguous_events_and_matching_final_snapshot() {
     assert_eq!(units.cached_input, Some(1));
     let body = String::from_utf8(body).unwrap();
     assert!(body.contains("17.0") && !body.contains("source") && !body.contains("upstream"));
+    assert_eq!(body.matches("read-file").count(), 2);
+    let mut document = Parser::new(17, &tools)
+        .upstream("upstream")
+        .tool_names(crate::adaptation::ToolNames::restricted(&tools).unwrap());
+    document
+        .push(
+            frames[9]["response"].to_string().as_bytes(),
+            "public",
+            false,
+        )
+        .unwrap();
+    let Part::Final { body: json, .. } = document.finish("public", false).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        String::from_utf8(json)
+            .unwrap()
+            .matches("read-file")
+            .count(),
+        2
+    );
     for (index, key, value) in [
         (1, "sequence_number", json!(3)),
         (3, "item_id", json!("item0")),

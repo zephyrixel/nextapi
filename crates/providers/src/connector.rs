@@ -1,6 +1,9 @@
 //! Authenticated inference uses the origin already bound to the OAuth grant.
 //! Neither a public model name nor a downstream header can select a target.
 use crate::{
+    adaptation::{
+        self, AdaptationError, AttemptFacts, ClientAdaptation, Intent, Purpose, RequestFacts,
+    },
     oauth::{Platform, Provider, Tokens},
     transport::{Decoder, Exchange},
 };
@@ -20,6 +23,9 @@ use wire::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Model {
+    pub(crate) adaptation: Option<adaptation::Restriction>,
+    #[serde(skip)]
+    pub(crate) policy: std::sync::Arc<adaptation::EffectivePolicy>,
     #[serde(default)]
     pub pinned: bool,
     pub response_model: Option<String>,
@@ -30,13 +36,22 @@ pub struct Model {
     pub upstream: String,
     /// An explicit allowlist narrows the platform defaults, e.g. for a
     /// Responses-only deployment. Unknown or empty sets fail at startup.
-    operations: Option<std::collections::BTreeSet<String>>,
+    pub(crate) operations: Option<std::collections::BTreeSet<String>>,
     /// Hard upper bound on total billable tokens for this model, including
     /// input. The gateway reserves this ceiling before opening the exchange.
     pub context_tokens: u32,
 }
 
 impl Model {
+    pub(crate) fn supports(&self, platform: Platform, operation: &str) -> bool {
+        Protocol::resolve(platform, operation).is_some()
+            && self.operations.as_ref().map_or(
+                matches!(operation, "chat" | "responses" | "messages")
+                    || platform == Platform::Antigravity && operation == "generateContent",
+                |ops| ops.contains(operation),
+            )
+    }
+
     // A provider-specified catalog entry takes precedence over family defaults.
     pub(crate) fn opencode(&mut self, zen: bool) {
         let name = self.upstream.to_ascii_lowercase();
@@ -155,7 +170,40 @@ impl Protocol {
         input: &Input,
         platform: &str,
         display_upstream: bool,
-    ) -> Option<Request> {
+        intent: &Intent,
+        purpose: Purpose,
+    ) -> Result<Request, AdaptationError> {
+        let plan = self.plan(
+            RequestFacts {
+                input,
+                intent,
+                purpose,
+            },
+            &model.policy,
+        )?;
+        let body = self
+            .encode(model, input, platform, purpose)
+            .ok_or(AdaptationError::Capability)?;
+        let body = plan.encode(self, body)?;
+        Ok(Request {
+            protocol: self,
+            compact: input.compact(),
+            display_upstream,
+            allow_ai_credits: model.allow_ai_credits,
+            response_model: model.response_model.clone(),
+            body,
+            upstream: model.upstream.clone(),
+            plan: Box::new(plan),
+        })
+    }
+
+    fn encode(
+        self,
+        model: &Model,
+        input: &Input,
+        platform: &str,
+        purpose: Purpose,
+    ) -> Option<Vec<u8>> {
         if let Input::Conversation(chat, _) = input {
             if platform == "ollama_cloud"
                 && (chat.native.previous.is_some()
@@ -190,19 +238,26 @@ impl Protocol {
             (Self::Generate, Input::Generate { body, .. })
                 if body.max_output().is_none_or(|n| n <= model.context_tokens) =>
             {
-                serde_json::to_vec(body).ok()?
+                if purpose == Purpose::Count && platform == "gemini" {
+                    body.count_request(&model.upstream)?
+                } else {
+                    serde_json::to_vec(body).ok()?
+                }
+            }
+            (Self::Messages, Input::Conversation(chat, Format::Messages))
+                if purpose == Purpose::Count =>
+            {
+                serde_json::to_vec(&messages::count_request(chat, &model.upstream).ok()?).ok()?
+            }
+            (Self::Responses, Input::Conversation(chat, Format::Responses))
+                if purpose == Purpose::Count =>
+            {
+                serde_json::to_vec(&responses::count_request(chat, &model.upstream).ok()?).ok()?
             }
             (_, Input::Conversation(chat, format)) => self.conversation(model, chat, *format)?,
             _ => return None,
         };
-        Some(Request {
-            protocol: self,
-            display_upstream,
-            allow_ai_credits: model.allow_ai_credits,
-            response_model: model.response_model.clone(),
-            body: body.into(),
-            upstream: model.upstream.clone(),
-        })
+        Some(body)
     }
 
     fn conversation(self, model: &Model, input: &Chat, format: Format) -> Option<Vec<u8>> {
@@ -263,6 +318,9 @@ impl Protocol {
 }
 
 impl Request {
+    pub fn estimated_input_tokens(&self) -> Option<u32> {
+        u32::try_from(self.body.len().div_ceil(3)).ok()
+    }
     pub fn upstream(&self) -> &str {
         &self.upstream
     }
@@ -277,6 +335,8 @@ impl Request {
     }
 }
 pub struct Request {
+    compact: bool,
+    plan: Box<adaptation::AdaptationPlan>,
     protocol: Protocol,
     display_upstream: bool,
     pub allow_ai_credits: bool,
@@ -327,6 +387,15 @@ pub(crate) fn status(response: &Response) -> Result<(), Failure> {
     }
 }
 
+/// Contains all per-attempt state and can only be consumed once.
+pub struct BoundRequest<'a> {
+    request: &'a Request,
+    call: CallId,
+    builder: Option<reqwest::RequestBuilder>,
+    wrapper: Option<crate::transport::Wrapper>,
+    names: wire::adaptation::ToolNames,
+}
+
 impl Provider {
     pub fn models(&self) -> &std::collections::BTreeMap<String, Model> {
         &self.config.models
@@ -344,14 +413,7 @@ impl Provider {
         if operation == "proxy_search" && self.config.search.is_none() {
             return None;
         }
-        if model.retired
-            || model.operations.as_ref().map_or(
-                !matches!(operation, "chat" | "responses" | "messages")
-                    && !(self.config.platform == Platform::Antigravity
-                        && operation == "generateContent"),
-                |ops| !ops.contains(operation),
-            )
-        {
+        if model.retired || !model.supports(self.config.platform, operation) {
             return None;
         }
         Some((Protocol::resolve(self.config.platform, operation)?, model))
@@ -360,160 +422,182 @@ impl Provider {
     pub async fn count_tokens(
         &self,
         tokens: &Tokens,
+        request: &Request,
+        facts: &AttemptFacts,
         model: &Model,
-        input: &Chat,
     ) -> Result<u32, crate::oauth::Error> {
         use crate::oauth::{Error, read};
-        let (path, data) = match self.config.platform {
-            Platform::Antigravity => {
-                let body =
-                    messages::count_request(input, &model.upstream).map_err(|_| Error::Invalid)?;
-                let body = crate::antigravity::from_messages(&body).ok_or(Error::Invalid)?;
-                return self.count_internal(tokens, model, body).await;
+        if request.plan.purpose != Purpose::Count {
+            return Err(Error::Invalid);
+        }
+        if self.config.platform == Platform::Antigravity {
+            let mut data = serde_json::from_slice(&request.body).map_err(|_| Error::Invalid)?;
+            if matches!(request.protocol, Protocol::Messages) {
+                data = crate::antigravity::from_messages(&data).ok_or(Error::Invalid)?;
             }
-            Platform::Claude => (
-                "/v1/messages/count_tokens",
-                messages::count_request(input, &model.upstream),
-            ),
-            Platform::Openai => (
-                "/v1/responses/input_tokens",
-                responses::count_request(input, &model.upstream),
-            ),
-            _ => return Err(Error::Denied),
-        };
-        let endpoint = self.api.join(path).map_err(|_| Error::Invalid)?;
-        let data = data.map_err(|_| Error::Invalid)?;
-        let request = self
-            .authorized(self.client.post(endpoint), tokens)
-            .json(&data);
-        let response = read(request).await?;
+            return self.count_internal(tokens, model, data).await;
+        }
+        let bound = self
+            .bind(tokens, request, facts)
+            .map_err(|_| Error::Invalid)?;
+        let response = read(bound.builder.ok_or(Error::Invalid)?).await?;
         if self.config.platform == Platform::Openai && response["object"] != "response.input_tokens"
         {
             return Err(Error::Invalid);
         }
+        let field = if self.config.platform == Platform::Gemini {
+            "totalTokens"
+        } else {
+            "input_tokens"
+        };
         response
-            .get("input_tokens")
+            .get(field)
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
             .ok_or(Error::Invalid)
     }
 
-    pub async fn count_gemini(
+    /// Assemble the entire request before the supervisor marks it sent.
+    pub fn bind<'a>(
         &self,
         tokens: &Tokens,
-        model: &Model,
-        input: &native::Generate,
-    ) -> Result<u32, crate::oauth::Error> {
-        use crate::oauth::{Error, read};
-        if self.config.platform == Platform::Antigravity && input.max_output().is_none() {
-            return self
-                .count_internal(
-                    tokens,
-                    model,
-                    serde_json::to_value(input).map_err(|_| Error::Invalid)?,
-                )
-                .await;
+        request: &'a Request,
+        facts: &AttemptFacts,
+    ) -> Result<BoundRequest<'a>, Failure> {
+        let call = facts.call;
+        let stream = request.plan.stream;
+        let count = request.plan.purpose == Purpose::Count;
+        let mut bound = BoundRequest {
+            request,
+            call,
+            builder: None,
+            wrapper: None,
+            names: Default::default(),
+        };
+        if matches!(request.protocol, Protocol::Action) {
+            return Ok(bound);
         }
-        if self.config.platform != Platform::Gemini || input.max_output().is_some() {
-            return Err(Error::Invalid);
+        let (builder, body) = match self.config.platform {
+            Platform::Bedrock => {
+                if stream {
+                    bound.wrapper = Some(crate::transport::Wrapper::Bedrock(Default::default()));
+                }
+                self.bedrock(tokens, &request.upstream, &request.body, stream)?
+            }
+            Platform::Antigravity => {
+                let claude = matches!(request.protocol, Protocol::Messages);
+                bound.wrapper = Some(crate::transport::Wrapper::Internal(Box::new(
+                    crate::antigravity::Reply::new(claude, call, &request.upstream),
+                )));
+                self.internal(tokens, request, call, stream, claude)?
+            }
+            _ => {
+                let path = match request.protocol {
+                    Protocol::Images | Protocol::Action | Protocol::Media => {
+                        return Err(Failure::NotSent);
+                    }
+                    Protocol::Embeddings => "/v1/embeddings".into(),
+                    Protocol::Generate => {
+                        let action = if count {
+                            "countTokens"
+                        } else if stream {
+                            "streamGenerateContent?alt=sse"
+                        } else {
+                            "generateContent"
+                        };
+                        format!("/v1beta/models/{}:{action}", request.upstream)
+                    }
+                    Protocol::Responses if count => "/v1/responses/input_tokens".into(),
+                    Protocol::Messages if count => "/v1/messages/count_tokens".into(),
+                    Protocol::Responses if request.compact => "/v1/responses/compact".into(),
+                    Protocol::Responses => self.config.path("responses"),
+                    Protocol::CompatibleChat => self.config.path("chat/completions"),
+                    Protocol::Chat => "/v1/chat/completions".into(),
+                    Protocol::Messages => self.config.path("messages"),
+                    Protocol::GeminiChat => "/v1beta/openai/chat/completions".into(),
+                };
+                let endpoint = self.api.join(&path).map_err(|_| Failure::NotSent)?;
+                let profile = request
+                    .protocol
+                    .bind(&request.plan, facts, &request.body)
+                    .map_err(|_| Failure::NotSent)?;
+                let client = if request.plan.active {
+                    &self.inference
+                } else {
+                    &self.client
+                };
+                let mut builder = self.authorized(client.post(endpoint), tokens);
+                if matches!(request.protocol, Protocol::Messages)
+                    && self.config.platform != Platform::Claude
+                {
+                    builder = builder.header("anthropic-version", adaptation::MESSAGES_VERSION);
+                }
+                bound.names = profile.names;
+                (builder.headers(profile.headers), profile.body)
+            }
+        };
+        let mut builder = builder
+            .header("content-type", "application/json")
+            .body(body);
+        if !count {
+            let accept = if stream && self.config.platform == Platform::Bedrock {
+                "application/vnd.amazon.eventstream"
+            } else if stream {
+                "text/event-stream"
+            } else {
+                "application/json"
+            };
+            builder = builder
+                .header("accept", accept)
+                .timeout(Duration::from_secs(120));
         }
-        let url = self
-            .api
-            .join(&format!("/v1beta/models/{}:countTokens", model.upstream))
-            .map_err(|_| Error::Invalid)?;
-        read(self.authorized(self.client.post(url), tokens).json(input))
-            .await?
-            .get("totalTokens")
-            .and_then(Value::as_u64)
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or(Error::Invalid)
+        let (client, built) = builder.build_split();
+        let mut built = built.map_err(|_| Failure::NotSent)?;
+        if request.plan.active
+            && let Some(signer) = self
+                .config
+                .adaptation
+                .as_ref()
+                .and_then(|a| a.signing.as_ref())
+        {
+            built
+                .headers_mut()
+                .entry("user-agent")
+                .or_insert(reqwest::header::HeaderValue::from_static("NextAPI"));
+            signer
+                .sign(&mut built, facts)
+                .map_err(|_| Failure::NotSent)?;
+        }
+        bound.builder = Some(reqwest::RequestBuilder::from_parts(client, built));
+        Ok(bound)
     }
 
     pub async fn infer(
         &self,
         tokens: &Tokens,
-        request: &Request,
-        call: CallId,
+        bound: BoundRequest<'_>,
         input: &Input,
     ) -> Result<Exchange, Failure> {
+        let BoundRequest {
+            request,
+            call,
+            builder,
+            wrapper,
+            names,
+        } = bound;
         if let Input::Action(a) = input {
             return self.action(tokens, request, a).await;
         }
-        let gemini;
-        let path = match request.protocol {
-            Protocol::Images | Protocol::Action | Protocol::Media => return Err(Failure::NotSent),
-            Protocol::Embeddings => "/v1/embeddings",
-            Protocol::Generate => {
-                let action = if input.stream() {
-                    "streamGenerateContent?alt=sse"
-                } else {
-                    "generateContent"
-                };
-                gemini = format!("/v1beta/models/{}:{action}", request.upstream);
-                &gemini
+        let stream = request.plan.stream;
+        let response = builder.ok_or(Failure::NotSent)?.send().await.map_err(|e| {
+            if e.is_connect() || e.is_builder() {
+                Failure::NotSent
+            } else if e.is_timeout() {
+                Failure::Timeout
+            } else {
+                Failure::Invalid
             }
-            Protocol::Responses if input.compact() => "/v1/responses/compact",
-            Protocol::Responses => &self.config.path("responses"),
-            Protocol::CompatibleChat => &self.config.path("chat/completions"),
-            Protocol::Chat => "/v1/chat/completions",
-            Protocol::Messages => &self.config.path("messages"),
-            Protocol::GeminiChat => "/v1beta/openai/chat/completions",
-        };
-        let stream = input.stream();
-        let mut wrapper = None;
-        let (builder, body) = match self.config.platform {
-            Platform::Bedrock => {
-                let (builder, body) =
-                    self.bedrock(tokens, &request.upstream, &request.body, stream)?;
-                if stream {
-                    wrapper = Some(crate::transport::Wrapper::Bedrock(Default::default()))
-                }
-                (builder, body)
-            }
-            Platform::Antigravity => {
-                let claude = matches!(request.protocol, Protocol::Messages);
-                let (builder, body) = self.internal(tokens, request, call, stream, claude)?;
-                wrapper = Some(crate::transport::Wrapper::Internal(Box::new(
-                    crate::antigravity::Reply::new(claude, call, &request.upstream),
-                )));
-                (builder, body)
-            }
-            _ => {
-                let endpoint = self.api.join(path).map_err(|_| Failure::NotSent)?;
-                let mut builder = self.authorized(self.client.post(endpoint), tokens);
-                if matches!(request.protocol, Protocol::Messages)
-                    && self.config.platform != Platform::Claude
-                {
-                    builder = builder.header("anthropic-version", "2023-06-01");
-                }
-                (builder, request.body.clone())
-            }
-        };
-        let response = builder
-            .header("content-type", "application/json")
-            .header(
-                "accept",
-                if stream && self.config.platform == Platform::Bedrock {
-                    "application/vnd.amazon.eventstream"
-                } else if input.stream() {
-                    "text/event-stream"
-                } else {
-                    "application/json"
-                },
-            )
-            .timeout(Duration::from_secs(120))
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| {
-                if e.is_connect() || e.is_builder() {
-                    Failure::NotSent
-                } else if e.is_timeout() {
-                    Failure::Timeout
-                } else {
-                    Failure::Invalid
-                }
-            })?;
+        })?;
         if response.status() == StatusCode::TOO_MANY_REQUESTS
             && self.config.platform == Platform::Zhipu
             && self.config.mode == Some(crate::profile::Mode::Coding)
@@ -550,22 +634,26 @@ impl Provider {
             }
             (Protocol::Responses, _) => Decoder::Responses(
                 responses::Parser::new(call.get(), input.tools())
+                    .tool_names(names)
                     .upstream(&request.upstream)
                     .compact(input.compact()),
             ),
             (Protocol::Messages, _) => Decoder::Messages(
-                messages::Parser::new(call.get(), input.tools()).upstream(
-                    request
-                        .response_model
-                        .as_deref()
-                        .unwrap_or(&request.upstream),
-                ),
+                messages::Parser::new(call.get(), input.tools())
+                    .tool_names(names)
+                    .upstream(
+                        request
+                            .response_model
+                            .as_deref()
+                            .unwrap_or(&request.upstream),
+                    ),
             ),
             (
                 Protocol::CompatibleChat | Protocol::Chat | Protocol::GeminiChat,
                 Input::Conversation(_, format),
             ) => Decoder::Chat(
                 ResponseDecoder::new(*format, call.get(), input.tools())
+                    .tool_names(names)
                     .upstream(&request.upstream),
             ),
             _ => return Err(Failure::Invalid),

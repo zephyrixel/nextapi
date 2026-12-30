@@ -109,6 +109,7 @@ impl<'a> Route<'a> {
         _platform: &str,
         input: &Input,
         display_upstream: bool,
+        intent: &Intent,
     ) -> Result<(Target, u32)> {
         match self {
             Self::Remote {
@@ -118,8 +119,15 @@ impl<'a> Route<'a> {
                 model,
             } => {
                 let request = protocol
-                    .prepare(model, input, platform, display_upstream)
-                    .ok_or(ErrorCode::Unsatisfied)?;
+                    .prepare(
+                        model,
+                        input,
+                        platform,
+                        display_upstream,
+                        intent,
+                        Purpose::Generate,
+                    )
+                    .map_err(adaptation_error)?;
                 Ok((
                     Target::Remote {
                         provider: (*provider).to_owned(),

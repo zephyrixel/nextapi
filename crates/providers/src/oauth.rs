@@ -39,6 +39,7 @@ pub enum Platform {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    pub adaptation: Option<crate::adaptation::Settings>,
     pub platform: Platform,
     pub issuer: Option<String>,
     #[serde(default)]
@@ -82,6 +83,7 @@ pub struct Config {
 pub struct Provider {
     overrides: reqwest::header::HeaderMap,
     pub(crate) client: Client,
+    pub(crate) inference: Client,
     pub(crate) config: std::sync::Arc<Config>,
     pub(crate) local: bool,
     callback: String,
@@ -125,8 +127,40 @@ pub fn endpoint(value: &str, local: bool) -> Result<Url, Error> {
     outbound::endpoint(value, local).ok_or(Error::Invalid)
 }
 
+fn inference_client(
+    config: &Config,
+    client: &Client,
+    profiles: &crate::adaptation::Clients,
+) -> Result<Client, Error> {
+    match config
+        .adaptation
+        .as_ref()
+        .and_then(|p| p.tls_profile.as_ref())
+    {
+        Some(name) => profiles.get(name).cloned().ok_or(Error::Invalid),
+        None => Ok(client.clone()),
+    }
+}
+
 impl Provider {
-    pub fn new(mut config: Config, callback: String, local: bool) -> Result<Self, Error> {
+    pub fn new(config: Config, callback: String, local: bool) -> Result<Self, Error> {
+        Self::configured(
+            config,
+            callback,
+            local,
+            &Default::default(),
+            &Default::default(),
+        )
+    }
+
+    pub fn configured(
+        mut config: Config,
+        callback: String,
+        local: bool,
+        limits: &crate::adaptation::Limits,
+        profiles: &crate::adaptation::Clients,
+    ) -> Result<Self, Error> {
+        crate::adaptation::compile(&mut config, limits)?;
         if config.platform == Platform::Dingtalk
             && (config.organizations.is_empty()
                 || config
@@ -254,7 +288,9 @@ impl Provider {
             return Err(Error::Invalid);
         }
         let client = outbound::client(Duration::from_secs(10)).map_err(|_| Error::Unavailable)?;
+        let inference = inference_client(&config, &client, profiles)?;
         Ok(Self {
+            inference,
             client,
             overrides: Default::default(),
             config: std::sync::Arc::new(config),
@@ -275,11 +311,17 @@ impl Provider {
         Ok(self)
     }
 
-    pub fn with_client(&self, client: Client) -> Self {
-        Self {
+    pub fn with_egress(
+        &self,
+        client: Client,
+        profiles: &crate::adaptation::Clients,
+    ) -> Result<Self, Error> {
+        let inference = inference_client(&self.config, &client, profiles)?;
+        Ok(Self {
             client,
+            inference,
             ..self.clone()
-        }
+        })
     }
     pub fn upstream(&self) -> Option<&'static str> {
         self.config.platform.upstream()
@@ -554,7 +596,7 @@ impl Provider {
             req = req.header("chatgpt-account-id", id);
         }
         if self.config.platform == Platform::Claude {
-            req = req.header("anthropic-version", "2023-06-01");
+            req = req.header("anthropic-version", crate::adaptation::MESSAGES_VERSION);
             if let Some(beta) = &self.config.anthropic_beta {
                 req = req.header("anthropic-beta", beta)
             }

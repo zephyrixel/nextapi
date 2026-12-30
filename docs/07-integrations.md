@@ -1,6 +1,6 @@
 # 07 · 集成配置与本地核验
 
-[优先级与范围](06-gap-plan.md) · [扩展平台与搜索](08-client-adaptation.md#p2-a-config) · [回环实验](../tools/m1/integrations.py) · [HTTP 路由](../crates/nextapi/src/http/mod.rs)
+[优先级与范围](06-gap-plan.md) · [客户端适配](08-client-adaptation.md#ports) · [扩展平台与搜索](08-client-adaptation.md#p2-a-config) · [回环实验](../tools/m1/integrations.py) · [HTTP 路由](../crates/nextapi/src/http/mod.rs)
 
 ## 启动边界
 
@@ -72,7 +72,7 @@ GET `/api/v2/admin/audit` 按事件编号倒序分页，支持 `before` 和 1–
 | gemini | Chat、Responses 经兼容接口转换，不支持 Responses 输入计数 | POST `/v1beta/openai/chat/completions`，另可单独启用原生文本 REST，不含 Live |
 | claude | Messages 文本和工具，输入计数 | POST `/v1/messages` 和 `/v1/messages/count_tokens` |
 
-模型请求以 `resource_url` 的源为准，替换为表内固定路径。只用已登记应用获得的 OAuth 授权。授权方能返回用户资料或模型列表，不能证明授予了生成权限。部署前逐项确认应用资格、作用域、模型名和实际配额。用户提供的 Beta 请求头会被拒绝。Claude Beta 由运营方设置。Claude 计数只接受模型、消息、系统和工具字段，依赖同一组的授权和价格，不创建生成预扣。Chat 的两个输出上限字段只允许选一个。流式 Chat 强制请求计量，完整终帧和 EOF 缺一不可。缓存读取按输入子集计量，非零 Claude 缓存写入尚无独立费率，进入复核。
+模型请求以 `resource_url` 的源为准，替换为表内固定路径。按提供方使用已登记应用的 OAuth 授权或已验证的直连材料。授权方能返回用户资料或模型列表，不能证明授予了生成权限。部署前逐项确认应用资格、作用域、模型名和实际配额。默认拒绝客户端 Beta 请求。显式配置[适配策略](08-client-adaptation.md#ports)后只允许已批准子集，旧 Claude Beta 配置保持独立。Claude 计数复用消息、系统、工具与缓存字段，依赖同一组的授权和价格，不创建生成预扣。Chat 的两个输出上限字段只允许选一个。流式 Chat 强制请求计量，完整终帧和 EOF 缺一不可。缓存读取按输入子集计量，非零 Claude 缓存写入尚无独立费率，进入复核。
 
 公开部署使用 HTTPS，服务直连时校验 IP 和实际 DNS 结果。私网、回环、链路本地和非公网地址受限。不跟随重定向，不使用环境代理，不自动重发 HTTP 请求。回环 HTTP 站点只接受回环 IP 作为端点。入口正文最多 256 KiB。推理 POST 允许单一 gzip 编码，压缩前后均限 256 KiB，读取上限 10 秒，同时最多 32 个解压任务。控制面和支付回调仍要求未压缩原文。推理响应累计最多 1 MiB，SSE 事件最多 64 KiB。每来源按分钟限流，登录、邮件与授权流程合计 60 次，公开读取 600 次，控制面 2400 次，输入计数 120 次，其余推理和 WS 握手 6000 次。连续窗口内达到 30 次未认证响应会暂时拒绝该来源，网关的授权、容量和费用约束另算。
 
@@ -86,7 +86,7 @@ GET `/api/v2/admin/audit` 按事件编号倒序分页，支持 `before` 和 1–
 
 `POST /v1/embeddings` 支持单个字符串或最多 64 项的文本数组，编码为 float，可指定 1–4096 维。回包按索引排序并检查位置唯一、维度一致、模型和计量。按实际输入词元结算。
 
-Gemini 原生目录使用 `GET /v1beta/models` 及同路径下的模型名。生成通过 `POST /v1beta/models/{model}:generateContent`，流式使用 `:streamGenerateContent?alt=sse`，计数使用 `:countTokens`。调用身份放在请求头。只接受文本 parts 和可选 `generationConfig.maxOutputTokens`，计数只接收 contents。流式生成要求完整计量终帧和 EOF，缺失转复核。模型版本须与登记的 upstream 一致。未返回用量的向量、非文本内容和未知终止语义不能作为成功结算凭据。
+Gemini 原生目录使用 `GET /v1beta/models` 及同路径下的模型名。生成通过 `POST /v1beta/models/{model}:generateContent`，流式使用 `:streamGenerateContent?alt=sse`，计数使用 `:countTokens`。调用身份放在请求头。支持文本 parts、可选的纯文本 `systemInstruction` 和 `generationConfig.maxOutputTokens`，计数只接收 contents。流式生成要求完整计量终帧和 EOF，缺失转复核。模型版本须与登记的 upstream 一致。未返回用量的向量、非文本内容和未知终止语义不能作为成功结算凭据。
 
 `/keys` 的 `address_policy` 是最多 64 项的 IPv4 或 IPv6 主机或规范 CIDR 白名单，空数组允许所有来源。带主机位的网段会被拒绝。直连使用 TCP 对端，反代只认唯一可信对端覆盖的地址。每次请求和 WS 每轮都通过 PostgreSQL 实时过滤，修改策略会递增授权版本。Redis 只存限速计数及等待信号。按分钟另限每用户控制面 1200 次、重操作 60 次、密码尝试 20 次。每调用身份生成 3000 次、目录与用量合计 300 次、输入计数 60 次、WS 握手 60 次。
 

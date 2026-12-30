@@ -1,6 +1,6 @@
 # 08 · 客户端适配与指纹行为对照
 
-[功能取舍](03-feature-matrix.md) · [协议边界](04-technical-design.md#compat) · [缺口计划](06-gap-plan.md) · [现有集成](07-integrations.md) · [预留接口](#ports) · [回归判据](#checks)
+[功能取舍](03-feature-matrix.md) · [协议边界](04-technical-design.md#compat) · [缺口计划](06-gap-plan.md) · [现有集成](07-integrations.md) · [接入契约](#ports) · [实施计划](09-client-adaptation-plan.md) · [回归判据](#checks)
 
 ## 1. 结论与证据范围
 
@@ -10,8 +10,8 @@
 |---|---|---|---|
 | 认可入站客户端后会原样转发吗 | Claude 可跳过系统提示重建，仍可能改元数据、日期和头。Codex 准入与出站统一分开 | Claude 原生判定可跳过 cloak，身份、Beta、设备、签名各自决策 | 来自客户端的信号只说明协议需求，不能扩大权限 |
 | 关闭指纹后会保留原标识吗 | Codex 关闭收敛仍有账号隔离，Claude 关闭设备头统一仍可改会话 | Codex 关闭末次覆盖仍可能已有默认 UA。Claude 关设备固定仍有默认头 | 会话归属独立于客户端外观，不允许配置关掉隔离 |
-| 谁改变用户可见语义 | 可能搬移系统指令、替换 instructions、删除孤立工具结果及改写回包工具名 | 可能重建系统块、固定会话日期、补回缺失调用、按规则替换正文 | 只预留可解释的协议映射、能力检查和拒绝原因 |
-| 什么叫签名 | Claude 的 CCH 开关已空转，归因版本后缀仍更新。推理签名另有路径 | 部分 Claude 生成路径仍在最终序列化后签名。推理签名另按来源处理 | 只为公开授权协议和已有推理元数据保留边界 |
+| 谁改变用户可见语义 | 可能搬移系统指令、替换 instructions、删除孤立工具结果及改写回包工具名 | 可能重建系统块、固定会话日期、补回缺失调用、按规则替换正文 | 保留角色与顺序。按配置执行可逆名称映射和日期句规范化 |
+| 什么叫签名 | Claude 的 CCH 开关已空转，归因版本后缀仍更新。推理签名另有路径 | 部分 Claude 生成路径仍在最终序列化后签名。推理签名另按来源处理 | 请求签名使用部署方密钥，推理元数据仍由原生协议和历史归属约束 |
 | 使用何种粒度 | 服务配置、动态设置、账号类型与扩展、模型、入口、当前尝试 | 服务配置、授权种类与属性、单条配置、源与目标协议、会话、传输 | 部署限定能力，提供方选择公开协议，模型与操作只能收窄 |
 
 **取证方式。** 2026-12-30 UTC 本地只读快照。下文按该快照的文件与行号定位。连续引用省略重复的仓库或目录前缀。按调用方、最终写入点和配置读取点判断行为。未运行参考网关、未发起上游请求，不推断服务商的检测、接纳、额度或缓存命中效果。
@@ -23,7 +23,7 @@
 | C根 | 同一 CPA 修订 | 仓库根目录，含 `internal/`、`sdk/` 和 `config.example.yaml` |
 | N | nextapi `7e9961e81b1c` | `crates/` |
 
-参考仓库根许可分别为 LGPL v3 与 MIT。本文只归纳可观察分支和状态边界，未移植源码、官方客户端提示文本、签名常量、设备样本或握手模板。第 6 节起为独立设计。沿用 03 的 Q21–Q25、Q28–Q29、R14 和 04 §6，Q26、N19、R15 仍按 06 的 D 类关闭。本文不新增可执行入口、配置解析、数据库字段或管理接口。
+参考仓库根许可分别为 LGPL v3 与 MIT。第 2–5 节归纳可观察分支和状态边界，未移植源码、官方客户端提示文本、签名常量、设备样本或握手模板。第 6 节起为独立设计。沿用 03 的 Q21–Q25、Q28–Q29、R14 和 04 §6，N19、R15 已恢复，Q26 继续关闭。历史快照与当前实现的差异见下文。
 
 ## 2. OpenAI 兼容入口与 Codex
 
@@ -213,85 +213,68 @@ C 的 `upstream.claude.session-date-pin-days` 在纯内存模式缺省 7 天，�
 
 <a id="ports"></a>
 
-## 6. NextAPI 的预留接口
+## 6. NextAPI 的适配接口
 
-本节全为提案。下列类型名、方法和配置位只用于评审，仓库没有为它们添加实现。目标是能说明**哪一条公开协议约束要求哪一处转换**，并且能在发送前拒绝无法无损表达的请求。
+普通下游应用继续提交现有请求。模板、身份与签名均由部署方在受限集成配置中决定。缺省无新模拟字段，保留原有 UA、授权方式、版本、Beta、计费与输出语义。新配置无需修改数据库。
 
-### 6.1 按当前代码接入
+### 6.1 从入口到一次尝试
 
-| 现状 | 设计落点 |
+| 落点 | 保证 |
 |---|---|
-| `N/nextapi/src/http/inference.rs:146–159,180–237` 处理访问授权、目录、路由、请求准备、执行。下游 socket 在 `http/inference/socket.rs:142–146` 复用 invoke | 建议入口只提取受支持的版本、能力意图及当前传输，传有界枚举集合。原始头、客户端宣称的身份、原始 UA 不交给调度器 |
-| `N/nextapi/src/http/inference/routing.rs:80–104` 调用 `N/providers/src/connector.rs:48–128` 的 `Protocol::prepare`，生成持有序列化正文的 Request，随后才建立 plan、认领许可 | 先检查来源格式、目标协议、模型操作是否已支持。请求级策略在准备时确定，影响成本的变化必须在计划创建前解决。可复用 Request 不能含账号相关的值 |
-| `N/inference/src/chat.rs:90–149` 用待配对与已见集合验证工具历史，要求编号唯一、参数匹配声明、未完成的调用先有结果、最终全部闭合 | 保持既有拒绝语义。合法并行结果只做目标协议所需的分组，碰撞和孤立结果在编码前失败，禁止跨请求猜测缺失调用 |
-| `N/nextapi/src/http/inference/relay.rs:112–142` 每次消费 permit，核对授权并读取材料，检查取消与租约时间，然后置 sent 并调用 infer | 提案要求单次绑定在标记已发送前完成。若绑定将来可能失败，需在该边界之前增加纯准备步骤，再交给现有连接器发送。不可把本地拒绝伪报为上游拒绝 |
-| `N/providers/src/connector.rs:184–256` 分开发送计数和推理。OpenAI 支持 Chat 与 Responses，Claude 走 Messages，GeminiChat 将 Chat 或可表达的 Responses 发往 OpenAI 兼容端点 | `N/nextapi/src/http/inference/models.rs:113–133` 的计数只接受远端 Messages 与 Responses。接口设计不能扩大到原生 Gemini、Codex 私有端点或上游 WS |
-| `N/providers/src/oauth.rs:24–38,86–100,261–277` 的 Claude 头助手也用于资源检查。现有 `anthropic_beta` 校验平台与合法头值，版本固定为 `2023-06-01` | 扩展推理策略需显式传用途，避免改到授权交换、刷新与探测。现有合法配置无新增项时保持旧行为 |
-| `N/outbound/src/lib.rs:71–81` 统一真实 UA 为 NextAPI，禁自动重定向、透明重试和环境代理，使用受限解析器 | 保留标准 TLS。适配器不接收 Client、URL、代理策略或任意头写入器，不直接发送请求 |
+| [HTTP 边界](../crates/nextapi/src/http/boundary.rs) 与 [Intent](../crates/providers/src/adaptation/intent.rs) | 单值拒绝重复，能力列表按特性解析，忽略 Connection 点名的扩展头。只接收版本、有限能力集合、会话摘要和传输信息。UA、来源声明、代理与认证不由此决定 |
+| [路由](../crates/nextapi/src/http/inference/routing.rs)、[连接器](../crates/providers/src/connector.rs) | 先恢复有归属的历史，再按目标协议与冻结的模型策略规划。组合池的每个候选都须能表达原输入。预算与模型在认领前确定 |
+| [规划与绑定](../crates/providers/src/adaptation/mod.rs) | `ClientAdaptation` 由 `Protocol` 静态实现。`plan` 从 RequestFacts 和 EffectivePolicy 得出 AdaptationPlan，`bind` 以本次 AttemptFacts 和冻结的正文生成 AttemptProfile。纯决策不接收授权材料或目的地址 |
+| [凭据检查](../crates/nextapi/src/integrations.rs) 与 [中继](../crates/nextapi/src/http/inference/relay.rs) | 认领后重验授权，以用户、授权及修订、组、路由及修订、选中账号、授权根账号、代次和提供方派生隔离域。构造一次性出站请求，检查取消和期限后标记已发。绑定失败为未发送 |
+| [计数](../crates/nextapi/src/http/inference/models.rs) | 与生成共用策略、历史与字段转换。远端计数从自己的已验证上下文绑定。本地估算使用准备后的计数正文并标记 estimated。计数不创建生成预扣 |
+| [线协议](../crates/wire/src/adaptation.rs) 和 [响应](../crates/providers/src/transport.rs) | 工具声明与历史调用同步编码。按尝试交给 JSON、SSE 解码器做结构化逆映射。继续校验名称、编号、参数、顺序、用量与 EOF。丢弃尝试即释放状态 |
+| [执行器](../crates/gateway/src/chat/execution.rs) | 只有首次明确拒绝、尚未输出且另有候选时按既有规则换号。重绑从原计划开始，不追加提示、不删历史。未知受理、断流、取消和本地失败不重放 |
 
-当前落地类型是 `inference::chat::Chat`、`wire::chat::Format`、`providers::connector::Protocol` 和该模块的 `Request`。`N/inference/src/target.rs:63–87` 的通用 Target / Prepared 仍有占位函数，与 HTTP 内部的 `routing::Target` 不同。不要为挂接本提案先引入第二套执行链。
+### 6.2 配置与优先级
 
-### 6.2 最小 trait 草图
+在 [集成文件](07-integrations.md) 顶层加入可选的 `client_adaptation`。以下片段只定义上限与一个示例模板，单独配置不会启用模拟。
 
-建议在 `providers` 内部保留一个纯决策接口。由现有协议枚举静态选择，初期无插件注册表。以下是未接线的签名草图，无方法体。引入新的端口前仍应确认确实存在多个变化点。
-
-```rust
-trait ClientAdaptation {
-    fn plan(
-        &self,
-        request: &RequestFacts<'_>,
-        policy: &EffectivePolicy,
-    ) -> Result<AdaptationPlan, AdaptationError>;
-
-    fn bind(
-        &self,
-        plan: &AdaptationPlan,
-        attempt: &AttemptFacts<'_>,
-    ) -> Result<AttemptProfile, AdaptationError>;
+```json
+{
+  "client_adaptation": {
+    "revision": 1,
+    "protocol_versions": ["v1", "2023-06-01", "v1beta"],
+    "identities": ["codex", "claude_code", "gemini_cli"],
+    "tls_profiles": {
+      "desktop": {"cipher_suites": [4865, 4867, 4866], "groups": [29, 23], "tls13_only": true, "http2": true}
+    }
+  }
 }
 ```
 
-| 类型 | 允许携带的最小信息 | 所有权与不变量 |
-|---|---|---|
-| `RequestFacts` | 输入 Format、目标 Protocol、公开操作、入站传输、出站响应方式、目标模型能力引用、版本和 Beta 意图、已验证的工具关联摘要 | 只读，按请求存活。协议、厂商和传输各占一维。不能从 UA 推断某个账号享有特定能力 |
-| `EffectivePolicy` | 已校验的提供方配置版本、协议版本集合、允许能力、受支持的无损转换、限制 | 同一调用冻结语义与策略版本。授权有效性仍须逐次复查，策略快照不延长授权 |
-| `AdaptationPlan` | 选定的协议版本、协商结果、编码选项、需要的关联类型、有界规则编号列表 | 不含账号、可逆客户端标识或授权材料。不能改变计费模型、服务层级、输出预算、工具集合、指令角色和顺序 |
-| `AttemptFacts` | 已选连接器与账号的不透明引用、授权代次、路由修订、操作、本次可用的受信归属证明 | 来自已认领许可和既有授权检查，计数从自己的已验证上下文构造。不给决策函数原始密钥、请求头表或任意会话查询能力 |
-| `AttemptProfile` | 枚举化的版本、Beta 子集、媒体类型、已验证的关联引用和可选反向名称表 | 只在当前尝试存在。反向表跟随 Exchange 至终态或取消，不能保存在共享 Provider。若未来需序列化关联字段，只能基于原计划新建尝试副本 |
-| `AdaptationError` | 未知版本、能力冲突、工具歧义、缺归属、配置失效、预算不符等有限原因 | 错误码指向阶段与字段类别，不包含内容。映射到现有输入错误、能力不足或未发送证明，禁止发起额外重试 |
+部署的 `protocol_versions`、`identities`、`beta_policy` 为可选上限。省略时使用实现支持范围，显式空集不允许相应选项。修订号为非负整数，默认 0，变更时由部署方递增。各提供方在 `oauth.<名称>.adaptation` 配置下表字段，只有 OpenAI、Claude、Gemini 可用。所有选项可省略。
 
-**体与头的写入权。** `wire` 负责协议字段与可逆编码，`inference` 验证语义，`providers` 决定允许的出站字段并由原有认证代码最后装配。接收响应时交给现有解码器，若存在名称表，仅在工具事件的结构化字段上反向映射，禁止在整段 SSE 文本上搜索替换。无损映射以外的变化没有通用回调。将来确需公开请求签名的连接器，在自身授权层消费已经冻结的正文及规范头，签后只做传输封装。此 trait 没有签名算法参数。
+| 字段 | 行为 |
+|---|---|
+| `protocol_version` | 默认 inherit。分别支持 OpenAI v1、Claude 2023-06-01、Gemini v1beta，必须匹配目标。版本与模拟客户端发行号独立 |
+| `beta_policy` | inherit 或批准的特性数组。OpenAI 和 Claude 可配置，默认无新增特性。发送提供方与模型选定的集合，入站要求必须是其子集。至多 16 个，每个 1–64 字节，只含 ASCII 字母、数字、点、下划线和连字符。旧 `anthropic_beta` 不与新策略并用，原值仍用于原有授权检查 |
+| `tool_mapping` | 默认 strict。仅对限制标识符的出口启用 reversible，将声明及调用名称中的连字符编码为下划线。碰撞在发送前拒绝。工具编号、参数、结果和文本不变 |
+| `continuation`、`reasoning_metadata` | 仅 request_only、supported_only。未登记 verified_parent。原有本地加密历史仍须通过身份、期限、模型、协议和账号代次检查，不补造思考签名 |
+| `identity`、`client_version` | 同时设置或同时省略。分别选 codex、claude_code、gemini_cli。客户端版本由部署方指定，以数字开头并符合上述受限字符集。无需下游伪造 UA 或提供设备号 |
+| `fingerprint` | 仅 codex。支持 off、device、session、full，选择 codex 后默认 device |
+| `normalize_dates` | 仅 Claude，默认 false。适用范围见下文 |
+| `tls_profile` | 命名模板，必须存在。无引用时保留标准出口 |
+| `signing` | 可选对象。包含受限标识 `key_id` 和由部署方注入的 `key`，后者为独立随机 32–64 字节的标准 Base64 编码。禁止复用授权或封存材料 |
 
-**头规范化约束。** 先按大小写无关的字段名分组，拒绝歧义单值及非法控制字符。只对公开允许的列表型能力按各自语法解析、去重和限量，不能对所有头统一按逗号拼接。丢弃逐跳字段及 Connection 声明的扩展字段。目标主机、授权、正文长度、压缩、会话归属和握手均由本次连接器或 HTTP 栈决定。输出媒体类型由实际采用的上游传输确定，下游流式意图只参与协议决策。
+`oauth.<名称>.models.<别名>.adaptation` 可配置 `operations` 和 `beta_policy`。操作须为原有操作的非空子集，Beta 可为空。越界、策略冲突、平台不匹配和未知字段在启动时失败。未批准的能力在认领前拒绝，不能通过下游请求扩大范围。旧配置中的账号头覆盖继续生效，显式身份档案对同名 UA 具有最终写入权。
 
-**尝试与重放。** 请求计划复用，单次绑定每次重建。现有 `N/gateway/src/chat.rs:138–140` 仅在明确拒绝、输出未绑定、首次尝试且另有候选时允许重试，执行循环在 `N/gateway/src/chat/execution.rs:32`。本地适配失败标记未发送，结果未知、已绑定输出或已完成均不触发重放。换号时销毁前一次的头、反向表与关联状态，重新验证目标能否消费原语义。连接器不能静默删历史再重发。
+### 6.3 N19 和 R15 的生效范围
 
-**计数一致性。** 生成与计数共用规划函数及同一份受影响字段定义，操作字段各自编码。`N/wire/src/messages/request.rs:10–20` 已从 count_request 派生生成字段，`wire/src/responses/request.rs:7,59` 有两处入口。对照系统指令、文本顺序、工具声明、参数与结果关联，允许缺少流开关与生成上限。不能表达完整输入时沿用不支持结果，不能把近似结果标为精确计数。
+**TLS 模板**。在 `tls_profiles` 集合按名称查阅、新增或替换模板。删除前解除引用。每次变更先用 `nextapi preflight` 检查候选配置，再按既有部署流程替换实例。最多 16 个模板。套件与密钥交换组使用有序、非空、无重复的 IANA 数字编号，只选当前 rustls 后端支持的安全项，必须含 TLS 1.3 套件。仅启用 TLS 1.3 时不接受 TLS 1.2 套件。默认两个布尔值均关闭。启用 http2 后 ALPN 优先 h2，仍可协商 HTTP/1.1。每个模板为直连和各指定代理分别建池。保持证书与域名校验、DNS 限制、禁自动重试、禁跳转和禁环境代理。无任意握手字节或自定义信任入口。
 
-### 6.3 配置位与错误边界
+**OpenAI 与 Codex**。Chat、Responses、compact 与相应计数使用既有端点。下游 WS 复用 HTTP 出站。UA、Originator、Version 配对生成。off 仍隔离会话，device 增加稳定安装号。session 在隔离域中收敛会话，线程按原会话区分。full 让线程与会话一致。后两种模式按调用派生轮次。Responses 生成时头和 client_metadata 使用同一组值。可提交 `client_metadata.session_id` 和 `prompt_cache_key`。仅正文明确给出相同值时缓存键跟随会话，其余业务键独立派生并在本域稳定。不同授权、组、账号或代次不会共享这些值。
 
-在 `N/nextapi/src/integrations.rs:9–22`、`N/providers/src/oauth.rs:24–38` 和 `connector.rs:19–29` 的现有结构上，**仅预留下面的名称**。今天的解析器拒绝未知字段。未改配置的部署不迁移、不多写头、不改变正文或计数。下表缺省值表示未来评审建议。
+**Claude Messages**。模拟 CLI 时设置 UA、应用与运行环境头，生成正文中的 `metadata.user_id` 含与头一致的会话及设备标识。可将来访 `metadata.user_id` 作为不透明提示。三个会话头 `session_id`、`x-session-id`、`x-claude-code-session-id` 和正文提示必须无歧义，限 1–128 个不含逗号的可见 ASCII 字符。缺省以本次调用区分。日期规范化仅处理 system 中的英文日期句及消息文本中完整 system-reminder 标签对内的英文日期句。日期须为有效的 YYYY-MM-DD 或 YYYY/MM/DD，句首 Today 不能嵌在单词中。只统一撇号与日期分隔符，保留原年月日。普通文本、工具参数、结果、思考块不变。生成与计数使用相同的日期和工具转换。
 
-| 拟议位置 | 类型与缺省 | 约束 |
-|---|---|---|
-| 顶层 `client_adaptation` | 可选的部署上限，缺省沿用现状 | 仅声明允许的公开协议版本、能力和关联方式。禁止运行时脚本、原始头模板与任意 JSON 路径规则 |
-| `oauth.<提供方>.adaptation` | 可选，缺省继承 | 只作用于三种推理提供方。登录身份提供方不得配置。独立于授权 URL、资源检查和刷新 |
-| `adaptation.protocol_version` | `inherit` 或已登记的版本枚举 | 只在支持版本协商的目标生效。未知、过期或与请求硬性需求冲突时拒绝，禁止自动追随用户 UA |
-| `adaptation.beta_policy` | `inherit` 或经审查的特性集合 | 与原有 `anthropic_beta` 建议互斥，双配报配置错误。缺省沿用旧值，显式空集合关闭可选能力。必需能力被禁时拒绝，不能只删头 |
-| `adaptation.tool_mapping` | `strict`，可预留 `reversible` | 仅处理合法标识的目标编码限制，要求一一对应且可逆。未知工具、语义替换、编号冲突和历史缺失不得修补 |
-| `adaptation.continuation` | `request_only`，预留 `verified_parent` | 当前仅本请求历史。后者必须已有持久归属证明、有效期和失效协议才可登记，未实现时拒绝启用 |
-| `adaptation.reasoning_metadata` | `supported_only` | 仅在已支持的方向保留来源明确且目标可消费的元数据。缺失必需关联、模型族或账号不符时拒绝，不合成替代值 |
-| `models.<别名>.adaptation` | 可选的操作级限制集，缺省继承 | 模型可以收窄公开能力，不能改变提供方、目标、授权种类或价格。当前无账号行覆写、终端用户强制位或通配回退 |
+**Gemini**。Gemini CLI 档案设置 UA、X-Goog-Api-Client 和每次请求的标识。兼容 Chat、可表达的 Responses 仍走兼容端点，拒绝兼容 Responses 输入计数。原生生成、流式和计数保留原生角色与文本顺序。带纯文本 systemInstruction 时计数使用含实际模型的 generateContentRequest。显式缓存引用不能同时提交系统指令。未提供跨平台签名补位或角色修补。
 
-**合并规则。** 部署允许集 ∩ 提供方实现集 ∩ 模型与操作允许集 ∩ 已授权范围，最后检查请求必需集合是否为其子集。缺省表示继承，显式空集表示禁用可选项，缺少必需项返回能力不足。版本只选共同支持的一项。配置冲突在加载时失败，调用者声明冲突在认领前拒绝，选中账号后发现代次失效走原有授权失效路径。禁止串联「先试再删参数」的探测重试。
+**请求签名**。仅对已约定的接收端启用。按 RFC 9530 对最终正文逐字节做 SHA-256 摘要，再按 RFC 9421 使用 HMAC-SHA256，标签为 client，依次覆盖方法、目标 URI、User-Agent 和 Content-Digest，附创建时间、尝试相关 nonce 与密钥编号。签后不重写正文。该契约与专有 CCH 及模型思考签名分开，不承诺通过第三方私有校验。
 
-| 原矩阵项 | 仅预留的审查位置 | 固定边界 |
-|---|---|---|
-| R15 身份、UA、客户端签名和日期 | 规划阶段记录声明版本及冲突原因，绑定阶段确认真实出口身份 | UA 沿用 NextAPI。没有模拟身份、强制 CLI、专有签名、日期钉住或共享设备标识的可启用值 |
-| Q26 工具会话与提示补丁 | 规划阶段检查工具闭合、显式指令和父资源归属，响应阶段持有本次逆映射 | 不恢复其他对话内容，不重排系统和用户角色，不附加默认提示。需要指令的调用者显式提交 |
-| N19 传输模板 | 连接器调用既有 outbound 边界，测试验证出口策略不变 | 不提供 TLS 模板选择或自定义握手回调 |
-
-**可观测性。** 每次决策仅记录操作、目标协议、策略修订、阶段、有限规则编号、动作和结果。指标按有界维度聚合。复用现有调用编号做内部追踪，不把用户、账号、会话、模型自由文本或原始 UA 用作指标标签。禁止记录原始头值、提示、工具参数或结果、签名、归属材料和缓存键。诊断只能回答哪条约束生效，不能反向重建用户对话。
+授权交换、刷新、探测、登录、目录、媒体、搜索及批处理不使用新身份和签名。已有授权检查仍会独立装配原有协议头。日志只记录有限决策信息，不记录原始头、提示、工具参数、签名、账号或会话标识。Q26 继续禁止跨对话补全工具与隐式注入。
 
 <a id="checks"></a>
 
@@ -321,20 +304,34 @@ trait ClientAdaptation {
 | A03 | 必需 Beta 被禁、两个配置源冲突、向不支持的目标声明版本、未登记的策略值 | 分别在配置或规划阶段失败，零上游请求。已有单独的 Claude Beta 配置仍按原契约工作 |
 | A04 | 同一组显式工具并行调用，结果逆序返回，名称编码发生碰撞 | 合法编号按关联还原，工具结果不串位，碰撞拒绝。SSE 分片与非流聚合得到同一调用序列 |
 | A05 | 结果缺编号、重复编号、历史未闭合、前一请求恰有同名工具 | 不拼接、不补参、不转普通文本。保持 `Chat::valid_history` 的拒绝行为 |
-| A06 | 相同会话提示分别由两个调用主体、两个组、两个账号代次提交 | 不共享内容、反向映射、缓存归属或前序响应。若将来登记父引用能力，逐维错配、过期、撤销、缺记录均失败 |
-| A07 | 同一输入跨午夜或时区，包含日期、提醒样式文本、角色声明、工具字符串 | 输入语义不随服务器时钟变化。无系统前缀或合成对话，不改日期，不输出客户端专有归因 |
+| A06 | 相同会话提示分别由两个调用主体、两个组、两个账号代次提交 | 不共享内容、反向映射、缓存归属或前序响应。保留现有持久化历史的逐维错配、过期、撤销和缺记录拒绝 |
+| A07 | 同一输入跨午夜或时区，包含日期、提醒样式文本、角色声明、工具字符串 | 缺省不改日期。显式启用后仅规范有效日期句的标点与分隔符。无系统前缀或合成对话 |
 | A08 | 带来源的推理元数据面对不同的模型族、账号和协议方向 | 不支持的必需能力在发送前失败，不填占位、不跨账号重放，不将思考块或工具结果转成普通用户文本 |
 | A09 | 计数与生成使用相同历史，覆盖并行工具、前缀和显式指令 | 交集字段等价。GeminiChat 不伪造原生计数，授权检查与探测不携带模型会话信息 |
 | A10 | 首次明确拒绝后安全换号，另测已输出、未知受理、取消与本地绑定失败 | 合法换号只重建本次绑定，禁止重复注入或跨号沿用。其他分支无额外发送。校验既有结算及释放路径 |
 | A11 | 请求中途配置变更、授权撤销、流被取消 | 策略快照不漂移，授权不能靠旧快照延长。释放尝试状态，日志与指标不含输入内容和身份值 |
 | A12 | 来访声明传输偏好、重定向或代理意图，混用下游 WS 与上游 HTTP | 仍受原有出口策略约束。下游传输不授予未实现的上游协议，也不产生透传握手 |
 
-### 7.3 接续顺序
+### 7.3 接入顺序与复验入口
 
-1. 先固定旧行为。在 `wire` 与 `providers` 记录 A01、A04、A05、A09 的自建等价样本，明确现有不支持的组合。
-2. 如后续计划批准公开协议扩展，先做只读规划和配置冲突检查，以 A02、A03、A07、A08 证明无隐式内容变化。不要先建通用改写引擎。
-3. 确有按账号变化的公开能力后，再接单次绑定和响应逆映射，以 A06、A10–A12 验证隔离、重放及生命周期。没有归属存储和失效证据时，父引用保持不可选。
-4. Q26、N19、R15 的取舍若要变化，需单独修订功能矩阵、协议承诺和验收边界。本研究不改变 06 的任务状态。
+1. A01、A04、A05、A09 由 [旧配置回归](../tools/m1/inference.py) 与 wire 测试核对四类文本协议、计数、并行结果及流终态。
+2. A02、A03、A07、A08 由 [策略测试](../crates/providers/src/adaptation/tests.rs)、[字段转换](../crates/wire/src/adaptation.rs) 和 [生产二进制回归](../tools/m1/adaptation.py) 核对配置、声明、日期、签名与不支持的组合。
+3. A06、A10–A12 结合上述回环脚本、[历史归属与过期](../tools/m1/continuity.py)、[TLS 代理握手](../crates/providers/src/transport/tests.rs) 与 [重放条件](../crates/gateway/src/chat.rs) 核对归属、换号、撤销、流中断、连接和释放。配置为启动快照，滚动替换时各进程沿用各自快照。
+4. [功能取舍](03-feature-matrix.md)、[协议承诺](04-technical-design.md#compat) 与[排程](06-gap-plan.md)同步记录 N19、R15 和 Q26。以上测试不使用生产凭据或参考仓库的运行实例。
+
+按[集成复验步骤](07-integrations.md)安装依赖，设置 PG_BIN 和 REDIS_BIN 后在仓库根目录运行。P2 检查内嵌页面，最后一次构建须启用 embed-web。回环样本创建临时数据库与服务，签名和授权材料在运行时生成。
+
+```sh
+set -e
+export PYTHONPATH="$PWD/tools/m0:$PWD/tools/m1"
+cargo test --locked --workspace
+python3 tools/m0/postgres.py
+(cd web && bun run build)
+cargo build --locked -p nextapi --features embed-web
+for suite in integrations inference p2 adaptation continuity; do
+  python3 "tools/m1/$suite.py"
+done
+```
 
 <a id="p2-a-config"></a>
 

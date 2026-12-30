@@ -268,19 +268,17 @@ async fn count_input(
         .into_iter()
         .find(|r| r.accepts(catalog.provider(first)))
         .ok_or(ErrorCode::Unsatisfied)?;
-    let (provider, model) = match route {
+    use providers::connector::Protocol;
+    let (provider, platform, protocol, model) = match route {
         routing::Route::Remote {
             provider,
+            platform,
+            protocol: protocol @ (Protocol::Messages | Protocol::Responses | Protocol::Generate),
             model,
-            protocol:
-                providers::connector::Protocol::Messages
-                | providers::connector::Protocol::Responses
-                | providers::connector::Protocol::Generate,
-            ..
-        } => (provider, model),
-        routing::Route::Remote { .. } => return Err(ErrorCode::Unsatisfied),
-        #[cfg(feature = "fixtures")]
-        routing::Route::Fixture => return Err(ErrorCode::Unsatisfied),
+        } if local || matches!(platform, "claude" | "openai" | "gemini" | "antigravity") => {
+            (provider, platform, protocol, model)
+        }
+        _ => return Err(ErrorCode::Unsatisfied),
     };
     history::restore(
         &app,
@@ -290,25 +288,31 @@ async fn count_input(
         &catalog.route.model,
     )
     .await?;
+    let request = protocol
+        .prepare(
+            model,
+            &input,
+            platform,
+            false,
+            &material.intent,
+            Purpose::Count,
+        )
+        .map_err(adaptation_error)?;
     let plan = catalog.into_plan(invocation, false, model.context_tokens, None)?;
     let account = plan.candidate(None).ok_or(ErrorCode::Unsatisfied)?;
-    if local && let Input::Conversation(chat, Format::Messages) = &input {
-        // Include tools, system text and envelope overhead. Conservative UTF-8 estimate.
-        let body = wire::messages::count_request(chat, &model.upstream)
-            .map_err(|_| ErrorCode::InvalidInput)?;
-        let n = body.to_string().len().div_ceil(3);
-        return u32::try_from(n).map_err(|_| ErrorCode::InvalidInput);
+    if local {
+        return request
+            .estimated_input_tokens()
+            .ok_or(ErrorCode::InvalidInput);
     }
-    let (client, tokens) = config
+    let (client, tokens, facts) = config
         .credentials(&app.store, &plan, account, provider)
         .await?;
-    match &input {
-        Input::Conversation(chat, _) => client.count_tokens(&tokens, model, chat).await,
-        Input::Generate { body, .. } => client.count_gemini(&tokens, model, body).await,
-        _ => return Err(ErrorCode::Unsatisfied),
-    }
-    .map_err(|error| match error {
-        providers::oauth::Error::Limited => ErrorCode::RateLimited,
-        _ => ErrorCode::Upstream,
-    })
+    client
+        .count_tokens(&tokens, &request, &facts, model)
+        .await
+        .map_err(|error| match error {
+            providers::oauth::Error::Limited => ErrorCode::RateLimited,
+            _ => ErrorCode::Upstream,
+        })
 }

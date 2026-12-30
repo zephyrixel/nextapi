@@ -6,7 +6,7 @@
 
 同一资源的等价增删改查、同义路径或不同回调步骤可共用一项。涉及收费、授权、破坏性操作或不同去留的动作拆开列。矩阵不把每种字段组合、每个模型名和每个测试分支重复算成功能。
 
-**304 项决策，保留 191 项，简化 93 项，删除 20 项。** 已按来源列反查 739 处服务端注册位置、66 个前端路径声明和 37 项 MCP 工具，均有对应条目。该数字衡量静态清单覆盖情况，不代表已在运行环境验证全部功能。
+**304 项决策，保留 193 项，简化 93 项，删除 18 项。** 已按来源列反查 739 处服务端注册位置、66 个前端路径声明和 37 项 MCP 工具，均有对应条目。该数字衡量静态清单覆盖情况，不代表已在运行环境验证全部功能。
 
 | 跳转 | 业务编号 | 保留 | 简化 | 删除 | 合计 |
 |---|---|---:|---:|---:|---:|
@@ -14,8 +14,8 @@
 | [工作台与权限](#area-2) | W | 21 | 5 | 1 | 27 |
 | [推理与媒体](#area-3) | Q、H | 32 | 15 | 1 | 48 |
 | [平台与授权](#area-4) | F | 20 | 11 | 6 | 37 |
-| [账号与代理](#area-5) | N | 11 | 10 | 1 | 22 |
-| [分组和调度](#area-6) | R | 16 | 11 | 1 | 28 |
+| [账号与代理](#area-5) | N | 12 | 10 | 0 | 22 |
+| [分组和调度](#area-6) | R | 17 | 11 | 0 | 28 |
 | [计费与订阅](#area-7) | E | 24 | 6 | 1 | 31 |
 | [支付与返利](#area-8) | Y | 20 | 3 | 2 | 25 |
 | [风控与审计](#area-9) | J | 10 | 4 | 1 | 15 |
@@ -144,7 +144,7 @@
 | Q23 | 思考内容、推理强度、签名关联、会话压缩和历史续接 | 简化 | 只转发目标协议可消费的元数据，保留来源和关联，不跨账号拼接私有状态 | service/thinking_protocol.go、openai_account_bound_history.go |
 | Q24 | 原生错误、错误透传规则增删改查 | 简化 | 只允许已批准状态和字段映射，不能返回原始上游内部信息 | A754-758 service/error_passthrough_service.go |
 | Q25 | 兼容修正、参数冲突检测、Beta 能力策略 | 简化 | 由可测试的协议规则处理，不静默改变付费模型与核心语义 | A610-614 server/middleware/request_field_conflict.go |
-| Q26 | 跨工具会话修正、客户端专属提示补丁、隐式注入 | 删除 | 无法解释的内容改写影响可复现性，改由客户端显式声明指令 | service/setting_gateway_runtime.go、openai_tool_corrector.go |
+| Q26 | 跨工具会话修正、客户端专属提示补丁、隐式注入 | 删除 | 由调用方显式提交指令和工具历史。N19、R15 不允许补写提示、编造工具结果或拼接会话 | service/setting_gateway_runtime.go、openai_tool_corrector.go |
 | Q27 | 根路径和 Codex 历史入口兼容 | 简化 | 同一用例加路由别名，记录使用率，避免新增并行处理器 | G393-450 G462-494 |
 | Q28 | 提示缓存标记、缓存时长、会话标识和工具缓存 | 简化 | 统一缓存意图，只有平台支持且计费可解释时才改写时长 | service/gateway_messages_cache.go、chat_completions_cache_control.go |
 | Q29 | 客户端专属请求压缩、增量报文编辑和流缓冲优化 | 简化 | 保留线协议兼容和资源上限，Rust 实现经基准评估后再引入局部优化 | service/openai_codex_request_compression.go、docs/moego-json-batching.md |
@@ -238,7 +238,7 @@
 | N16 | 代理连通、质量、统计、关联账号、自动选择 | 保留 | 选择依据有时效，资源范围不能扩大 | A537-540 service/custom_admin_key_proxy_selection.go |
 | N17 | 代理到期、受控回退和恢复原代理 | 简化 | 只在批准的候选间切换，不允许失败后无授权直连 | A408 service/proxy_expiry_service.go、proxy_fallback.go |
 | N18 | 账号级请求头覆盖和变量 | 简化 | 明确允许的字段和来源，禁止覆盖认证与路由边界 | service/account_header_override.go、account_header_override_vars.go |
-| N19 | TLS 指纹模板增删改查、模拟客户端身份 | 删除 | 使用标准 TLS 与公开客户端协议，减少维护和兼容风险 | A765-769 pkg/tlsfingerprint |
+| N19 | TLS 指纹模板增删改查、模拟客户端身份 | 保留 | [P2 客户端适配](06-gap-plan.md#客户端适配)。部署方在受限配置中管理命名 TLS 模板，按提供方选择套件、密钥交换组、版本和 ALPN。保持证书、域名与出口校验，模板或指定代理不可用时不回退 | A765-769 pkg/tlsfingerprint |
 | N20 | 平台与账号暂停阈值、窗口成本、RPM、过期自动停用 | 保留 | 形成可查询的不可调度原因及恢复条件 | service/account_scheduling_threshold_eval.go、account.go |
 | N21 | 认证失败、过载、限流、模型级封锁、健康熔断、代理流异常隔离 | 简化 | 归一为账号、模型、代理三个明确作用域，保留平台给出的恢复时间 | A592-599 service/ratelimit_service.go、openai_apikey_health_breaker.go |
 | N22 | 影子账号共享授权故障、独立额度冷却 | 保留 | 母账号身份失效会阻断子资源，独立额度不能因另一维度用尽而一并重置或停用 | service/shadow_routing.go |
@@ -263,7 +263,7 @@
 | R12 | 渠道模型映射、可用模型限制、价格查询与模型同步 | 保留 | 映射与可售范围在同一预览中展示 | A794-795 service/channel_service.go |
 | R13 | Messages 分派、默认映射、OAuth 限制、隐私要求、媒体与实时开关 | 简化 | 统一组级能力条件和模型映射，不重复维护入口判断 | backend/ent/schema/group.go、service/openai_messages_dispatch.go |
 | R14 | 客户端版本上下限、版本同步、兼容能力名单 | 简化 | 支持明确协议版本协商及弃用提醒，去掉依赖客户端内部特征的分支 | handler/dto/settings.go、service/claude_code_version_sync_service.go |
-| R15 | 客户端指纹统一、身份伪装、特定客户端签名和隐式日期改写 | 删除 | 使用真实客户端能力和标准授权，减少协议漂移与隐式内容修改 | handler/dto/settings.go、pkg/anthropicfp |
+| R15 | 客户端指纹统一、身份伪装、特定客户端签名和隐式日期改写 | 保留 | [P2 客户端适配](06-gap-plan.md#客户端适配)。普通应用可由部署方为授权推理和计数启用客户端身份，换号重新绑定。HTTP 消息签名与 Claude 日期规范化分别启用，保留原年月日，遵守 Q26 | handler/dto/settings.go、pkg/anthropicfp |
 | R16 | 组、模型、账号候选快照与变更事件、重建及受控回源 | 保留 | 减少全表扫描，快照过期不能越权 | service/scheduler_snapshot_service.go、repository/scheduler_outbox_repo.go |
 | R17 | 粘性、上一响应、调用历史、父子账号亲和、跨端点续接 | 保留 | 把不可换号的归属和可让位的偏好分开 | service/openai_guardian_affinity.go、openai_previous_response_id.go |
 | R18 | 多层选号、高级打分、加权粘性、低成本与订阅优先 | 简化 | 单个可解释策略，先过滤再按优先级、负载和健康排序。仅保留回放证明确有收益的权重 | service/openai_account_scheduler.go、gateway_scheduling.go |

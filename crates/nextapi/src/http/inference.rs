@@ -5,7 +5,16 @@ pub(super) mod objects;
 mod relay;
 pub(crate) mod routing;
 pub(super) mod search;
+use providers::adaptation::{AdaptationError, Intent, Purpose};
 use routing::Target;
+
+pub(super) fn adaptation_error(error: AdaptationError) -> ErrorCode {
+    match error {
+        AdaptationError::Invalid | AdaptationError::ToolCollision => ErrorCode::InvalidInput,
+        AdaptationError::Capability => ErrorCode::Unsatisfied,
+        AdaptationError::Binding => ErrorCode::Unavailable,
+    }
+}
 pub(super) mod socket;
 mod wait;
 use super::{common::*, dto::ErrorCode};
@@ -120,6 +129,7 @@ struct Call {
 /// Carries the verified transport source across upgrades. A socket stores
 /// neither a grant id nor a decision that could outlive a policy change.
 pub(super) struct Credential {
+    intent: Intent,
     dedicated: bool,
     digest: Vec<u8>,
     source: std::net::IpAddr,
@@ -138,6 +148,12 @@ impl axum::extract::FromRequestParts<Services> for Credential {
             .get::<std::net::IpAddr>()
             .copied()
             .ok_or(ErrorCode::Forbidden)?;
+        if ["x-nextapi-previous-call", "x-nextapi-affinity"]
+            .iter()
+            .any(|name| parts.headers.get_all(*name).iter().count() > 1)
+        {
+            return Err(ErrorCode::InvalidInput);
+        }
         let previous = parts
             .headers
             .get("x-nextapi-previous-call")
@@ -155,6 +171,11 @@ impl axum::extract::FromRequestParts<Services> for Credential {
             })
             .transpose()?;
         Ok(Self {
+            intent: parts
+                .extensions
+                .get::<Intent>()
+                .cloned()
+                .unwrap_or_default(),
             dedicated: parts.uri.path().starts_with("/antigravity/"),
             digest: grant,
             previous,
@@ -340,6 +361,7 @@ async fn invoke(
         .map_err(|_| ErrorCode::Capacity)?;
     let id = invocation.id.get();
     let dedicated = material.dedicated;
+    let intent = material.intent.clone();
     let previous = material.previous;
     let affinity = material.affinity.clone();
     let timing = (input.stream() && diagnostics).then(Timing::default);
@@ -403,6 +425,7 @@ async fn invoke(
                     catalog.route.platform.as_str(),
                     &input,
                     catalog.display_upstream,
+                    &intent,
                 )?
             } else {
                 let mut entries = std::collections::BTreeMap::new();
@@ -416,6 +439,7 @@ async fn invoke(
                         catalog.route.platform.as_str(),
                         &input,
                         catalog.display_upstream,
+                        &intent,
                     )?;
                     entries.insert(account, target);
                     limit = limit.max(bound);

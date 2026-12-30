@@ -15,6 +15,7 @@ from verify import Console
 
 
 class Upstream(Providers):
+    legacy_beta = None
     paths = {"openai": "/v1/chat/completions", "gemini": "/v1beta/openai/chat/completions",
              "claude": "/v1/messages"}
 
@@ -26,12 +27,22 @@ class Upstream(Providers):
             upstream="internal", context_tokens=64, operations=["responses"], pinned=True)
         config["oauth"]["openai"]["models"]["public"]["operations"] = ["chat","responses","embeddings"]
         config["oauth"]["gemini"]["models"]["public"]["operations"] = ["chat","responses","generateContent"]
+        if self.legacy_beta:
+            config["oauth"]["claude"]["anthropic_beta"] = self.legacy_beta
         self.sent = []
         self.inflight = asyncio.Queue()
         self.finish = {name: asyncio.Event() for name in ("drain", "stall")}
         return config
 
     async def answer(self, request):
+        if request.path in (*self.paths.values(), "/v1/responses", "/v1/messages/count_tokens",
+                            "/v1/responses/input_tokens") or request.path.startswith("/v1beta/models/"):
+            assert request.headers.getall("User-Agent") == ["NextAPI"]
+            if not request.path.endswith(("count_tokens", "input_tokens", "countTokens")):
+                stream = (await request.json()).get("stream") or request.query.get("alt") == "sse"
+                assert request.headers["Accept"] == ("text/event-stream" if stream else "application/json")
+        if request.path.startswith("/v1/messages") and self.legacy_beta:
+            assert request.headers.getall("anthropic-beta") == [self.legacy_beta]
         if request.path == "/v1/embeddings":
             assert request.headers["Authorization"].split()[-1] == self.access
             assert await request.json() == dict(model="internal",input=["one","two"],encoding_format="float",dimensions=2)
@@ -79,7 +90,18 @@ class Upstream(Providers):
         if prompt == "redirect":
             raise web.HTTPTemporaryRedirect(location=self.base+"/v1/messages")
         if request.path == "/v1/messages":
-            assert request.headers["anthropic-version"] and data["max_tokens"] == 16
+            assert request.headers["anthropic-version"] == "2023-06-01" and data["max_tokens"] == 16
+            if data["stream"]:
+                start = dict(id=random(), type="message", model="internal", role="assistant", content=[],
+                             usage=dict(input_tokens=4, cache_read_input_tokens=2, output_tokens=0))
+                events = [dict(type="message_start", message=start),
+                          dict(type="content_block_start", index=0, content_block=dict(type="text", text="")),
+                          dict(type="content_block_delta", index=0, delta=dict(type="text_delta", text="ok")),
+                          dict(type="content_block_stop", index=0),
+                          dict(type="message_delta", delta=dict(stop_reason="end_turn"), usage=dict(output_tokens=2)),
+                          dict(type="message_stop")]
+                text = "".join(f'event: {e["type"]}\ndata: {json.dumps(e)}\n\n' for e in events)
+                return web.Response(text=text, content_type="text/event-stream")
             return web.json_response(dict(id=random(), type="message", model="internal", role="assistant",
                 content=[dict(type="text", text="ok")], stop_reason="end_turn",
                 usage=dict(input_tokens=4, cache_read_input_tokens=2, output_tokens=2)))
@@ -180,7 +202,7 @@ async def native(upstream, client, base, headers, db):
     assert upstream.sent[before:] == ["/v1/responses"]*4
 
 
-async def check(upstream, admin, buyer, db, platform):
+async def provision(admin, buyer, platform):
     user = (await buyer.api("me"))["id"]
     models = ["native", "public"] if platform == "openai" else ["public"]
     group = (await admin.api("admin/groups", dict(name=platform, platform=platform, models=models+["absent"],
@@ -193,7 +215,11 @@ async def check(upstream, admin, buyer, db, platform):
     price["from"] = "2020-01-01T00:00:00Z"
     for model in models:
         await admin.api("admin/prices", dict(price, model=model), status=201)
-    grant = await buyer.key(group)
+    return user, group, account, models, await buyer.key(group)
+
+
+async def check(upstream, admin, buyer, db, platform):
+    user, group, account, models, grant = await provision(admin, buyer, platform)
     headers = {"x-api-key": grant["delivery"]}
     base = buyer.origin + "/v1/"
     endpoint = base+("messages" if platform == "claude" else "chat/completions")
@@ -355,6 +381,10 @@ async def check(upstream, admin, buyer, db, platform):
         await buyer.api("keys/"+other["identity"]["id"], method="DELETE", rev="1", status=204)
         async with client.get(base+"usage", headers=other_headers) as response:
             assert response.status == 401
+    if platform in ("gemini", "claude"):
+        async with client.post(endpoint, headers=headers, json=dict(body, stream=True)) as response:
+            text = await response.text()
+            assert response.status == 200 and ("message_stop" if platform == "claude" else "[DONE]") in text
     previous = db.execute("SELECT generation FROM account_authorizations WHERE account_id=%s", (account,)).fetchone()
     db.execute("UPDATE accounts SET enabled=false WHERE id=%s", (account,))
     assert db.execute("SELECT generation FROM account_authorizations WHERE account_id=%s", (account,)).fetchone() != previous
@@ -382,8 +412,8 @@ async def shutdown(upstream, admin, buyer, db, pid, credentials):
     async with client.get(origin+"/v1/usage", headers=credentials["gemini"][1]) as response:
         data = await response.json()
         limit, = data["limits"]
-        assert data["settled_calls"] == 3 and Decimal(data["amount"]) == 18
-        assert [Decimal(limit[field]) for field in ("used", "held", "remaining")] == [18, 64, 418]
+        assert data["settled_calls"] == 4 and Decimal(data["amount"]) == 26
+        assert [Decimal(limit[field]) for field in ("used", "held", "remaining")] == [26, 64, 410]
     async with client.ws_connect(origin+"/v1/responses", headers=headers) as socket:
         # Revocation stops new calls. Both the delivered call and the interrupted call keep their ledger.
         active = db.execute("""SELECT c.id,g.id,g.revision FROM calls c JOIN grants g ON g.id=c.grant_id
@@ -414,7 +444,7 @@ async def shutdown(upstream, admin, buyer, db, pid, credentials):
                 assert done.status == 200 and (await done.json())["model"] == "public"
             async with await asyncio.wait_for(pending[1], 20) as stalled:
                 assert stalled.status == 502
-            assert db.execute("SELECT count(*),sum(amount) FROM calls WHERE state='settled'").fetchone() == (11,78)
+            assert db.execute("SELECT count(*),sum(amount) FROM calls WHERE state='settled'").fetchone() == (13,94)
             assert db.execute("""SELECT c.state,g.revoked FROM calls c JOIN grants g ON g.id=c.grant_id
                                 WHERE c.id=ANY(%s) ORDER BY c.state""", ([x[0] for x in active],)).fetchall() == [
                                     ("review", True), ("settled", True)]
@@ -427,6 +457,7 @@ async def shutdown(upstream, admin, buyer, db, pid, credentials):
 
 async def exercise():
     upstream = Upstream()
+    upstream.legacy_beta = "history"
     server = web.Application()
     server.router.add_route("*", "/{path:.*}", upstream.answer)
     runner = web.AppRunner(server, access_log=None)
@@ -443,14 +474,14 @@ async def exercise():
                     result = await check(upstream, admin, buyer, db, platform)
                     if platform != "claude":
                         credentials[platform] = result
-                assert db.execute("SELECT count(*),sum(amount) FROM calls WHERE state='settled'").fetchone() == (10,70)
+                assert db.execute("SELECT count(*),sum(amount) FROM calls WHERE state='settled'").fetchone() == (12,86)
                 assert db.execute("SELECT count(*) FROM calls WHERE state='review'").fetchone() == (4,)
-                for console,expected in ((admin,0),(buyer,10)):
+                for console,expected in ((admin,0),(buyer,12)):
                     data=await console.api("me/overview")
                     total, = (row for row in data["usage"] if not row.get("day") and not row.get("model"))
                     assert total["settled"]==expected
                 stats = await admin.api("admin/overview")
-                assert sum(int(row["tokens"]) for row in stats["accounts"])==70
+                assert sum(int(row["tokens"]) for row in stats["accounts"])==86
                 await shutdown(upstream, admin, buyer, db, pid, credentials)
     finally:
         await runner.cleanup()

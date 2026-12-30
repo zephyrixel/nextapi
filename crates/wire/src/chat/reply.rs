@@ -117,6 +117,11 @@ impl ResponseDecoder {
         decoder
     }
 
+    pub fn tool_names(mut self, names: crate::adaptation::ToolNames) -> Self {
+        self.calls.names = names;
+        self
+    }
+
     pub fn upstream(mut self, name: &str) -> Self {
         self.upstream = Some(name.to_owned());
         self
@@ -178,9 +183,9 @@ impl ResponseDecoder {
         {
             return Err(Error::Malformed);
         }
-        match reply.choices.as_slice() {
+        match reply.choices.as_mut_slice() {
             [choice] if !self.stopped && choice.index == 0 => {
-                let text = match (&choice.message, &choice.delta, stream) {
+                let text = match (&mut choice.message, &mut choice.delta, stream) {
                     (None, Some(text), true) => text,
                     (Some(text), None, false)
                         if text.content.is_some() || !text.tool_calls.is_empty() =>
@@ -193,7 +198,7 @@ impl ResponseDecoder {
                     return Err(Error::Malformed);
                 }
                 self.calls.observe(
-                    &text.tool_calls,
+                    &mut text.tool_calls,
                     text.content.as_ref().is_some_and(|c| !c.is_empty()),
                     stream,
                 )?;

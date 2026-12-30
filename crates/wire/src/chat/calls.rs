@@ -12,6 +12,7 @@ pub(crate) struct Call {
 #[derive(Default)]
 pub(crate) struct Calls {
     pub declared: Vec<Tool>,
+    pub names: crate::adaptation::ToolNames,
     pub items: Vec<Call>,
     bytes: usize,
     pub(super) text: bool,

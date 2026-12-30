@@ -117,6 +117,8 @@ impl Embeddings {
 pub struct Generate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cached_content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system_instruction: Option<Content>,
     contents: Vec<Content>,
     #[serde(skip_serializing_if = "Option::is_none")]
     generation_config: Option<GenerationConfig>,
@@ -142,15 +144,36 @@ struct Text {
     text: String,
 }
 
+impl Content {
+    fn valid(&self) -> bool {
+        (1..=64).contains(&self.parts.len()) && self.parts.iter().all(|p| valid_text(&p.text))
+    }
+}
+
 impl Generate {
+    /// Gemini accepts either bare contents or a complete GenerateContentRequest.
+    /// With an instruction, bare contents alone would undercount the input.
+    pub fn count_request(&self, model: &str) -> Option<Vec<u8>> {
+        if self.cached_content.is_some() || self.max_output().is_some() {
+            return None;
+        }
+        if self.system_instruction.is_none() {
+            return serde_json::to_vec(self).ok();
+        }
+        let mut request = serde_json::to_value(self).ok()?;
+        request["model"] = format!("models/{model}").into();
+        serde_json::to_vec(&serde_json::json!({"generateContentRequest":request})).ok()
+    }
+
     pub fn prompt_text(&self, recent: usize) -> String {
         let start = if recent == 0 {
             0
         } else {
             self.contents.len().saturating_sub(recent)
         };
-        self.contents[start..]
+        self.system_instruction
             .iter()
+            .chain(&self.contents[start..])
             .flat_map(|c| c.parts.iter().map(|p| p.text.as_str()))
             .collect::<Vec<_>>()
             .join("\n")
@@ -164,11 +187,12 @@ impl Generate {
         (1..=64).contains(&len)
             && len % 2 == 1
             && self.max_output().is_none_or(|n| n > 0)
+            && self.system_instruction.as_ref().is_none_or(|system| {
+                self.cached_content.is_none() && system.valid() && system.role.is_none()
+            })
             && self.contents.iter().enumerate().all(|(i, c)| {
                 let expected = if i % 2 == 0 { "user" } else { "model" };
-                (c.role.as_deref() == Some(expected) || len == 1 && c.role.is_none())
-                    && (1..=64).contains(&c.parts.len())
-                    && c.parts.iter().all(|p| valid_text(&p.text))
+                (c.role.as_deref() == Some(expected) || len == 1 && c.role.is_none()) && c.valid()
             })
     }
 }

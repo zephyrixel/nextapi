@@ -26,7 +26,7 @@ pub(super) struct Function {
 impl Calls {
     pub(super) fn observe(
         &mut self,
-        fragments: &[Fragment],
+        fragments: &mut [Fragment],
         text: bool,
         stream: bool,
     ) -> Result<(), Error> {
@@ -34,7 +34,7 @@ impl Calls {
         if self.text && !(self.items.is_empty() && fragments.is_empty()) {
             return Err(Error::EventOrder);
         }
-        for (position, part) in fragments.iter().enumerate() {
+        for (position, part) in fragments.iter_mut().enumerate() {
             let index = match (stream, part.index) {
                 (true, Some(index)) => index,
                 (false, None) => position,
@@ -44,6 +44,8 @@ impl Calls {
                 if part.kind.as_deref() != Some("function") {
                     return Err(Error::Malformed);
                 }
+                self.names
+                    .restore(part.function.name.as_mut().ok_or(Error::Malformed)?)?;
                 self.begin(
                     part.id.as_deref().ok_or(Error::Malformed)?,
                     part.function.name.as_deref().ok_or(Error::Malformed)?,

@@ -128,7 +128,6 @@ impl Call {
     async fn open(&self, permit: Permit, sent: &mut bool) -> Result<Source, Interrupted> {
         let checked = permit.checked();
         let lease = permit.lease();
-        let call = lease.call;
         let account = permit.consume();
         let stale = || {
             Interrupted::new(
@@ -142,10 +141,13 @@ impl Call {
             self.target.for_account(account).map_err(|_| stale())?,
         ) {
             (crate::Deployment::Integration(config), Target::Remote { provider, request }) => {
-                let (client, tokens) = config
+                let (client, tokens, facts) = config
                     .credentials(&self.app.store, &self.plan, account, provider)
                     .await
                     .map_err(|_| stale())?;
+                let bound = client.bind(&tokens, request, &facts).map_err(|_| {
+                    Interrupted::new(Proof::NotSent, "adaptation", ErrorCode::Unsatisfied)
+                })?;
                 if self.output.is_closed()
                     || self.app.shutdown.is_cancelled()
                     || checked.elapsed() >= Duration::from_secs(27)
@@ -207,7 +209,7 @@ impl Call {
                         .await
                         .map(|s| Source::Voice(Box::new(s))),
                     _ => client
-                        .infer(&tokens, request, call, &self.input)
+                        .infer(&tokens, bound, &self.input)
                         .await
                         .map(|s| Source::Exchange(Box::new(s))),
                 };
@@ -250,7 +252,7 @@ impl Call {
                 models
                     .open(
                         account,
-                        call,
+                        lease.call,
                         self.plan.route().platform.as_str(),
                         input,
                         *format,

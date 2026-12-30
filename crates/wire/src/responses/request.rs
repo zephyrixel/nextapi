@@ -81,3 +81,54 @@ pub fn request(input: &Chat, model: &str) -> Result<Vec<u8>, Error> {
     }
     serde_json::to_vec(&body).map_err(|_| Error::Malformed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn count_and_generation_keep_explicit_history_and_parallel_results() {
+        let mut chat: Chat = serde_json::from_value(json!({
+            "model":"alias","max_tokens":16,"stream":true,
+            "tools":[{"type":"function","function":{"name":"look-up","parameters":{
+                "type":"object","properties":{},"additionalProperties":false}}}],
+            "messages":[
+                {"role":"user","content":"ask"},
+                {"role":"assistant","tool_calls":[
+                    {"type":"function","id":"left","function":{"name":"look-up","arguments":"{}"}},
+                    {"type":"function","id":"right","function":{"name":"look-up","arguments":"{}"}}]},
+                {"role":"tool","tool_call_id":"right","content":"second"},
+                {"role":"tool","tool_call_id":"left","content":"first"}]
+        })).unwrap();
+        chat.messages.insert(
+            0,
+            Message::Instructions {
+                content: "keep".into(),
+            },
+        );
+        chat.native
+            .prefix
+            .push(json!({"role":"user","content":"earlier"}));
+        assert!(chat.valid());
+        let count = count_request(&chat, "target").unwrap();
+        let mut generate: Value =
+            serde_json::from_slice(&request(&chat, "target").unwrap()).unwrap();
+        for key in ["store", "stream", "max_output_tokens"] {
+            generate.as_object_mut().unwrap().remove(key).unwrap();
+        }
+        assert_eq!(count, generate);
+        assert_eq!(count["instructions"], "keep");
+        assert_eq!(count["input"][0]["content"], "earlier");
+        assert_eq!(count["input"][4]["call_id"], "right");
+        assert_eq!(count["input"][5]["output"], "first");
+        let last = chat.messages.pop().unwrap();
+        assert!(!chat.valid());
+        chat.messages.push(Message::Tool {
+            tool_call_id: "right".into(),
+            content: "dup".into(),
+        });
+        assert!(!chat.valid());
+        chat.messages = vec![last];
+        assert!(!chat.valid());
+    }
+}

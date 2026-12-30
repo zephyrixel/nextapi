@@ -8,6 +8,7 @@ ROOT = matrix.ROOT
 OUTPUT = matrix.DOCS/"m5"/"cases.md"
 # A pointer identifies a related executable sample, not a whole legacy contract.
 SAMPLES = {
+    "adaptation": "N19 R15",
     "cluster": "B02",
     "browser": "B10 B11 E05 E10 I04 W02 W05 N01 N03 Y02 Y06 Y11 Z01 Z16",
     "migrate": "W09 W22 H04 H08 R01 R11 E03 E04 E15 E17 E23 Y17 Y22 Y23 Z21",
@@ -39,7 +40,8 @@ def render(rows):
     lines = [
         "# 304 项逐项核验索引", "",
         f"共 {len(rows)} 项，保留 {totals['保留']}，简化 {totals['简化']}，删除 {totals['删除']}。"
-        f"其中 {linked} 项附局部仿真用例，另 {len(rows)-linked} 项只列既定验收样本。", "",
+        f"其中 {linked} 项附局部执行用例，另 {len(rows)-linked} 项列既定验收样本。"
+        "原索引附脚本的有 68 项。P1 证据与缺口见 [84 项复验记录](p1.md)。", "",
         "编号链接旧入口，工作包链接责任模块。使用方和正反例均来自合成样本。迁移脚本只验证所列字段的逐行交接。"
         "最后一列是可复验的部分行为。各项的存量使用方、完整语义及退役证据仍须逐项核实，均未签收。", "",
         "| 编号 | 旧功能 | 决策 | 工作包 | 合成使用方 | 正例 / 拒绝条件 | 预期影响 | 局部执行证据 |",

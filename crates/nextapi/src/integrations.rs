@@ -1,14 +1,20 @@
 //! Process configuration. Secrets never enter control DTOs or database settings.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use providers::oauth::{self, Provider};
+use providers::{
+    adaptation::{AttemptFacts, Clients, Limits},
+    oauth::{self, Provider},
+};
 use rand::{Rng, rngs::OsRng};
 use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
+use ring::hmac;
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
+    #[serde(default)]
+    client_adaptation: Limits,
     protocol: Option<ProtocolPolicy>,
     #[serde(default)]
     detectors: BTreeMap<String, crate::http::moderation::DetectorConfig>,
@@ -39,6 +45,7 @@ struct ProxyConfig {
 }
 
 pub struct Proxy {
+    profiles: Clients,
     client: reqwest::Client,
     pub groups: Vec<i64>,
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -77,6 +84,7 @@ pub struct Integrations {
     pub email: Option<crate::mail::Mailer>,
     pub rails: Vec<payments::Rail>,
     seal: LessSafeKey,
+    namespaces: hmac::Key,
 }
 
 impl Integrations {
@@ -107,6 +115,15 @@ impl Integrations {
         let seal = LessSafeKey::new(
             UnboundKey::new(&aead::AES_256_GCM, &key).map_err(|_| "invalid sealing key")?,
         );
+        let derived = hmac::sign(
+            &hmac::Key::new(hmac::HMAC_SHA256, &key),
+            b"nextapi/client-adaptation",
+        );
+        let namespaces = hmac::Key::new(hmac::HMAC_SHA256, derived.as_ref());
+        let profiles = file
+            .client_adaptation
+            .clients(None)
+            .map_err(|_| "invalid client adaptation")?;
         let mut proxies = BTreeMap::new();
         for (name, spec) in file.proxies {
             let url = oauth::endpoint(&spec.url, local).map_err(|_| "invalid proxy")?;
@@ -121,11 +138,16 @@ impl Integrations {
             {
                 return Err("invalid proxy");
             }
+            let profiles = file
+                .client_adaptation
+                .clients(Some(url.clone()))
+                .map_err(|_| "invalid client transport")?;
             let client = outbound::proxied(std::time::Duration::from_secs(10), url)
                 .map_err(|_| "invalid proxy")?;
             proxies.insert(
                 name,
                 Proxy {
+                    profiles,
                     client,
                     groups: spec.groups,
                     expires_at: spec.expires_at,
@@ -167,8 +189,9 @@ impl Integrations {
             } else {
                 format!("{}/api/v2/oauth/{name}/callback", file.origin)
             };
-            let provider = Provider::new(config, callback, local)
-                .map_err(|_| "invalid authorization provider")?;
+            let provider =
+                Provider::configured(config, callback, local, &file.client_adaptation, &profiles)
+                    .map_err(|_| "invalid authorization provider")?;
             for alias in provider.models().keys() {
                 if !routes.insert((provider.upstream(), alias.clone())) {
                     return Err("ambiguous inference model");
@@ -214,6 +237,7 @@ impl Integrations {
             oauth,
             proxies,
             seal,
+            namespaces,
             rails,
         })
     }
@@ -279,7 +303,7 @@ impl Integrations {
             self.proxy(name, &egress.groups)?
         };
         Ok((
-            provider.with_client(proxy.client.clone()),
+            provider.with_egress(proxy.client.clone(), &proxy.profiles)?,
             Some(active.into()),
         ))
     }
@@ -289,7 +313,7 @@ impl Integrations {
         plan: &gateway::chat::Plan,
         account: core_types::AccountId,
         provider: &str,
-    ) -> Result<(Provider, oauth::Tokens), oauth::Error> {
+    ) -> Result<(Provider, oauth::Tokens, AttemptFacts), oauth::Error> {
         let client = self.oauth.get(provider).ok_or(oauth::Error::Unavailable)?;
         let generation = plan.authorization(account).ok_or(oauth::Error::Denied)?;
         let (root, sealed, egress, headers) = store
@@ -300,12 +324,37 @@ impl Integrations {
         if tokens.expires_at.is_none_or(|at| at <= chrono::Utc::now()) {
             return Err(oauth::Error::Denied);
         }
+        // Fixed-width components prevent ambiguous concatenations. The physical
+        // authorization owner and the selected local account are both bound.
+        let i = plan.invocation();
+        let route = plan.route();
+        let mut scope = hmac::Context::with_key(&self.namespaces);
+        for component in [
+            i.user.get(),
+            i.grant.get(),
+            i.revision,
+            i.group.get(),
+            route.route_id.get(),
+            route.revision,
+            account.get(),
+            root,
+            generation,
+        ] {
+            scope.update(&component.to_be_bytes());
+        }
+        scope.update(provider.as_bytes());
+        let scope = scope
+            .sign()
+            .as_ref()
+            .try_into()
+            .map_err(|_| oauth::Error::Invalid)?;
         Ok((
             self.routed(store, client, &egress)
                 .await?
                 .0
                 .with_overrides(&headers, account.get(), plan.invocation().id.get())?,
             tokens,
+            AttemptFacts { call: i.id, scope },
         ))
     }
 

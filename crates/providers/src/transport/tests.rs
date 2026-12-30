@@ -51,7 +51,17 @@ async fn connect_validates_tls_and_a_slow_consumer_bounds_the_stream() {
                 .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 .await
                 .unwrap();
-            let result = tls.accept(socket).await;
+            let start = tokio_rustls::LazyConfigAcceptor::new(Default::default(), socket)
+                .await
+                .unwrap();
+            if !trusted {
+                let hello = start.client_hello();
+                assert_eq!(hello.server_name(), Some("fixture.invalid"));
+                assert_eq!(u16::from(hello.cipher_suites()[0]), 0x1303);
+                assert_eq!(u16::from(hello.named_groups().unwrap()[0]), 23);
+                assert_eq!(hello.alpn().unwrap().next(), Some(&b"h2"[..]));
+            }
+            let result = start.into_stream(tls.config().clone()).await;
             if !trusted {
                 assert!(result.is_err());
                 continue;
@@ -79,8 +89,12 @@ async fn connect_validates_tls_and_a_slow_consumer_bounds_the_stream() {
             .proxy(reqwest::Proxy::https(format!("http://{addr}")).unwrap())
             .read_timeout(LIMIT)
     };
-    let error = client()
-        .build()
+    let template: outbound::TlsProfile = serde_json::from_value(serde_json::json!({
+        "cipher_suites":[0x1303,0x1301],"groups":[23,29],"http2":true,"tls13_only":true
+    }))
+    .unwrap();
+    let error = template
+        .client(LIMIT, Some(format!("http://{addr}").parse().unwrap()))
         .unwrap()
         .get(endpoint)
         .send()

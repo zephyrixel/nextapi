@@ -77,16 +77,18 @@ pub async fn enforce(
                 | "/responses"
                 | "/responses/compact"
         );
-    if inference
-        && (headers.contains_key("anthropic-beta")
-            || headers.contains_key("openai-beta")
-            || headers.get_all("anthropic-version").iter().count() > 1
-            || headers
-                .get("anthropic-version")
-                .is_some_and(|v| v.as_bytes() != b"2023-06-01"))
-    {
-        return Err(ErrorCode::Unsatisfied);
-    }
+    let intent = if inference {
+        let socket = request.method() == axum::http::Method::GET
+            && (path.ends_with("/responses") || path.starts_with("/ws/"));
+        let intent = providers::adaptation::Intent::read(headers, path, socket)
+            .map_err(super::inference::adaptation_error)?;
+        if intent.requires_beta() && app.integrations().is_none() {
+            return Err(ErrorCode::Unsatisfied);
+        }
+        Some(intent)
+    } else {
+        None
+    };
     let mut recommended = None;
     if inference && let Some(policy) = app.integrations().and_then(|c| c.protocol.as_ref()) {
         if headers.get_all("x-client-version").iter().count() > 1 {
@@ -178,6 +180,9 @@ pub async fn enforce(
     let ip = source(peer.ip().to_canonical(), proxy, headers)?;
     app.waiting.throttle(ip, category, limit).await?;
     request.extensions_mut().insert(ip);
+    if let Some(intent) = intent {
+        request.extensions_mut().insert(intent);
+    }
     if heavy {
         request.extensions_mut().insert(Heavy);
     }

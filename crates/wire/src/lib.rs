@@ -1,4 +1,5 @@
 //! Bounded conversions only. All transport and scheduling belong to callers.
+pub mod adaptation;
 pub mod assemble;
 pub mod chat;
 pub mod decode;
