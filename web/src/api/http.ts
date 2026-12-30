@@ -45,6 +45,7 @@ export async function request<Op extends Operation>(
   }
   if (signal?.aborted) return { kind: 'cancelled', outcome: 'not_sent' }
   const headers = new Headers(params.header)
+  headers.set('Accept-Language', document.documentElement.lang || navigator.language)
   const init: RequestInit = { method: endpoint.method, headers, signal: signal ?? null }
   if (params.body !== undefined) {
     headers.set('content-type', 'application/json')

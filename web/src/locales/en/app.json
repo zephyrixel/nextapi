@@ -9,7 +9,6 @@
   "stale": "Data is out of date",
   "selectPage": "Select current page",
   "selectRow": "Select row {{id}}",
-  "prototype": "Local preview",
   "compact": "Compact",
   "dark": "Dark",
   "callsCount": "{{count}} calls",
@@ -21,5 +20,6 @@
   "tokens": "Settled tokens",
   "charge_usd": "Charge (USD)",
   "byDay": "Calls by day",
-  "byModel": "Models · Top 50"
+  "byModel": "Models · Top 50",
+  "saved": "Saved"
 }

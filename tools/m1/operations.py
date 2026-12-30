@@ -72,8 +72,11 @@ async def exercise():
             await member.api("orders",dict(product_id="balance",product_revision="1",method="simulated"),status=422)
             await patch("gateway","admission_open",False)
             async with chat(client,member.origin,grant) as res:
-                assert res.status==412
+                # active_grant filters a closed gateway before planning.
+                assert res.status==401
             assert db.execute("select count(*) from calls").fetchone()==(0,)
+            assert db.execute("select count(*) from holds").fetchone()==(0,)
+            assert Decimal((await member.api("wallet"))["held"])==0
             orders = (await admin.api("admin/orders?status=paid"))["items"]
             path="admin/orders/"+orders[0]["id"]+"/fulfill"
             db.execute("delete from fulfillments")

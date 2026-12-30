@@ -90,7 +90,6 @@ async def exercise():
                             pass
                     db.execute("""update image_jobs set expires_at=now()-interval '2 seconds',
                         retain_until=now()-interval '1 second' where call_id=%s""",(expiring["id"],))
-                    db.execute("notify nextapi_due,'0'")
                     assert (await asyncio.wait_for(anext(events),5)).payload=="deleted"
                 assert db.execute("select state,output from image_jobs where call_id=%s",
                                   (expiring["id"],)).fetchone()==("deleted",None)

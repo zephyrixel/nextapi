@@ -1,5 +1,5 @@
-//! Durable, local-only image fixture. The simulated producer is a pure
-//! function, so recovery never has to repeat an external create operation.
+//! Owner-scoped image operations. External jobs are never replayed by the
+//! local producer, including after an interrupted handoff.
 use super::*;
 use gateway::chat::{Finish, Invocation, Proof};
 use runs::Admission;
@@ -7,6 +7,8 @@ use runs::Admission;
 #[derive(sqlx::FromRow)]
 pub struct Image {
     pub call_id: i64,
+    pub batch_id: i64,
+    pub platform: String,
     pub state: String,
     pub retain_until: Time,
     pub output: Option<Vec<u8>>,
@@ -44,8 +46,8 @@ impl PgStore {
             let i = plan.invocation();
             // The capacity rows are locked by A. A queued job consumes a
             // separate task allowance and no longer owns HTTP slots.
-            let claimed=sqlx::query("INSERT INTO image_jobs(call_id,owner_id,grant_id,group_id,account_id,platform,expires_at,retain_until)
-                SELECT $1,$2,$3,$4,$5,$6,clock_timestamp()+interval '2 seconds',clock_timestamp()+interval '1 day'
+            let claimed=sqlx::query("INSERT INTO image_jobs(call_id,batch_id,owner_id,grant_id,group_id,account_id,platform,expires_at,retain_until)
+                SELECT $1,$1,$2,$3,$4,$5,$6,clock_timestamp()+interval '2 seconds',clock_timestamp()+interval '1 day'
                 WHERE (SELECT count(*) FROM image_jobs WHERE owner_id=$2 AND state='queued')
                     < (SELECT ceiling FROM capacity WHERE kind='user' AND resource_id=$2)
                 AND (SELECT count(*) FROM image_jobs WHERE account_id=$5 AND state='queued')
@@ -66,17 +68,29 @@ impl PgStore {
 
     pub async fn image(&self, inv: &Invocation, job: i64, action: ImageAction) -> Result<Image> {
         let mut tx = self.ordinary.begin().await?;
-        let root = finish::Root::lock(&mut tx, job).await?;
-        let mut image =
-            Image::load(&mut tx, inv, job, matches!(action, ImageAction::Content)).await?;
+        let image = Image::act(&mut tx, inv, job, action).await?;
+        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        Ok(image)
+    }
+}
+
+impl Image {
+    pub(super) async fn act(
+        tx: &mut Tx<'_>,
+        inv: &Invocation,
+        job: i64,
+        action: ImageAction,
+    ) -> Result<Self> {
+        let root = finish::Root::lock(tx, job).await?;
+        let mut image = Image::load(tx, inv, job, matches!(action, ImageAction::Content)).await?;
         match action {
             ImageAction::Read | ImageAction::Content => {}
             ImageAction::Cancel if image.state == "cancelled" => {}
             ImageAction::Cancel if image.state == "queued" => {
-                sqlx::query("UPDATE image_jobs SET state='cancelled' WHERE call_id=$1 AND expires_at>clock_timestamp() RETURNING call_id")
-                    .bind(job).fetch_optional(&mut *tx).await?.ok_or(Error::Conflict)?;
+                sqlx::query("UPDATE image_jobs SET state='cancelled',sealed=NULL WHERE call_id=$1 AND expires_at>clock_timestamp() RETURNING call_id")
+                    .bind(job).fetch_optional(&mut **tx).await?.ok_or(Error::Conflict)?;
                 finish::apply(
-                    &mut tx,
+                    tx,
                     &root,
                     Finish {
                         lease: root.lease(job)?,
@@ -91,24 +105,26 @@ impl PgStore {
             ImageAction::Delete if matches!(image.state.as_str(), "completed" | "deleted") => {
                 sqlx::query("UPDATE image_jobs SET state='deleted',output=NULL WHERE call_id=$1")
                     .bind(job)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                 image.output = None;
                 image.state = "deleted".into();
             }
             _ => return Err(Error::Conflict),
         }
-        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         Ok(image)
     }
-}
 
-impl Image {
-    async fn load(tx: &mut Tx<'_>, inv: &Invocation, job: i64, content: bool) -> Result<Self> {
+    pub(super) async fn load(
+        tx: &mut Tx<'_>,
+        inv: &Invocation,
+        job: i64,
+        content: bool,
+    ) -> Result<Self> {
         // Scheduling and available balance do not govern access to paid
         // results. The producing attempt and its original scope still do.
         Ok(sqlx::query_as(
-            "SELECT j.call_id,j.state,j.retain_until,CASE WHEN $6 THEN j.output END AS output
+            "SELECT j.call_id,j.batch_id,j.platform,j.state,j.retain_until,CASE WHEN $6 THEN j.output END AS output
             FROM image_jobs j
             JOIN calls c ON c.id=j.call_id AND c.dimension='images'
                 AND (c.user_id,c.grant_id,c.group_id)=(j.owner_id,j.grant_id,j.group_id)
@@ -134,6 +150,7 @@ impl Image {
     }
 }
 
+#[derive(Clone, Copy)]
 pub enum ImageAction {
     Read,
     Content,
@@ -142,11 +159,17 @@ pub enum ImageAction {
 }
 
 pub(super) async fn complete(tx: &mut Tx<'_>, root: &finish::Root, id: i64) -> Result<()> {
+    if let Some(state)=sqlx::query_scalar::<_,String>("UPDATE image_jobs SET state=CASE state WHEN 'queued' THEN 'failed' ELSE 'review' END,sealed=NULL
+            WHERE call_id=$1 AND provider IS NOT NULL AND state IN ('queued','sending') AND expires_at<=clock_timestamp() RETURNING state")
+            .bind(id).fetch_optional(&mut **tx).await?{
+        let proof=if state=="failed"{Proof::NotSent}else{Proof::Unknown};
+        return finish::apply(tx,root,Finish{lease:root.lease(id)?,proof,cause:"image_expired"},false).await;
+    }
     // Static test card. No prompt, foreign links or active content.
     const CARD:&[u8]=br##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" fill="#172554"/><circle cx="32" cy="32" r="19" fill="#5eead4"/></svg>"##;
     let result = sqlx::query(
         "UPDATE image_jobs SET output=$2,state='completed'
-        WHERE call_id=$1 AND state='queued' AND expires_at<=clock_timestamp()",
+        WHERE call_id=$1 AND state='queued' AND provider IS NULL AND expires_at<=clock_timestamp()",
     )
     .bind(id)
     .bind(CARD)

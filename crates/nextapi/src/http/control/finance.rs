@@ -1,34 +1,4 @@
 use crate::http::{common::*, dto::*};
-use storage::pg::entitlements::SubscriptionGrant;
-
-#[utoipa::path(post,path="/api/v2/admin/subscriptions",operation_id="grantSubscription",
- params(("Idempotency-Key"=String,Header)),request_body=SubscriptionRequest,
- responses((status=201,body=Reference),(status="default",body=ErrorEnvelope)))]
-pub async fn grant_subscription(
-    State(app): State<Services>,
-    Admin(actor): Admin,
-    headers: HeaderMap,
-    Json(body): Json<SubscriptionRequest>,
-) -> Result<(StatusCode, Json<Reference>)> {
-    let cmd = command(actor.id, &headers, "subscribe", None, &body)?;
-    let grant = SubscriptionGrant {
-        user: id(&body.user_id)?,
-        group: id(&body.group_id)?,
-        days: body.days,
-        timezone: text(body.timezone)?,
-        daily: amount(body.daily)?,
-        weekly: body.weekly.map(amount).transpose()?,
-        monthly: body.monthly.map(amount).transpose()?,
-    };
-    let root = app.store.subscribe(cmd, grant).await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(Reference {
-            id: root.to_string(),
-            revision: "1".into(),
-        }),
-    ))
-}
 
 #[utoipa::path(get,path="/api/v2/admin/reconciliation",operation_id="reconcile",
  responses((status=200,body=Page<BalanceCheck>),(status="default",body=ErrorEnvelope)))]

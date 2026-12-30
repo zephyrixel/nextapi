@@ -26,13 +26,38 @@ pub async fn serve(app: Services, listener: TcpListener) -> Result<(), &'static 
     .into_future();
     tokio::pin!(server);
     if app.integrations().is_some() {
-        tasks.spawn(http::federation::maintain(app.clone()));
+        if app.integrations().is_some_and(|i| {
+            i.oauth.values().any(|p| {
+                p.models()
+                    .keys()
+                    .any(|alias| p.route(alias, "images").is_some())
+            })
+        }) {
+            for _ in 0..2 {
+                tasks.spawn(crate::media::worker(app.clone()));
+            }
+        }
+        tasks.spawn(http::federation::checks::maintain(app.clone()));
         tasks.spawn(http::payment::maintain(app.clone()));
         tasks.spawn(crate::mail::deliver(app.clone()));
         println!("integration ready");
     } else {
         println!("simulation ready");
     }
+    let service = app.clone();
+    tasks.spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(30));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {_=service.shutdown.cancelled()=>break,_=tick.tick()=>{}}
+            if service.store.refresh_candidates(false).await.is_err() {
+                eprintln!("candidate refresh failed")
+            }
+            if service.store.maintain_signals().await.is_err() {
+                eprintln!("signal processing failed")
+            }
+        }
+    });
     let stopped = tokio::select! {
         _ = term.recv() => None,
         _ = signal::ctrl_c() => None,

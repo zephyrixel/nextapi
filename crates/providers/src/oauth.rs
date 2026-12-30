@@ -18,14 +18,19 @@ pub enum Platform {
     Google,
     Linuxdo,
     Userinfo,
+    Oidc,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub platform: Platform,
+    pub issuer: Option<String>,
     pub authorize_url: String,
     pub token_url: String,
+    pub models_url: Option<String>,
+    pub quota_url: Option<String>,
+    pub personal_account: Option<String>,
     pub resource_url: String,
     pub client_id: String,
     pub client_secret: Option<String>,
@@ -39,9 +44,11 @@ pub struct Config {
     pub models: std::collections::BTreeMap<String, crate::connector::Model>,
 }
 
+#[derive(Clone)]
 pub struct Provider {
     pub(crate) client: Client,
-    pub(crate) config: Config,
+    pub(crate) config: std::sync::Arc<Config>,
+    pub(crate) local: bool,
     callback: String,
     authorize: Url,
     pub(crate) resource: Url,
@@ -58,6 +65,8 @@ pub enum Error {
 
 #[derive(Serialize, Deserialize)]
 pub struct Tokens {
+    #[serde(skip)]
+    signed_subject: Option<String>,
     pub access_token: String,
     pub refresh_token: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
@@ -65,6 +74,7 @@ pub struct Tokens {
 
 #[derive(Deserialize)]
 struct Exchange {
+    id_token: Option<String>,
     access_token: String,
     refresh_token: Option<String>,
     token_type: Option<String>,
@@ -81,7 +91,29 @@ impl Provider {
         endpoint(&config.token_url, local)?;
         let resource = endpoint(&config.resource_url, local)?;
         endpoint(&callback, local)?;
-        if authorize.query().is_some()
+        match (&config.issuer, config.platform) {
+            (Some(issuer), Platform::Oidc)
+                if endpoint(issuer, local)?.query().is_none()
+                    && config.scope.split_ascii_whitespace().any(|s| s == "openid") => {}
+            (Some(_), _) | (None, Platform::Oidc) => return Err(Error::Invalid),
+            _ => {}
+        }
+        for url in [&config.models_url, &config.quota_url]
+            .into_iter()
+            .flatten()
+        {
+            if endpoint(url, local)?.origin() != resource.origin() {
+                return Err(Error::Invalid);
+            }
+        }
+        if (config.quota_url.is_some() && config.platform != Platform::Openai)
+            || config.personal_account.as_ref().is_some_and(|id| {
+                config.quota_url.is_none()
+                    || id.is_empty()
+                    || id.len() > 128
+                    || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            })
+            || authorize.query().is_some()
             || config
                 .models
                 .iter()
@@ -107,11 +139,18 @@ impl Provider {
         let client = outbound::client(Duration::from_secs(10)).map_err(|_| Error::Unavailable)?;
         Ok(Self {
             client,
-            config,
+            config: std::sync::Arc::new(config),
+            local,
             callback,
             authorize,
             resource,
         })
+    }
+    pub fn with_client(&self, client: Client) -> Self {
+        Self {
+            client,
+            ..self.clone()
+        }
     }
     pub fn upstream(&self) -> Option<&'static str> {
         match self.config.platform {
@@ -128,8 +167,17 @@ impl Provider {
     // Scope persisted subjects and sealed material to this issuer and application.
     pub fn namespace(&self) -> String {
         let c = &self.config;
+        if let Some(issuer) = &c.issuer {
+            return URL_SAFE_NO_PAD
+                .encode(Sha256::digest(format!("oidc\n{issuer}\n{}", c.client_id)));
+        }
+        let suffix = c
+            .personal_account
+            .as_ref()
+            .map(|id| format!("\npersonal/{id}"))
+            .unwrap_or_default();
         URL_SAFE_NO_PAD.encode(Sha256::digest(format!(
-            "{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}{suffix}",
             c.authorize_url, c.token_url, c.resource_url, c.client_id
         )))
     }
@@ -151,6 +199,9 @@ impl Provider {
                 "code_challenge",
                 &URL_SAFE_NO_PAD.encode(Sha256::digest(verifier)),
             );
+        if self.config.issuer.is_some() {
+            q.append_pair("nonce", &crate::oidc::nonce(verifier));
+        }
         if self.config.platform == Platform::Gemini {
             q.append_pair("access_type", "offline")
                 .append_pair("prompt", "consent")
@@ -173,11 +224,27 @@ impl Provider {
         if self.config.platform == Platform::Claude {
             fields.push(("state", state));
         }
-        self.tokens(fields).await
+        let discovery = self.discover().await?;
+        let (mut tokens, id_token) = self.tokens(fields).await?;
+        if let Some(keys) = discovery {
+            tokens.signed_subject = Some(
+                self.verify_identity(
+                    &keys,
+                    id_token.as_deref().ok_or(Error::Denied)?,
+                    verifier,
+                    &tokens.access_token,
+                )
+                .await?,
+            );
+        }
+        if self.config.personal_account.is_some() {
+            self.quota(&tokens).await?;
+        }
+        Ok(tokens)
     }
     pub async fn refresh(&self, previous: &Tokens) -> Result<Tokens, Error> {
         let value = previous.refresh_token.as_deref().ok_or(Error::Revoked)?;
-        let mut next = self
+        let (mut next, _) = self
             .tokens(vec![
                 ("grant_type", "refresh_token"),
                 ("refresh_token", value),
@@ -191,7 +258,7 @@ impl Provider {
     async fn tokens<'a>(
         &'a self,
         mut fields: Vec<(&'static str, &'a str)>,
-    ) -> Result<Tokens, Error> {
+    ) -> Result<(Tokens, Option<String>), Error> {
         fields.push(("client_id", &self.config.client_id));
         if let Some(secret) = &self.config.client_secret {
             fields.push(("client_secret", secret))
@@ -232,14 +299,18 @@ impl Provider {
             None if self.upstream().is_none() => None,
             _ => return Err(Error::Invalid),
         };
-        Ok(Tokens {
-            access_token: t.access_token,
-            refresh_token: t.refresh_token,
-            expires_at,
-        })
+        Ok((
+            Tokens {
+                signed_subject: None,
+                access_token: t.access_token,
+                refresh_token: t.refresh_token,
+                expires_at,
+            },
+            t.id_token,
+        ))
     }
 
-    fn resource(&self, tokens: &Tokens) -> RequestBuilder {
+    pub(crate) fn resource(&self, tokens: &Tokens) -> RequestBuilder {
         self.client
             .get(self.resource.clone())
             .bearer_auth(&tokens.access_token)
@@ -257,6 +328,11 @@ impl Provider {
                 .map(|n| n.to_string()),
             _ => json["sub"].as_str().map(String::from),
         };
+        if self.config.issuer.is_some()
+            && (tokens.signed_subject.is_none() || tokens.signed_subject != id)
+        {
+            return Err(Error::Denied);
+        }
         id.filter(|s| !s.trim().is_empty() && s.len() <= 255 && !s.contains(char::is_control))
             .ok_or(Error::Invalid)
     }
@@ -273,6 +349,9 @@ impl Provider {
     }
 
     pub(crate) fn headers(&self, mut req: RequestBuilder) -> RequestBuilder {
+        if let Some(id) = &self.config.personal_account {
+            req = req.header("chatgpt-account-id", id);
+        }
         if self.config.platform == Platform::Claude {
             req = req.header("anthropic-version", "2023-06-01");
             if let Some(beta) = &self.config.anthropic_beta {

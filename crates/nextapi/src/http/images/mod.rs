@@ -1,0 +1,136 @@
+//! Both HTTP surfaces share request validation, admission and output handling.
+pub(super) mod api;
+pub mod console;
+use crate::http::{common::*, dto::ErrorCode};
+use gateway::chat::Invocation;
+use serde::{Deserialize, Serialize};
+use storage::pg::{
+    jobs::{Image, ImageAction},
+    media::Batch,
+};
+use utoipa::ToSchema;
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Generation {
+    model: String,
+    prompt: String,
+    n: Option<u8>,
+    size: Option<String>,
+}
+
+async fn submit(
+    app: &Services,
+    headers: &HeaderMap,
+    inv: Invocation,
+    body: Generation,
+) -> Result<i64> {
+    let count = body.n.unwrap_or(1);
+    if !(1..=4).contains(&count)
+        || body.prompt.trim().is_empty()
+        || body.prompt.len() > 4096
+        || body.prompt.chars().any(char::is_control)
+        || body.size.as_deref().is_some_and(|s| s != "1024x1024")
+    {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let mut cmd = command(
+        inv.user.get(),
+        headers,
+        "generate_image",
+        None,
+        &(inv.grant.get(), &body),
+    )?;
+    let alias = text(body.model)?;
+    let Some(config) = app.integrations() else {
+        if count != 1 {
+            return Err(ErrorCode::Unsatisfied);
+        }
+        return Ok(app.store.enqueue_image(cmd, inv, alias).await?);
+    };
+    let (provider, model) = config
+        .oauth
+        .iter()
+        .find_map(|(name, p)| p.route(&alias, "images").map(|(_, m)| (name, m)))
+        .ok_or(ErrorCode::Unsatisfied)?;
+    let batch = inv.id.get();
+    cmd.target = Some(batch);
+    let sealed = config.seal(
+        format!("image/{batch}/{provider}").as_bytes(),
+        body.prompt.into_bytes(),
+    )?;
+    Ok(app
+        .store
+        .enqueue_batch(
+            cmd,
+            inv,
+            Batch {
+                provider,
+                alias: &alias,
+                upstream: &model.upstream,
+                count,
+                sealed,
+            },
+        )
+        .await?)
+}
+
+async fn download(app: &Services, inv: &Invocation, id: i64, batch: bool) -> Result<Response> {
+    let _slot = app
+        .downloads
+        .try_acquire()
+        .map_err(|_| ErrorCode::Capacity)?;
+    let (mime, bytes) = if batch {
+        let items = app.store.batch(inv, id, ImageAction::Content).await?;
+        if items
+            .iter()
+            .any(|i| matches!(i.state.as_str(), "queued" | "sending"))
+        {
+            return Err(ErrorCode::Conflict);
+        }
+        if items.iter().all(|i| i.output.is_none()) {
+            return Err(ErrorCode::NotFound);
+        }
+        let bytes = tokio::task::spawn_blocking(move || zip_batch(items))
+            .await
+            .map_err(|_| ErrorCode::Unavailable)?
+            .map_err(|_| ErrorCode::Unavailable)?;
+        ("application/zip", bytes)
+    } else {
+        let task = app.store.image(inv, id, ImageAction::Content).await?;
+        let mime = if task.platform == "openai" {
+            "image/png"
+        } else {
+            "image/svg+xml"
+        };
+        (mime, task.output.ok_or(ErrorCode::NotFound)?)
+    };
+    Ok((
+        [
+            ("content-type", mime),
+            ("content-disposition", "attachment"),
+            ("content-security-policy", "default-src 'none'; sandbox"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+fn zip_batch(items: Vec<Image>) -> zip::result::ZipResult<Vec<u8>> {
+    use std::io::{Cursor, Write};
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for item in items {
+        if let Some(bytes) = item.output {
+            let extension = if item.platform == "openai" {
+                "png"
+            } else {
+                "svg"
+            };
+            output.start_file(format!("{}.{}", item.call_id, extension), options)?;
+            output.write_all(&bytes)?;
+        }
+    }
+    Ok(output.finish()?.into_inner())
+}

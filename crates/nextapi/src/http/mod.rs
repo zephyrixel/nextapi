@@ -6,7 +6,6 @@ pub mod dto;
 pub mod federation;
 mod health;
 pub(crate) use health::Rejections;
-#[cfg(feature = "fixtures")]
 mod images;
 mod inference;
 pub(crate) use inference::AdmissionLanes;
@@ -40,7 +39,12 @@ pub fn routes(app: Services) -> Router {
             "/admin/announcements/{id}",
             put(community::edit).delete(community::withdraw),
         )
-        .route("/admin/vouchers", post(community::issue))
+        .route(
+            "/admin/vouchers",
+            get(community::vouchers).post(community::issue),
+        )
+        .route("/me/redemptions", get(community::redemptions))
+        .route("/me/errors", get(control::signals::failures))
         .route("/admin/vouchers/{id}", delete(community::revoke))
         .route("/vouchers/redeem", post(community::redeem))
         .route("/me/overview", get(overview::workspace))
@@ -51,7 +55,7 @@ pub fn routes(app: Services) -> Router {
             "/admin/users/{id}/groups/{group}/rpm",
             put(overview::set_rpm),
         )
-        .route("/public/integrations", get(federation::options))
+        .route("/public/integrations", get(federation::options::list))
         .route("/oauth/{provider}/start", post(federation::start))
         .route("/oauth/{provider}/callback", get(federation::callback))
         .route("/auth/callback/{provider}", get(federation::callback))
@@ -62,12 +66,77 @@ pub fn routes(app: Services) -> Router {
             "/admin/compliance",
             get(audit::compliance).post(audit::confirm),
         )
-        .route("/admin/accounts/{id}/health", post(federation::check))
-        .route("/admin/accounts/refresh", post(federation::refresh_batch))
-        .route("/admin/accounts/{id}/refresh", post(federation::refresh))
+        .route(
+            "/admin/accounts/{id}/health",
+            post(federation::checks::check),
+        )
+        .route(
+            "/admin/accounts/{id}/monitor",
+            get(control::monitor::monitor),
+        )
+        .route("/admin/accounts/{id}/models", put(control::monitor::sync))
+        .route("/admin/accounts/policy", put(control::monitor::policy))
+        .route(
+            "/admin/groups/{id}/dispatch",
+            get(control::dispatch::get).put(control::dispatch::set),
+        )
+        .route(
+            "/admin/groups/{id}/factors",
+            put(control::dispatch::factors),
+        )
+        .route(
+            "/admin/candidates/rebuild",
+            post(control::dispatch::rebuild),
+        )
+        .route(
+            "/images",
+            get(images::console::list).post(images::console::create),
+        )
+        .route("/images/{grant}/{id}", post(images::console::change))
+        .route(
+            "/images/{grant}/{id}/{kind}",
+            get(images::console::download),
+        )
+        .route(
+            "/admin/image-stores",
+            get(control::stores::stores).put(control::stores::set_store),
+        )
+        .route(
+            "/admin/image-stores/check",
+            post(control::stores::test_store),
+        )
+        .route(
+            "/admin/templates/{event}/{locale}",
+            get(control::templates::get),
+        )
+        .route("/admin/templates", put(control::templates::save))
+        .route(
+            "/admin/templates/preview",
+            post(control::templates::preview),
+        )
+        .route(
+            "/admin/templates/{event}/{locale}/restore",
+            post(control::templates::restore),
+        )
+        .route("/inbox", get(control::signals::inbox))
+        .route("/availability", get(control::signals::availability))
+        .route("/admin/traffic", get(control::signals::traffic))
+        .route(
+            "/admin/alerts",
+            get(control::signals::alerts).put(control::signals::set),
+        )
+        .route("/admin/alerts/{id}", post(control::signals::acknowledge))
+        .route(
+            "/admin/accounts/refresh",
+            post(federation::checks::refresh_batch),
+        )
+        .route(
+            "/admin/accounts/{id}/refresh",
+            post(federation::checks::refresh),
+        )
         .route(
             "/admin/accounts/{id}/authorization",
-            get(federation::status).delete(federation::disconnect),
+            get(federation::checks::status).delete(federation::checks::disconnect),
         )
         .route("/public/site", get(identity::public_site))
         .route(
@@ -76,6 +145,7 @@ pub fn routes(app: Services) -> Router {
         )
         .route("/me/password", post(accounts::change_password))
         .route("/me/identities/{provider}", delete(accounts::unlink))
+        .route("/email/invitations/check", post(accounts::check_invitation))
         .route("/email/requests", post(accounts::request_email))
         .route("/email/confirm", post(accounts::confirm_email))
         .route("/sessions/verify", post(accounts::verify_session))
@@ -150,7 +220,7 @@ pub fn routes(app: Services) -> Router {
         .route("/calls/{id}", get(usage::get_call))
         .route(
             "/admin/subscriptions",
-            post(control::finance::grant_subscription),
+            get(control::subscriptions::admin).post(control::subscriptions::grant_subscription),
         )
         .route("/admin/reconciliation", get(control::finance::reconcile))
         .route("/notices", get(control::finance::notices))
@@ -163,27 +233,37 @@ pub fn routes(app: Services) -> Router {
             post(control::finance::rebuild_window),
         )
         .route("/admin/adjustments", post(commerce::adjust_balance))
-        .route("/subscriptions", get(usage::list_subscriptions))
+        .route("/subscriptions", get(control::subscriptions::list))
+        .route(
+            "/admin/subscriptions/{id}",
+            put(control::subscriptions::set),
+        )
         .route("/admin/calls/{id}", get(usage::diagnose_call))
         .route("/admin/reviews", get(usage::list_reviews))
         .route("/admin/reviews/{id}/resolve", post(usage::resolve_review));
     #[cfg(feature = "fixtures")]
     let control = control.route("/orders/{id}/notice", post(commerce::simulate_notice));
     let control = control.route_layer(middleware::from_fn_with_state(app.clone(), common::origin));
-    let routes = Router::new();
-    #[cfg(feature = "fixtures")]
-    let routes = routes
-        .route("/v1/images/generations/async", post(images::create))
+    let routes = Router::new()
+        .route("/v1/images/generations", post(images::api::sync))
+        .route("/v1/images/generations/async", post(images::api::create))
+        .route(
+            "/v1/images/batches/{id}",
+            get(images::api::batch).delete(images::api::batch),
+        )
+        .route("/v1/images/batches/{id}/cancel", post(images::api::batch))
+        .route("/v1/images/batches/{id}/content", get(images::api::archive))
         .route(
             "/v1/images/tasks/{id}",
-            get(images::task).delete(images::task),
+            get(images::api::task).delete(images::api::task),
         )
-        .route("/v1/images/tasks/{id}/cancel", post(images::task))
-        .route("/v1/images/tasks/{id}/content", get(images::content))
-        .route(
-            "/payments/simulated/notify",
-            post(payment::receive).layer(DefaultBodyLimit::max(2048)),
-        );
+        .route("/v1/images/tasks/{id}/cancel", post(images::api::task))
+        .route("/v1/images/tasks/{id}/content", get(images::api::content));
+    #[cfg(feature = "fixtures")]
+    let routes = routes.route(
+        "/payments/simulated/notify",
+        post(payment::receive).layer(DefaultBodyLimit::max(2048)),
+    );
     let responses = Router::new()
         .route("/models", get(inference::models::list))
         .route("/models/{model}", get(inference::models::get))

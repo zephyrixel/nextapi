@@ -17,6 +17,16 @@ pub struct Mail {
     pub attempts: i32,
 }
 
+pub struct Registration<'a> {
+    pub digest: &'a [u8],
+    pub address: &'a str,
+    pub verifier: &'a str,
+    pub limit: Option<u32>,
+    pub group: Option<i64>,
+    pub invitation: Option<&'a [u8]>,
+    pub terms: Option<&'a str>,
+}
+
 pub struct Challenge<'a> {
     pub purpose: &'static str,
     pub address: &'a str,
@@ -71,14 +81,16 @@ impl PgStore {
         Ok(())
     }
 
-    pub async fn register_email(
-        &self,
-        digest: &[u8],
-        address: &str,
-        verifier: &str,
-        limit: Option<u32>,
-        group: Option<i64>,
-    ) -> Result<()> {
+    pub async fn register_email(&self, registration: Registration<'_>) -> Result<()> {
+        let Registration {
+            digest,
+            address,
+            verifier,
+            limit,
+            group,
+            invitation,
+            terms,
+        } = registration;
         let mut tx = self.ordinary.begin().await?;
         let (_, domain) = address.split_once('@').ok_or(Error::Invalid)?;
         if let Some(limit) = limit {
@@ -111,6 +123,16 @@ impl PgStore {
         .await?
         .ok_or(Error::Authentication)?;
         Self::provision_user(&mut tx, user).await?;
+        if let Some(code) = invitation {
+            Self::redeem_credit(&mut tx, user, code, true).await?;
+        }
+        if let Some(revision) = terms {
+            sqlx::query("INSERT INTO registration_consents(user_id,revision) VALUES($1,$2)")
+                .bind(user)
+                .bind(revision)
+                .execute(&mut *tx)
+                .await?;
+        }
         if let Some(group) = group {
             sqlx::query("INSERT INTO memberships(user_id,group_id) VALUES ($1,$2)")
                 .bind(user)
@@ -223,6 +245,82 @@ impl PgStore {
                 .bind(w.command.actor).bind(issuer).bind(local).bind(available).execute(&mut *w.tx).await?;
             if deleted.rows_affected() != 1 {
                 return Err(Error::Denied);
+            }
+        }
+        w.commit().await?;
+        Ok(())
+    }
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Template {
+    pub event: String,
+    pub locale: String,
+    pub title: String,
+    pub body: String,
+    pub revision: i64,
+}
+
+impl PgStore {
+    pub async fn template(&self, event: &str, locale: &str) -> Result<Option<Template>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM mail_templates WHERE event=$1 AND locale=$2")
+                .bind(event)
+                .bind(locale)
+                .fetch_optional(&self.ordinary)
+                .await?,
+        )
+    }
+
+    pub async fn set_template(&self, cmd: Command, revision: i64, t: Template) -> Result<()> {
+        let mut w = self.begin_admin(cmd, revision).await?;
+        if w.fresh {
+            let saved = if t.revision == 0 {
+                sqlx::query("INSERT INTO mail_templates(id,event,locale,title,body) VALUES($1,$2,$3,$4,$5) RETURNING id")
+                    .bind(w.id).bind(t.event).bind(t.locale).bind(t.title).bind(t.body).fetch_one(&mut *w.tx).await?
+            } else {
+                sqlx::query("UPDATE mail_templates SET title=$3,body=$4,revision=revision+1 WHERE event=$1 AND locale=$2 AND revision=$5 RETURNING id")
+                    .bind(t.event).bind(t.locale).bind(t.title).bind(t.body).bind(t.revision).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?
+            };
+            use sqlx::Row;
+            w.id = saved.try_get("id")?;
+            sqlx::query("UPDATE operations SET result_id=$4 WHERE principal_id=$1 AND operation=$2 AND operation_id=$3")
+                .bind(w.command.actor).bind(w.command.action).bind(&w.command.operation).bind(w.id).execute(&mut *w.tx).await?;
+        }
+        w.commit().await?;
+        Ok(())
+    }
+
+    pub async fn restore_template(
+        &self,
+        cmd: Command,
+        revision: i64,
+        event: &str,
+        locale: &str,
+        expected: i64,
+    ) -> Result<()> {
+        let mut w = self.begin_admin(cmd, revision).await?;
+        if w.fresh {
+            let deleted = sqlx::query(
+                "DELETE FROM mail_templates
+                 WHERE event=$1 AND locale=$2 AND revision=$3 RETURNING id",
+            )
+            .bind(event)
+            .bind(locale)
+            .bind(expected)
+            .fetch_optional(&mut *w.tx)
+            .await?;
+            if deleted.is_none() {
+                let current: Option<i64> = sqlx::query_scalar(
+                    "SELECT revision FROM mail_templates WHERE event=$1 AND locale=$2",
+                )
+                .bind(event)
+                .bind(locale)
+                .fetch_optional(&mut *w.tx)
+                .await?;
+                if current.is_some() || expected != 0 {
+                    return Err(Error::Stale);
+                }
             }
         }
         w.commit().await?;

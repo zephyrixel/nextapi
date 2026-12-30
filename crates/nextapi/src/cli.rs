@@ -95,6 +95,7 @@ pub async fn run() -> Result<(), &'static str> {
         rejections: Default::default(),
         tasks: TaskTracker::new(),
         inflating: tokio::sync::Semaphore::new(32),
+        downloads: tokio::sync::Semaphore::new(4),
         login_budget: Arc::new(tokio::sync::Semaphore::new(4)),
         lanes: Default::default(),
         admission: Arc::new(tokio::sync::Semaphore::new(2048)),

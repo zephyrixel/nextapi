@@ -48,6 +48,7 @@ impl Model {
 
 #[derive(Clone, Copy)]
 pub enum Protocol {
+    Images,
     Chat,
     Responses,
     Messages,
@@ -59,6 +60,7 @@ pub enum Protocol {
 impl Protocol {
     fn resolve(platform: Platform, operation: &str) -> Option<Self> {
         match (platform, operation) {
+            (Platform::Openai, "images") => Some(Self::Images),
             (Platform::Openai, "embeddings") => Some(Self::Embeddings),
             (Platform::Gemini, "generateContent") => Some(Self::Generate),
             (Platform::Openai, "chat") => Some(Self::Chat),
@@ -200,7 +202,7 @@ impl Provider {
     pub fn route(&self, alias: &str, operation: &str) -> Option<(Protocol, &Model)> {
         let model = self.models().get(alias)?;
         if model.operations.as_ref().map_or(
-            matches!(operation, "embeddings" | "generateContent"),
+            matches!(operation, "embeddings" | "generateContent" | "images"),
             |ops| !ops.contains(operation),
         ) {
             return None;
@@ -280,6 +282,7 @@ impl Provider {
     ) -> Result<Exchange, Failure> {
         let gemini;
         let path = match request.protocol {
+            Protocol::Images => return Err(Failure::NotSent),
             Protocol::Embeddings => "/v1/embeddings",
             Protocol::Generate => {
                 let action = if input.stream() {

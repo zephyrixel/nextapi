@@ -2,7 +2,7 @@
 
 A complete, elegant rebuild of the Sub2API AI API gateway: Rust modular monolith backend, Bun + React frontend.
 
-The [M0 baseline](docs/05-implementation/m0/README.md) includes contract checks, a local two-replica benchmark and bilingual prototypes. Run `bun run dev` in [web/](web/) and open `/login`, `/checkout/demo` or `/admin/accounts`. These pages use synthetic, in-memory data. Production services remain under development in [crates/](crates/).
+The console uses the control API for sign-in, account management, pricing, billing and operations. Start with the [integration guide](docs/07-integrations.md). Build the console with `bun run build` in [web/](web/), then run `cargo build --locked -p nextapi --features embed-web` in the workspace root to include the assets in the server. Open `/home` to sign in or check API key usage.
 
 ## Check the workspace
 

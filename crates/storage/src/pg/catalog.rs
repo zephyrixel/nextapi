@@ -151,6 +151,8 @@ impl Rate {
 }
 
 pub struct Price {
+    pub basis: &'static str,
+    pub basis_name: Option<String>,
     pub group: i64,
     pub model: String,
     pub rate: Rate,
@@ -164,6 +166,7 @@ pub struct Model {
     pub revision: i64,
     pub model: String,
     pub billable: bool,
+    pub basis_name: Option<String>,
     pub platform: String,
     pub providers: Vec<String>,
 }
@@ -177,7 +180,11 @@ pub(super) fn price_dimension(dimension: &Dimension) -> Result<&'static str> {
 }
 
 pub struct Catalog {
-    group: i64,
+    pub(super) group: i64,
+    pub basis_name: Option<String>,
+    pub basis: String,
+    pub costs: std::collections::BTreeMap<AccountId, String>,
+    pub(super) margin: i32,
     authorizations: std::collections::BTreeMap<AccountId, (String, i64)>,
     pub route: Route,
     pub rate: Rate,
@@ -351,28 +358,37 @@ impl PgStore {
                 .bind(price.group)
                 .execute(&mut *w.tx)
                 .await?;
-            sqlx::query("INSERT INTO prices(group_id,id,model,unit_price,starts_at,ends_at,denominator,factors,source,dimension,steps,output_unit_price,flex_multiplier,cached_input_unit_price) VALUES($2,$1,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::text::ledger_amount,$13::text::ledger_amount,$14::text::ledger_amount)")
+            sqlx::query("INSERT INTO prices(group_id,id,model,unit_price,starts_at,ends_at,denominator,factors,source,dimension,steps,output_unit_price,flex_multiplier,cached_input_unit_price,basis,basis_name) VALUES($2,$1,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::text::ledger_amount,$13::text::ledger_amount,$14::text::ledger_amount,$15,$16)")
                 .bind(w.id)
                 .bind(price.group)
                 .bind(price.model)
                 .bind(numeric(&::ledger::charge::usd(&price.rate.unit).map_err(|_|Error::Invalid)?))
                 .bind(price.from)
                 .bind(price.to)
-                .bind(price.rate.denominator).bind(price.rate.factors).bind(price.source).bind(price.dimension).bind(price.rate.steps).bind(price.rate.output_unit).bind(price.rate.flex_multiplier).bind(price.rate.cached_unit)
+                .bind(price.rate.denominator).bind(price.rate.factors).bind(price.source).bind(price.dimension).bind(price.rate.steps).bind(price.rate.output_unit).bind(price.rate.flex_multiplier).bind(price.rate.cached_unit).bind(price.basis).bind(price.basis_name)
                 .execute(&mut *w.tx)
                 .await?;
         }
         w.commit().await
     }
-    pub async fn models(&self, groups: &[i64], dimension: Dimension) -> Result<Vec<Model>> {
-        Ok(sqlx::query_as("SELECT g.revision,r.model,ch.platform,
-            EXISTS(SELECT FROM prices p WHERE p.group_id=g.id AND p.model=r.model
-                AND p.dimension=$2 AND now()>=starts_at AND now()<ends_at) billable,
+    pub async fn models(
+        &self,
+        user: i64,
+        groups: &[i64],
+        dimension: Dimension,
+    ) -> Result<Vec<Model>> {
+        Ok(sqlx::query_as("SELECT g.revision,r.model,ch.platform,p.id IS NOT NULL billable,p.basis_name,
             ARRAY(SELECT DISTINCT coalesce(a.provider,'') FROM inference_routes a
-                  WHERE a.group_id=g.id AND a.model=r.model) providers
+                  JOIN accounts owner ON owner.id=a.id
+                  WHERE a.group_id=g.id AND a.model=r.model
+                    AND owner.cost_multiplier*10000<=coalesce(m.price_factor,1)*(10000-g.min_margin_bps-g.buffer_bps)) providers
             FROM routes r JOIN channels ch ON ch.group_id=r.group_id JOIN groups g ON g.id=r.group_id
+            JOIN memberships m ON m.group_id=g.id AND m.user_id=$3
+            LEFT JOIN LATERAL (SELECT id,basis_name FROM prices
+                WHERE group_id=g.id AND model=r.model AND dimension=$2 AND now()>=starts_at AND now()<ends_at
+                ORDER BY priority,id DESC LIMIT 1) p ON true
             WHERE g.id=ANY($1) ORDER BY g.id,r.model")
-            .bind(groups).bind(price_dimension(&dimension)?).fetch_all(&self.ordinary).await?)
+            .bind(groups).bind(price_dimension(&dimension)?).bind(user).fetch_all(&self.ordinary).await?)
     }
     pub async fn catalog(&self, group: i64, model: &str, at: Option<Time>) -> Result<Catalog> {
         self.catalog_for(group, model, at, Dimension::TotalTokens)
@@ -391,6 +407,10 @@ impl PgStore {
             revision: i64,
             route: i64,
             price: i64,
+            basis_name: Option<String>,
+            basis: String,
+            margin: i32,
+            cost: String,
             #[sqlx(flatten)]
             rate: Rate,
             id: i64,
@@ -400,21 +420,23 @@ impl PgStore {
             ceiling: i32,
             used: i64,
         }
-        let rows:Vec<Row>=sqlx::query_as("SELECT ch.platform,g.revision,r.id route,p.id price,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,a.id,ia.id IS NOT NULL enabled,ia.provider,ia.generation,c.ceiling,
+        let rows:Vec<Row>=sqlx::query_as("SELECT ch.platform,g.revision,r.id route,p.id price,p.basis,p.basis_name,(g.min_margin_bps+g.buffer_bps) margin,a.cost_multiplier::text cost,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,a.id,ia.id IS NOT NULL enabled,ia.provider,ia.generation,c.ceiling,
             (SELECT count(*) FROM slot s WHERE s.kind='account' AND s.resource_id=a.id AND (s.expires_at>now() OR s.hold_until_confirmed)) used
             FROM groups g JOIN channels ch ON ch.group_id=g.id JOIN routes r ON r.group_id=g.id
-            JOIN LATERAL (SELECT id,unit_price,output_unit_price,cached_input_unit_price,flex_multiplier,denominator,factors,steps FROM prices WHERE group_id=g.id AND model=r.model AND dimension=$4
+            JOIN LATERAL (SELECT id,basis,basis_name,unit_price,output_unit_price,cached_input_unit_price,flex_multiplier,denominator,factors,steps FROM prices WHERE group_id=g.id AND model=r.model AND dimension=$4
                  AND starts_at<=coalesce($3,now()) AND ends_at>coalesce($3,now()) ORDER BY priority,id DESC LIMIT 1) p ON true
             JOIN account_groups ag ON ag.group_id=g.id JOIN accounts a ON a.id=ag.account_id
             JOIN capacity c ON c.kind='account' AND c.resource_id=a.id
             LEFT JOIN inference_routes ia ON ia.id=a.id AND ia.group_id=g.id AND ia.model=r.model
             WHERE g.id=$1 AND r.model=$2").bind(group).bind(model).bind(at).bind(price_dimension(&dimension)?).fetch_all(&self.ordinary).await?;
         let info = rows.first().ok_or(Error::Denied)?;
+        let mut costs = std::collections::BTreeMap::new();
         let mut authorizations = std::collections::BTreeMap::new();
         let mut options = rows
             .iter()
             .map(|r| {
                 let account = AccountId::try_from(r.id)?;
+                costs.insert(account, r.cost.clone());
                 if let (Some(name), Some(generation)) = (&r.provider, r.generation) {
                     authorizations.insert(account, (name.clone(), generation));
                 }
@@ -427,6 +449,10 @@ impl PgStore {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Catalog {
+            costs,
+            margin: info.margin,
+            basis_name: info.basis_name.clone(),
+            basis: info.basis.clone(),
             authorizations,
             group,
             route: Route {

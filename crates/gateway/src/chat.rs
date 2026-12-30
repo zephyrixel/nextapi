@@ -41,6 +41,7 @@ pub struct Plan {
     bound: u32,
     #[getset(get = "pub")]
     turn_digest: Option<Vec<u8>>,
+    affinity: Option<Vec<u8>>,
     selection: Selection,
     authorizations: BTreeMap<AccountId, i64>,
 }
@@ -75,9 +76,26 @@ impl Plan {
             stream,
             bound,
             turn_digest,
+            affinity: None,
             selection,
             authorizations,
         })
+    }
+
+    pub fn set_image_id(&mut self, id: CallId) -> bool {
+        if self.route.dimension != ledger::Dimension::ImageCount {
+            return false;
+        }
+        self.invocation.id = id;
+        true
+    }
+
+    pub fn with_affinity(mut self, affinity: Option<Vec<u8>>) -> Self {
+        self.affinity = affinity;
+        self
+    }
+    pub fn affinity(&self) -> Option<&[u8]> {
+        self.affinity.as_deref()
     }
 
     pub fn candidate(&self, previous: Option<Lease>) -> Option<AccountId> {

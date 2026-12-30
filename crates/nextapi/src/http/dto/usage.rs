@@ -55,6 +55,7 @@ pub struct AttemptView {
     pub acceptance: String,
     pub cost: Option<Money>,
     pub cause: Option<String>,
+    pub first_output_ms: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -85,6 +86,9 @@ pub struct SubscriptionWindow {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct Subscription {
+    pub user_id: String,
+    pub revision: String,
+    pub revoked: bool,
     pub id: String,
     pub group_id: String,
     pub valid_until: String,

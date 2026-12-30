@@ -154,6 +154,8 @@ pub async fn withdraw(
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoucherIssue {
+    #[serde(default)]
+    registration_only: bool,
     amount: Money,
     beneficiary: Option<String>,
     expires_at: String,
@@ -181,16 +183,22 @@ pub async fn issue(
     Json(body): Json<VoucherIssue>,
 ) -> Result<(StatusCode, Json<Voucher>)> {
     let cmd = command(actor.id, &headers, "issue_voucher", None, &body)?;
+    if body.registration_only && body.beneficiary.is_some() {
+        return Err(ErrorCode::InvalidInput);
+    }
     let delivery = random_value();
     let (key, fresh) = app
         .store
         .issue_voucher(
             cmd,
             actor.revision,
-            &digest(&delivery),
-            body.beneficiary.as_deref().map(id).transpose()?,
-            amount(body.amount)?,
-            instant(&body.expires_at)?,
+            storage::pg::community::VoucherOffer {
+                digest: &digest(&delivery),
+                beneficiary: body.beneficiary.as_deref().map(id).transpose()?,
+                amount: amount(body.amount)?,
+                expires: instant(&body.expires_at)?,
+                registration_only: body.registration_only,
+            },
         )
         .await?;
     Ok((
@@ -233,4 +241,62 @@ pub async fn redeem(
         id: key.to_string(),
         revision: "1".into(),
     }))
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct VoucherRecord {
+    registration_only: bool,
+    id: String,
+    amount: String,
+    beneficiary: Option<String>,
+    redeemed_by: Option<String>,
+    redeemed_at: Option<String>,
+    expires_at: String,
+    state: String,
+}
+
+#[utoipa::path(get,path="/api/v2/admin/vouchers",operation_id="listVouchers",
+    params(("cursor"=Option<String>,Query)),responses((status=200,body=Page<VoucherRecord>),(status="default",body=ErrorEnvelope)))]
+pub async fn vouchers(
+    State(app): State<Services>,
+    Admin(_): Admin,
+    Query(query): Query<super::ListQuery>,
+) -> Result<Json<Page<VoucherRecord>>> {
+    records(&app, None, query.cursor).await
+}
+
+#[utoipa::path(get,path="/api/v2/me/redemptions",operation_id="myRedemptions",
+    params(("cursor"=Option<String>,Query)),responses((status=200,body=Page<VoucherRecord>),(status="default",body=ErrorEnvelope)))]
+pub async fn redemptions(
+    State(app): State<Services>,
+    User(actor): User,
+    Query(query): Query<super::ListQuery>,
+) -> Result<Json<Page<VoucherRecord>>> {
+    records(&app, Some(actor.id), query.cursor).await
+}
+
+async fn records(
+    app: &Services,
+    owner: Option<i64>,
+    cursor: Option<String>,
+) -> Result<Json<Page<VoucherRecord>>> {
+    let rows = app
+        .store
+        .vouchers(owner, cursor.as_deref().map(id).transpose()?)
+        .await?;
+    let more = rows.len() > 50;
+    let mut result = page(rows.into_iter().take(50).map(|v| VoucherRecord {
+        registration_only: v.registration_only,
+        id: v.id.to_string(),
+        amount: v.value,
+        state: v.state,
+        beneficiary: v.beneficiary.map(|owner| owner.to_string()),
+        redeemed_by: v.redeemed_by.map(|owner| owner.to_string()),
+        redeemed_at: v.redeemed_at.map(|at| at.to_rfc3339()),
+        expires_at: v.expires_at.to_rfc3339(),
+    }));
+    if more {
+        result.next_cursor = result.items.last().map(|v| v.id.clone());
+    }
+    Ok(result)
 }

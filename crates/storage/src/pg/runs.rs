@@ -22,6 +22,7 @@ pub struct AdmissionTiming {
 #[derive(sqlx::FromRow)]
 struct Checked {
     membership: i64,
+    price_factor: String,
     window_id: Option<i64>,
     group_rpm: i32,
     #[sqlx(flatten)]
@@ -40,8 +41,8 @@ async fn revalidate(
     // against current rows, even if the original price period has ended.
     // Lock the authorization roots as one small relation. Keeping pricing
     // outside this join bounds the planner's search on cold connections.
-    sqlx::query_as("WITH authorized AS MATERIALIZED (
-        SELECT k.window_id,m.id membership,coalesce(m.rpm_override,m.rpm) group_rpm,k.expires_at
+    let mut checked:Checked=sqlx::query_as("WITH authorized AS MATERIALIZED (
+        SELECT k.window_id,m.id membership,coalesce(m.price_factor,1) price_factor,g.min_margin_bps+g.buffer_bps margin,coalesce(m.rpm_override,m.rpm) group_rpm,k.expires_at
         FROM grants k JOIN users u ON u.id=k.user_id
           JOIN operator_settings cfg ON cfg.section='gateway' AND cfg.enabled
           JOIN memberships m ON m.user_id=u.id AND m.group_id=k.group_id
@@ -51,22 +52,27 @@ async fn revalidate(
           AND u.enabled AND ($9 OR g.revision=$5)
         FOR SHARE OF k,u,m,g,cfg
     )
-    SELECT auth.window_id,auth.membership,auth.group_rpm,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,
+    SELECT auth.window_id,auth.membership,auth.group_rpm,factor::text price_factor,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,
         least(auth.expires_at,CASE WHEN NOT $9 THEN least(p.ends_at,
           (SELECT min(starts_at) FROM prices future WHERE future.group_id=$3
             AND future.model=p.model AND future.dimension=p.dimension
             AND (future.priority,-future.id)<(p.priority,-p.id) AND starts_at>now())) END) valid_until
     FROM authorized auth CROSS JOIN prices p
+    CROSS JOIN LATERAL (SELECT CASE WHEN $9 THEN (SELECT price_factor FROM quotes WHERE id=$13) ELSE auth.price_factor END factor) frozen
     WHERE p.id=$7 AND p.group_id=$3 AND p.model=$8 AND p.dimension=$10
       AND EXISTS(SELECT FROM inference_routes a
-        WHERE a.model=$8 AND a.id=$6 AND a.group_id=$3 AND a.platform=$11
+        JOIN accounts owner ON owner.id=a.id
+        WHERE owner.cost_multiplier*10000<=factor*(10000-auth.margin)
+        AND a.model=$8 AND a.id=$6 AND a.group_id=$3 AND a.platform=$11
         AND a.generation IS NOT DISTINCT FROM $12)
       AND ($9 OR (p.starts_at<=now() AND NOT EXISTS(
         SELECT FROM prices newer WHERE newer.group_id=$3 AND newer.model=p.model AND newer.dimension=p.dimension
         AND (newer.priority,-newer.id)<(p.priority,-p.id) AND starts_at<=now() AND ends_at>now())))")
         .bind(i.grant.get()).bind(i.user.get()).bind(i.group.get()).bind(i.revision)
-        .bind(plan.route().revision).bind(account.get()).bind(plan.route().price_id.get()).bind(&plan.route().model).bind(retry).bind(catalog::price_dimension(&plan.route().dimension)?).bind(plan.route().platform.as_str()).bind(plan.authorization(account))
-        .fetch_optional(&mut **tx).await?.ok_or(Error::Stale)
+        .bind(plan.route().revision).bind(account.get()).bind(plan.route().price_id.get()).bind(&plan.route().model).bind(retry).bind(catalog::price_dimension(&plan.route().dimension)?).bind(plan.route().platform.as_str()).bind(plan.authorization(account)).bind(i.id.get())
+        .fetch_optional(&mut **tx).await?.ok_or(Error::Stale)?;
+    checked.rate.factors.push(checked.price_factor.clone());
+    Ok(checked)
 }
 
 async fn reserve(
@@ -102,6 +108,9 @@ async fn reserve(
         .bind(checked.window_id)
         .bind(catalog::price_dimension(&plan.route().dimension)?)
         .bind(account.get())
+        .bind(&checked.price_factor)
+        .bind(i.revision)
+        .bind(plan.affinity())
         .execute(&mut **tx)
         .await?;
     if lines.rows_affected() == 0 {
@@ -214,7 +223,12 @@ impl PgStore {
                 .bind(id).bind(old.generation).bind(old.account.get()).bind(i.grant.get()).bind(user).bind(plan.route().price_id.get()).fetch_one(&mut **tx).await?;
             ids.push(old.account.get());
         }
-        let checked = revalidate(tx, plan, account, previous.is_some()).await?;
+        // Lock the scope first, then take a fresh READ COMMITTED snapshot
+        // after waiting for capacity. Never issue a permit from queued facts.
+        sqlx::query("SELECT 1 FROM groups WHERE id=$1 FOR SHARE")
+            .bind(i.group.get())
+            .fetch_one(&mut **tx)
+            .await?;
         // A duplicate remains a conflict even if the first turn spent the
         // remaining balance. A denied or queued A rolls its claim back.
         if let (None, Some(turn)) = (previous, plan.turn_digest()) {
@@ -229,6 +243,7 @@ impl PgStore {
             t.validated = Some(Instant::now());
         }
         slots::lock(tx, user, &ids, false).await?;
+        let checked = revalidate(tx, plan, account, previous.is_some()).await?;
         if let Some(t) = timing.as_deref_mut() {
             t.locked = Some(Instant::now());
         }
@@ -252,7 +267,7 @@ impl PgStore {
             sqlx::query("SELECT 1 FROM slot WHERE kind='user' AND resource_id=$1 AND holder=$2 AND generation=$3 AND expires_at>clock_timestamp() FOR UPDATE")
                 .bind(user).bind(id).bind(old.generation).fetch_one(&mut **tx).await?;
             if !waiting {
-                sqlx::query("UPDATE attempts SET acceptance='rejected',cause='before_execution',finished_at=now(),cost=0 WHERE call_id=$1 AND ordinal=$2 AND acceptance='intent' RETURNING id")
+                sqlx::query("UPDATE attempts SET acceptance='rejected',cause=coalesce(cause,'before_execution'),finished_at=clock_timestamp(),cost=0 WHERE call_id=$1 AND ordinal=$2 AND acceptance='intent' RETURNING id")
                     .bind(id).bind(old.generation).fetch_one(&mut **tx).await?;
                 slots::release(tx, old, true).await?;
             }
@@ -333,8 +348,8 @@ impl PgStore {
     }
 
     pub async fn bind_output(&self, lease: Lease) -> Result<()> {
-        sqlx::query("UPDATE calls c SET output_attempt=a.id FROM attempts a WHERE c.id=$1 AND c.generation=$2 AND c.state='running'
-            AND c.expires_at>clock_timestamp() AND a.call_id=c.id AND a.ordinal=c.generation AND a.account_id=$3 AND a.acceptance='intent' AND c.output_attempt IS NULL RETURNING c.id")
+        sqlx::query("WITH bound AS (UPDATE calls c SET output_attempt=a.id FROM attempts a WHERE c.id=$1 AND c.generation=$2 AND c.state='running'
+            AND c.expires_at>clock_timestamp() AND a.call_id=c.id AND a.ordinal=c.generation AND a.account_id=$3 AND a.acceptance='intent' AND c.output_attempt IS NULL RETURNING a.id) UPDATE attempts SET first_output_at=clock_timestamp() FROM bound WHERE attempts.id=bound.id RETURNING attempts.id")
             .bind(lease.call.get()).bind(lease.generation).bind(lease.account.get()).fetch_one(&self.settlement).await?;
         Ok(())
     }

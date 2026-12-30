@@ -72,6 +72,7 @@ impl Timing {
 
 struct DeliveryError {
     code: ErrorCode,
+    cause: Option<&'static str>,
     retry_after: Option<u32>,
 }
 
@@ -79,6 +80,7 @@ impl From<ErrorCode> for DeliveryError {
     fn from(code: ErrorCode) -> Self {
         Self {
             code,
+            cause: None,
             retry_after: None,
         }
     }
@@ -113,6 +115,8 @@ struct Call {
 pub(super) struct Credential {
     digest: Vec<u8>,
     source: std::net::IpAddr,
+    previous: Option<i64>,
+    affinity: Option<Vec<u8>>,
 }
 
 impl axum::extract::FromRequestParts<Services> for Credential {
@@ -126,8 +130,26 @@ impl axum::extract::FromRequestParts<Services> for Credential {
             .get::<std::net::IpAddr>()
             .copied()
             .ok_or(ErrorCode::Forbidden)?;
+        let previous = parts
+            .headers
+            .get("x-nextapi-previous-call")
+            .map(|v| id(v.to_str().map_err(|_| ErrorCode::InvalidInput)?))
+            .transpose()?;
+        let grant = grant_digest(&parts.headers)?;
+        let affinity = parts
+            .headers
+            .get("x-nextapi-affinity")
+            .map(|v| {
+                if !(1..=128).contains(&v.as_bytes().len()) {
+                    return Err(ErrorCode::InvalidInput);
+                }
+                Ok(digest([grant.as_slice(), v.as_bytes()].concat()))
+            })
+            .transpose()?;
         Ok(Self {
-            digest: grant_digest(&parts.headers)?,
+            digest: grant,
+            previous,
+            affinity,
             source,
         })
     }
@@ -254,14 +276,18 @@ async fn invoke(
         .map_err(|_| ErrorCode::Capacity)?;
     let invocation = material.authenticate(app, "inference", 3000).await?;
     let id = invocation.id.get();
+    let previous = material.previous;
+    let affinity = material.affinity.clone();
     let timing = (input.stream() && diagnostics).then(Timing::default);
     if let Some(t) = &timing {
         t.authenticated.get_or_init(Instant::now);
     }
     let (output, rx) = mpsc::channel(8);
     let services = app.clone();
+    let audit = invocation.clone();
     app.tasks.spawn(async move {
         let _capacity = capacity;
+        let mut planning = true;
         let result = async {
             let mut catalog = services
                 .store
@@ -273,13 +299,24 @@ async fn invoke(
                 .route(catalog.route.platform.as_str(), input.model(), operation)
                 .ok_or(ErrorCode::Unsatisfied)?;
             route.select(&mut catalog);
+            planning = false;
             let (target, bound) = route.prepare(catalog.route.platform.as_str(), &input)?;
-            let plan = catalog.into_plan(invocation, input.stream(), bound, turn)?;
+            services
+                .store
+                .personalize(&mut catalog, &invocation, previous, affinity.as_deref())
+                .await?;
+            if catalog.selection.candidates.is_empty() {
+                planning = true;
+                return Err(ErrorCode::Unsatisfied.into());
+            }
+            let plan = catalog
+                .into_plan(invocation, input.stream(), bound, turn)?
+                .with_affinity(affinity);
             if let Some(t) = &timing {
                 t.planned.get_or_init(Instant::now);
             }
             let call = Call {
-                app: services,
+                app: services.clone(),
                 plan,
                 input,
                 target,
@@ -290,7 +327,29 @@ async fn invoke(
             chat::execution::execute(&call, call.plan.candidate_count()).await
         }
         .await;
-        if let Err(error) = result {
+        if let Err(mut error) = result {
+            let cause = error.cause.unwrap_or(
+                if planning && matches!(error.code, ErrorCode::Unsatisfied) {
+                    "no_candidate"
+                } else {
+                    "admission"
+                },
+            );
+            let ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
+            match services.store.report_error(&audit, cause, ms).await {
+                Ok(Some(rule)) => {
+                    error.code = match rule.public_status {
+                        422 => ErrorCode::Unsatisfied,
+                        429 => ErrorCode::RateLimited,
+                        502 => ErrorCode::Upstream,
+                        504 => ErrorCode::Timeout,
+                        _ => ErrorCode::Unavailable,
+                    };
+                    error.retry_after = rule.retry_seconds.map(|n| n as u32);
+                }
+                Err(_) => eprintln!("gateway error storage unavailable"),
+                Ok(None) => {}
+            }
             let _ = timeout(Duration::from_secs(5), output.send(Err(error))).await;
         }
     });
@@ -307,7 +366,30 @@ impl Runtime for Call {
         Ok(permit)
     }
     async fn relay(&self, permit: Permit) -> Outcome<DeliveryError> {
-        self.exchange(permit).await
+        let lease = permit.lease();
+        let mut result = self.exchange(permit).await;
+        if let Outcome::Interrupted {
+            cause,
+            proof,
+            bound,
+            error,
+        } = &mut result
+        {
+            error.cause = Some(match *cause {
+                "model_permission" | "authorization" | "upstream_limit" | "deadline"
+                | "unavailable" | "connect" | "open" => *cause,
+                _ => "delivery",
+            });
+            if chat::retry(
+                *proof,
+                *bound,
+                lease.generation,
+                self.plan.candidate_count(),
+            ) {
+                let _ = self.app.store.record_retry(lease, cause).await;
+            }
+        }
+        result
     }
     async fn finish(&self, cmd: Finish) -> Result<(), DeliveryError> {
         let result = self.app.store.finish(cmd).await;
@@ -399,6 +481,7 @@ pub async fn usage(
         .collect();
     Ok(Json(json!({
         "as_of": usage.as_of, "since": usage.since, "currency": "USD",
-        "settled_calls": usage.calls, "amount": usage.amount, "limits": limits
+        "settled_calls": usage.calls, "amount": usage.amount, "limits": limits,
+        "price_factor": usage.price_factor, "group_rpm": usage.rpm, "timezone": "UTC"
     })))
 }

@@ -18,17 +18,17 @@ pub async fn create_price(
     headers: HeaderMap,
     Json(body): Json<PriceCreate>,
 ) -> Result<(StatusCode, Json<Reference>)> {
-    if !matches!(body.model_basis, ModelBasis::Requested)
-        || !matches!(
-            (body.dimension.as_str(), body.unit.as_str()),
-            ("total_tokens", "token") | ("images", "image")
-        )
-        || !matches!(
-            body.source.as_str(),
-            "explicit" | "channel" | "catalog" | "approved"
-        )
-        || (body.output_unit_price.is_some()
-            && (body.dimension != "total_tokens" || !body.steps.is_empty()))
+    if !matches!(
+        body.model_basis,
+        ModelBasis::Requested | ModelBasis::Upstream | ModelBasis::Channel
+    ) || !matches!(
+        (body.dimension.as_str(), body.unit.as_str()),
+        ("total_tokens", "token") | ("images", "image")
+    ) || !matches!(
+        body.source.as_str(),
+        "explicit" | "channel" | "catalog" | "approved"
+    ) || (body.output_unit_price.is_some()
+        && (body.dimension != "total_tokens" || !body.steps.is_empty()))
         || (body.cached_input_unit_price.is_some() && body.output_unit_price.is_none())
         || (body.flex_multiplier.is_some() && body.dimension != "total_tokens")
         || body.price.currency != "USD"
@@ -100,7 +100,40 @@ pub async fn create_price(
     {
         return Err(ErrorCode::InvalidInput);
     }
+    // Bind the mapped name at publication. A later configuration change
+    // invalidates that quote instead of charging an unrelated model.
+    let (basis, basis_name) = match body.model_basis {
+        ModelBasis::Requested => ("requested", None),
+        ModelBasis::Channel | ModelBasis::Upstream => {
+            let group = app
+                .store
+                .groups(Some(id(&body.group_id)?))
+                .await?
+                .pop()
+                .ok_or(ErrorCode::NotFound)?;
+            let name = app
+                .integrations()
+                .and_then(|c| {
+                    c.oauth
+                        .values()
+                        .filter(|p| p.upstream() == Some(&group.platform))
+                        .find_map(|p| p.models().get(&body.model))
+                })
+                .ok_or(ErrorCode::Unsatisfied)?;
+            (
+                if matches!(body.model_basis, ModelBasis::Channel) {
+                    "channel"
+                } else {
+                    "upstream"
+                },
+                Some(name.upstream.clone()),
+            )
+        }
+        _ => return Err(ErrorCode::Unsatisfied),
+    };
     let price = storage::pg::catalog::Price {
+        basis,
+        basis_name,
         group: id(&body.group_id)?,
         model: text(body.model)?,
         rate,
@@ -188,6 +221,13 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
         .route(c.route.platform.as_str(), &body.model, &body.operation)
         .ok_or(ErrorCode::Unsatisfied)?;
     route.select(&mut c);
+    c.apply_margin("1")?;
+    let cost_factor = c
+        .selection
+        .candidates
+        .first()
+        .and_then(|id| c.costs.get(id))
+        .cloned();
     let upstream = route.model(&body.model).to_owned();
     let candidates = c
         .selection
@@ -260,7 +300,24 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
         None if c.rate.output_unit.is_none() => Some(c.rate.maximum(1)?),
         None => None,
     };
+    let profit = if let (Some(amount), Some(factor)) = (&amount, cost_factor) {
+        let mut costs = c.rate.clone();
+        costs.factors.push(factor);
+        let cost = match usage {
+            Some(u) => costs.charge(u)?,
+            None => costs.maximum(1)?,
+        };
+        let margin = core_types::Amount::from_atoms(
+            amount.currency().clone(),
+            amount.atoms() - cost.atoms(),
+        )
+        .map_err(|_| ErrorCode::InvalidInput)?;
+        Some(money(storage::pg::numeric(&margin).to_string()))
+    } else {
+        None
+    };
     Ok(Json(Preview {
+        model_basis: c.basis,
         revision: c.route.revision.to_string(),
         matched_rule: c.route.route_id.get().to_string(),
         pricing_source: c.route.price_id.get().to_string(),
@@ -269,6 +326,6 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
         candidates,
         exclusions,
         price: amount.map(|a| money(storage::pg::numeric(&a).to_string())),
-        profit: None,
+        profit,
     }))
 }

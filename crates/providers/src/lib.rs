@@ -2,7 +2,10 @@
 pub mod auth;
 pub mod catalog;
 pub mod connector;
+pub mod images;
+mod inventory;
 pub mod oauth;
+mod oidc;
 pub mod probe;
 #[cfg(feature = "fixtures")]
 pub use transport::simulated;

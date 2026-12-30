@@ -19,6 +19,7 @@ pub struct Member {
     pub platform: String,
     pub rpm: i32,
     pub default_rpm: i32,
+    pub price_factor: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -74,7 +75,7 @@ impl PgStore {
 
     pub async fn user_groups(&self, user: i64) -> Result<Vec<Member>> {
         Ok(sqlx::query_as(
-            "SELECT g.id,g.name,c.platform,coalesce(m.rpm_override,m.rpm) rpm,m.rpm default_rpm
+            "SELECT g.id,g.name,c.platform,coalesce(m.rpm_override,m.rpm) rpm,coalesce(m.price_factor,1)::text price_factor,m.rpm default_rpm
             FROM memberships m JOIN groups g ON g.id=m.group_id JOIN channels c ON c.group_id=g.id
             WHERE m.user_id=$1 ORDER BY g.id",
         )

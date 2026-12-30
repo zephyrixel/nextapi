@@ -58,21 +58,3 @@ pub struct Plan {
     pub cost: CostEstimate,
     pub moderation_charge: Option<SettlementId>,
 }
-
-pub enum PlanError {
-    Denied,
-    Blocked,
-    Unsupported,
-    NoCandidate,
-    MissingPrice,
-    InsufficientMargin,
-}
-
-pub fn plan(
-    _input: &Input,
-    _call: Call,
-    _routing: Decision,
-    _moderation: Verdict,
-) -> Result<Plan, PlanError> {
-    todo!()
-}

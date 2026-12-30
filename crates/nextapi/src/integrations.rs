@@ -14,6 +14,8 @@ struct File {
     trusted_proxy: Option<std::net::IpAddr>,
     #[serde(default)]
     exempt_admin_control: bool,
+    #[serde(default)]
+    proxies: BTreeMap<String, ProxyConfig>,
     sealing_key: String,
     email: Option<crate::mail::Config>,
     #[serde(default)]
@@ -22,7 +24,33 @@ struct File {
     payments: Vec<payments::Config>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProxyConfig {
+    url: String,
+    groups: Vec<i64>,
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    fallback: Option<String>,
+}
+
+pub struct Proxy {
+    client: reqwest::Client,
+    pub groups: Vec<i64>,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub fallback: Option<String>,
+}
+
+impl Proxy {
+    fn allows(&self, groups: &[i64]) -> bool {
+        !groups.is_empty() && groups.iter().all(|g| self.groups.contains(g))
+    }
+    fn active(&self) -> bool {
+        self.expires_at.is_none_or(|t| t > chrono::Utc::now())
+    }
+}
+
 pub struct Integrations {
+    pub proxies: BTreeMap<String, Proxy>,
     pub origin: String,
     pub compliance_notice: Option<String>,
     pub trusted_proxy: Option<std::net::IpAddr>,
@@ -58,6 +86,39 @@ impl Integrations {
         let seal = LessSafeKey::new(
             UnboundKey::new(&aead::AES_256_GCM, &key).map_err(|_| "invalid sealing key")?,
         );
+        let mut proxies = BTreeMap::new();
+        for (name, spec) in file.proxies {
+            let url = oauth::endpoint(&spec.url, local).map_err(|_| "invalid proxy")?;
+            if name.is_empty()
+                || name.len() > 40
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                || spec.groups.is_empty()
+                || url.path() != "/"
+                || url.query().is_some()
+            {
+                return Err("invalid proxy");
+            }
+            let client = outbound::proxied(std::time::Duration::from_secs(10), url)
+                .map_err(|_| "invalid proxy")?;
+            proxies.insert(
+                name,
+                Proxy {
+                    client,
+                    groups: spec.groups,
+                    expires_at: spec.expires_at,
+                    fallback: spec.fallback,
+                },
+            );
+        }
+        for (name, proxy) in &proxies {
+            if let Some(other) = &proxy.fallback
+                && (other == name || !proxies.get(other).is_some_and(|p| p.allows(&proxy.groups)))
+            {
+                return Err("invalid proxy fallback");
+            }
+        }
         let mut oauth = BTreeMap::new();
         let mut routes = std::collections::BTreeSet::new();
         for (name, config) in file.oauth {
@@ -111,9 +172,45 @@ impl Integrations {
             trusted_proxy: file.trusted_proxy.map(|ip| ip.to_canonical()),
             exempt_admin_control: file.exempt_admin_control,
             oauth,
+            proxies,
             seal,
             rails,
         })
+    }
+    pub fn proxy<'a>(
+        &'a self,
+        name: &'a str,
+        groups: &[i64],
+    ) -> Result<(&'a str, &'a Proxy), oauth::Error> {
+        let proxy = self
+            .proxies
+            .get(name)
+            .filter(|p| p.allows(groups))
+            .ok_or(oauth::Error::Denied)?;
+        if proxy.active() {
+            return Ok((name, proxy));
+        }
+        let fallback = proxy.fallback.as_deref().ok_or(oauth::Error::Unavailable)?;
+        let backup = self
+            .proxies
+            .get(fallback)
+            .filter(|p| p.active() && p.allows(groups))
+            .ok_or(oauth::Error::Unavailable)?;
+        Ok((fallback, backup))
+    }
+    pub fn routed(
+        &self,
+        provider: &Provider,
+        egress: &storage::pg::monitor::Egress,
+    ) -> Result<(Provider, Option<String>), oauth::Error> {
+        let Some(name) = egress.proxy.as_deref() else {
+            return Ok((provider.clone(), None));
+        };
+        let (active, proxy) = self.proxy(name, &egress.groups)?;
+        Ok((
+            provider.with_client(proxy.client.clone()),
+            Some(active.into()),
+        ))
     }
     pub async fn credentials(
         &self,
@@ -121,10 +218,10 @@ impl Integrations {
         plan: &gateway::chat::Plan,
         account: core_types::AccountId,
         provider: &str,
-    ) -> Result<(&Provider, oauth::Tokens), oauth::Error> {
+    ) -> Result<(Provider, oauth::Tokens), oauth::Error> {
         let client = self.oauth.get(provider).ok_or(oauth::Error::Unavailable)?;
         let generation = plan.authorization(account).ok_or(oauth::Error::Denied)?;
-        let sealed = store
+        let (sealed, egress) = store
             .inference_material(account.get(), plan, generation, provider)
             .await
             .map_err(|_| oauth::Error::Unavailable)?;
@@ -132,7 +229,7 @@ impl Integrations {
         if tokens.expires_at.is_none_or(|at| at <= chrono::Utc::now()) {
             return Err(oauth::Error::Denied);
         }
-        Ok((client, tokens))
+        Ok((self.routed(client, &egress)?.0, tokens))
     }
 
     pub fn tokens(

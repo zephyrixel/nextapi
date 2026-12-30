@@ -1,3 +1,27 @@
 {
-  "title": "媒体任务"
+  "title": "媒体任务",
+  "new": "创建图片任务",
+  "back": "返回",
+  "cancel": "取消排队项",
+  "archive": "下载 ZIP",
+  "clear": "删除整批产物",
+  "confirmDelete": "删除后无法恢复，已结算费用不会退回。继续吗？",
+  "expires": "保留至",
+  "download": "下载",
+  "remove": "删除产物",
+  "queued": "排队中",
+  "sending": "生成中",
+  "failed": "失败",
+  "completed": "已完成",
+  "deleted": "已删除",
+  "review": "待核对",
+  "cancelled": "已取消",
+  "grant": "访问凭证",
+  "model": "模型",
+  "prompt": "画面描述",
+  "count": "张数（1–4）",
+  "billing": "每张 1024 × 1024 PNG 单独冻结并结算。取消仅释放未发送项，结果未知时进入核对。",
+  "guide": "可单项或整批下载。到期或删除后无法下载，请及时保存。",
+  "submit": "提交生成",
+  "noModel": "该分组暂无可用图片模型"
 }

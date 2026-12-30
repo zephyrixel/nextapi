@@ -103,40 +103,6 @@ pub async fn get_call(
 }
 
 #[utoipa::path(
-    get, path = "/api/v2/subscriptions", operation_id = "listSubscriptions",
-    params(ListQuery),
-    responses(
-        (status = 200, body = Page<Subscription>),
-        (status = "default", body = ErrorEnvelope),
-    )
-)]
-pub async fn list_subscriptions(
-    State(app): State<Services>,
-    User(actor): User,
-) -> Result<Json<Page<Subscription>>> {
-    let windows = app.store.subscriptions(actor.id).await?;
-    let mut plans = std::collections::BTreeMap::new();
-    for w in windows {
-        let plan = plans.entry(w.id).or_insert_with(|| Subscription {
-            id: w.id.to_string(),
-            group_id: w.group_id.to_string(),
-            valid_until: w.valid_until.to_rfc3339(),
-            timezone: w.timezone,
-            windows: Vec::new(),
-        });
-        plan.windows.push(SubscriptionWindow {
-            dimension: w.dimension,
-            from: w.starts_at.to_rfc3339(),
-            to: w.ends_at.to_rfc3339(),
-            limit: money(w.ceiling),
-            used: money(w.used),
-            held: money(w.held),
-        });
-    }
-    Ok(page(plans.into_values()))
-}
-
-#[utoipa::path(
     get, path = "/api/v2/admin/calls/{id}", operation_id = "diagnoseCall",
     params(("id" = String, Path)),
     responses(
@@ -154,9 +120,11 @@ pub async fn diagnose_call(
     let stages = d
         .attempts
         .iter()
-        .map(|a| Stage {
-            name: format!("attempt_{}", a.ordinal),
-            duration_ms: a.duration_ms as u32,
+        .filter_map(|a| {
+            Some(Stage {
+                name: format!("attempt_{}", a.ordinal),
+                duration_ms: u32::try_from(a.duration_ms?).ok()?,
+            })
         })
         .collect();
     let attempts = d
@@ -169,6 +137,7 @@ pub async fn diagnose_call(
             acceptance: a.acceptance,
             cost: a.cost.map(money),
             cause: a.cause,
+            first_output_ms: a.first_output_ms,
         })
         .collect();
     let exclusions = d
@@ -176,7 +145,7 @@ pub async fn diagnose_call(
         .into_iter()
         .map(|id| Exclusion {
             account_id: id.to_string(),
-            reason: "disabled_or_zero_capacity".into(),
+            reason: "ineligible_account".into(),
         })
         .collect();
     Ok(Json(Diagnostic {

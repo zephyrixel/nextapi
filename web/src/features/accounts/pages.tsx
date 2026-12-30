@@ -1,5 +1,1 @@
-export { Connected as AccountList } from './Connected'
-
-export function ProxyList() {
-  return null
-}
+export { Connected as AccountList, Connected as ProxyList } from './Connected'

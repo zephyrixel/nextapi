@@ -25,6 +25,7 @@ export function ExternalReturn() {
         <Link to="/profile">{t('profile')}</Link>
         <Link to="/purchase">{t('purchase')}</Link>
         {session.data.actions.includes('publish') && <Link to="/admin/accounts">{t('accounts')}</Link>}
+        {session.data.actions.includes('audit') && <Link to="/admin/ops">{t('ops')}</Link>}
         {session.data.actions.includes('audit') && <Link to="/admin/audit">{t('audit')}</Link>}
       </nav>
       {linked.isPending && <p role="status">{t('loading', { ns: 'app' })}</p>}

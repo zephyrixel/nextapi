@@ -31,6 +31,7 @@ export async function exercise(page, route, english) {
     await expect(checks).toHaveCount(2)
     await expect(checks.last()).toBeDisabled()
     await checks.first().click()
-    await expect(page.getByRole('status')).toContainText('healthy')
+    const account = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'A · openai' }) })
+    await expect(account.getByRole('status')).toContainText('healthy')
   }
 }

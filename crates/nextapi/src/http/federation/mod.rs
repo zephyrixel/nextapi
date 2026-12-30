@@ -1,0 +1,268 @@
+//! One-time authorization flows and identity callbacks.
+pub(crate) mod checks;
+pub(super) mod options;
+use super::{
+    common::*,
+    control::identity,
+    dto::{ErrorCode, ErrorEnvelope},
+};
+use providers::oauth::Error;
+use serde::{Deserialize, Serialize};
+use storage::pg::oauth::Flow;
+use utoipa::ToSchema;
+
+#[derive(Deserialize, ToSchema)]
+#[serde(tag = "purpose", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Start {
+    Login,
+    Register,
+    Bind,
+    Account { account_id: String },
+}
+#[derive(Serialize, ToSchema)]
+pub struct AuthorizationLink {
+    pub(super) url: String,
+}
+#[derive(Deserialize)]
+pub struct Callback {
+    pub(super) state: String,
+    pub(super) code: Option<String>,
+    pub(super) error: Option<String>,
+}
+
+impl From<Error> for ErrorCode {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Invalid => Self::InvalidInput,
+            Error::Revoked => Self::Unauthenticated,
+            Error::Denied => Self::Forbidden,
+            Error::Limited => Self::RateLimited,
+            Error::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+#[utoipa::path(get,path="/api/v2/me/identities",operation_id="linkedIdentities",
+    responses((status=200,body=[String]),(status="default",body=ErrorEnvelope)))]
+pub async fn identities(
+    State(app): State<Services>,
+    User(actor): User,
+) -> Result<Json<Vec<String>>> {
+    let Some(config) = app.integrations() else {
+        return Ok(Json(Vec::new()));
+    };
+    let linked = app.store.identity_issuers(actor.id).await?;
+    Ok(Json(
+        config
+            .oauth
+            .iter()
+            .filter(|(_, provider)| {
+                provider.upstream().is_none() && linked.contains(&provider.namespace())
+            })
+            .map(|(name, _)| name.clone())
+            .collect(),
+    ))
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in=Query)]
+pub struct Destination {
+    return_to: Option<String>,
+}
+
+#[utoipa::path(post,path="/api/v2/oauth/{provider}/start",operation_id="startAuthorization",
+    params(("provider"=String,Path),Destination),request_body=Start,
+    responses((status=200,body=AuthorizationLink),(status="default",body=ErrorEnvelope)))]
+pub async fn start(
+    State(app): State<Services>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Query(destination): Query<Destination>,
+    Json(input): Json<Start>,
+) -> Result<Response> {
+    let config = app.integrations().ok_or(ErrorCode::NotFound)?;
+    let provider = config.oauth.get(&name).ok_or(ErrorCode::NotFound)?;
+    if let Some(path) = destination.return_to.as_deref()
+        && (provider.upstream().is_some()
+            || !matches!(
+                path,
+                "/auth/callback" | "/profile" | "/dashboard" | "/purchase"
+            ))
+    {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let register = matches!(input, Start::Register);
+    let (session, account) = match (input, provider.upstream()) {
+        (Start::Login | Start::Register, None) => {
+            if register && !provider.registration() {
+                return Err(ErrorCode::Forbidden);
+            }
+
+            (None, None)
+        }
+        (Start::Bind, None) => {
+            let session = session_digest(&headers)?;
+            app.store.session(&session).await?;
+            (Some(session), None)
+        }
+        (Start::Account { account_id }, Some(platform)) => {
+            let session = session_digest(&headers)?;
+            if !app.store.session(&session).await?.admin {
+                return Err(ErrorCode::Forbidden);
+            }
+            let account = id(&account_id)?;
+            if !app
+                .store
+                .accounts(Some(account))
+                .await?
+                .iter()
+                .any(|row| row.enabled && row.platform == platform)
+            {
+                return Err(ErrorCode::Unsatisfied);
+            }
+            (Some(session), Some(account))
+        }
+        _ => return Err(ErrorCode::InvalidInput),
+    };
+    let (state, browser, verifier) = (random_value(), random_value(), random_value());
+    let url = provider.authorize(&state, &verifier).into();
+    app.store
+        .start_flow(
+            &digest(&state),
+            &digest(&browser),
+            Flow {
+                provider: format!("{name}/{}", provider.namespace()),
+                verifier: config.seal(state.as_bytes(), verifier.into_bytes())?,
+                session_digest: session,
+                account_id: account,
+                register,
+                return_path: destination.return_to,
+            },
+        )
+        .await?;
+    let secure = if app.origin.starts_with("https:") {
+        "; Secure"
+    } else {
+        ""
+    };
+    let path = provider
+        .callback()
+        .strip_prefix(&app.origin)
+        .ok_or(ErrorCode::Unavailable)?;
+    let cookie =
+        format!("flow={browser}; HttpOnly; SameSite=Lax; Path={path}; Max-Age=600{secure}");
+    Ok(([("set-cookie", cookie)], Json(AuthorizationLink { url })).into_response())
+}
+
+pub async fn callback(
+    State(app): State<Services>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    Query(query): Query<Callback>,
+) -> Result<Response> {
+    let config = app.integrations().ok_or(ErrorCode::NotFound)?;
+    let provider = config.oauth.get(&name).ok_or(ErrorCode::NotFound)?;
+    if provider.callback().strip_prefix(&app.origin) != Some(uri.path()) {
+        return Err(ErrorCode::NotFound);
+    }
+    let browser = cookie(&headers, "flow")?.ok_or(ErrorCode::Unauthenticated)?;
+    let namespace = provider.namespace();
+    let mut flow = app
+        .store
+        .take_flow(
+            &digest(&query.state),
+            &digest(browser),
+            &format!("{name}/{namespace}"),
+        )
+        .await?;
+    if let Some(session) = &flow.session_digest {
+        // A cross-site return carries the Lax flow cookie, but the site's
+        // Strict session cookie may be absent. The original session must
+        // still be live. Never switch to a different session at callback.
+        if let Some(current) = cookie(&headers, "session")?
+            && digest(current) != *session
+        {
+            return Err(ErrorCode::Unauthenticated);
+        }
+        let actor = app.store.session(session).await?;
+        if flow.account_id.is_some() && !actor.admin {
+            return Err(ErrorCode::Forbidden);
+        }
+    }
+    if query.error.is_some() {
+        return Err(ErrorCode::Forbidden);
+    }
+    let code = query
+        .code
+        .filter(|c| !c.is_empty())
+        .ok_or(ErrorCode::Forbidden)?;
+    let verifier = std::str::from_utf8(config.open(query.state.as_bytes(), &mut flow.verifier)?)
+        .map_err(|_| ErrorCode::Unavailable)?;
+    let routed;
+    let provider = if let Some(account) = flow.account_id {
+        routed = config
+            .routed(provider, &app.store.egress(account).await?)?
+            .0;
+        &routed
+    } else {
+        provider
+    };
+    let tokens = provider.exchange(&code, &query.state, verifier).await?;
+    let mut response = if let Some(platform) = provider.upstream() {
+        let account = flow.account_id.ok_or(ErrorCode::Forbidden)?;
+        let session = flow.session_digest.ok_or(ErrorCode::Unauthenticated)?;
+        let context = format!("{account}/{namespace}");
+        let sealed = config.seal(
+            context.as_bytes(),
+            serde_json::to_vec(&tokens).map_err(|_| ErrorCode::Unavailable)?,
+        )?;
+        app.store
+            .authorize_account(
+                &session,
+                platform,
+                account,
+                &name,
+                &sealed,
+                tokens.expires_at.ok_or(ErrorCode::InvalidInput)?,
+            )
+            .await?;
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        let subject = provider.subject(&tokens).await?;
+        if let Some(session) = flow.session_digest {
+            app.store
+                .bind_identity(&session, &namespace, &subject)
+                .await?;
+            StatusCode::NO_CONTENT.into_response()
+        } else {
+            if flow.register && !provider.registration() {
+                return Err(ErrorCode::Forbidden);
+            }
+            let (user, revision) = app
+                .store
+                .external_login(&namespace, &subject, flow.register)
+                .await?;
+            identity::issue(&app, user, revision, None, None).await?
+        }
+    };
+    if headers
+        .get("accept")
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|s| s.contains("text/html"))
+    {
+        *response.status_mut() = StatusCode::SEE_OTHER;
+        let path = if provider.upstream().is_some() {
+            "/admin/accounts"
+        } else {
+            flow.return_path.as_deref().unwrap_or("/auth/callback")
+        };
+        response.headers_mut().insert(
+            "location",
+            path.parse().map_err(|_| ErrorCode::Unavailable)?,
+        );
+        *response.body_mut() = axum::body::Body::empty();
+    }
+    Ok(response)
+}

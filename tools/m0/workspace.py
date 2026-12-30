@@ -16,7 +16,7 @@ def policy():
         if line.startswith("| ") and not line.startswith("| crate "):
             name, deps, _ = line.strip("|").strip().split(" | ", 2)
             allowed[name] = set() if deps == "无" else set(deps.split("、"))
-    assert len(allowed) == 13 and sum(map(len, allowed.values())) == 38
+    assert len(allowed) == 13 and sum(map(len, allowed.values())) == 39
     return allowed
 
 
@@ -43,6 +43,7 @@ def check(members):
     if graph != allowed:
         raise ValueError({n: graph.get(n, set()) ^ allowed.get(n, set()) for n in graph.keys() | allowed.keys()
                           if graph.get(n) != allowed.get(n)})
+    return graph
 
 
 def metadata():
@@ -53,7 +54,7 @@ def metadata():
 if __name__ == "__main__":
     data = metadata()
     packages = {p["name"]: p["dependencies"] for p in data["packages"] if p["id"] in data["workspace_members"]}
-    check(packages)
+    graph = check(packages)
     for src, dest, kind in [("providers", "payments", "dev"), ("payments", "wire", "build"),
                             ("inference", "reqwest", None), ("gateway", "nextapi", None),
                             ("wire", "sqlx", "dev"), ("pool", "ledger", "build")]:
@@ -64,4 +65,4 @@ if __name__ == "__main__":
         except ValueError:
             continue
         raise AssertionError((src, dest, kind))
-    print("13 crates · 38 direct edges · 6 prohibited samples rejected")
+    print(f"{len(graph)} crates · {sum(map(len, graph.values()))} direct edges · 6 prohibited samples rejected")

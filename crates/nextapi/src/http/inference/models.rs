@@ -31,7 +31,11 @@ async fn discovery(
     let invocation = material.authenticate(&app, "discovery", 300).await?;
     let models = app
         .store
-        .models(&[invocation.group.get()], ledger::Dimension::TotalTokens)
+        .models(
+            invocation.user.get(),
+            &[invocation.group.get()],
+            ledger::Dimension::TotalTokens,
+        )
         .await?;
     let gemini = path.starts_with("/v1beta/");
     let operations: &[&str] = if gemini {
@@ -49,7 +53,7 @@ async fn discovery(
         if operations.iter().any(|operation| {
             app.deployment
                 .route(&row.platform, &row.model, operation)
-                .is_some_and(|route| route.available(&row.providers))
+                .is_some_and(|route| route.available(&row))
         }) {
             data.push(if gemini {
                 json!({"name":format!("models/{}",row.model),"displayName":row.model,
@@ -191,6 +195,14 @@ async fn count_input(app: Services, material: Credential, input: Input) -> Resul
         #[cfg(feature = "fixtures")]
         routing::Route::Fixture => return Err(ErrorCode::Unsatisfied),
     };
+    app.store
+        .personalize(
+            &mut catalog,
+            &invocation,
+            material.previous,
+            material.affinity.as_deref(),
+        )
+        .await?;
     let plan = catalog.into_plan(invocation, false, model.context_tokens, None)?;
     let account = plan.candidate(None).ok_or(ErrorCode::Unsatisfied)?;
     let (client, tokens) = config

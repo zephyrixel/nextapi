@@ -37,8 +37,19 @@ export function Operations() {
         void ingress.refetch()
         void queries.invalidateQueries({ queryKey: ['getOperations'] })
       }} />
+      <nav className="flex flex-wrap gap-x-5 gap-y-3 text-action underline">
+        <Link to="/admin/billing">{t('finance')}</Link>
+        <Link to="/admin/usage">{t('traffic')}</Link>
+        <Link to="/admin/alerts">{t('alerts')}</Link>
+        <Link to="/admin/monitor">{t('monitor')}</Link>
+        <Link to="/admin/subscriptions">{t('subscriptions')}</Link>
+        <Link to="/admin/vouchers">{t('vouchers')}</Link>
+        <Link to="/admin/pricing">{t('pricing')}</Link>
+        <Link to="/admin/groups">{t('groups')}</Link>
+        <Link to="/admin/settings/notifications">{t('settings')}</Link>
       <Link className="text-action underline" to="/admin/audit">{t('audit')}</Link>
       <Link className="text-action underline" to="/admin/users">{t('users')}</Link>
+      </nav>
     </section>
     <Activity />
     </div>

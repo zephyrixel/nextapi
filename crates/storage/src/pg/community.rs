@@ -82,22 +82,20 @@ impl PgStore {
         &self,
         cmd: Command,
         admin_revision: i64,
-        digest: &[u8],
-        beneficiary: Option<i64>,
-        amount: core_types::Amount,
-        expires: Time,
+        offer: VoucherOffer<'_>,
     ) -> Result<(i64, bool)> {
         let mut w = self.begin_admin(cmd, admin_revision).await?;
         if w.fresh {
             sqlx::query(
-                "INSERT INTO credit_vouchers(id,digest,beneficiary,value,expires_at)
-                SELECT $1,$2,$3,$4,$5 WHERE $5>now() RETURNING id",
+                "INSERT INTO credit_vouchers(id,digest,beneficiary,value,expires_at,registration_only)
+                SELECT $1,$2,$3,$4,$5,$6 WHERE $5>now() RETURNING id",
             )
             .bind(w.id)
-            .bind(digest)
-            .bind(beneficiary)
-            .bind(numeric(&amount))
-            .bind(expires)
+            .bind(offer.digest)
+            .bind(offer.beneficiary)
+            .bind(numeric(&offer.amount))
+            .bind(offer.expires)
+            .bind(offer.registration_only)
             .fetch_optional(&mut *w.tx)
             .await?
             .ok_or(Error::Invalid)?;
@@ -126,25 +124,87 @@ impl PgStore {
         let mut w = self.begin(cmd).await?;
         if w.fresh {
             let owner = w.command.actor;
-            let (id, value): (i64, String) = sqlx::query_as(
+            Self::redeem_credit(&mut w.tx, owner, digest, false).await?;
+        }
+        w.commit().await
+    }
+
+    pub async fn invitation(&self, digest: &[u8]) -> Result<String> {
+        sqlx::query_scalar(
+            "SELECT value::text FROM credit_vouchers
+            WHERE registration_only AND digest=$1 AND revoked_at IS NULL
+            AND redeemed_by IS NULL AND expires_at>clock_timestamp()",
+        )
+        .bind(digest)
+        .fetch_optional(&self.ordinary)
+        .await?
+        .ok_or(Error::Denied)
+    }
+
+    pub(super) async fn redeem_credit(
+        tx: &mut Tx<'_>,
+        owner: i64,
+        digest: &[u8],
+        registration: bool,
+    ) -> Result<()> {
+        let (id, value): (i64, String) = sqlx::query_as(
                 "SELECT v.id,v.value::text FROM credit_vouchers v
                 JOIN users u ON u.id=$2 AND u.enabled
-                WHERE v.digest=$1 AND (beneficiary IS NULL OR beneficiary=u.id)
+                WHERE v.digest=$1 AND v.registration_only=$3 AND (beneficiary IS NULL OR beneficiary=u.id)
                 AND expires_at>clock_timestamp() AND revoked_at IS NULL AND redeemed_by IS NULL
                 FOR UPDATE OF v FOR SHARE OF u",
             )
             .bind(digest)
-            .bind(owner)
-            .fetch_optional(&mut *w.tx)
+            .bind(owner).bind(registration)
+            .fetch_optional(&mut **tx)
             .await?
             .ok_or(Error::Denied)?;
-            let amount = ::ledger::charge::usd(&value).map_err(|_| Error::Invalid)?;
-            let settlement =
-                ledger::post(&mut w.tx, owner, "voucher", id, "credit", &amount).await?;
-            sqlx::query("UPDATE credit_vouchers SET redeemed_by=$2,settlement_id=$3,redeemed_at=clock_timestamp()
+        let amount = ::ledger::charge::usd(&value).map_err(|_| Error::Invalid)?;
+        let settlement = ledger::post(tx, owner, "voucher", id, "credit", &amount).await?;
+        sqlx::query("UPDATE credit_vouchers SET redeemed_by=$2,settlement_id=$3,redeemed_at=clock_timestamp()
                 WHERE id=$1 AND expires_at>clock_timestamp() RETURNING id")
-                .bind(id).bind(owner).bind(settlement).fetch_optional(&mut *w.tx).await?.ok_or(Error::Denied)?;
-        }
-        w.commit().await
+                .bind(id).bind(owner).bind(settlement).fetch_optional(&mut **tx).await?.ok_or(Error::Denied)?;
+        Ok(())
+    }
+}
+
+pub struct VoucherOffer<'a> {
+    pub digest: &'a [u8],
+    pub beneficiary: Option<i64>,
+    pub amount: core_types::Amount,
+    pub expires: Time,
+    pub registration_only: bool,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct VoucherRecord {
+    pub registration_only: bool,
+    pub id: i64,
+    pub value: String,
+    pub beneficiary: Option<i64>,
+    pub redeemed_by: Option<i64>,
+    pub redeemed_at: Option<Time>,
+    pub expires_at: Time,
+    pub state: String,
+}
+
+impl PgStore {
+    pub async fn vouchers(
+        &self,
+        owner: Option<i64>,
+        before: Option<i64>,
+    ) -> Result<Vec<VoucherRecord>> {
+        Ok(sqlx::query_as(
+            "SELECT id,registration_only,value::text,beneficiary,redeemed_by,redeemed_at,expires_at,
+                CASE WHEN redeemed_at IS NOT NULL THEN 'redeemed'
+                     WHEN revoked_at IS NOT NULL THEN 'revoked'
+                     WHEN expires_at<=now() THEN 'expired' ELSE 'active' END state
+            FROM credit_vouchers WHERE ($1::bigint IS NULL OR redeemed_by=$1)
+                AND ($2::bigint IS NULL OR id<$2) ORDER BY id DESC LIMIT 51",
+        )
+        .bind(owner)
+        .bind(before)
+        .fetch_all(&self.ordinary)
+        .await?)
     }
 }

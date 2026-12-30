@@ -1,3 +1,25 @@
 {
-  "title": "定价"
+  "title": "定价",
+  "group": "分组",
+  "model": "模型",
+  "operation": "操作",
+  "new": "发布价格",
+  "basis": "定价依据",
+  "requested": "请求模型",
+  "channel": "渠道映射名",
+  "upstream": "上游模型",
+  "price": "价格（美元）",
+  "images": "图片张数",
+  "tokens": "令牌数量",
+  "from": "开始（本地时间）",
+  "to": "结束（本地时间）",
+  "publish": "发布",
+  "published": "已发布价格",
+  "rangeError": "结束时间须晚于开始时间。",
+  "confirm": "为 {{model}} 发布每 {{quantity}} 单位 {{amount}} 美元的价格？",
+  "preview": "当前路由与价格",
+  "hint": "按默认成员倍率及当前生效的价格预览一个单位。",
+  "check": "预览当前价格",
+  "profit": "预估利润（美元）",
+  "candidates": "可用账号"
 }

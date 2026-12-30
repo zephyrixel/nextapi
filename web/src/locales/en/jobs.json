@@ -1,3 +1,27 @@
 {
-  "title": "Media jobs"
+  "title": "Media jobs",
+  "new": "Create images",
+  "back": "Back",
+  "cancel": "Cancel queued items",
+  "archive": "Download ZIP",
+  "clear": "Delete all outputs",
+  "confirmDelete": "Deleted images cannot be recovered. Settled charges remain. Continue?",
+  "expires": "Available until",
+  "download": "Download",
+  "remove": "Delete output",
+  "queued": "Queued",
+  "sending": "Generating",
+  "failed": "Failed",
+  "completed": "Completed",
+  "deleted": "Deleted",
+  "review": "Under review",
+  "cancelled": "Cancelled",
+  "grant": "API access",
+  "model": "Model",
+  "prompt": "Prompt",
+  "count": "Images (1–4)",
+  "billing": "Each 1024 × 1024 PNG is reserved and billed separately. Cancellation releases unsent items. Uncertain results require review.",
+  "guide": "Download individual images or a ZIP before expiry or deletion.",
+  "submit": "Generate",
+  "noModel": "No image models are available for this group"
 }

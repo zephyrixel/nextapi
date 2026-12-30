@@ -22,7 +22,7 @@ pub(super) struct Root {
 
 impl Root {
     pub(super) async fn lock(tx: &mut Tx<'_>, call: i64) -> Result<Self> {
-        Ok(sqlx::query_as("SELECT c.dimension,q.subscription_id,c.user_id,c.state,c.generation,a.id attempt,a.account_id,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,
+        Ok(sqlx::query_as("SELECT c.dimension,q.subscription_id,c.user_id,c.state,c.generation,a.id attempt,a.account_id,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,array_append(p.factors,q.price_factor::text) factors,p.steps,
             a.multiplier::text multiplier,c.units,
             c.output_attempt IS NOT NULL bound,c.expires_at<=clock_timestamp() expired
             FROM calls c JOIN attempts a ON a.call_id=c.id AND a.ordinal=c.generation
@@ -88,6 +88,12 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
         "running" if !review => {}
         _ => return Err(Error::Conflict),
     }
+    if review && root.dimension == "images" {
+        sqlx::query("UPDATE image_jobs SET state='failed' WHERE call_id=$1 AND state='review'")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+    }
     if root.bound && released {
         return Err(Error::Conflict);
     }
@@ -111,6 +117,7 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
                 ledger::post(tx, root.user_id, "call", id, "usage", &debit).await?;
             }
             let mut cost_rate = root.rate.clone();
+            cost_rate.factors.pop(); // Account costs exclude the member price override.
             cost_rate.factors.push(root.multiplier.clone());
             spent = Some(numeric(&cost_rate.charge(n)?));
             billed = Some(numeric(&amount));

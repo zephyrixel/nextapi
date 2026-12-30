@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { chromium } from '@playwright/test'
-import { readFileSync } from 'node:fs'
+import { createInterface } from 'node:readline'
 import assert from 'node:assert/strict'
 
-const { origin, users } = JSON.parse(readFileSync(0, 'utf8'))
+const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]()
+const { origin, users } = JSON.parse((await input.next()).value)
 const browser = await chromium.launch()
 try {
   const page = await browser.newPage({ viewport: { width: 360, height: 800 } })
@@ -17,7 +18,8 @@ try {
     await page.locator('button[type=submit]').click()
     await page.locator('a[href="/dashboard"]').waitFor()
   }
-  await page.goto(origin + '/home')
+  const home = await page.goto(origin + '/home')
+  assert.equal(home?.status(), 200, 'Build nextapi with --features embed-web after building web/')
   await page.locator('a[href="/register"]').waitFor()
   await fits()
   await login(users[0])
@@ -28,6 +30,9 @@ try {
     assert.ok(response.ok(), String(response.status()))
     return response.json()
   }
+  const invite = await write('admin/vouchers', {
+    registration_only: true, amount: { amount: '7', currency: 'USD' }, expires_at: '2099-01-01T00:00:00Z',
+  })
   const member = (await (await page.request.get(origin + '/api/v2/admin/users?name=member')).json()).items[0]
   const group = await write('admin/groups', {
     name: 'Workspace', platform: 'openai', models: ['catalog'], member_ids: [member.id], mixed: false,
@@ -39,6 +44,24 @@ try {
   await page.locator('time').waitFor()
   await fits()
   await page.context().clearCookies()
+  await page.goto(origin + '/register?lang=en')
+  await page.getByText('Workspace agreement').waitFor()
+  await page.locator('input[type=email]').fill(randomUUID() + '@example.org')
+  const invitation = page.locator('[name=invitation]')
+  assert.ok(await invitation.evaluate(node => node.validity.valueMissing))
+  await invitation.fill(invite.delivery)
+  await page.getByRole('button', { name: 'Check invitation' }).click()
+  await page.getByText(/Signup credit .*7.* USD/).waitFor()
+  const terms = page.locator('[name=terms]')
+  assert.ok(await terms.evaluate(node => node.validity.valueMissing))
+  await terms.check()
+  await fits()
+  await page.getByRole('button', { name: 'Send code' }).click()
+  await page.locator('[name=code]').waitFor()
+  await page.locator('[name=code]').fill((await input.next()).value)
+  await page.locator('[name=password]').fill(randomUUID())
+  await page.locator('button[type=submit]').click()
+  await page.waitForURL(origin + '/login')
   await login(users[1])
   await page.locator('a[href="/dashboard"]').click()
   await page.getByText('Workspace is ready').waitFor()
@@ -74,5 +97,6 @@ try {
   await page.goto(origin + '/auth/callback')
   await page.getByRole('heading', { name: 'Member' }).waitFor()
 } finally {
+  process.stdin.destroy()
   await browser.close()
 }

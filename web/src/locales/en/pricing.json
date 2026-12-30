@@ -1,3 +1,25 @@
 {
-  "title": "Pricing"
+  "title": "Pricing",
+  "group": "Group",
+  "model": "Model",
+  "operation": "Operation",
+  "new": "Publish a price",
+  "basis": "Price by",
+  "requested": "Requested model",
+  "channel": "Channel model",
+  "upstream": "Upstream model",
+  "price": "Price (USD)",
+  "images": "Number of images",
+  "tokens": "Number of tokens",
+  "from": "Start (local time)",
+  "to": "End (local time)",
+  "publish": "Publish",
+  "published": "Published price",
+  "rangeError": "End time must be later than start time.",
+  "confirm": "Publish {{amount}} USD per {{quantity}} units for {{model}}?",
+  "preview": "Current routing and price",
+  "hint": "Uses the active price for one unit at the default member rate.",
+  "check": "Preview current price",
+  "profit": "Estimated profit (USD)",
+  "candidates": "Eligible accounts"
 }

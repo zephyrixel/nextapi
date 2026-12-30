@@ -9,7 +9,6 @@
   "stale": "数据已过期",
   "selectPage": "选择当前页",
   "selectRow": "选择第 {{id}} 行",
-  "prototype": "本地原型",
   "compact": "紧凑",
   "dark": "深色",
   "callsCount": "{{count}} 次",
@@ -21,5 +20,6 @@
   "tokens": "已结算词元",
   "charge_usd": "费用（美元）",
   "byDay": "每日调用",
-  "byModel": "模型分布 · 前 50"
+  "byModel": "模型分布 · 前 50",
+  "saved": "已保存"
 }

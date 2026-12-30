@@ -48,6 +48,7 @@ pub async fn current_user(User(actor): User) -> Response {
 )]
 pub async fn create_session(
     State(app): State<Services>,
+    headers: HeaderMap,
     Json(input): Json<SessionRequest>,
 ) -> Result<Response> {
     if input.name.trim().is_empty()
@@ -93,6 +94,7 @@ pub async fn create_session(
             &address,
             Some(login.password_generation),
             &flow_id,
+            super::templates::language(&headers),
         )
         .await?;
         return Ok((StatusCode::CREATED, Json(SessionResult::Verify { flow_id })).into_response());

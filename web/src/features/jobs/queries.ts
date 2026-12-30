@@ -1,8 +1,10 @@
-import type { Params } from '../../api/http'
-import type { ReadOptions, Scope } from '../../api/query-client'
+import { useQuery } from '@tanstack/react-query'
+import { api } from '../../api/http'
 
-export type Filters = Params<'capabilities'>
-
-export function queryOptions(_scope: Scope, _filters: Filters): ReadOptions<'capabilities'> {
-  throw new Error('Not implemented')
+export function useJobs(batch?: string) {
+  return useQuery({
+    queryKey: ['listImages', batch], gcTime: 0,
+    queryFn: ({ signal }) => api('listImages', { query: batch ? { batch } : {} }, signal),
+    refetchInterval: q => q.state.data?.some(i => i.status === 'queued' || i.status === 'sending') ? 3000 : false,
+  })
 }

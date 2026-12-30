@@ -1,18 +1,12 @@
-export function BillingOverview() {
-  return null
-}
+export { BillingOverview } from './Finance'
 
 export function OrderManagement() {
   return null
 }
 
-export function ReviewQueue() {
-  return null
-}
+export { ReviewQueue } from './Reviews'
 
-export function SubscriptionManagement() {
-  return null
-}
+export { SubscriptionManagement } from './Subscriptions'
 
 export { UserManagement } from './Users'
 

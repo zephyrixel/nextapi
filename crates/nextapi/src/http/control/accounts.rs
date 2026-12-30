@@ -16,6 +16,8 @@ pub enum Purpose {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EmailRequest {
+    challenge: Option<String>,
+    invitation: Option<String>,
     address: String,
     purpose: Purpose,
 }
@@ -23,6 +25,8 @@ pub struct EmailRequest {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EmailConfirmation {
+    invitation: Option<String>,
+    terms_revision: Option<String>,
     address: String,
     purpose: Purpose,
     code: String,
@@ -55,20 +59,16 @@ pub(super) async fn queue(
     address: &str,
     generation: Option<i64>,
     flow: &str,
+    locale: &str,
 ) -> Result<()> {
     let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
     let mailer = config.email.as_ref().ok_or(ErrorCode::Unsatisfied)?;
-    let title = match purpose {
-        "register" => "Verify your email",
-        "reset" => "Reset your password",
-        "login" => "Confirm your sign-in",
-        _ => return Err(ErrorCode::InvalidInput),
-    };
     let code = random_value();
+    let (title, message) = super::templates::render(app, purpose, locale, &code).await?;
     let digest = digest(format!("{flow}/{code}"));
     let body = serde_json::json!({
         "from":mailer.config.sender,"to":[address],"subject":title,
-        "text":format!("{title} at {}. This code expires in 10 minutes. If you did not request it, ignore this message.\n\n{code}",app.origin)
+        "text":message
     });
     let sealed = config.seal(
         &digest,
@@ -106,14 +106,35 @@ fn mailbox<'a>(
     responses((status=202),(status="default",body=ErrorEnvelope)))]
 pub async fn request_email(
     State(app): State<Services>,
+    headers: HeaderMap,
     Json(body): Json<EmailRequest>,
 ) -> Result<StatusCode> {
-    let (_, address) = mailbox(&app, &body.address, &body.purpose)?;
+    let (mailer, address) = mailbox(&app, &body.address, &body.purpose)?;
+    if matches!(body.purpose, Purpose::Register) {
+        let origin = &app.integrations().ok_or(ErrorCode::Unsatisfied)?.origin;
+        if !mailer
+            .verify_signup(origin, body.challenge.as_deref())
+            .await
+        {
+            return Err(ErrorCode::Forbidden);
+        }
+        if let Some(code) = invitation(mailer, body.invitation)? {
+            app.store.invitation(&code).await?;
+        }
+    }
     let purpose = match body.purpose {
         Purpose::Register => "register",
         Purpose::Reset => "reset",
     };
-    queue(&app, purpose, &address, None, "").await?;
+    queue(
+        &app,
+        purpose,
+        &address,
+        None,
+        "",
+        super::templates::language(&headers),
+    )
+    .await?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -158,14 +179,21 @@ pub async fn confirm_email(
     let verifier = password_hash(&app, body.password, None).await?;
     match body.purpose {
         Purpose::Register => {
+            let terms = mailer.terms_revision();
+            if body.terms_revision != terms {
+                return Err(ErrorCode::InvalidInput);
+            }
+            let code = invitation(mailer, body.invitation)?;
             app.store
-                .register_email(
-                    &digest,
-                    &address,
-                    &verifier,
-                    mailer.config.domain_limit,
-                    mailer.config.default_group_id,
-                )
+                .register_email(storage::pg::accounts::Registration {
+                    digest: &digest,
+                    address: &address,
+                    verifier: &verifier,
+                    limit: mailer.config.domain_limit,
+                    group: mailer.config.default_group_id,
+                    invitation: code.as_deref(),
+                    terms: terms.as_deref(),
+                })
                 .await?
         }
         Purpose::Reset => {
@@ -263,4 +291,33 @@ pub async fn unlink(
         .collect();
     app.store.unlink_identity(cmd, &issuer, &available).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn invitation(mailer: &crate::mail::Mailer, code: Option<String>) -> Result<Option<Vec<u8>>> {
+    match code {
+        Some(value) if value.len() == 64 => Ok(Some(digest(value))),
+        None if !mailer.config.require_invitation => Ok(None),
+        _ => Err(ErrorCode::InvalidInput),
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Invitation {
+    code: String,
+}
+
+#[utoipa::path(post,path="/api/v2/email/invitations/check",operation_id="checkInvitation",
+ request_body=Invitation,responses((status=200,body=crate::http::dto::Money),(status="default",body=ErrorEnvelope)))]
+pub async fn check_invitation(
+    State(app): State<Services>,
+    Json(body): Json<Invitation>,
+) -> Result<Json<crate::http::dto::Money>> {
+    let mailer = app
+        .integrations()
+        .and_then(|i| i.email.as_ref())
+        .filter(|m| m.config.registration_open)
+        .ok_or(ErrorCode::Forbidden)?;
+    let key = invitation(mailer, Some(body.code))?.ok_or(ErrorCode::InvalidInput)?;
+    Ok(Json(money(app.store.invitation(&key).await?)))
 }

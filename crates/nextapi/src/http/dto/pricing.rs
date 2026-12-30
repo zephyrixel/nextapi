@@ -82,6 +82,7 @@ pub struct Exclusion {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct Preview {
+    pub model_basis: String,
     pub revision: String,
     pub matched_rule: String,
     pub pricing_source: String,

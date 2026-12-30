@@ -38,6 +38,7 @@ impl From<Failure> for Interrupted {
                 cause: "upstream_limit",
                 error: DeliveryError {
                     code: ErrorCode::RateLimited,
+                    cause: None,
                     retry_after,
                 },
             },
@@ -47,6 +48,7 @@ impl From<Failure> for Interrupted {
                 cause: "unavailable",
                 error: DeliveryError {
                     code: ErrorCode::Unavailable,
+                    cause: None,
                     retry_after,
                 },
             },

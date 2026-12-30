@@ -30,6 +30,9 @@ pub(super) async fn set_limit(tx: &mut Tx<'_>, grant: i64, limit: Option<Amount>
 
 #[derive(sqlx::FromRow)]
 pub struct SubscriptionWindow {
+    pub user_id: i64,
+    pub revision: i64,
+    pub revoked: bool,
     pub id: i64,
     pub group_id: i64,
     pub valid_until: Time,
@@ -53,16 +56,59 @@ pub struct SubscriptionGrant {
 }
 
 impl PgStore {
-    pub async fn subscriptions(&self, user: i64) -> Result<Vec<SubscriptionWindow>> {
-        Ok(sqlx::query_as("SELECT s.id,s.group_id,s.valid_until,s.timezone,w.dimension,w.starts_at,w.ends_at,
-            w.ceiling::text,w.used::text,w.held::text
-            FROM subscriptions s JOIN quota_windows w ON w.scope_kind='subscription' AND w.scope_id=s.id
-            WHERE s.user_id=$1 AND w.starts_at<=now() AND now()<w.ends_at ORDER BY s.id,w.dimension")
-            .bind(user).fetch_all(&self.ordinary).await?)
+    pub async fn subscriptions(
+        &self,
+        user: Option<i64>,
+        group: Option<i64>,
+        before: Option<i64>,
+    ) -> Result<Vec<SubscriptionWindow>> {
+        Ok(sqlx::query_as(
+            "WITH plans AS (
+                SELECT * FROM subscriptions
+                WHERE ($1::bigint IS NULL OR user_id=$1) AND ($2::bigint IS NULL OR group_id=$2)
+                  AND ($3::bigint IS NULL OR id<$3) AND valid_until>now()
+                ORDER BY id DESC LIMIT 51
+            )
+            SELECT s.id,s.user_id,s.revision,s.revoked_at IS NOT NULL revoked,
+                   s.group_id,s.valid_until,s.timezone,w.dimension,w.starts_at,w.ends_at,
+                   w.ceiling::text,w.used::text,w.held::text
+            FROM plans s JOIN quota_windows w ON w.scope_kind='subscription' AND w.scope_id=s.id
+            WHERE w.starts_at<=now() AND now()<w.ends_at ORDER BY s.id DESC,w.dimension",
+        )
+        .bind(user)
+        .bind(group)
+        .bind(before)
+        .fetch_all(&self.ordinary)
+        .await?)
     }
 
-    pub async fn subscribe(&self, cmd: Command, grant: SubscriptionGrant) -> Result<i64> {
-        let mut w = self.begin(cmd).await?;
+    pub async fn set_subscription(
+        &self,
+        cmd: Command,
+        admin_revision: i64,
+        expected: i64,
+        revoked: bool,
+    ) -> Result<()> {
+        let mut w = self.begin_admin(cmd, admin_revision).await?;
+        if w.fresh {
+            sqlx::query("UPDATE subscriptions SET revision=revision+1,
+                revoked_at=CASE WHEN $3 THEN clock_timestamp() END
+                WHERE id=$1 AND revision=$2 AND (revoked_at IS NULL)=$3 AND valid_until>clock_timestamp()
+                RETURNING id")
+                .bind(w.id).bind(expected).bind(revoked)
+                .fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+        }
+        w.commit().await?;
+        Ok(())
+    }
+
+    pub async fn subscribe(
+        &self,
+        cmd: Command,
+        admin_revision: i64,
+        grant: SubscriptionGrant,
+    ) -> Result<(i64, i64)> {
+        let mut w = self.begin_admin(cmd, admin_revision).await?;
         if w.fresh {
             if !(1..=366).contains(&grant.days)
                 || [
@@ -89,8 +135,8 @@ impl PgStore {
                 ON CONFLICT(user_id,group_id) DO UPDATE SET
                     anchor=CASE WHEN subscriptions.valid_until>now() THEN subscriptions.valid_until ELSE now() END,
                     valid_until=(((greatest(subscriptions.valid_until,now()) AT TIME ZONE $4)+make_interval(days=>$5)) AT TIME ZONE $4),
-                    generation=subscriptions.generation+1
-                WHERE subscriptions.timezone=$4 RETURNING id,generation,anchor,valid_until")
+                    generation=subscriptions.generation+1,revision=subscriptions.revision+1,revoked_at=NULL
+                WHERE subscriptions.timezone=$4 AND (subscriptions.revoked_at IS NULL OR subscriptions.valid_until<=now()) RETURNING id,generation,anchor,valid_until")
                 .bind(w.id).bind(grant.user).bind(grant.group).bind(&grant.timezone).bind(grant.days)
                 .fetch_optional(&mut *w.tx).await?.ok_or(Error::Invalid)?;
             sqlx::query("INSERT INTO subscription_periods VALUES($1,$2,$3,$4)")
@@ -126,7 +172,11 @@ impl PgStore {
                 .bind(w.command.actor).bind(w.command.action).bind(&w.command.operation).bind(root).execute(&mut *w.tx).await?;
             w.id = root;
         }
-        w.commit().await
+        let revision = sqlx::query_scalar("SELECT revision FROM subscriptions WHERE id=$1")
+            .bind(w.id)
+            .fetch_one(&mut *w.tx)
+            .await?;
+        Ok((w.commit().await?, revision))
     }
 }
 

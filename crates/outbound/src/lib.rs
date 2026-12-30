@@ -69,8 +69,22 @@ pub fn endpoint(value: &str, local: bool) -> Option<Url> {
 }
 
 pub fn client(timeout: Duration) -> Result<Client, reqwest::Error> {
-    Client::builder()
-        .no_proxy()
+    build(timeout, None)
+}
+
+/// Only operator-declared, validated proxy destinations. A configured proxy
+/// is mandatory for every request made with this client, including refresh.
+pub fn proxied(timeout: Duration, proxy: Url) -> Result<Client, reqwest::Error> {
+    build(timeout, Some(reqwest::Proxy::all(proxy)?))
+}
+
+fn build(timeout: Duration, proxy: Option<reqwest::Proxy>) -> Result<Client, reqwest::Error> {
+    let client = Client::builder().no_proxy();
+    let client = match proxy {
+        Some(proxy) => client.proxy(proxy),
+        None => client,
+    };
+    client
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .dns_resolver(Arc::new(PublicDns))

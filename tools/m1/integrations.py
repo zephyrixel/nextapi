@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -56,6 +57,8 @@ class Providers:
         self.awaited = asyncio.Event()
         self.release = asyncio.Event()
         self.challenge = None
+        self.email_policy = {}
+        self.siteverify = None
         self.status = 200
         self.mail = asyncio.Queue()
 
@@ -90,6 +93,7 @@ class Providers:
         email = dict(endpoint=self.base+"/emails", sender="NextAPI", api_key=self.secret,
                      registration_open=True, confirm_login=True, allowed_domains=["example.org"],
                      blocked_domains=["blocked.invalid"], plus_domains=["example.org"], domain_limit=1)
+        email.update(self.email_policy)
         return dict(origin=origin, email=email, compliance_notice="Review authorized access", sealing_key=encode(secrets.token_bytes(32)), oauth=oauth, payments=rails)
 
     def stripe(self, order):
@@ -129,6 +133,14 @@ class Providers:
         if path.endswith("/profile"):
             assert request.headers["Authorization"].split()[-1] == self.access
             return web.json_response(dict(sub=self.subject, id=42), status=self.status)
+        if path == "/challenge":
+            data = await request.post()
+            assert data["secret"] == self.secret
+            if not self.siteverify:
+                return web.json_response(dict(success=False))
+            token, action, hostname = self.siteverify
+            self.siteverify = None
+            return web.json_response(dict(success=data["response"] == token, action=action, hostname=hostname))
         if path == "/emails":
             assert request.headers["Authorization"].split()[-1] == self.secret
             message = await request.json()
@@ -254,6 +266,8 @@ async def authorize(mock, console, provider, purpose, *, account=None, status=20
     args = parse_qs(urlsplit(link["url"]).query)
     assert args["code_challenge_method"] == ["S256"]
     mock.state, mock.challenge = args["state"][0], args["code_challenge"][0]
+    if "nonce" in args:
+        mock.nonce = args["nonce"][0]
     if provider == "gemini":
         assert args["access_type"] == ["offline"] and args["prompt"] == ["consent"]
     callback = args["redirect_uri"][0]
@@ -460,22 +474,22 @@ async def accounts(mock, client, origin, db):
     address = random()[:16] + "@example.org"
     alias = address.replace("@", "+extra@").upper()
     account = dict(name=alias, password=random())
-    async def request(address, purpose, expected=202):
-        async with client.post(origin+"/api/v2/email/requests", headers={"Origin": origin},
-                               json=dict(purpose=purpose,address=address)) as reply:
-            assert reply.status == expected, reply.status
 
     async def code():
         return await asyncio.wait_for(mock.mail.get(), 10)
 
-    await request(random()[:16]+"@blocked.invalid", "register", 403)
-    await request(alias,"register")
+    await local.api("email/requests", dict(address=random()[:16]+"@blocked.invalid", purpose="register"), status=403)
+    await local.api("email/requests", dict(address=alias, purpose="register"), status=202)
     data = dict(address=alias, password=account["password"], purpose="register", code=await code())
     await local.api("email/confirm",data,status=204)
     await local.api("email/confirm",data,status=422)
-    await request(address,"register")
+    await local.api("email/requests", dict(address=address, purpose="register"), status=202)
     assert db.execute("SELECT count(*) FROM email_challenges WHERE purpose='register'").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM users WHERE verified_email=%s", (address,)).fetchone() == (1,)
+    second = dict(address=random()[:16]+"@example.org", purpose="register")
+    await local.api("email/requests", second, status=202)
+    await local.api("email/confirm", dict(second, code=await code(), password=random()), status=422)
+    assert not db.execute("SELECT 1 FROM users WHERE verified_email=%s", (second["address"],)).fetchone()
     step = await local.api("sessions",account,status=201)
     assert step["step"]=="verify" and "session" not in local.session
     verify = dict(flow_id=step["flow_id"],code=await code())
@@ -484,7 +498,14 @@ async def accounts(mock, client, origin, db):
     await local.api("sessions/verify",verify,status=401)
     await local.api("me",dict(display_name="Member"),method="PATCH",status=204)
     assert (await local.api("me"))["display_name"]=="Member"
-    await request(address,"reset")
+    changed = dict(current_password=account["password"], new_password=random())
+    await local.api("me/password", changed, status=204)
+    await local.api("sessions/refresh", {}, status=401)
+    await local.api("sessions", account, status=401)
+    account["password"] = changed["new_password"]
+    step = await local.api("sessions", account, status=201)
+    await local.api("sessions/verify", dict(flow_id=step["flow_id"], code=await code()), status=201)
+    await local.api("email/requests", dict(address=address, purpose="reset"), status=202)
     reset = dict(address=address,purpose="reset",password=random(),code=await code())
     await local.api("email/confirm",reset,status=204)
     await local.api("email/confirm",reset,status=401)
@@ -503,6 +524,7 @@ async def community(admin, buyer, db):
     user, = (await admin.api("admin/users?group_id="+group))["items"]
     assert user["id"] == owner
     controls = f"admin/users/{owner}/groups/{group}/rpm"
+    await buyer.api(controls,dict(kind="set",rpm=7),method="PUT",status=403)
     await admin.api(controls,dict(kind="set",rpm=7),method="PUT",status=204)
     member, = (await buyer.api("me/overview"))["groups"]
     assert member["rpm"]==7
@@ -536,6 +558,12 @@ async def community(admin, buyer, db):
             return res.status
     assert sorted(await asyncio.gather(spend(),spend()))==[200,422]
     assert db.execute("SELECT count(*),sum(amount) FROM settlements WHERE business_kind='voucher'").fetchone()==(1,3.25)
+    await buyer.api("admin/vouchers",status=403)
+    assert not (await admin.api("me/redemptions"))["items"]
+    for client,path in [(admin,"admin/vouchers"),(buyer,"me/redemptions")]:
+        entry, = (await client.api(path))["items"]
+        assert entry["id"] == voucher["id"] and entry["state"] == "redeemed"
+        assert voucher["delivery"] not in str(entry)
     await admin.api("admin/vouchers/"+voucher["id"],method="DELETE",status=409)
     status = "admin/users/"+owner+"/status"
     await admin.api(status,dict(enabled=False),method="PUT",rev=user["revision"],status=204)
@@ -575,6 +603,51 @@ async def compliance(admin, buyer, db):
     assert previous["items"] and all(int(e["id"]) < int(event["id"]) for e in previous["items"])
 
 
+async def invited(mock, admin, db):
+    local = Console(admin.client, admin.origin)
+    options = await local.api("public/integrations")
+    assert options["invitation_required"] and options["turnstile_site_key"] == mock.app
+    assert options["registration_terms"] == "Usage agreement" and mock.secret not in str(options)
+    revision = hashlib.sha256(options["registration_terms"].encode()).hexdigest()
+    assert options["terms_revision"] == revision
+
+    offer = dict(amount=dict(amount="7", currency="USD"), registration_only=True, expires_at="2099-01-01T00:00:00Z")
+    await admin.api("admin/vouchers", dict(offer, expires_at="2000-01-01T00:00:00Z"), status=400)
+    issued = await admin.api("admin/vouchers", offer, status=201)
+    coupon = dict(code=issued["delivery"])
+    await admin.api("vouchers/redeem", coupon, status=422)
+    check = "email/invitations/check"
+    for _ in range(2):
+        assert Decimal((await local.api(check, coupon))["amount"]) == 7
+    assert not db.execute("SELECT 1 FROM settlements WHERE business_kind='voucher'").fetchone()
+
+    request = dict(address=random()[:16]+"@example.org", purpose="register", invitation=coupon["code"])
+    await local.api("email/requests", request, status=403)
+    for action, host, status in (("login", HOST, 403), ("register", "other.invalid", 403), ("register", HOST, 202)):
+        assert not db.execute("SELECT 1 FROM email_challenges").fetchone()
+        mock.siteverify = (random(), action, host)
+        body = dict(request, challenge=mock.siteverify[0])
+        await local.api("email/requests", body, status=status)
+    await local.api("email/requests", body, status=403)
+    data = dict(request, password=random(), code=await asyncio.wait_for(mock.mail.get(), 10), terms_revision=revision)
+    for invalid in (dict(terms_revision=None), dict(terms_revision="outdated"), dict(invitation=None)):
+        await local.api("email/confirm", dict(data, **invalid), status=400)
+
+    # A successful preview cannot reserve a voucher. Check rollback after the email code was issued.
+    expired = await admin.api("admin/vouchers", offer, status=201)
+    await local.api(check, dict(code=expired["delivery"]))
+    db.execute("UPDATE credit_vouchers SET expires_at=now() WHERE id=%s", (expired["id"],))
+    await local.api(check, dict(code=expired["delivery"]), status=422)
+    await local.api("email/confirm", dict(data, invitation=expired["delivery"]), status=422)
+    assert not db.execute("SELECT 1 FROM users WHERE verified_email IS NOT NULL").fetchone()
+    await local.api("email/confirm", data, status=204)
+    await local.api(check, coupon, status=422)
+    assert db.execute("""SELECT w.booked,c.revision FROM registration_consents c
+        JOIN wallets w ON w.owner_id=c.user_id JOIN credit_vouchers v ON v.redeemed_by=c.user_id
+        JOIN settlements s ON s.id=v.settlement_id WHERE s.business_kind='voucher' AND v.id=%s""",
+        (issued["id"],)).fetchall() == [(7, revision)]
+
+
 async def exercise():
     mock = Providers()
     upstream = web.Application()
@@ -583,9 +656,14 @@ async def exercise():
     await runner.setup()
     await web.TCPSite(runner, HOST, mock.port).start()
     try:
+        mock.email_policy = dict(registration_open=False)
         with instance(mock) as (origin, users, db, _):
             async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as client:
                 admin, buyer = Console(client, origin), Console(client, origin)
+                options = await buyer.api("public/integrations")
+                assert options["email_recovery"] and not options["email_registration"]
+                await buyer.api("email/requests", dict(purpose="register", address=random()+"@example.org"), status=403)
+                await buyer.api("email/invitations/check", dict(code=secrets.token_hex()), status=403)
                 await admin.login(users[0])
                 await buyer.login(users[1])
                 await identities(mock, admin, buyer, db)
@@ -610,6 +688,7 @@ async def exercise():
                         assert callback.status == 401
                 await buyer.api("me/identities", status=401)
         # Registration, recovery and replay use a separate source rate window.
+        mock.email_policy = {}
         with instance(mock) as (origin, users, db, _):
             async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as client:
                 await accounts(mock,client,origin,db)
@@ -618,10 +697,17 @@ async def exercise():
                 await buyer.login(users[1])
                 await wechat(mock,admin,buyer,db)
                 await community(admin,buyer,db)
+        mock.email_policy = dict(require_invitation=True, registration_terms="Usage agreement", turnstile=dict(
+            site_key=mock.app, secret=mock.secret, verify_url=mock.base+"/challenge"))
+        with instance(mock) as (origin, users, db, _):
+            async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as client:
+                admin=Console(client,origin)
+                await admin.login(users[0])
+                await invited(mock,admin,db)
     finally:
         await runner.cleanup()
 
 
 if __name__ == "__main__":
     asyncio.run(exercise())
-    print("Local OAuth, identity, compliance, audit, five payment rails and refund checks passed")
+    print("Signup, invitations, terms, Turnstile, identity, OAuth, audit, payments and refunds passed")

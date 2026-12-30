@@ -47,6 +47,17 @@ impl Deployment {
 
 impl<'a> Route<'a> {
     pub(crate) fn select(&self, catalog: &mut Catalog) {
+        if catalog
+            .basis_name
+            .as_deref()
+            .is_some_and(|name| name != self.model(&catalog.route.model))
+        {
+            catalog
+                .selection
+                .excluded
+                .append(&mut catalog.selection.candidates);
+            return;
+        }
         match self {
             Self::Remote { provider, .. } => catalog.require_provider(provider),
             #[cfg(feature = "fixtures")]
@@ -54,7 +65,15 @@ impl<'a> Route<'a> {
         }
     }
 
-    pub(crate) fn available(&self, providers: &[String]) -> bool {
+    pub(crate) fn available(&self, row: &storage::pg::catalog::Model) -> bool {
+        if row
+            .basis_name
+            .as_deref()
+            .is_some_and(|name| name != self.model(&row.model))
+        {
+            return false;
+        }
+        let providers = &row.providers;
         match self {
             Self::Remote { provider, .. } => providers.iter().any(|p| p == provider),
             #[cfg(feature = "fixtures")]
@@ -62,7 +81,7 @@ impl<'a> Route<'a> {
         }
     }
 
-    pub(crate) fn model(&self, _alias: &'a str) -> &'a str {
+    pub(crate) fn model<'b>(&'b self, _alias: &'b str) -> &'b str {
         match self {
             Self::Remote { model, .. } => &model.upstream,
             #[cfg(feature = "fixtures")]

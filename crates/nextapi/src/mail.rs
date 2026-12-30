@@ -8,6 +8,10 @@ use storage::pg::accounts::Mail;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    pub registration_terms: Option<String>,
+    #[serde(default)]
+    pub require_invitation: bool,
+    pub turnstile: Option<Turnstile>,
     endpoint: String,
     api_key: String,
     pub sender: String,
@@ -23,6 +27,14 @@ pub struct Config {
     plus_domains: BTreeSet<String>,
     pub domain_limit: Option<u32>,
     pub default_group_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Turnstile {
+    pub site_key: String,
+    secret: String,
+    verify_url: Option<String>,
 }
 
 pub struct Mailer {
@@ -44,7 +56,19 @@ fn domain_ok(s: &str) -> bool {
 
 impl Mailer {
     pub fn new(config: Config, local: bool) -> Result<Self, &'static str> {
-        if outbound::endpoint(&config.endpoint, local).is_none_or(|u| u.query().is_some())
+        if config
+            .registration_terms
+            .as_ref()
+            .is_some_and(|text| text.trim().is_empty() || text.len() > 32768)
+            || config.turnstile.as_ref().is_some_and(|t| {
+                (local && t.verify_url.is_none())
+                    || t.site_key.trim().is_empty()
+                    || t.secret.trim().is_empty()
+                    || t.verify_url
+                        .as_deref()
+                        .is_some_and(|url| !local || outbound::endpoint(url, true).is_none())
+            })
+            || outbound::endpoint(&config.endpoint, local).is_none_or(|u| u.query().is_some())
             || config.sender.trim().is_empty()
             || config.sender.chars().any(char::is_control)
             || config.api_key.trim().is_empty()
@@ -63,6 +87,52 @@ impl Mailer {
             config,
             client: outbound::client(Duration::from_secs(8))
                 .map_err(|_| "mail client unavailable")?,
+        })
+    }
+
+    pub fn terms_revision(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        self.config
+            .registration_terms
+            .as_deref()
+            .map(|text| hex::encode(Sha256::digest(text)))
+    }
+
+    /// Siteverify consumes a token once. Only accept the registration action on our own host.
+    pub async fn verify_signup(&self, origin: &str, response: Option<&str>) -> bool {
+        let Some(policy) = &self.config.turnstile else {
+            return true;
+        };
+        let Some(token) = response.filter(|s| !s.is_empty() && s.len() <= 2048) else {
+            return false;
+        };
+        let Ok(url) = reqwest::Url::parse(origin) else {
+            return false;
+        };
+        let endpoint = policy
+            .verify_url
+            .as_deref()
+            .unwrap_or("https://challenges.cloudflare.com/turnstile/v0/siteverify");
+        let Ok(reply) = self
+            .client
+            .post(endpoint)
+            .form(&[("secret", policy.secret.as_str()), ("response", token)])
+            .send()
+            .await
+        else {
+            return false;
+        };
+        if !reply.status().is_success() {
+            return false;
+        }
+        #[derive(Deserialize)]
+        struct Verification {
+            success: bool,
+            hostname: String,
+            action: String,
+        }
+        reply.json::<Verification>().await.is_ok_and(|v| {
+            v.success && v.action == "register" && Some(v.hostname.as_str()) == url.host_str()
         })
     }
 

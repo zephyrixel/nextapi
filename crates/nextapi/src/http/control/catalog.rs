@@ -86,6 +86,7 @@ pub async fn capabilities(
     let models = app
         .store
         .models(
+            actor.id,
             &groups,
             if images {
                 ledger::Dimension::ImageCount
@@ -100,7 +101,7 @@ pub async fn capabilities(
         let Some(route) = app.deployment.route(&row.platform, &row.model, operation) else {
             continue;
         };
-        if !route.available(&row.providers) {
+        if !route.available(&row) {
             continue;
         }
         let billable = row.billable;

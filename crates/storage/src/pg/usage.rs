@@ -22,7 +22,8 @@ pub struct Attempt {
     pub acceptance: String,
     pub cause: Option<String>,
     pub cost: Option<String>,
-    pub duration_ms: i64,
+    pub duration_ms: Option<i64>,
+    pub first_output_ms: Option<i64>,
 }
 #[derive(sqlx::FromRow)]
 pub struct Review {
@@ -88,7 +89,8 @@ impl PgStore {
             .await?;
         let attempts = sqlx::query_as(
             "SELECT id,account_id,ordinal,acceptance,cause,cost::text,
-            (extract(epoch FROM (coalesce(finished_at,now())-started_at))*1000)::bigint duration_ms
+            (extract(epoch FROM (first_output_at-started_at))*1000)::bigint first_output_ms,
+            (extract(epoch FROM (finished_at-started_at))*1000)::bigint duration_ms
             FROM attempts WHERE call_id=$1 ORDER BY ordinal",
         )
         .bind(id)
@@ -111,6 +113,8 @@ impl PgStore {
 
 #[derive(sqlx::FromRow)]
 pub struct GrantUsage {
+    pub price_factor: String,
+    pub rpm: i32,
     pub grant_id: i64,
     pub as_of: Time,
     pub since: Time,
@@ -143,10 +147,10 @@ impl PgStore {
                      (r.scope_kind,r.scope_id,r.dimension,r.id,date_bin(r.span,now(),r.anchor))
             )
             SELECT g.id AS grant_id,now() AS as_of,date_trunc('day',now(),'UTC') AS since,
-                totals.calls,totals.amount,
+                totals.calls,totals.amount,coalesce(m.price_factor,1)::text price_factor,coalesce(m.rpm_override,m.rpm) rpm,
                 ARRAY(SELECT ROW(dimension,ceiling::text,used::text,held::text,
                     greatest(0,ceiling-used-held)::text,ends_at) FROM limits ORDER BY dimension) AS limits
-            FROM auth g CROSS JOIN LATERAL (
+            FROM auth g JOIN memberships m ON m.user_id=g.user_id AND m.group_id=g.group_id CROSS JOIN LATERAL (
                 SELECT count(*) AS calls,coalesce(sum(amount),0)::text AS amount
                 FROM calls WHERE grant_id=g.id AND state='settled'
                   AND created_at>=date_trunc('day',now(),'UTC') AND created_at<=now()

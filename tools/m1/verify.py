@@ -21,8 +21,10 @@ class Console:
                                        cookies=self.session, json=body) as response:
             assert response.status == status, (method, path, response.status, status)
             self.session.update({k: v.value for k, v in response.cookies.items()})
-            if status != 204:
-                return await response.json()
+            # Accepted email requests are empty. Accepted jobs still return JSON.
+            if status == 204 or (status == 202 and not await response.read()):
+                return None
+            return await response.json()
 
     async def login(self, account):
         data = await self.api("sessions", account, status=201)

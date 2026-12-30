@@ -1,3 +1,4 @@
 aiohttp
+cryptography
 psycopg[binary]
 redis

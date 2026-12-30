@@ -63,13 +63,22 @@ async function measure(mode, browser) {
           json: { enabled: true, providers: [], methods: [] },
         }))
         if (name === 'accounts') {
+          const health = { status: 'unknown', expires_at: new Date(Date.now() + 3600000).toISOString() }
+          await page.route('**/api/v2/admin/groups', route => route.fulfill({ json: { items: [] } }))
           await page.route('**/api/v2/admin/accounts', route => route.fulfill({ json: { items: [
             { id: '1', name: 'A', enabled: true, platform: 'openai', access_mode: 'oauth', configured: true },
             { id: '2', name: 'B', enabled: false, platform: 'claude', access_mode: 'oauth', configured: true },
           ] } }))
-          await page.route('**/api/v2/admin/accounts/1/health', route => route.fulfill({
-            json: { status: 'healthy', expires_at: new Date().toISOString() },
+          await page.route('**/api/v2/admin/accounts/*/monitor', route => route.fulfill({
+            json: { revision: '1', candidate_revision: '1', samples: [], proxies: [] },
           }))
+          await page.route('**/api/v2/admin/accounts/*/authorization', route => route.fulfill({
+            json: { health: route.request().url().endsWith('/1/authorization') ? health : { ...health, status: 'unknown' }, pauses: [] },
+          }))
+          await page.route('**/api/v2/admin/accounts/1/health', route => {
+            health.status = 'healthy'
+            return route.fulfill({ json: health })
+          })
         }
         if (name === 'checkout') {
           let status = 'pending'

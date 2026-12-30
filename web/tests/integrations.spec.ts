@@ -11,9 +11,28 @@ test.beforeAll(async () => {
 })
 test.afterAll(() => server.close())
 
+test('refreshing the signup terms requires fresh consent', async ({ page }) => {
+  await page.clock.install()
+  let revision = 1
+  await page.route('**/api/v2/public/integrations', route => route.fulfill({ json: {
+    providers: [], methods: [], email_registration: true, registration_terms: 'Terms ' + revision,
+    terms_revision: String(revision),
+  } }))
+  await page.goto(base + 'register?lang=en')
+  const consent = page.getByRole('checkbox', { name: 'I agree to these terms' })
+  await consent.check()
+  revision++
+  await page.clock.fastForward(61_000)
+  await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')))
+  await expect(page.getByText('Terms 2')).toBeVisible()
+  await expect(consent).not.toBeChecked()
+  await expect(consent).toHaveJSProperty('required', true)
+})
+
 test('login, upstream checks and checkout use server state', async ({ page }) => {
   const total = { currency: 'CNY', minor_units: '72000', scale: 2 }
   let paid = false
+  const health = { status: 'unknown', expires_at: new Date(Date.now() + 3600000).toISOString() }
   await page.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
@@ -36,10 +55,15 @@ test('login, upstream checks and checkout use server state', async ({ page }) =>
       case 'admin/accounts':
         return json({ items: [{ id: '1', name: '运营账号'.repeat(20), enabled: true, platform: 'openai', access_mode: 'oauth', configured: true }] })
       case 'admin/accounts/1/authorization':
-        return json({ health: { status: 'healthy', expires_at: new Date().toISOString() },
+        return json({ health,
           pauses: [{ model: 'example', reason: 'limited', retry_at: new Date().toISOString() }] })
       case 'admin/accounts/1/health':
-        return json({ status: 'healthy', expires_at: new Date().toISOString() })
+        health.status = 'healthy'
+        return json(health)
+      case 'admin/groups':
+        return json({ items: [] })
+      case 'admin/accounts/1/monitor':
+        return json({ revision: '1', candidate_revision: '1', samples: [], proxies: [] })
       case 'orders':
         expect(request.postDataJSON()).toEqual({ method: 'alipay', product_id: 'plus', product_revision: '2' })
         expect(request.headers()['idempotency-key']).toBeTruthy()

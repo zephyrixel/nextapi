@@ -14,6 +14,25 @@ pub struct Selection {
     pub excluded: Vec<AccountId>,
 }
 
+impl Selection {
+    /// Hard continuation has exactly one possible owner. A preference may
+    /// reorder eligible accounts, never insert an unavailable account.
+    pub fn prefer(&mut self, account: AccountId, strict: bool) {
+        if strict {
+            self.candidates.retain(|&id| {
+                if id != account {
+                    self.excluded.push(id);
+                    false
+                } else {
+                    true
+                }
+            });
+        } else if let Some(index) = self.candidates.iter().position(|&id| id == account) {
+            self.candidates[..=index].rotate_right(1);
+        }
+    }
+}
+
 pub fn select(resources: &mut [OptionState], binding: Option<AccountId>) -> Selection {
     // Compare rational utilization exactly. A full account can still be queued.
     resources.sort_unstable_by(|a, b| {

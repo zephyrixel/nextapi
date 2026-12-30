@@ -4,11 +4,17 @@ pub mod audit;
 pub mod catalog;
 pub mod commerce;
 pub mod community;
+pub mod dispatch;
 pub mod finance;
 pub mod identity;
+pub mod monitor;
 pub mod overview;
 pub mod pricing;
 pub mod settings;
+pub mod signals;
+pub mod stores;
+pub mod subscriptions;
+pub mod templates;
 pub mod usage;
 use super::{
     common::*,
@@ -20,6 +26,32 @@ use utoipa::OpenApi;
 #[openapi(paths(
     super::health::ingress,
     super::payment::wechat_start,
+    monitor::monitor,
+    monitor::policy,
+    monitor::sync,
+    dispatch::get,
+    dispatch::set,
+    dispatch::factors,
+    dispatch::rebuild,
+    signals::inbox,
+    signals::failures,
+    signals::availability,
+    signals::traffic,
+    signals::alerts,
+    signals::set,
+    signals::acknowledge,
+    super::images::console::list,
+    super::images::console::create,
+    super::images::console::change,
+    super::images::console::download,
+    stores::stores,
+    stores::set_store,
+    stores::test_store,
+    templates::get,
+    templates::save,
+    templates::preview,
+    templates::restore,
+    accounts::check_invitation,
     accounts::request_email,
     accounts::confirm_email,
     accounts::verify_session,
@@ -39,20 +71,22 @@ use utoipa::OpenApi;
     community::withdraw,
     community::read,
     community::issue,
+    community::vouchers,
+    community::redemptions,
     community::redeem,
     community::revoke,
     audit::list,
     audit::get,
     audit::compliance,
     audit::confirm,
-    super::federation::options,
+    super::federation::options::list,
     super::federation::start,
     super::federation::identities,
-    super::federation::check,
-    super::federation::status,
-    super::federation::refresh,
-    super::federation::refresh_batch,
-    super::federation::disconnect,
+    super::federation::checks::check,
+    super::federation::checks::status,
+    super::federation::checks::refresh,
+    super::federation::checks::refresh_batch,
+    super::federation::checks::disconnect,
     identity::public_site,
     identity::current_user,
     identity::set_permissions,
@@ -83,8 +117,10 @@ use utoipa::OpenApi;
     commerce::cancel_order,
     usage::list_usage,
     usage::get_call,
-    usage::list_subscriptions,
-    finance::grant_subscription,
+    subscriptions::list,
+    subscriptions::admin,
+    subscriptions::set,
+    subscriptions::grant_subscription,
     finance::create_limit,
     finance::reconcile,
     finance::notices,

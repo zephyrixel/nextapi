@@ -30,10 +30,9 @@ export interface PrivateLoader<T> {
   (scope: Scope, params: Params, filters: Filters, signal: AbortSignal): Promise<T>
 }
 
-export function parseSearch(_url: URL): Filters {
-  throw new Error('Not implemented')
-}
-
-export function linkTo(_route: RouteSpec, _params: Params, _filters: Filters): URL {
-  throw new Error('Not implemented')
+export function parseSearch(url: URL): Filters {
+  return Object.fromEntries([...new Set(url.searchParams.keys())].map(key => {
+    const values = url.searchParams.getAll(key)
+    return [key, values.length === 1 ? values.join('') : values]
+  }))
 }

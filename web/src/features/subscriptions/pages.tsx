@@ -1,10 +1,6 @@
-export function SubscriptionList() {
-  return null
-}
+export { SubscriptionList } from './Plans'
+export { Wallet } from './Wallet'
 
-export function Wallet() {
-  return null
-}
 
 export { Redemption } from './Redemption'
 

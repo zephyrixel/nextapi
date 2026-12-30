@@ -41,6 +41,7 @@ pub struct Membership {
     platform: String,
     rpm: i32,
     default_rpm: i32,
+    price_factor: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -135,6 +136,7 @@ pub async fn workspace(State(app): State<Services>, User(actor): User) -> Result
                 platform: g.platform,
                 rpm: g.rpm,
                 default_rpm: g.default_rpm,
+                price_factor: g.price_factor,
             })
             .collect(),
         usage: usage.into_iter().map(Into::into).collect(),

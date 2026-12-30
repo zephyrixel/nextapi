@@ -46,16 +46,19 @@ impl PgStore {
         plan: &gateway::chat::Plan,
         generation: i64,
         provider: &str,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<(Vec<u8>, super::monitor::Egress)> {
         let invocation = plan.invocation();
-        sqlx::query_scalar(
-            "SELECT auth.sealed FROM inference_routes a
+        let (sealed,proxy,groups)=sqlx::query_as(
+            "SELECT auth.sealed,owner.proxy_name,ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id)
+            FROM inference_routes a JOIN accounts owner ON owner.id=a.id
             JOIN account_authorizations auth ON auth.account_id=a.id
             JOIN grants k ON k.group_id=a.group_id
             JOIN users u ON u.id=k.user_id AND u.enabled
             JOIN memberships m ON m.user_id=u.id AND m.group_id=k.group_id
+            JOIN groups g ON g.id=m.group_id
             JOIN operator_settings cfg ON cfg.section='gateway' AND cfg.enabled
             WHERE a.id=$1 AND a.group_id=$2 AND a.generation=$3 AND a.provider=$4 AND a.model=$8
+              AND owner.cost_multiplier*10000<=coalesce((SELECT price_factor FROM quotes WHERE id=$9),m.price_factor,1)*(10000-g.min_margin_bps-g.buffer_bps)
               AND k.id=$5 AND k.revision=$6 AND k.active AND k.user_id=$7
               AND (k.expires_at IS NULL OR k.expires_at>now())",
         )
@@ -66,10 +69,11 @@ impl PgStore {
         .bind(invocation.grant.get())
         .bind(invocation.revision)
         .bind(invocation.user.get())
-        .bind(&plan.route().model)
+        .bind(&plan.route().model).bind(invocation.id.get())
         .fetch_optional(&self.ordinary)
         .await?
-        .ok_or(Error::Stale)
+        .ok_or(Error::Stale)?;
+        Ok((sealed, monitor::Egress { proxy, groups }))
     }
 
     pub async fn start_flow(&self, state: &[u8], browser: &[u8], flow: Flow) -> Result<()> {
@@ -171,8 +175,12 @@ impl PgStore {
             .bind(session).bind(account).bind(platform).fetch_optional(&mut *tx).await?.ok_or(Error::Forbidden)?;
         sqlx::query("INSERT INTO account_authorizations(account_id,provider,sealed,expires_at) VALUES($1,$2,$3,$4)
             ON CONFLICT(account_id) DO UPDATE SET provider=$2,sealed=$3,expires_at=$4,
-            generation=nextval('entity_id'),leased_until=NULL,checked_at=NULL,health='unknown',next_check=now()")
+            generation=nextval('entity_id'),leased_until=NULL,checked_at=NULL,health='unknown',next_check=now(),proposed_models=NULL,sampled_models_at=NULL")
             .bind(account).bind(provider).bind(sealed).bind(expires).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM probe_samples WHERE account_id=$1")
+            .bind(account)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("DELETE FROM model_pauses WHERE account_id=$1")
             .bind(account)
             .execute(&mut *tx)
@@ -201,7 +209,7 @@ impl PgStore {
 
     pub async fn authorization_status(&self, account: i64) -> Result<(Status, Vec<ModelPause>)> {
         let status = sqlx::query_as(
-            "SELECT health,expires_at,checked_at FROM account_authorizations WHERE account_id=$1",
+            "SELECT CASE WHEN health='healthy' AND (expires_at<=now() OR next_check<=now()) THEN 'unknown' ELSE health END health,expires_at,checked_at FROM account_authorizations WHERE account_id=$1",
         )
         .bind(account)
         .fetch_one(&self.ordinary)
@@ -297,15 +305,28 @@ impl PgStore {
         Ok(())
     }
 
-    pub async fn complete_check(&self, auth: &Authorization, status: &str) -> Result<Time> {
-        sqlx::query_scalar("UPDATE account_authorizations SET health=$3,
+    pub async fn complete_check(
+        &self,
+        auth: &Authorization,
+        sample: monitor::Sample<'_>,
+    ) -> Result<Time> {
+        let mut tx = self.renewal.begin().await?;
+        let at:Time=sqlx::query_scalar("UPDATE account_authorizations SET health=$3,
+            proposed_models=coalesce($4,proposed_models),sampled_models_at=CASE WHEN $4::text[] IS NULL THEN sampled_models_at ELSE clock_timestamp() END,
             checked_at=clock_timestamp(),leased_until=NULL,next_check=CASE
             WHEN $3='revoked' THEN 'infinity'::timestamptz
-            WHEN $3='healthy' THEN greatest(now()+interval '30 seconds',least(expires_at-interval '2 minutes',now()+interval '10 minutes'))
+            WHEN $3='healthy' THEN greatest(now()+interval '30 seconds',least(expires_at-interval '2 minutes',now()+make_interval(secs=>coalesce((SELECT probe_seconds FROM accounts WHERE id=$1),600))))
             ELSE now()+interval '2 minutes' END
             WHERE account_id=$1 AND generation=$2 AND leased_until>clock_timestamp()
             AND EXISTS(SELECT FROM accounts WHERE id=$1 AND enabled) RETURNING checked_at")
-            .bind(auth.account_id).bind(auth.generation).bind(status)
-            .fetch_optional(&self.renewal).await?.ok_or(Error::Stale)
+            .bind(auth.account_id).bind(auth.generation).bind(sample.status).bind(sample.models)
+            .fetch_optional(&mut *tx).await?.ok_or(Error::Stale)?;
+        sqlx::query("INSERT INTO probe_samples(account_id,sampled_at,origin,status,duration_ms,proxy_name,directory_status,quota_source,remaining,resets_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+            .bind(auth.account_id).bind(at).bind(sample.origin).bind(sample.status).bind(sample.duration_ms).bind(sample.proxy)
+            .bind(sample.directory).bind(sample.quota_source).bind(sample.quota.map(|q|q.0)).bind(sample.quota.and_then(|q|q.1))
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(at)
     }
 }

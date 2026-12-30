@@ -1,3 +1,4 @@
+import { Failures } from './Failures'
 import { useQuery, useInfiniteQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Link, useParams } from 'react-router'
@@ -5,6 +6,7 @@ import { api, type Schema } from '../../api/http'
 import { Button } from '../../shared/ui/Button'
 import { Notice } from '../../shared/ui/Notice'
 import { Bulletins } from './Bulletins'
+import { Inbox } from './Inbox'
 import { Summary } from './Summary'
 
 function CallRow({ call }: { call: Schema['CallView'] }) {
@@ -46,6 +48,10 @@ export function UsageOverview() {
     <header className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="page-title">{t('title')}</h1>
       <nav className="flex flex-wrap gap-4 text-action underline">
+        <Link to="/wallet">{t('wallet')}</Link>
+        <Link to="/models">{t('models')}</Link>
+        <Link to="/chat">{t('chat')}</Link>
+        <Link to="/jobs">{t('jobs')}</Link>
         <Link to="/keys">{t('keys')}</Link><Link to="/purchase">{t('purchase')}</Link>
         <Link to="/redeem">{t('redeem')}</Link><Link to="/auth/callback">{t('back')}</Link>
       </nav>
@@ -66,12 +72,14 @@ export function UsageOverview() {
           {!workspace.data.groups.length && <p>{t('empty', { ns: 'app' })}</p>}
           {workspace.data.groups.map(group => <div key={group.id} className="grid gap-1 break-all">
             <strong>{group.name}</strong>
-            <p className="text-sm text-secondary">{group.platform} · {group.rpm || '∞'} RPM</p>
+            <p className="text-sm text-secondary">{group.platform} · {group.rpm || '∞'} RPM · ×{group.price_factor}</p>
           </div>)}
         </section>
         <Bulletins />
+      <Inbox />
       </aside>
     </div>
+    <Failures />
     <History />
   </div>
 }
@@ -91,6 +99,4 @@ export function CallDetails() {
   </section>
 }
 
-export function ChatWorkspace() {
-  return null
-}
+export { ChatWorkspace } from './ChatWorkspace'

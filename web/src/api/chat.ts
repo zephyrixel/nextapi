@@ -15,7 +15,7 @@ export async function chat(input: Chat, identity: string, signal: AbortSignal, o
     method: 'POST',
     headers: { 'x-api-key': identity, 'content-type': 'application/json' },
     body: JSON.stringify({ model: input.model, stream: input.stream, messages: [{ role: 'user', content: input.message }] }),
-    credentials: 'omit',
+    credentials: 'omit', redirect: 'error', cache: 'no-store',
     signal,
   })
   const id = response.headers.get('x-call-id')

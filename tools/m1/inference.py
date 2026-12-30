@@ -231,6 +231,8 @@ async def check(upstream, admin, buyer, db, platform):
         async with client.post(endpoint+"/count_tokens", headers=headers,
                                json=dict(model="public", messages=body["messages"])) as response:
             assert response.status == 200 and await response.json() == {"input_tokens": 6}, response.status
+        async with client.post(endpoint+"/count_tokens", headers=headers, json=dict(model="public", messages=[])) as response:
+            assert response.status == 400
         assert db.execute("SELECT count(*) FROM calls").fetchone() == count
     if platform == "openai":
         key = "keys/" + grant["identity"]["id"]
@@ -315,6 +317,10 @@ async def check(upstream, admin, buyer, db, platform):
         native_headers = {"x-goog-api-key":grant["delivery"]}
         async with client.get(gemini,headers=native_headers) as r:
             assert [m["name"] for m in (await r.json())["models"]]==["models/public"]
+        async with client.get(gemini+"/public", headers=native_headers) as r:
+            assert (await r.json())["name"] == "models/public"
+        async with client.get(gemini+"/absent", headers=native_headers) as r:
+            assert r.status == 404
         data = dict(contents=[dict(parts=[dict(text="hello")])])
         for action, expected in [("wrong",404),("countTokens",200),("generateContent",200),("streamGenerateContent?alt=sse",200)]:
             async with client.post(gemini+"/public:"+action,headers=native_headers,json=data) as r:

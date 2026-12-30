@@ -108,6 +108,7 @@ export const adminRoutes = [
   billing('adminOrders', '/admin/orders', 'OrderManagement', 'list'),
   billing('reviews', '/admin/reviews', 'ReviewQueue', 'read'),
   billing('adminSubscriptions', '/admin/subscriptions', 'SubscriptionManagement', 'list'),
+  billing('vouchers', '/admin/vouchers', 'Vouchers', 'list'),
   billing('adminUsers', '/admin/users', 'UserManagement', 'list'),
   billing('refund', '/admin/refunds/:id', 'RefundApproval', 'approve_refund'),
   ops('operations', '/admin/ops', 'Operations', 'diagnose'),

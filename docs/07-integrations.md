@@ -4,7 +4,7 @@
 
 ## 启动边界
 
-默认构建只接受 `NEXTAPI_MODE=integration`。设置 `NEXTAPI_INTEGRATIONS` 为受限 JSON 配置文件路径。数据库、Redis 和监听地址沿用 `NEXTAPI_DATABASE`、`NEXTAPI_REDIS`、`NEXTAPI_LISTEN`。监听仍限回环。先运行 `nextapi preflight` 只读检查配置、数据库和 Redis，确认空库或安装状态。再运行 `nextapi init` 应用截至 0051 的迁移，已有安装保留原用户，再运行 `nextapi serve`。首次安装按原 CLI 约定从标准输入接收账号。不要为已运行的仿真库接入真实资金。
+默认构建只接受 `NEXTAPI_MODE=integration`。设置 `NEXTAPI_INTEGRATIONS` 为受限 JSON 配置文件路径。数据库、Redis 和监听地址沿用 `NEXTAPI_DATABASE`、`NEXTAPI_REDIS`、`NEXTAPI_LISTEN`。监听仍限回环。先运行 `nextapi preflight` 只读检查配置、数据库和 Redis，确认空库或安装状态。再运行 `nextapi init` 应用截至 0059 的迁移，已有安装保留原用户，再运行 `nextapi serve`。首次安装按原 CLI 约定从标准输入接收账号。不要为已运行的仿真库接入真实资金。
 
 文件仅挂载给服务进程。未知字段会拒绝启动。不要记录配置、授权回调查询串、收银跳转地址、订单组件引用、EasyPay 查单请求或原始报文。密钥由部署环境提供，不写入仓库。变更配置需重启。测试用例的 `Providers.config` 按需生成完整的临时结构。
 
@@ -12,7 +12,7 @@
 |---|---|
 | `origin` | 规范化站点源，无路径或结尾斜线。HTTP 仅允许回环 IP，且所有服务端请求端点须为回环。公开站点用 HTTPS，运营方控制 DNS、网络出口及可信上游，禁止不受信任者写入配置 |
 | `trusted_proxy` | 可选，受信任的直连代理 IP。配置后该代理须覆盖并提供唯一的 `X-Real-IP`，不能透传用户自带的值。默认只认 TCP 对端，反代后所有用户会共享该来源的限额 |
-| `sealing_key` | 标准 Base64 编码的随机 32 字节密钥，用于加密待换码材料、账号授权和收银步骤。多副本必须一致。未提供在线重封装，直接替换将无法读取旧密文 |
+| `sealing_key` | 标准 Base64 编码的随机 32 字节密钥，用于加密待换码材料、账号授权、收银步骤、待投递邮件和排队图片请求。多副本必须一致。未提供在线重封装，直接替换将无法读取旧密文 |
 | `oauth` | 名称到提供方的对象。名称由 1–40 个英文字母、数字、下划线或连字符组成。公开发现仅投影名称、平台、注册开关 |
 | `compliance_notice` | 可选，当前管理员须知的非空纯文本，最多 16384 字节。所有副本须部署相同内容 |
 | `payments` | 渠道数组。每种方式的版本号唯一。同一方式可发布多个商品，同款同报价可有多个收款版本。缺省禁用。模拟通知和模拟捕获在集成模式下关闭 |
@@ -26,17 +26,21 @@
 每个提供方配置 `platform`、`authorize_url`、`token_url`、`resource_url`、`client_id` 和 `scope`。有需要时注入 `client_secret`。授权 URL 不带查询串，实际回调需注册为站点源加 `/api/v2/oauth/{provider}/callback`。启用 `callback_alias` 则改用 `/api/v2/auth/callback/{provider}`，每个提供方只接受所配置的路径。外部登录 start 查询参数 `return_to` 仅可选 `/auth/callback`、`/profile`、`/dashboard` 或 `/purchase`，账户授权固定回管理页。凭据来源由注册应用及其许可决定，禁止复用第三方 CLI 身份。令牌响应走 JSON，账号授权要求正整数有效秒数。资源端点配置为允许 GET、Bearer 鉴权、返回 JSON 的低成本接口，单次响应上限 512 KiB。
 
 - 上游选 `openai`、`claude` 或 `gemini`，对应同名分组与账号平台。创建账号时 `access_mode` 为 `oauth`。Claude 可配 `anthropic_beta`。Gemini 请求离线访问。先由管理员建组、建账号，在账号页发起授权，或在 start 请求选择 account 并带字符串 account_id。
-- 用户身份选 `github`、`google`、`linuxdo` 或 `userinfo`。GitHub 和 LinuxDo 取正整数 id，其他取稳定 sub。只接受来自已配置用户信息端点的主体。显式选择 `bind` 需本地会话。默认关闭新建，开启 `allow_registration` 后可选择 `register`，新用户没有管理权限和组。登录选 `login`。完整 OIDC 发现与 ID Token 验证在后续范围内。
+- 用户身份选 `github`、`google`、`linuxdo`、`userinfo` 或 `oidc`。GitHub 和 LinuxDo 取正整数 id，其他取稳定 sub。只接受来自已配置用户信息端点的主体。显式选择 `bind` 需本地会话。默认关闭新建，开启 `allow_registration` 后可选择 `register`，新用户没有管理权限和组。登录选 `login`。外部注册与邮箱注册独立配置。要求所有新用户经过邮箱邀请、协议或站点挑战时，须关闭外部注册。
+- `oidc` 要求 `issuer` 和含 `openid` 的 `scope`。发现文档中的签发方、授权、换码和用户信息端点须与配置一致。每次回调取当前 JWKS，用唯一匹配的 RSA 签名公钥校验 RS256，核对签发方、受众、授权方、有效期、nonce 和 UserInfo 主体。普通 `userinfo` 不做这项验签。
 - GET `/api/v2/public/integrations` 获取非敏感选项。POST `/api/v2/oauth/{provider}/start` 需要同源 Origin。一次流程有效 10 分钟，同一浏览器同一提供方同时只保留最新发起的绑定。浏览器使用返回的授权地址导航。回调只接受对应浏览器，消费后重试需重新发起。主会话 Cookie 保持 SameSite=Strict，流程 Cookie 使用 SameSite=Lax 且仅发送给对应回调路径。跨站顶层 GET 可省略主会话 Cookie。账号授权和身份绑定须通过服务端原会话校验，显式携带其他会话、空值、重名 Cookie 或已退出均拒绝。写入前重验用户、会话版本和有效期。GET `/api/v2/me/identities` 仅返回本人已绑定且当前配置可用的登录提供方名称。更改应用或资源端点会改变授权命名空间，需先安排重新绑定。
-- 管理员 POST `/api/v2/admin/accounts/{id}/health` 或 `/refresh` 核验、强制刷新。DELETE 同一账号下的 `/authorization` 断开本地授权，远端撤销需依提供方另行处理。后台每 30 秒扫描，检查前两分钟内到期的材料，成功后按到期时间与十分钟上限安排重查。已撤销的授权停止后台轮询。健康表示资源探测结果。模型调用还需要独立的模型映射、有效定价和预算。
+- 管理员 POST `/api/v2/admin/accounts/{id}/health` 或 `/refresh` 核验、强制刷新。DELETE 同一账号下的 `/authorization` 断开本地授权，远端撤销需依提供方另行处理。后台每 30 秒扫描，检查两分钟内到期的材料，成功后按到期时间与配置周期安排重查，默认周期为十分钟。已撤销的授权停止后台轮询。健康表示资源探测结果。模型调用还需要独立的模型映射、有效定价和预算。
 
 ## 邮箱与会话
 
 `email` 使用 Resend 兼容的事务邮件 HTTP API。配置 `endpoint`、`api_key` 和 `sender`，正式环境要求 HTTPS 和已验证发件人。API 应支持按请求幂等键去重，并只在接受投递后返回 2xx。配置和密钥不得出现在前端或访问日志。
 
-- `registration_open`、`confirm_login` 缺省关闭。后者要求有已验证邮箱的本地密码登录再输入邮件码，不改变已有外部登录或未验证本地用户的登录方式。没有接入 TOTP 或 OIDC。
+- `registration_open`、`confirm_login` 缺省关闭。后者要求有已验证邮箱的本地密码登录再输入邮件码，不改变已有外部登录或未验证本地用户的登录方式。二次确认使用邮件码，未接入 TOTP。
 - `allowed_domains`、`blocked_domains`、`plus_domains` 均为小写域名数组。默认允许所有域，拒绝列表优先。只在明确支持加号别名的域中去掉加号后缀。收件地址折叠为 ASCII 小写并投递到规范地址。修改规范化规则前须核对存量账号。
 - 可选正数 `domain_limit` 约束同域注册总人数，含停用账户。可选 `default_group_id` 指向已有分组，仅在邮箱注册事务中发放一次。恢复密码不受新注册域名名单限制。
+- `require_invitation` 默认关闭。管理员在 `/admin/vouchers` 签发注册专用兑换码，不指定受益人。匿名 POST 到 `/api/v2/email/invitations/check` 只返回有效邀请的 USD 金额。申请邮件时校验邀请，确认注册时在同一事务创建用户、核销、记账、记录同意版本及分组。预检不占用名额，期间失效的邀请无法入账。普通余额兑换与注册邀请不能混用。
+- `registration_terms` 可配置 1 至 32768 字节的非空白纯文本。`/api/v2/public/integrations` 提供正文及其 UTF-8 SHA-256 摘要 `terms_revision`。用户勾选同意后，确认注册须提交该版本。页面刷新到新版本时取消旧勾选，版本不符需重新阅读确认。所有副本保持内容一致，运营方留存每版正文，数据库只存用户、版本和同意时间。
+- `turnstile` 可选，含 `site_key` 和 `secret`。仅公开站点标识。正式站点固定使用 Cloudflare Siteverify，需允许浏览器加载其验证组件。回环站点须另设仅回环的 `verify_url`。POST 到 `/api/v2/email/requests` 时提交一次性 `challenge`，服务端须收到成功结果、匹配站点主机及 `register` 动作才会排队，成功响应为空的 202。失败后重新完成挑战。恢复密码不要求邀请、协议或注册挑战。
 - 通过 `/register`、`/recovery` 输入邮件码，十分钟有效，同邮箱同用途一分钟内不重发。队列在数据库中仅存校验摘要和加密待发正文，发送确认后移除密文。每两秒最多领取八条，失败退避，最多五次。旧领取者不能清除新任务。未经验证不会建号。改密、重置与退出全部设备会使旧会话、旧密码校验结果和待确认登录失效。
 - `/profile` 可改显示名和解绑。只剩一个可用外部登录且没有本地密码时拒绝解绑。停用普通用户会撤销全部会话、停用现有调用凭证，恢复用户不自动恢复这些凭证。管理员不能通过此入口停用管理员。
 
@@ -52,7 +56,7 @@ GET `/api/v2/admin/audit` 按事件编号倒序分页，支持 `before` 和 1–
 
 - `upstream` 填供应商实际接受并在响应中返回的模型名。建议使用明确的快照名。返回不同模型时按结果不明处理。下游只看公开名。
 - `context_tokens` 填该模型单次输入和输出合计的硬上限，取正整数。生成前按这个总量预留，可信终帧按实收计量结算。上限由运营方根据供应商契约核实。配置过高会占用更多余额，配置过低可导致超界后转人工复核。客户端输出限制不能代替总量。
-- 可选 `operations` 显式缩小模型能力。OpenAI 与 Gemini 兼容入口支持 `chat`、`responses`，Claude 支持 `messages`。空列表或不支持的操作会拒绝启动。OpenAI 的 `embeddings` 和 Gemini 的 `generateContent` 须显式列出。显式列表替换平台默认值。
+- 可选 `operations` 显式缩小模型能力。OpenAI 与 Gemini 兼容入口支持 `chat`、`responses`，Claude 支持 `messages`。空列表或不支持的操作会拒绝启动。OpenAI 的 `embeddings`、`images` 和 Gemini 的 `generateContent` 须显式列出。显式列表替换平台默认值。
 
 在控制面给组分配同平台账号、模型、成员和有效的 `total_tokens` 价格。为成员签发该组调用授权。探测成功后通过 `GET /v1/models` 和 `GET /v1/models/{model}` 核对可见集。两者不建调用单，条件查询先重验权限和实时可用性。可用性不保证当时的余额或并发槽位。账号停用、续期、授权过期或重查逾期时退出候选，要等新探测成功才恢复。
 
@@ -76,7 +80,7 @@ Gemini 原生目录使用 `GET /v1beta/models` 及同路径下的模型名。生
 
 ### 调用凭证自查
 
-GET `/v1/usage` 使用和推理相同的调用凭证，不接受查询参数。返回 UTC 当日按调用创建时间统计的已结算笔数和金额、统计起点、快照时间和当前凭证的限额。金额为 USD 十进制字符串。单独的总额度标记为 `charge`，其他周期为 `5h`、`day`、`week`，起止点按各规则锚点计算。每项分列上限、已用、冻结、剩余与结束时间。尚未产生调用的周期按零使用量计算，读取不产生调用、额度行或扣款。空列表表示没有凭证自身限额。共享钱包、订阅和平台约束仍会影响实际准入。
+GET `/v1/usage` 使用和推理相同的调用凭证，不接受查询参数。返回 UTC 当日按调用创建时间统计的已结算笔数和金额、统计起点、快照时间、当前个人倍率和当前凭证的限额。金额为 USD 十进制字符串。单独的总额度标记为 `charge`，其他周期为 `5h`、`day`、`week`，起止点按各规则锚点计算。每项分列上限、已用、冻结、剩余与结束时间。尚未产生调用的周期按零使用量计算，读取不产生调用、额度行或扣款。空列表表示没有凭证自身限额。共享钱包、订阅和平台约束仍会影响实际准入。
 
 ### 停机交接
 
@@ -112,28 +116,42 @@ GET `/v1/usage` 使用和推理相同的调用凭证，不接受查询参数。�
 
 开放给管理员的 `/api/v2/admin/announcements` 管理纯文本公告，可指定单个分组，修改产生新版本并重新统计已读。`/api/v2/admin/vouchers` 签发或撤销单次 USD 余额兑换，支持限定领取人和到期时间。仅首次响应交付兑换内容。在 `/redeem` 兑换时锁定记录并经账本发放，重复操作不重复入账。管理写接口和幂等键见生成的 OpenAPI。
 
+### 账号探测、图片和备份
+
+- 上游可配置与 `resource_url` 同源的 `models_url` 和 OpenAI `quota_url`。管理员先探测再应用目录，拉取失败保留上次应用结果。额度展示来源和采样时间，样本超过十分钟或超过重置时间按未知处理。可选 `personal_account` 要求匹配个人账户和套餐。账号页可设置 60 至 600 秒探测周期。
+- 顶层 `proxies` 按名称配置 `url`、授权组数组 `groups`、可选的 `expires_at` 与 `fallback`。仅绑定到全部关联组均获准的账号。主代理失效时只用获准且有效的指定备选代理，无可用备选则拒绝该出站。不要将代理交给不受信任的运营者。
+- OpenAI 图片模型须在 `operations` 显式启用 `images` 并发布按张计价的价格。同步 `POST /v1/images/generations` 接受 1 张，超过等待期可返回 202 和任务编号。异步 `POST /v1/images/generations/async` 接受 1 至 4 张。两者均需幂等键，支持 1024×1024 PNG。批次取消只释放排队项，单项和 ZIP 下载沿用原授权。对象与入账在 PostgreSQL 同事务发布。保留期按新任务采用的存储配置计算，默认 24 小时，可设 1 至 720 小时。
+- 以非特权系统用户执行 `python3 tools/backup.py --directory <私有目录> <操作>`。源库使用 libpq 环境或服务文件，PostgreSQL 工具须在 PATH 内。用 `create` 立即备份，或以 `plan --at HH:MM --zone UTC --keep 7` 写入计划，由部署环境定期执行 `due`。用 `status`、`list` 查看状态和清单，`verify <编号>` 校验并在隔离实例恢复，`archive <编号>` 保护副本，`export <编号> <新目录>` 导出，`delete <编号>` 删除。发布前核对钱包、额度窗口和已完成图片的结算及产物。须另行保管配置和解密材料。
+
 ## 回归
 
-安装 Rust、Bun、Playwright Chromium、PostgreSQL、Redis，Python 需 aiohttp、psycopg 和 cryptography。设置 `PG_BIN` 为 PostgreSQL 可执行目录、`REDIS_BIN` 为 Redis 服务端路径，使用可启动本地临时进程的环境。脚本创建隔离库，不读取线上业务数据。
+安装 Rust、Bun、Playwright Chromium、PostgreSQL、Redis，Python 依赖见 [requirements.txt](../tools/m0/requirements.txt)，需 aiohttp、psycopg 和 cryptography。设置 `PG_BIN` 为 PostgreSQL 可执行目录、`REDIS_BIN` 为 Redis 服务端路径，使用可启动本地临时进程的环境。脚本创建隔离库，不读取线上业务数据。
 
 ```sh
-cargo build -p nextapi
-PYTHONPATH=tools/m0 python3 tools/m1/integrations.py
-PYTHONPATH=tools/m0 python3 tools/m1/inference.py
-python3 tools/m0/postgres.py
+set -e
+export PG_BIN="$(pg_config --bindir)" REDIS_BIN="$(command -v redis-server)"
+export PATH="$PG_BIN:$PATH" PYTHONPATH="$PWD/tools/m0"
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cd web
-bun run generate --check
-bun run typecheck
-bun run build
-bunx playwright test tests/ui.spec.ts tests/integrations.spec.ts
+cargo check --locked --workspace --all-targets
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+python3 tools/m0/postgres.py
+(
+  cd web
+  bun install --frozen-lockfile
+  bun run generate --check
+  bun run typecheck
+  bun run build
+  bunx playwright test tests/ui.spec.ts tests/integrations.spec.ts
+  bun run measure production
+)
+cargo build --locked -p nextapi --features embed-web
+for suite in integrations inference p1 workspace browser backup; do
+  python3 "tools/m1/$suite.py" || exit 1
+done
 ```
 
-需要将控制台嵌入服务时，先在 web 目录完成生产构建，再在仓库根目录执行 `cargo build -p nextapi --features embed-web`。
-
-嵌入式构建后执行 `PYTHONPATH=tools/m0 python3 tools/m1/workspace.py`。该脚本通过真实浏览器检查首页、登录、移动布局、本人分组公告、变更地址策略、撤销与资料改名，并读回独立库。
+生成前端契约会调用 Cargo 默认构建。先完成 Web 检查，再构建嵌入式服务。运行回环期间不要覆盖同一个 `target/debug/nextapi`。`workspace.py` 和 `browser.py` 驱动嵌入页面，回读独立库核对注册、协议与赠额、工作台、调用凭证、分组账号、价格、订阅和兑换。注册挑战的成功与拒绝由 `integrations.py` 对回环 Siteverify 校验，浏览器另验外部组件不可加载时无法发信。
 
 历史回环夹具需要显式 `cargo build -p nextapi --features fixtures`，只在独立测试库使用。默认二进制、生产 OpenAPI 与主页均不提供模拟收款或模型服务。
 

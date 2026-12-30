@@ -1,8 +1,8 @@
 WITH funds AS MATERIALIZED (
   SELECT subscription,windows FROM reserve_funds($7,$9,$13,$3,$8,$15)
 ), q AS (
-  INSERT INTO quotes(id,price_id,reserved,route_id,revision,excluded,subscription_id)
-  SELECT $1,$2,$3,$4,$5,$6,subscription FROM funds RETURNING id
+  INSERT INTO quotes(id,price_id,reserved,route_id,revision,excluded,subscription_id,price_factor,grant_revision,affinity)
+  SELECT $1,$2,$3,$4,$5,$6,subscription,$16::text::ledger_amount,$17,$18 FROM funds RETURNING id
 ), c AS (
   INSERT INTO calls(id,user_id,grant_id,group_id,model,stream,state,generation,expires_at,dimension)
   SELECT id,$7,$8,$9,$10,$11,'running',1,$12,$14 FROM q RETURNING id

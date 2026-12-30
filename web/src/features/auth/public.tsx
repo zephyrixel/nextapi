@@ -12,6 +12,8 @@ export function SiteHome() {
     <p>{t('apiBase')}</p>
     <code className="select-all break-all">{location.origin}/v1</code>
     <nav className="flex flex-wrap gap-4 text-action underline">
+      <Link to="/key-usage">{t('selfCheck')}</Link>
+      <Link to="/models">{t('models')}</Link>
       <Link to="/login">{t('signIn')}</Link>
       {site.data.registration_open && <Link to="/register">{t('new')}</Link>}
     </nav>
@@ -29,9 +31,7 @@ export function BindDecision() {
   return null
 }
 
-export function Catalog() {
-  return null
-}
+export { Catalog } from './Catalog'
 
 export function PublicPage() {
   return null
