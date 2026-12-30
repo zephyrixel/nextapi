@@ -49,7 +49,7 @@ function Editor({ section, current, etag, writable }: {
       }} onDone={() => {
         setEdit(undefined)
         setDirty(false)
-        if (section === 'site') void queryClient.invalidateQueries({ queryKey: ['public', 'publicSite'] })
+        if (section === 'site') void queryClient.invalidateQueries({ queryKey: ['publicSite'] })
       }}>
       {typeof draft === 'boolean' ? <Switch label={t(fields[section])} checked={draft} onCheckedChange={change} />
         : <SiteTitle value={draft} change={change} />}

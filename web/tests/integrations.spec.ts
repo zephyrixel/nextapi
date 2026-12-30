@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
+import { account, operator, paidOrder, pendingOrder } from './fixtures'
 
 let server: ViteDevServer
 let base: string
@@ -10,6 +11,15 @@ test.beforeAll(async () => {
   base = server.resolvedUrls!.local[0]!
 })
 test.afterAll(() => server.close())
+
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/v2/**', route => route.abort())
+  await page.route('**/api/v2/me', route => route.fulfill({ json: operator }))
+  await page.route('**/api/v2/public/site', route => route.fulfill({ json: { registration_open: true } }))
+  await page.route('**/api/v2/public/content', route => route.fulfill({
+    json: { admin_only: false, documents: [], prices: [] },
+  }))
+})
 
 test('refreshing the signup terms requires fresh consent', async ({ page }) => {
   await page.clock.install()
@@ -29,31 +39,26 @@ test('refreshing the signup terms requires fresh consent', async ({ page }) => {
   await expect(consent).toHaveJSProperty('required', true)
 })
 
-test('login, upstream checks and checkout use server state', async ({ page }) => {
-  const total = { currency: 'CNY', minor_units: '72000', scale: 2 }
-  let paid = false
+test('login and upstream checks use server state', async ({ page }) => {
+  const upstream = account('1', '运营账号'.repeat(20))
   const health = { status: 'unknown', expires_at: new Date(Date.now() + 3600000).toISOString() }
-  await page.route('**/*', async route => {
+  await page.route('**/api/v2/**', route => {
     const request = route.request()
-    const url = new URL(request.url())
-    if (url.origin !== new URL(base).origin) return route.abort()
-    if (!url.pathname.startsWith('/api/')) return route.continue()
-    const path = url.pathname.split('/api/v2/')[1]
+    const path = new URL(request.url()).pathname.slice('/api/v2/'.length)
     const json = (data: unknown) => route.fulfill({ json: data })
     switch (path) {
       case 'public/integrations':
         return json({ enabled: true, providers: [{ name: 'GitHub' }, { name: 'OpenAI', platform: 'openai' }],
-          methods: [{ method: 'alipay', total, title: 'Plus', product_id: 'plus', product_revision: '2',
-            credit: { currency: 'USD', scale: 2, minor_units: '11000' }, bonus_minor: '1000', fee_bps: 0, timeout_minutes: 30 }] })
+          methods: [] })
       case 'oauth/GitHub/start':
         expect(request.postDataJSON()).toEqual({ purpose: 'login' })
         return json({ url: base + 'auth/callback' })
-      case 'me':
-        return json({ display_name: 'Operator', actions: ['publish'] })
       case 'me/identities':
         return json(['GitHub'])
       case 'admin/accounts':
-        return json({ items: [{ id: '1', name: '运营账号'.repeat(20), enabled: true, platform: 'openai', access_mode: 'oauth', configured: true }] })
+        return json({ items: [upstream] })
+      case 'admin/accounts/1':
+        return json(upstream)
       case 'admin/accounts/1/authorization':
         return json({ health,
           pauses: [{ model: 'example', reason: 'limited', retry_at: new Date().toISOString() }] })
@@ -62,18 +67,7 @@ test('login, upstream checks and checkout use server state', async ({ page }) =>
         return json(health)
       case 'admin/groups':
         return json({ items: [] })
-      case 'admin/accounts/1/monitor':
-        return json({ revision: '1', candidate_revision: '1', samples: [], proxies: [] })
-      case 'orders':
-        expect(request.postDataJSON()).toEqual({ method: 'alipay', product_id: 'plus', product_revision: '2' })
-        expect(request.headers()['idempotency-key']).toBeTruthy()
-        return json({ id: '8' })
-      case 'orders/8/confirm':
-        paid = true
-        return json({})
-      case 'orders/8':
-        return json({ total, status: paid ? 'paid' : 'pending', next_action: paid ? null : { kind: 'qr_code', value: base } })
-      default: return route.abort()
+      default: return route.fallback()
     }
   })
   await page.goto(base + 'login')
@@ -81,19 +75,71 @@ test('login, upstream checks and checkout use server state', async ({ page }) =>
   await expect(page.getByRole('heading', { name: 'Operator' })).toBeVisible()
   await expect(page.getByText(/已绑定 GitHub|Linked to GitHub/)).toBeVisible()
   await page.setViewportSize({ width: 320, height: 740 })
-  await page.goto(base + 'admin/accounts')
+  async function openAuthorization() {
+    await page.getByRole('button', { name: upstream.name }).click()
+    await page.getByRole('button', { name: 'Authorization', exact: true }).click()
+  }
+  await page.goto(base + 'admin/accounts?lang=en')
+  await openAuthorization()
   await page.getByRole('button', { name: /检查连接|Check connection/ }).click()
   await expect(page.getByText(/healthy/)).toBeVisible()
   await page.reload()
+  await openAuthorization()
   await expect(page.getByText(/example · limited/)).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
-  await page.setViewportSize({ width: 1280, height: 800 })
+  expect(await page.pageErrors()).toEqual([])
+})
+
+test('only a confirmed quote creates an order, including across a payment return', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('nextapi.language', 'en'))
+  const total = { currency: 'CNY', minor_units: '72000', scale: 2 }
+  let order = pendingOrder('8', total)
+  order.next_action = { kind: 'qr_code', value: base }
+  let placed = 0
+  await page.route('**/api/v2/**', route => {
+    const request = route.request()
+    const json = (data: unknown) => route.fulfill({ json: data })
+    switch (new URL(request.url()).pathname.slice('/api/v2/'.length)) {
+      case 'public/integrations':
+        return json({ enabled: true, providers: [],
+          methods: [{ method: 'alipay', total, title: 'Plus', product_id: 'plus', product_revision: '2',
+            credit: { currency: 'USD', scale: 2, minor_units: '11000' }, bonus_minor: '1000', fee_bps: 0, timeout_minutes: 30 }] })
+      case 'orders':
+        expect(request.postDataJSON()).toEqual({ method: 'alipay', product_id: 'plus', product_revision: '2' })
+        expect(request.headers()['idempotency-key']).toBeTruthy()
+        placed++
+        return route.fulfill({ status: 201, json: order })
+      case 'orders/8/confirm':
+        order = paidOrder(order)
+        return json(order)
+      case 'orders/8':
+        return json(order)
+      default: return route.fallback()
+    }
+  })
   await page.goto(base + 'purchase')
-  await page.getByRole('button', { name: /alipay/ }).click()
-  await expect(page.locator('section svg')).toBeVisible()
-  await page.getByRole('button', { name: /核实付款|Check payment/ }).click()
-  await expect(page.getByText(/paid/)).toBeVisible()
-  await expect(page.locator('section svg')).toHaveCount(0)
+  const confirm = page.getByRole('button', { name: 'Confirm and place order' })
+  await expect(confirm).toBeDisabled()
+  await page.getByRole('radio', { name: /Alipay/ }).check()
+  await expect(page.locator('aside dd').filter({ hasText: '720.00' })).toBeVisible()
+  expect(placed).toBe(0)
+  await confirm.click()
+  const qr = page.locator('figure svg')
+  await expect(qr).toBeVisible()
+  const cancel = page.getByRole('button', { name: 'Cancel order', exact: true })
+  await cancel.click()
+  await expect(page.getByRole('button', { name: 'Keep order' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(cancel).toBeFocused()
+  await page.getByRole('button', { name: 'Check payment' }).click()
+  await expect(page.getByText('Paid', { exact: true })).toBeVisible()
+  await expect(page.getByText('Granted', { exact: true })).toBeVisible()
+  await expect(qr).toHaveCount(0)
+  await page.goto(base + 'checkout/return?order_id=8')
+  await expect(page).toHaveURL(base + 'checkout/8')
+  await page.reload()
+  await expect(page.getByText('Paid', { exact: true })).toBeVisible()
+  expect(placed).toBe(1)
   expect(await page.pageErrors()).toEqual([])
 })
 
@@ -103,12 +149,10 @@ test('audit confirmation follows the displayed revision and paginates by cursor'
   const event = { id: '3', actor: '1', subject: '2', action: 'confirm_compliance', created_at: now }
   let revision = 1
   let confirmed = false
-  await page.route('**/api/v2/**', async route => {
+  await page.route('**/api/v2/**', route => {
     const request = route.request()
     const url = new URL(request.url())
     switch (url.pathname) {
-      case '/api/v2/me':
-        return route.fulfill({ json: { display_name: 'Operator', actions: ['audit'] } })
       case '/api/v2/me/identities':
         return route.fulfill({ json: [] })
       case '/api/v2/public/integrations':
@@ -132,7 +176,7 @@ test('audit confirmation follows the displayed revision and paginates by cursor'
         return route.fulfill({ json: { items: [event], next_cursor: event.id, as_of: now } })
       case '/api/v2/admin/ingress':
         return route.fulfill({ json: { ready: true, unauthorized: 11, forbidden: 3, throttled: 5, other: 0 } })
-      default: return route.abort()
+      default: return route.fallback()
     }
   })
   await page.goto(base + 'auth/callback?lang=en')
@@ -154,4 +198,114 @@ test('audit confirmation follows the displayed revision and paginates by cursor'
   await expect(page.getByText('11', { exact: true })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
   expect(await page.pageErrors()).toEqual([])
+})
+
+test('delegated settings only read the granted section', async ({ page }) => {
+  const reads: string[] = []
+  await page.route('**/api/v2/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/v2/me') return route.fulfill({ json: {
+      ...operator, actions: ['list'], delegated_actions: ['read_settings'], setting_sections: ['billing'],
+    } })
+    if (path.startsWith('/api/v2/admin/')) reads.push(path)
+    if (path === '/api/v2/admin/settings/billing') return route.fulfill({ json: {
+      section: 'billing', fields: [{ name: 'orders_open', kind: 'value', value: true }],
+    } })
+    return route.abort()
+  })
+  await page.goto(base + 'admin?lang=en')
+  await expect(page).toHaveURL(base + 'admin/settings/billing')
+  await expect(page.getByText('On', { exact: true })).toBeVisible()
+  await expect(page.getByRole('switch')).toHaveCount(0)
+  await page.goto(base + 'admin/settings/site?lang=en')
+  await expect(page.getByRole('heading', { name: /don’t have access/ })).toBeVisible()
+  expect([...new Set(reads)]).toEqual(['/api/v2/admin/settings/billing'])
+})
+
+test('a background read renews the session once and drops selection on authority changes', async ({ page }) => {
+  let status = 200
+  let renewals = 0
+  const denied = () => ({ status, json: { error: { code: status === 401 ? 'unauthenticated' : 'forbidden' } } })
+  await page.route('**/api/v2/me', route => route.fulfill(status === 401 ? denied() : {
+    json: status === 403 ? { ...operator, actions: ['list'], authority_revision: '2' } : operator,
+  }))
+  await page.route('**/api/v2/sessions/refresh', route => {
+    renewals++
+    status = 200
+    return route.fulfill({ json: { step: 'authenticated' } })
+  })
+  await page.route('**/api/v2/admin/accounts', route => route.fulfill(status === 200
+    ? { json: { items: [account('1', 'Studio')] } } : denied()))
+  await page.goto(base + 'admin/accounts?lang=en')
+  const selection = page.getByRole('row').filter({ hasText: 'Studio' }).getByRole('checkbox')
+  await selection.check()
+  const resume = () => page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')))
+  status = 401
+  await resume()
+  await expect(selection).not.toBeChecked()
+  await expect(selection).toBeVisible()
+  status = 403
+  await resume()
+  await expect(page.getByRole('heading', { name: /don’t have access/ })).toBeVisible()
+  await expect(page.getByText('Studio')).toHaveCount(0)
+  expect(renewals).toBe(1)
+})
+
+test('a batch preview expires even in confirmation and a timed-out write is only checked', async ({ page }) => {
+  await page.clock.install()
+  let writes = 0
+  let checks = 0
+  let intent = ''
+  await page.route('**/api/v2/admin/accounts', route => route.fulfill({ json: { items: [account('1', 'Studio')] } }))
+  await page.route('**/api/v2/admin/accounts/batch-preview', async route => {
+    const expires = await page.evaluate(() => new Date(Date.now() + 60_000).toISOString())
+    return route.fulfill({ json: { affected: 1, expires_at: expires, snapshot: crypto.randomUUID(), revision: '1' } })
+  })
+  await page.route('**/api/v2/admin/accounts/batches', route => {
+    writes++
+    intent = route.request().headers()['idempotency-key']!
+    return route.fulfill({ status: 504, json: { error: { code: 'timeout' } } })
+  })
+  await page.route('**/api/v2/operations/**', route => {
+    checks++
+    expect(route.request().url()).toBe(base + 'api/v2/operations/' + intent + '?operation=batch')
+    return route.fulfill({ json: { id: intent, operation: 'place', status: 'committed' } })
+  })
+  await page.goto(base + 'admin/accounts?lang=en')
+  await page.getByRole('row').filter({ hasText: 'Studio' }).getByRole('checkbox').check()
+  await page.getByRole('spinbutton', { name: 'Concurrency limit' }).fill('3')
+  const preview = page.getByRole('button', { name: 'Preview changes (1)' })
+  const apply = page.getByRole('button', { name: 'Apply changes' })
+  await preview.click()
+  await apply.click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.clock.fastForward(61_000)
+  await expect(page.getByText(/Preview expired/)).toBeVisible()
+  await expect(apply).toHaveCount(0)
+  expect(writes).toBe(0)
+  await preview.click()
+  await apply.click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Apply changes' }).click()
+  await expect(page.getByText(/Outcome unknown/)).toBeVisible()
+  await expect(apply).toBeDisabled()
+  expect(writes).toBe(1)
+  expect(checks).toBe(1)
+})
+
+test('returning from a call restores the filtered review page and row', async ({ page }) => {
+  const items = Array.from({ length: 21 }, (_, index) => ({
+    id: String(index + 1), call_id: String(index + 101), created_at: new Date().toISOString(),
+    reason: 'Meter', status: 'open', requires_input: false,
+  }))
+  await page.route('**/api/v2/admin/reviews', route => route.fulfill({ json: { items, as_of: new Date().toISOString() } }))
+  await page.route('**/api/v2/admin/calls/121', route => route.fulfill({ status: 404, json: { error: { code: 'not_found' } } }))
+  await page.goto(base + 'admin/reviews?lang=en')
+  const search = page.getByLabel('Search current reviews')
+  await search.fill('Meter')
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  const call = page.getByRole('link', { name: '#121' })
+  await call.click()
+  await page.getByRole('link', { name: 'Back to list' }).click()
+  await expect(search).toHaveValue('Meter')
+  await expect(call).toBeFocused()
 })

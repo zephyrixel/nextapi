@@ -2,6 +2,8 @@
   "title": "NextAPI",
   "loading": "加载中",
   "unavailable": "暂不可用",
+  "assetUnavailable": "部分页面资源加载失败。请先保存未提交的内容，再重新加载。",
+  "reload": "重新加载页面",
   "notFound": "页面不存在",
   "close": "关闭",
   "empty": "暂无记录",
@@ -39,7 +41,6 @@
   "checkoutHelp": "已付款但状态未更新时，请保留订单编号并核实付款结果，避免重复支付。",
   "orderNumber": "订单 #{{id}}",
   "setupGuide": "请按部署文档在服务器上完成配置，启动服务后返回登录。",
-  "unpublished": "此页面暂未开放。",
   "pages": {
     "setup": "部署指引",
     "site": "首页",

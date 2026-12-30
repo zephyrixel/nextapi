@@ -1,5 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
+import { outcomeUnknown, readCommit } from '@/api/commands'
 import { api, request, type Schema } from '@/api/http'
 import type { JobItem } from './types'
 
@@ -26,12 +27,10 @@ export function useSubmitBatch() {
       if (!('check' in input)) {
         const result = await request('createImages', { body: input, header: { 'Idempotency-Key': id } })
         if (result.kind === 'success') return { batch: result.data.id }
-        if (result.kind === 'rejected') return { error: result.error }
+        if (result.kind === 'rejected' && !outcomeUnknown(result)) return { error: result.error }
       }
-      const record = await request('getOperation', { path: { id }, query: { operation: 'generate_image' } })
-      if (record.kind === 'success' && record.data.status === 'committed' && record.data.resource?.id) {
-        return { batch: record.data.resource.id }
-      }
+      const record = await readCommit(id, 'generate_image')
+      if (record?.resource?.id) return { batch: record.resource.id }
       return { check: id }
     },
     onSuccess: result => {

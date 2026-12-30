@@ -1,7 +1,6 @@
-import { useController, useForm } from 'react-hook-form'
+import { useForm } from 'react-hook-form'
 
-export function useCapacity(initial: string) {
-  const { control } = useForm({ defaultValues: { capacity: initial } })
-  const { field } = useController({ control, name: 'capacity' })
-  return { value: field.value, change: field.onChange }
+export function useAccountFields() {
+  const form = useForm({ defaultValues: { platform: '', access: '' } })
+  return { ...form.watch(), set: form.setValue }
 }

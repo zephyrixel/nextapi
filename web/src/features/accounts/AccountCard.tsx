@@ -9,7 +9,7 @@ import { Input } from '@/shared/ui/primitives/input'
 const Authorization = lazy(() => import('./Authorization'))
 const Monitor = lazy(() => import('./Monitor'))
 
-export function AccountDetails({ id }: { id: string }) {
+export default function AccountDetails({ id }: { id: string }) {
   const { t } = useTranslation('accounts')
   const [tab, setTab] = useState('basic')
   const query = useResource('getAccount', { path: { id } })

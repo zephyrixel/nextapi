@@ -15,7 +15,6 @@ export interface Navigation {
   group?: Group | 'public'
   parent?: PageId
   visibility?: 'registration' | 'read_orders' | 'read_reviews' | 'reconcile' | 'read_settings'
-  placeholder?: boolean
 }
 
 export interface RouteSpec {

@@ -9,14 +9,14 @@ import { Notice } from '@/shared/ui/Notice'
 import { Input } from '@/shared/ui/primitives/input'
 
 export function Code() {
-  const { t } = useTranslation('auth')
+  const { t } = useTranslation('login')
   return <Field label={t('code')} hint={t('inbox')} control={
     <Input required name="code" autoComplete="one-time-code" autoCapitalize="none" minLength={64} maxLength={64} />
   } />
 }
 
 export function UnsupportedStep() {
-  const { t } = useTranslation('auth')
+  const { t } = useTranslation('login')
   return <section className="panel mx-auto grid max-w-md gap-4">
     <h1 className="page-title">{t('continueLogin')}</h1>
     <p>{t('unsupported')}</p>
@@ -25,7 +25,7 @@ export function UnsupportedStep() {
 }
 
 export function LoginStep({ step, back }: { step: Schema['SessionResult']; back: () => void }) {
-  const { t } = useTranslation('auth')
+  const { t } = useTranslation('login')
   const [next, setNext] = useState(step)
   const verify = useMutation({
     mutationFn: (body: Schema['VerifyLogin']) => api('verifySession', { body }),

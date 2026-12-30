@@ -19,8 +19,8 @@ export function ReviewQueue() {
       <Field label={t('reviewSearch')} control={<Input className="max-w-lg" type="search" value={search} onChange={e => setSearch(e.target.value)} />} />
       <Records focusId={search === location.state?.filter ? focusId : undefined} key={search} caption={t('reviewQueue')} rows={rows} getRowId={r => r.id} pageSize={20}
         sortBy={{ created: r => r.created_at }} columns={[
-          { header: t('call'), cell: ({ row: { original: r } }) => <Link data-focus-id={r.call_id} className="inline-flex min-h-row items-center font-mono"
-            state={{ origin: location.pathname, filter: search }} to={`/admin/calls/${encodeURIComponent(r.call_id)}`}>#{r.call_id}</Link> },
+          { header: t('call'), cell: ({ row: { original: r } }) => <Link data-focus-id={r.id} className="inline-flex min-h-row items-center font-mono"
+            state={{ origin: location.pathname, filter: search, focus: r.id }} to={`/admin/calls/${encodeURIComponent(r.call_id)}`}>#{r.call_id}</Link> },
           { header: t('status'), accessorKey: 'status' }, { header: t('reason'), accessorKey: 'reason' },
           { header: t('units'), accessorFn: r => r.confirmed_units ?? '—' },
           { id: 'created', header: t('created'), accessorKey: 'created_at', cell: ({ row }) => <Clock value={row.original.created_at} /> },

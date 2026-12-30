@@ -2,6 +2,8 @@
   "title": "NextAPI",
   "loading": "Loading",
   "unavailable": "Unavailable",
+  "assetUnavailable": "Part of this page could not load. Save any open drafts before reloading.",
+  "reload": "Reload page",
   "notFound": "Page not found",
   "close": "Close",
   "empty": "No records",
@@ -39,7 +41,6 @@
   "checkoutHelp": "If payment is pending, keep your order number and check the payment status before paying again.",
   "orderNumber": "Order #{{id}}",
   "setupGuide": "Follow the deployment guide to configure and start the service on your server, then return to sign in.",
-  "unpublished": "This page is not yet available.",
   "pages": {
     "setup": "Deployment guide",
     "site": "Home",

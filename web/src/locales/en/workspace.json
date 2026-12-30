@@ -5,7 +5,6 @@
   "personalMenu": "Account menu",
   "signOut": "Sign out",
   "messages": "Announcements",
-  "limitedSettings": "This page combines settings from multiple sections. Access to a single section is not yet supported.",
   "forbidden": "You don’t have access to this page.",
   "groups": {
     "work": "Workspace",

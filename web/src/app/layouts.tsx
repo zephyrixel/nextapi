@@ -69,17 +69,10 @@ export function Brand({ compact = false }: { compact?: boolean }) {
 }
 
 export function PageContent({ children, className = '' }: { children?: ReactNode; className?: string }) {
-  const { t } = useTranslation()
-  const current = usePage()
   return (
     <main id="main" tabIndex={-1} className={`page-grid ${className}`}>
       {children}
-      {current?.handle.placeholder ? (
-        <section className="space-y-3">
-          <h1 className="page-title">{t(current.handle.titleKey)}</h1>
-          <p className="text-muted-foreground">{t('unpublished')}</p>
-        </section>
-      ) : <Outlet />}
+      <Outlet />
     </main>
   )
 }

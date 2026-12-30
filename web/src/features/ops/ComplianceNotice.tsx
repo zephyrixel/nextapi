@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { request } from '@/api/http'
+import { request, requestError } from '@/api/http'
 import { Button } from '@/shared/ui/Button'
 import { Notice } from '@/shared/ui/Notice'
 
@@ -13,7 +13,7 @@ export function ComplianceNotice() {
       const result = await request('getCompliance', {}, signal)
       if (result.kind === 'success') return result.data
       if (result.kind === 'rejected' && result.status === 404) return null
-      throw new Error(result.kind)
+      throw requestError(result)
     },
     gcTime: 0,
   })

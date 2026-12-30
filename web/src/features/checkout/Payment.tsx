@@ -1,13 +1,10 @@
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/shared/ui/Button'
 import { Skeleton } from '@/shared/ui/primitives/skeleton'
-import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
-  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
-} from '@/shared/ui/primitives/alert-dialog'
 import type { PaymentAction } from './types'
 
+const CancelDialog = lazy(() => import('./CancelDialog'))
 const QRCode = lazy(async () => ({ default: (await import('qrcode.react')).QRCodeSVG }))
 
 export function Payment({ action, disabled, busy, pay }: {
@@ -37,24 +34,13 @@ export function CancelPayment({ id, disabled, busy, cancel }: {
   cancel: () => void
 }) {
   const { t } = useTranslation('checkout')
+  const [trigger, setTrigger] = useState<HTMLButtonElement>()
   return <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-4">
     <p className="text-sm text-muted-foreground">{t('cancel.hint')}</p>
-    <AlertDialog>
-      <AlertDialogTrigger asChild>
-        <Button intent="secondary" className="text-destructive" label={t('cancel.open')} disabled={disabled} busy={busy} />
-      </AlertDialogTrigger>
-      <AlertDialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto">
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t('cancel.title', { id })}</AlertDialogTitle>
-          <AlertDialogDescription>{t('cancel.description')}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel className="min-h-touch">{t('cancel.keep')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" className="min-h-touch" disabled={disabled} onClick={cancel}>
-            {t('cancel.confirm')}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <Button intent="secondary" className="text-destructive" label={t('cancel.open')} disabled={disabled} busy={busy}
+      onClick={event => setTrigger(event.currentTarget)} />
+    {trigger && <Suspense fallback={<span role="status">{t('app:loading')}</span>}>
+      <CancelDialog id={id} disabled={disabled} cancel={cancel} close={() => setTrigger(undefined)} restoreFocus={() => trigger.focus()} />
+    </Suspense>}
   </div>
 }

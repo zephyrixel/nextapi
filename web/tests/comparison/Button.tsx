@@ -7,22 +7,28 @@ export function Button({
   busy,
   type = 'button',
   disabled,
-  onClick,
-  'aria-label': name,
+  tabIndex = 0,
+  className = '',
+  style = {},
+  ...props
 }: ButtonProps) {
   return (
     <MuiButton
-      aria-label={name}
+      {...props}
+      tabIndex={tabIndex}
+      className={className}
+      style={style}
       type={type}
       disabled={Boolean(disabled)}
-      onClick={onClick}
       loading={busy ?? false}
       variant={intent === 'secondary' ? 'outlined' : 'contained'}
       color={intent === 'danger' ? 'error' : 'primary'}
       sx={{
         minHeight: 44,
         textTransform: 'none',
-        color: intent === 'secondary' ? 'var(--action-primary)' : '#fff',
+        color: intent === 'secondary' ? 'var(--foreground)' : 'var(--primary-foreground)',
+        backgroundColor: intent === 'secondary' ? 'var(--muted)' : 'var(--primary)',
+        borderColor: 'var(--input)',
       }}
     >
       {label}

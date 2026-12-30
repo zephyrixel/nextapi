@@ -5,7 +5,7 @@ import { PageContent, usePage } from './layouts'
 import { loadMember, SessionBoundary } from './session'
 import { WorkspaceHeader } from './WorkspaceHeader'
 import { Breadcrumbs, WorkspaceNav } from './WorkspaceNav'
-import { canRead, destinations, isAdministrator, type Workspace } from './workspaces'
+import { canRead, destinations, type Workspace } from './workspaces'
 
 export function WorkspaceLayout({ area }: { area: Workspace }) {
   const { t } = useTranslation()
@@ -16,9 +16,6 @@ export function WorkspaceLayout({ area }: { area: Workspace }) {
   const links = destinations(area, member)
   const adminHome = (area === 'admin' ? links : destinations('admin', member))[0]?.path
   const otherArea = adminHome && (area === 'admin' ? '/dashboard' : adminHome)
-  const readable = canRead(member, current, section)
-  // The current settings component always mounts site, store and template queries.
-  const scopedSettings = current.id === 'settings' && !isAdministrator(member)
   return (
     <SessionBoundary member={member}>
       <WorkspaceHeader area={area} name={member.display_name} otherArea={otherArea}>
@@ -28,12 +25,11 @@ export function WorkspaceLayout({ area }: { area: Workspace }) {
         <aside className="workspace-sidebar">
           <WorkspaceNav links={links} current={current} />
         </aside>
-        {readable && !scopedSettings ? (
+        {canRead(member, current, section) ? (
           <PageContent><Breadcrumbs links={links} current={current} /></PageContent>
         ) : (
           <main id="main" tabIndex={-1} className="page-grid">
-            <h1 className="page-title">{t(readable ? current.handle.titleKey : 'workspace:forbidden')}</h1>
-            {readable && <p className="text-muted-foreground">{t('workspace:limitedSettings')}</p>}
+            <h1 className="page-title">{t('workspace:forbidden')}</h1>
             <Link to="/dashboard">{t('backToWorkspace')}</Link>
           </main>
         )}

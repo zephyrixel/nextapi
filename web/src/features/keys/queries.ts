@@ -1,12 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { request, type Schema } from '@/api/http'
+import { outcomeUnknown, readCommit } from '@/api/commands'
+import { request, requestError, type Schema } from '@/api/http'
 
 export function useKey(id: string) {
   return useQuery({
     queryKey: ['getKey', id], gcTime: 0,
     queryFn: async ({ signal }) => {
       const result = await request('getKey', { path: { id } }, signal)
-      if (result.kind !== 'success' || result.data.id !== id) throw new Error('unavailable')
+      if (result.kind !== 'success') throw requestError(result)
+      if (result.data.id !== id) throw new Error('unavailable')
       return { value: result.data, tag: result.meta.etag }
     },
   })
@@ -25,12 +27,6 @@ async function send(intent: Intent, operation: string) {
   return request('revokeKey', params)
 }
 
-async function verify(action: Intent['action'], operation: string) {
-  const result = await request('getOperation', { path: { id: operation }, query: { operation: action } })
-  return result.kind === 'success' && result.data.status === 'committed' && result.data.operation === action
-    ? result.data.resource?.id : undefined
-}
-
 export function useKeyCommand(id?: string) {
   const cache = useQueryClient()
   return useMutation({
@@ -43,10 +39,10 @@ export function useKeyCommand(id?: string) {
           const created = result.data && 'identity' in result.data ? result.data : undefined
           return { status: 'saved', delivery: created?.delivery, id: created?.identity.id ?? id } as const
         }
-        if (result.kind === 'rejected') return { status: 'rejected', error: result.error } as const
+        if (result.kind === 'rejected' && !outcomeUnknown(result)) return { status: 'rejected', error: result.error } as const
       }
       // Recheck the original intent without reissuing it or reconstructing delivery.
-      const resource = await verify(intent.action, operation)
+      const resource = (await readCommit(operation, intent.action))?.resource?.id
       return resource ? { status: 'saved', delivery: undefined, id: resource } as const
         : { status: 'unknown', operation, action: intent.action } as const
     },

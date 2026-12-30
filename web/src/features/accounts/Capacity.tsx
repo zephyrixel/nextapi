@@ -15,7 +15,7 @@ interface Props {
   done: (rows: Output<'changeAccounts'>) => void
 }
 
-export function Batch({ accounts, selected, clear, done }: Props) {
+export default function Batch({ accounts, selected, clear, done }: Props) {
   const { t } = useTranslation('accounts')
   const [capacity, setCapacity] = useState('')
   const [enabled, setEnabled] = useState('')

@@ -3,14 +3,15 @@ import { gzipSync } from 'node:zlib'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { build, preview } from 'vite'
 import { chromium } from '@playwright/test'
+import { account, operator, paidOrder, pendingOrder } from '../tests/fixtures.ts'
 import { exercise, routes } from './journeys.mjs'
 
 const output = '../target/m0/web'
 const limits = { login: 150, checkout: 150, accounts: 350 }
 const blocked = {
-  login: /AdminLayout|react-table|react-form|features\/(accounts|checkout)|PaymentStep/,
-  checkout: /AdminLayout|react-table|react-form|features\/accounts|PaymentStep/,
-  accounts: /features\/(checkout|settings)|PaymentStep|accounts\/Editor|react-form|react-hook-form/,
+  login: /AdminLayout|react-table|react-form|features\/(accounts|checkout)|@airwallex|qrcode.react/,
+  checkout: /AdminLayout|react-table|react-form|features\/accounts|@airwallex|qrcode.react/,
+  accounts: /features\/(checkout|settings)|accounts\/(Create|AccountCard|Capacity|Authorization)|react-form|react-hook-form/,
 }
 
 async function measure(mode, browser) {
@@ -59,21 +60,27 @@ async function measure(mode, browser) {
         })
         const location = new URL(url, server.resolvedUrls.local[0])
         location.searchParams.set('lang', mobile ? 'en' : 'zh')
+        await page.route('**/api/v2/me', route => route.fulfill({ json: operator }))
+        await page.route('**/api/v2/public/site', route => route.fulfill({ json: { registration_open: true } }))
+        await page.route('**/api/v2/public/content', route => route.fulfill({
+          json: { admin_only: false, documents: [], prices: [] },
+        }))
         await page.route('**/api/v2/public/integrations', route => route.fulfill({
           json: { enabled: true, providers: [], methods: [] },
         }))
         if (name === 'accounts') {
           const health = { status: 'unknown', expires_at: new Date(Date.now() + 3600000).toISOString() }
-          await page.route('**/api/v2/admin/groups', route => route.fulfill({ json: { items: [] } }))
-          await page.route('**/api/v2/admin/accounts', route => route.fulfill({ json: { items: [
-            { id: '1', name: 'A', enabled: true, platform: 'openai', access_mode: 'oauth', configured: true },
-            { id: '2', name: 'B', enabled: false, platform: 'claude', access_mode: 'oauth', configured: true },
-          ] } }))
-          await page.route('**/api/v2/admin/accounts/*/monitor', route => route.fulfill({
-            json: { revision: '1', candidate_revision: '1', samples: [], proxies: [] },
+          await page.route('**/api/v2/admin/groups', route => route.fulfill({
+            json: { items: [{ id: '1', name: 'Studio', platform: 'openai' }] },
           }))
-          await page.route('**/api/v2/admin/accounts/*/authorization', route => route.fulfill({
-            json: { health: route.request().url().endsWith('/1/authorization') ? health : { ...health, status: 'unknown' }, pauses: [] },
+          const first = account('1', 'A')
+          const second = { ...account('2', 'B'), enabled: false, platform: 'claude' }
+          await page.route('**/api/v2/admin/accounts', route => route.fulfill({ json: { items: [first, second] } }))
+          await page.route('**/api/v2/admin/accounts/1', route => route.fulfill({
+            json: first, headers: { etag: '"1"' },
+          }))
+          await page.route('**/api/v2/admin/accounts/1/authorization', route => route.fulfill({
+            json: { health, pauses: [] },
           }))
           await page.route('**/api/v2/admin/accounts/1/health', route => {
             health.status = 'healthy'
@@ -81,16 +88,17 @@ async function measure(mode, browser) {
           })
         }
         if (name === 'checkout') {
-          let status = 'pending'
-          await page.route(url => ['/api/v2/orders/1', '/api/v2/orders/1/confirm'].includes(url.pathname), route => {
-            if (route.request().method() === 'POST') status = 'paid'
-            return route.fulfill({ json: {
-              id: '1', status, total: { currency: 'USD', minor_units: '10000', scale: 2 },
-            } })
+          let order = pendingOrder('1', { currency: 'USD', minor_units: '10000', scale: 2 })
+          await page.route('**/api/v2/orders/1', route => route.fulfill({ json: order }))
+          await page.route('**/api/v2/orders/1/confirm', route => {
+            order = paidOrder(order)
+            return route.fulfill({ json: order })
           })
         }
         await page.goto(location.href)
         await page.locator('main h1').waitFor({ timeout: 8000 })
+        if (name === 'checkout') await page.getByRole('button', { name: mobile ? 'Check payment' : '核实付款' }).waitFor()
+        if (name === 'accounts') await page.getByRole('button', { name: 'A', exact: true }).waitFor()
         const ready = await page.evaluate(
           () =>
             new Promise((resolve) =>
@@ -130,8 +138,8 @@ async function measure(mode, browser) {
           font: bytes(cold, /\.woff2?$/),
           cold,
         }
-        if (mode === 'production') assert(result.js <= limits[name] * 1024, name + ' over budget')
-        if (mobile) await page.getByRole('button', { name: 'Compact' }).click()
+        if (mode === 'production') assert(result.js <= limits[name] * 1024, `${name} over budget (${result.js} bytes)`)
+        if (mobile && name !== 'checkout') await page.getByRole('button', { name: 'Compact' }).click()
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + ' overflow')
         await page.screenshot({ path: `${output}/${mode}-${name}-${mobile ? 'en' : 'zh'}.png`, fullPage: true })
         await page.addScriptTag({ path: 'node_modules/axe-core/axe.min.js' })
@@ -149,6 +157,13 @@ async function measure(mode, browser) {
           name + ' interaction overflow',
         )
         const extra = [...requests].filter((file) => !cold.includes(file))
+        if (name === 'accounts') {
+          const expected = mode === 'hook' ? 'react-hook-form' : '@tanstack/react-form'
+          const loaded = assets.filter(item => item.type === 'chunk' && requests.has(item.fileName))
+            .flatMap(item => item.moduleIds)
+          assert(loaded.some(id => id.includes(expected)), `Account form did not load ${expected}`)
+          assert.equal(loaded.some(id => id.includes('@mui/material')), mode === 'suite')
+        }
         result.extra = extra
         result.extraJs = bytes(extra, /\.js$/)
         await page.getByRole('button', { name: mobile ? '中文' : 'English' }).click()

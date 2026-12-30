@@ -1,5 +1,23 @@
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
+
+// A previous build's lazy chunk may disappear while a form is open.
+// Keep the notice outside the router so the user decides when to reload.
+export function AssetRecovery() {
+  const { t } = useTranslation()
+  const [missing, setMissing] = useState(false)
+  useEffect(() => {
+    const notify = () => setMissing(true)
+    window.addEventListener('vite:preloadError', notify)
+    return () => window.removeEventListener('vite:preloadError', notify)
+  }, [])
+  if (!missing) return null
+  return <div role="alert" className="flex flex-wrap items-center justify-center gap-3 border-b bg-card p-3">
+    <span>{t('assetUnavailable')}</span>
+    <button className="min-h-touch underline" type="button" onClick={() => window.location.reload()}>{t('reload')}</button>
+  </div>
+}
 
 export function RouteLoading() {
   const { t } = useTranslation()

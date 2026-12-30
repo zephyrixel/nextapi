@@ -2,7 +2,7 @@ import { useInfiniteQuery } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useSearchParams } from 'react-router'
-import { request } from '@/api/http'
+import { api, HttpError } from '@/api/http'
 import { Button } from '@/shared/ui/Button'
 import { RequestStatus } from '@/shared/ui/RequestStatus'
 import { CallTable } from './CallTable'
@@ -16,18 +16,14 @@ function Calls({ filters }: { filters: CallFilters }) {
   const calls = useInfiniteQuery({
     queryKey: ['listUsage', 'history', filters],
     initialPageParam: '',
-    queryFn: async ({ signal, pageParam }) => {
-      const result = await request('listUsage', {
-        query: { ...filters, ...(pageParam && { cursor: pageParam }) },
-      }, signal)
-      if (result.kind === 'success') return result.data
-      if (result.kind === 'rejected' && [401, 403, 404].includes(result.status)) throw new Error('denied')
-      throw new Error('unavailable')
-    },
+    queryFn: ({ signal, pageParam }) => api('listUsage', {
+      query: { ...filters, ...(pageParam && { cursor: pageParam }) },
+    }, signal),
     getNextPageParam: page => page.next_cursor,
     gcTime: 120_000,
   })
-  const ready = calls.isSuccess || (calls.isFetchNextPageError && calls.error?.message !== 'denied')
+  const denied = calls.error instanceof HttpError && calls.error.inaccessible
+  const ready = calls.isSuccess || (calls.isFetchNextPageError && !denied)
   const page = ready ? calls.data?.pages[0] : undefined
   useEffect(() => {
     if (!state?.returnCall || !ready) return

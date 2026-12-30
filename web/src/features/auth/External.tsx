@@ -27,7 +27,7 @@ function RegisterProviders() {
 function Providers({ purpose, linked = [], consent }: {
   purpose: Props['purpose']; linked?: string[]; consent?: ReturnType<typeof useLoginTerms>
 }) {
-  const { t } = useTranslation('auth')
+  const { t } = useTranslation('login')
   const options = useIntegrations()
   const start = useAuthorization()
   const providers = options.data?.providers.filter(p => !p.platform && !linked.includes(p.name)

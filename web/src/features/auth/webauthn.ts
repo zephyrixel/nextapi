@@ -1,7 +1,6 @@
 import type { Schema } from '@/api/http'
 import { access, isRecord } from './access'
 
-export const canSignIn = typeof globalThis.PublicKeyCredential?.parseRequestOptionsFromJSON === 'function'
 export const canRegister = typeof globalThis.PublicKeyCredential?.parseCreationOptionsFromJSON === 'function'
 
 function parseFlow(result: unknown) {

@@ -13,7 +13,10 @@ const locales: BackendModule = {
       done(new Error('Missing locale resource'), false)
       return
     }
-    void load().then(data => done(null, data), error => done(error, false))
+    // Login shares its copy with the rest of auth, without fetching the full catalog at sign-in.
+    const login = namespace === 'auth' && resources[`../locales/${language}/login.json`]
+    const catalog = login ? Promise.all([login(), load()]).then(([shared, page]) => ({ ...shared, ...page })) : load()
+    void catalog.then(data => done(null, data), error => done(error, false))
   },
 }
 

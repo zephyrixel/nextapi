@@ -7,9 +7,12 @@ export default defineConfig(({ mode }) => {
   const comparison = (file: string) => new URL(`./tests/comparison/${file}`, import.meta.url).pathname
   const alias =
     mode === 'suite'
-      ? [{ find: /^\.\.\/\.\.\/shared\/ui\/(Button|Field|Dialog|Radio)$/, replacement: comparison('$1.tsx') }]
+      ? [
+          { find: '@/shared/ui/Button', replacement: comparison('Button.tsx') },
+          { find: /^\.\.\/\.\.\/shared\/ui\/(Button|Field|Dialog|Radio)$/, replacement: comparison('$1.tsx') },
+        ]
       : mode === 'hook'
-        ? [{ find: /^\.\/useCapacity$/, replacement: comparison('hook.ts') }]
+        ? [{ find: './useAccountFields', replacement: comparison('hook.ts') }]
         : []
   return {
     plugins: [react(), tailwindcss()],

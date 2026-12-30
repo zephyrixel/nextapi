@@ -12,14 +12,14 @@ export function useLoginTerms() {
   return {
     failed: content.isError,
     adminOnly: content.data?.admin_only,
-    allowed: !content.isPending && (!terms || (!!revision && accepted === revision)),
+    allowed: content.isSuccess && (!terms || (!!revision && accepted === revision)),
     terms, revision, accept: setAccepted,
     reload: content.refetch,
   }
 }
 
 export function Legal({ consent }: { consent: ReturnType<typeof useLoginTerms> }) {
-  const { t } = useTranslation('auth')
+  const { t } = useTranslation('login')
   if (consent.failed) return <div className="grid gap-2">
     <p className="text-sm text-warning" role="alert">{t('loginTermsUnavailable')}</p>
     <Button label={t('retry')} intent="secondary" onClick={() => void consent.reload()} />

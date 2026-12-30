@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { lazy, Suspense, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { api, type Schema } from '@/api/http'
@@ -10,10 +10,11 @@ import { Input } from '@/shared/ui/primitives/input'
 import { External } from './External'
 import { Legal, useLoginTerms } from './Legal'
 import { PasskeyLogin } from './PasskeyLogin'
-import { LoginStep } from './VerifySignIn'
+
+const LoginStep = lazy(async () => ({ default: (await import('./VerifySignIn')).LoginStep }))
 
 export function SignIn() {
-  const { t } = useTranslation('auth')
+  const { t } = useTranslation('login')
   const consent = useLoginTerms()
   const options = useIntegrations()
   const [step, setStep] = useState<Schema['SessionResult']>()
@@ -25,7 +26,9 @@ export function SignIn() {
     onError: () => void consent.reload(),
     gcTime: 0, retry: false,
   })
-  if (step) return <LoginStep step={step} back={() => { login.reset(); setStep(undefined) }} />
+  if (step) return <Suspense fallback={<p role="status">{t('app:loading')}</p>}>
+    <LoginStep step={step} back={() => { login.reset(); setStep(undefined) }} />
+  </Suspense>
   return <section className="panel mx-auto grid max-w-md gap-4 sm:mt-12">
     <h1 className="page-title">{t('signIn')}</h1>
     <form id="sign-in" className="grid gap-4" noValidate

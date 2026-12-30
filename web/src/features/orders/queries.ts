@@ -1,26 +1,19 @@
 import { useQuery, type QueryFunctionContext } from '@tanstack/react-query'
-import { request, type Params, type ReadOperation, type Schema } from '@/api/http'
+import { HttpError, request, type Params, type ReadOperation, type Schema } from '@/api/http'
 import { needsRefresh, validId } from './order'
 
-export class BillingError extends Error {
-  constructor(readonly status: number, readonly issue?: Schema['ApiError']) {
-    super(issue?.code ?? 'unavailable')
-  }
-
-  get inaccessible() {
-    return [401, 403, 404].includes(this.status)
+export class BillingError extends HttpError {
+  constructor(status: number, readonly issue?: Schema['ApiError']) {
+    super(status, issue?.code ?? 'unavailable')
   }
 }
 
 export async function readBilling<Op extends ReadOperation>(
-  operation: Op, params: Params<NoInfer<Op>>, { client, queryKey, signal }: QueryFunctionContext,
+  operation: Op, params: Params<NoInfer<Op>>, { signal }: QueryFunctionContext,
 ) {
   const result = await request(operation, params, AbortSignal.any([signal, AbortSignal.timeout(20_000)]))
   if (result.kind === 'success') return result.data
-  const error = result.kind === 'rejected' ? new BillingError(result.status, result.error) : new BillingError(0)
-  // A failed background read normally keeps its previous result. Drop it on lost access.
-  if (!signal.aborted && error.inaccessible) client.setQueryData(queryKey, null)
-  throw error
+  throw result.kind === 'rejected' ? new BillingError(result.status, result.error) : new BillingError(0)
 }
 
 export const orderKey = (id: string) => ['getOrder', { path: { id } }] as const

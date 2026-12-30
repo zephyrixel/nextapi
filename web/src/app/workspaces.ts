@@ -1,4 +1,5 @@
 import { generatePath } from 'react-router'
+import { isAdministrator } from '@/api/authority'
 import type { Group, RouteSpec, Section } from './navigation'
 import { adminPages, page, userPages } from './route-table'
 import type { Member } from './session'
@@ -12,12 +13,6 @@ export interface Destination {
 }
 
 const sections: readonly Section[] = ['site', 'billing', 'gateway']
-
-// These actions are exclusive to admins in access::console::actions.
-// In particular, neither "list" nor a batch delegation grants directory access.
-export function isAdministrator(member: Member) {
-  return member.actions.includes('publish') || member.actions.includes('audit')
-}
 
 export function canRead(member: Member, route: RouteSpec, section?: string): boolean {
   if (route.handle.layout !== 'admin' || isAdministrator(member)) return true

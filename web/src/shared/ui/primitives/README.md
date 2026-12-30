@@ -15,6 +15,7 @@ bunx shadcn@4.24.1 add button input label badge separator skeleton table checkbo
 手动合并差异。首次初始化引入的 shadcn 样式已在副本中使用 `eject` 展开，
 仅保留用到的 Radix 状态变体。项目使用系统字体。
 
+- 首屏的 Input 和 Skeleton 只追加类名，调用方传入补充样式，避免加载完整的 Tailwind 类名合并器。
 - 依赖为 radix-ui、lucide-react、class-variance-authority、cn 和 tw-animate-css。
   类名合并通过 `@/shared/lib/utils` 引入，版本见 package.json 和 bun.lock。
 - 角色色来自 shared/theme。保留实色主按钮与危险按钮、统一焦点轮廓、控件尺寸、

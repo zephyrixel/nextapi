@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { outcomeUnknown, readCommit } from '@/api/commands'
 import { request, type Operation, type Output, type Params, type ReadOperation, type Schema } from '@/api/http'
 import { Button } from '@/shared/ui/Button'
 import { Dialog } from '@/shared/ui/Dialog'
@@ -38,7 +39,7 @@ export function Command<Op extends Write>({ op, params, children, label, confirm
   const [checking, setChecking] = useState(false)
   const refresh = () => Promise.all(invalidate.map(key => cache.invalidateQueries({ queryKey: ['admin', key] })))
   const command = useMutation({
-    gcTime: 0, retry: false, networkMode: 'always',
+    gcTime: 0,
     mutationFn: async (input: Params<Op>) => {
       const result = await request(op, input)
       if (result.kind === 'success') {
@@ -46,7 +47,7 @@ export function Command<Op extends Write>({ op, params, children, label, confirm
         await refresh()
         return { kind: 'saved' } as const
       }
-      if (result.kind === 'rejected') {
+      if (result.kind === 'rejected' && !outcomeUnknown(result)) {
         const code = result.error.code
         if (result.status === 403 || code === 'conflict' || code === 'revision_mismatch' || code === 'precondition_required') {
           onConflict?.()
@@ -55,11 +56,11 @@ export function Command<Op extends Write>({ op, params, children, label, confirm
         return result
       }
       const id = input.header && 'Idempotency-Key' in input.header ? input.header['Idempotency-Key'] : undefined
-      if (result.outcome === 'unknown' && action && id) {
+      if (outcomeUnknown(result) && action && id) {
         setChecking(true)
-        const check = await request('getOperation', { path: { id }, query: { operation: action } })
+        const commit = await readCommit(id, action)
         setChecking(false)
-        if (check.kind === 'success' && check.data.status === 'committed' && check.data.id === id && check.data.operation === action) {
+        if (commit) {
           await refresh()
           return { kind: 'saved' } as const
         }
@@ -71,7 +72,7 @@ export function Command<Op extends Write>({ op, params, children, label, confirm
   const error = result?.kind === 'rejected' ? result.error : undefined
   const saved = result?.kind === 'saved'
   const locked = saved && !repeatable
-  const uncertain = command.isError || (!!result && 'outcome' in result && result.outcome === 'unknown')
+  const uncertain = command.isError || (!!result && !saved && outcomeUnknown(result))
   const failed = invalid || uncertain || (!!result && !saved)
   useEffect(() => {
     if (failed) summary.current?.focus()

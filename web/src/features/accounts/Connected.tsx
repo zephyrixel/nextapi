@@ -8,9 +8,9 @@ import { Dialog } from '@/shared/ui/Dialog'
 import { Field } from '@/shared/ui/Field'
 import { Input } from '@/shared/ui/primitives/input'
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/shared/ui/primitives/sheet'
-import { Batch } from './Capacity'
-import { AccountDetails } from './AccountCard'
 
+const AccountDetails = lazy(() => import('./AccountCard'))
+const Batch = lazy(() => import('./Capacity'))
 const Create = lazy(() => import('./Create'))
 
 export function AccountList() {
@@ -80,8 +80,10 @@ export function AccountList() {
               <Button label={t('clear')} intent="danger" onClick={() => { clear(); setConfirmClear(false); setFiltering(compact) }} />
             </div>
           </Dialog>}
-          {selected.size ? <Batch key={JSON.stringify([...selected])} accounts={rows} selected={selected}
-            clear={clear} done={data => { setResults(data); clear() }} /> : compact ?
+          {selected.size ? <Suspense fallback={t('app:loading')}>
+            <Batch key={JSON.stringify([...selected])} accounts={rows} selected={selected}
+              clear={clear} done={data => { setResults(data); clear() }} />
+          </Suspense> : compact ?
             <Sheet open={filtering} onOpenChange={setFiltering}>
               <SheetTrigger asChild><Button intent="secondary" label={t('filter')} /></SheetTrigger>
               <SheetContent closeLabel={t('app:close')} className="overflow-y-auto p-4">
@@ -114,7 +116,9 @@ export function AccountList() {
       </section>
     }>
       {account && <Section title={account.name}>
-        <AccountDetails key={account.id} id={account.id} />
+        <Suspense fallback={t('app:loading')}>
+          <AccountDetails key={account.id} id={account.id} />
+        </Suspense>
       </Section>}
     </ListDetail>
   </>

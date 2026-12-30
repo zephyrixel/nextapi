@@ -27,7 +27,7 @@ export function OrderSummary({ order, seconds }: { order: Schema['OrderView']; s
         </time> : '—'}
       </dd></div>
       {seconds > 0 && <div><dt>{t('remaining')}</dt>
-        <dd role="timer" className="font-medium tabular-nums">{clock(seconds)}</dd></div>}
+        <dd className="font-medium tabular-nums"><span role="timer">{clock(seconds)}</span></dd></div>}
     </dl>
   </div>
 }

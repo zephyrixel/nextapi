@@ -30,6 +30,21 @@ export type Result<T, Status extends number = number> =
   | { kind: 'network'; outcome: 'not_sent' | 'unknown' }
   | { kind: 'cancelled'; outcome: 'not_sent' | 'unknown' }
 
+export class HttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+  }
+
+  get inaccessible() {
+    return [401, 403, 404].includes(this.status)
+  }
+}
+
+export function requestError(result: Exclude<Result<unknown>, { kind: 'success' }>) {
+  if (result.kind !== 'rejected') return new Error(result.kind)
+  return new HttpError(result.status, result.error?.code ?? 'unavailable')
+}
+
 export async function request<Op extends Operation>(
   operation: Op,
   params: Params<NoInfer<Op>>,
@@ -49,6 +64,7 @@ export async function request<Op extends Operation>(
     if (value != null) headers.set(key, value)
   }
   headers.set('Accept-Language', document.documentElement.lang || navigator.language)
+  if (!signal && headers.has('Idempotency-Key')) signal = AbortSignal.timeout(30_000)
   const init: RequestInit = { method: endpoint.method, headers, signal: signal ?? null }
   if (params.body !== undefined) {
     headers.set('content-type', 'application/json')
@@ -70,5 +86,5 @@ export async function request<Op extends Operation>(
 export async function api<Op extends Operation>(op: Op, params: Params<NoInfer<Op>>, signal?: AbortSignal): Promise<Output<Op>> {
   const result = await request(op, params, signal)
   if (result.kind === 'success') return result.data
-  throw new Error(result.kind === 'rejected' ? result.error.code : result.kind)
+  throw requestError(result)
 }

@@ -15,7 +15,7 @@ export function CallTimeline() {
   const query = useResource('diagnoseCall', { path: { id } })
   const data = query.data
   return <>
-    <PageHeader description={<code>#{id}</code>} action={<Link to={back} state={{ focus: id, filter: state?.filter }}>{t('return')}</Link>} />
+    <PageHeader description={<code>#{id}</code>} action={<Link to={back} state={{ focus: state?.focus ?? id, filter: state?.filter }}>{t('return')}</Link>} />
     <ReadState query={query} />
     {data && <>
       <Section title={data.call.model} action={<Clock value={data.call.created_at} />}>

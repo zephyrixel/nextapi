@@ -23,6 +23,7 @@ export type ReadOptions<Op extends ReadOperation> = UseQueryOptions<
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: { retry: false, refetchInterval: false },
-    mutations: { retry: false },
+    // Never queue an offline write for automatic execution after reconnect.
+    mutations: { retry: false, networkMode: 'always' },
   },
 })

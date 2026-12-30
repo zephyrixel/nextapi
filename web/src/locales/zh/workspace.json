@@ -5,7 +5,6 @@
   "personalMenu": "个人菜单",
   "signOut": "退出登录",
   "messages": "消息与公告",
-  "limitedSettings": "此页会同时读取多个分区的设置，暂不支持仅限指定分区的访问。",
   "forbidden": "当前账号无权访问此页面。",
   "groups": {
     "work": "工作台",

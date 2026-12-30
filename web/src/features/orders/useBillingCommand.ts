@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { request, type Result, type Schema } from '@/api/http'
+import { outcomeUnknown, readCommit } from '@/api/commands'
+import type { Result, Schema } from '@/api/http'
 import { validId } from './order'
 import { BillingError } from './queries'
 
@@ -25,12 +26,10 @@ export function useBillingCommand(operation: Operation, onCommit?: () => void) {
 
   async function verify(key: string, controller: AbortController) {
     setState({ kind: 'checking', key })
-    const result = await request('getOperation', { path: { id: key }, query: { operation } },
-      AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
+    const record = await readCommit(key, operation, controller.signal)
     if (controller.signal.aborted) return
-    if (result.kind === 'success' && result.data?.id === key && result.data.operation === operation &&
-        result.data.status === 'committed' && validId(result.data.resource?.id)) {
-      commit(result.data.resource.id)
+    if (record?.resource && validId(record.resource.id)) {
+      commit(record.resource.id)
     } else {
       setState({ kind: 'unknown', key })
       active.current = null
@@ -47,7 +46,7 @@ export function useBillingCommand(operation: Operation, onCommit?: () => void) {
     if (controller.signal.aborted) return
     if (result.kind === 'success' && validId(result.data?.id)) {
       commit(result.data.id)
-    } else if (result.kind === 'rejected' && result.status < 500 && result.status !== 408) {
+    } else if (result.kind === 'rejected' && !outcomeUnknown(result)) {
       active.current = null
       setState({ kind: 'rejected', key, error: new BillingError(result.status, result.error) })
     } else if ((result.kind === 'network' || result.kind === 'cancelled') && result.outcome === 'not_sent') {
