@@ -47,7 +47,6 @@ use utoipa::OpenApi;
     commerce::wallet,
     commerce::confirm_order,
     commerce::cancel_order,
-    commerce::simulate_notice,
     usage::list_usage,
     usage::get_call,
     usage::list_subscriptions,

@@ -10,6 +10,7 @@ use std::{collections::BTreeMap, fs};
 #[serde(deny_unknown_fields)]
 struct File {
     origin: String,
+    trusted_proxy: Option<std::net::IpAddr>,
     sealing_key: String,
     #[serde(default)]
     oauth: BTreeMap<String, oauth::Config>,
@@ -19,6 +20,7 @@ struct File {
 
 pub struct Integrations {
     pub origin: String,
+    pub trusted_proxy: Option<std::net::IpAddr>,
     pub oauth: BTreeMap<String, Provider>,
     pub rails: BTreeMap<&'static str, payments::Rail>,
     seal: LessSafeKey,
@@ -43,6 +45,7 @@ impl Integrations {
             UnboundKey::new(&aead::AES_256_GCM, &key).map_err(|_| "invalid sealing key")?,
         );
         let mut oauth = BTreeMap::new();
+        let mut routes = std::collections::BTreeSet::new();
         for (name, config) in file.oauth {
             if !(1..=40).contains(&name.len())
                 || !name
@@ -54,6 +57,11 @@ impl Integrations {
             let callback = format!("{}/api/v2/oauth/{name}/callback", file.origin);
             let provider = Provider::new(config, callback, local)
                 .map_err(|_| "invalid authorization provider")?;
+            for alias in provider.models().keys() {
+                if !routes.insert((provider.upstream(), alias.clone())) {
+                    return Err("ambiguous inference model");
+                }
+            }
             oauth.insert(name, provider);
         }
         let mut rails = BTreeMap::new();
@@ -66,10 +74,44 @@ impl Integrations {
         }
         Ok(Self {
             origin: file.origin,
+            trusted_proxy: file.trusted_proxy,
             oauth,
             seal,
             rails,
         })
+    }
+    pub async fn credentials(
+        &self,
+        store: &storage::PgStore,
+        plan: &gateway::chat::Plan,
+        account: core_types::AccountId,
+        provider: &str,
+    ) -> Result<(&Provider, oauth::Tokens), oauth::Error> {
+        let client = self.oauth.get(provider).ok_or(oauth::Error::Unavailable)?;
+        let generation = plan
+            .authorizations
+            .get(&account)
+            .ok_or(oauth::Error::Denied)?;
+        let sealed = store
+            .inference_material(account.get(), &plan.invocation, *generation, provider)
+            .await
+            .map_err(|_| oauth::Error::Unavailable)?;
+        let tokens = self.tokens(account.get(), client, sealed)?;
+        if tokens.expires_at.is_none_or(|at| at <= chrono::Utc::now()) {
+            return Err(oauth::Error::Denied);
+        }
+        Ok((client, tokens))
+    }
+
+    pub fn tokens(
+        &self,
+        account: i64,
+        provider: &Provider,
+        mut sealed: Vec<u8>,
+    ) -> Result<oauth::Tokens, oauth::Error> {
+        let context = format!("{account}/{}", provider.namespace());
+        serde_json::from_slice(self.open(context.as_bytes(), &mut sealed)?)
+            .map_err(|_| oauth::Error::Invalid)
     }
     pub fn seal(&self, context: &[u8], mut data: Vec<u8>) -> Result<Vec<u8>, oauth::Error> {
         let nonce = OsRng.r#gen::<[u8; 12]>();

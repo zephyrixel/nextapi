@@ -32,4 +32,4 @@ After editing the control API, run `bun run generate` in `web/` to regenerate th
 - [04 · Technical design](docs/04-technical-design.md) — crates, gateway lifecycle, ledger, protocol compatibility, frontend
 - [05 · Implementation plans](docs/05-implementation/README.md) — crate contracts, frontend modules and verification
 - [06 · 三方差异与补齐计划](docs/06-gap-plan.md) — Sub2API、CLIProxyAPI、NextAPI 对照及 236 项验收分组
-- [07 · 集成配置与本地核验](docs/07-integrations.md) — OAuth、外部登录、支付渠道与隔离测试
+- [07 · 集成配置与本地核验](docs/07-integrations.md) — 真实模型推理、OAuth、外部登录、支付渠道与隔离测试

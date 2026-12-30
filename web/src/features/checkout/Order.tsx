@@ -8,7 +8,9 @@ import { Notice } from '../../shared/ui/Notice'
 async function openPayment(action: Schema['CheckoutAction']) {
   if (action.kind === 'redirect') {
     const url = new URL(action.url)
-    if (url.protocol !== 'https:' && url.hostname !== '127.0.0.1' && url.hostname !== '[::1]') throw new Error()
+    const local = url.protocol === 'http:' && location.protocol === 'http:' &&
+      ['127.0.0.1', '[::1]'].includes(url.hostname)
+    if (url.username || url.password || (url.protocol !== 'https:' && !local)) throw new Error()
     location.assign(url)
   } else if (action.kind === 'component') {
     const intent = JSON.parse(action.reference)

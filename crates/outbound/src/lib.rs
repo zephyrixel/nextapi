@@ -1,0 +1,112 @@
+//! Direct HTTP for operator-configured integrations. The resolver supplies the
+//! checked addresses to the connection itself, including on later reconnects.
+use reqwest::{
+    Client,
+    dns::{Addrs, Name, Resolve, Resolving},
+};
+use std::{io, net::IpAddr, sync::Arc, time::Duration};
+use url::{Host, Url};
+
+fn public(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(ip) => !matches!(
+            ip.octets(),
+            [0 | 10 | 127 | 224.., ..]
+                | [100, 64..=127, ..]
+                | [169, 254, ..]
+                | [172, 16..=31, ..]
+                | [192, 0, 0 | 2, _]
+                | [192, 88, 99, _]
+                | [192, 168, ..]
+                | [198, 18 | 19, ..]
+                | [198, 51, 100, _]
+                | [203, 0, 113, _]
+        ),
+        // Global unicast only. Exclude transition, protocol and documentation prefixes.
+        IpAddr::V6(ip) => {
+            matches!(ip.segments(), [0x2000..=0x3fff, ..])
+                && !matches!(
+                    ip.segments(),
+                    [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x2002, ..] | [0x3fff, 0..=0xfff, ..]
+                )
+        }
+    }
+}
+
+struct PublicDns;
+
+impl Resolve for PublicDns {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let addresses: Vec<_> = tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            if addresses.is_empty() || addresses.iter().any(|a| !public(a.ip())) {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+            }
+            Ok(Box::new(addresses.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// A loopback deployment is isolated from public providers, even over HTTPS.
+pub fn endpoint(value: &str, local: bool) -> Option<Url> {
+    let url = Url::parse(value).ok()?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.port() == Some(0)
+        || value.contains(['\\', '\n', '\r', '\t'])
+    {
+        return None;
+    }
+    let allowed = match url.host()? {
+        Host::Domain(_) => !local,
+        Host::Ipv4(ip) if local => ip.is_loopback(),
+        Host::Ipv6(ip) if local => ip.is_loopback(),
+        Host::Ipv4(ip) => public(ip.into()),
+        Host::Ipv6(ip) => public(ip.into()),
+    };
+    (allowed && (url.scheme() == "https" || local && url.scheme() == "http")).then_some(url)
+}
+
+pub fn client(timeout: Duration) -> Result<Client, reqwest::Error> {
+    Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .dns_resolver(Arc::new(PublicDns))
+        .connect_timeout(timeout.min(Duration::from_secs(5)))
+        .timeout(timeout)
+        .user_agent("NextAPI")
+        .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn literal_hosts_cannot_bypass_dns_policy() {
+        for host in [
+            "127.1",
+            "0",
+            "10.0.0.1",
+            "100.64.1.1",
+            "169.254.169.254",
+            "[::ffff:127.0.0.1]",
+            "[::1]",
+            "[64:ff9b::1]",
+            "[fc00::1]",
+            "[2001:db8::1]",
+        ] {
+            assert!(endpoint(&format!("https://{host}/"), false).is_none());
+        }
+        assert!(endpoint("https://example.org", false).is_some());
+        assert!(endpoint("http://[::1]", true).is_some());
+    }
+
+    #[tokio::test]
+    async fn rejects_local_resolution() {
+        let name = "localhost".parse().unwrap();
+        assert!(PublicDns.resolve(name).await.is_err());
+    }
+}

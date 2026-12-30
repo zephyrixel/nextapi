@@ -16,7 +16,7 @@ def policy():
         if line.startswith("| ") and not line.startswith("| crate "):
             name, deps, _ = line.strip("|").strip().split(" | ", 2)
             allowed[name] = set() if deps == "无" else set(deps.split("、"))
-    assert len(allowed) == 12 and sum(map(len, allowed.values())) == 36
+    assert len(allowed) == 13 and sum(map(len, allowed.values())) == 38
     return allowed
 
 
@@ -64,4 +64,4 @@ if __name__ == "__main__":
         except ValueError:
             continue
         raise AssertionError((src, dest, kind))
-    print("12 crates · 36 direct edges · 6 prohibited samples rejected")
+    print("13 crates · 38 direct edges · 6 prohibited samples rejected")

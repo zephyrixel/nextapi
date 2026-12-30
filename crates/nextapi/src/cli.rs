@@ -26,33 +26,51 @@ pub async fn run() -> Result<(), &'static str> {
     let store = PgStore::connect(&config.database)
         .await
         .map_err(|_| "database unavailable")?;
-    if command == "init" {
-        return bootstrap::initialize(&store).await;
-    }
     let waiting = RedisWaitRoom::connect(&config.redis)
         .await
         .map_err(|_| "wait service unavailable")?;
-    let rail = Simulated::new(
-        &store
-            .rail_material()
+    if command == "init" {
+        waiting
+            .ping()
             .await
-            .map_err(|_| "run init before serving")?,
-    );
-    let address = match config.model {
-        Some(address) => address,
-        None => adapters::model().await?,
+            .map_err(|_| "wait service unavailable")?;
+        return bootstrap::initialize(&store).await;
+    }
+    store
+        .require_installation()
+        .await
+        .map_err(|_| "run init before serving")?;
+    let deployment = match config.integrations {
+        Some(config) => Deployment::Integration(Box::new(config)),
+        #[cfg(feature = "fixtures")]
+        None => {
+            let address = match config.model {
+                Some(address) => address,
+                None => adapters::model().await?,
+            };
+            Deployment::Fixtures {
+                models: providers::simulated::SimulatedConnector::local(address)?,
+                rail: Box::new(payments::simulated::Simulated::new(
+                    &store
+                        .rail_material()
+                        .await
+                        .map_err(|_| "run init before serving")?,
+                )),
+            }
+        }
+        #[cfg(not(feature = "fixtures"))]
+        None => return Err("integration configuration required"),
     };
-    let models = SimulatedConnector::local(address).map_err(|_| "model unavailable")?;
+    let origin = match &deployment {
+        Deployment::Integration(config) => config.origin.clone(),
+        #[cfg(feature = "fixtures")]
+        Deployment::Fixtures { .. } => format!("http://{}", config.listen),
+    };
     let app = Arc::new(Application {
         store,
         waiting,
-        rail,
-        models,
-        origin: config
-            .integrations
-            .as_ref()
-            .map_or_else(|| format!("http://{}", config.listen), |i| i.origin.clone()),
-        integrations: config.integrations,
+        deployment,
+        origin,
         shutdown: CancellationToken::new(),
         tasks: TaskTracker::new(),
         login_budget: tokio::sync::Semaphore::new(4),

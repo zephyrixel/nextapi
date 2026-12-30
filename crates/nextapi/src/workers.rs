@@ -18,16 +18,19 @@ pub async fn serve(app: Services, listener: TcpListener) -> Result<(), &'static 
             worker.shutdown.cancel()
         }
     });
-    let server =
-        axum::serve(listener, http::routes(app.clone())).with_graceful_shutdown(async move {
-            tokio::select! {
-                _=term.recv()=>{},
-                _=signal::ctrl_c()=>{},
-                _=cancel.cancelled()=>{},
-            }
-            cancel.cancel();
-        });
-    if app.integrations.is_some() {
+    let server = axum::serve(
+        listener,
+        http::routes(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        tokio::select! {
+            _=term.recv()=>{},
+            _=signal::ctrl_c()=>{},
+            _=cancel.cancelled()=>{},
+        }
+        cancel.cancel();
+    });
+    if app.integrations().is_some() {
         tasks.spawn(http::federation::maintain(app.clone()));
         tasks.spawn(http::payment::maintain(app.clone()));
         println!("integration ready");

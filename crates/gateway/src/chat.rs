@@ -26,6 +26,7 @@ pub struct Plan {
     pub revision: i64,
     pub excluded: Vec<i64>,
     pub candidates: Vec<AccountId>,
+    pub authorizations: std::collections::BTreeMap<AccountId, i64>,
     pub bound: u32,
     pub dimension: &'static str,
 }

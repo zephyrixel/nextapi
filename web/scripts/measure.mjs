@@ -53,10 +53,33 @@ async function measure(mode, browser) {
         page.on('request', (request) => {
           const u = new URL(request.url())
           if (u.pathname.startsWith('/assets/')) requests.add(u.pathname.slice(1))
-          if (u.hostname !== '127.0.0.1' || request.method() !== 'GET') errors.push('Unexpected network request')
+          const probe = name === 'accounts' && u.pathname === '/api/v2/admin/accounts/1/health' && request.method() === 'POST'
+          const confirm = name === 'checkout' && u.pathname === '/api/v2/orders/1/confirm' && request.method() === 'POST'
+          if (u.hostname !== '127.0.0.1' || (request.method() !== 'GET' && !confirm && !probe)) errors.push('Unexpected network request')
         })
         const location = new URL(url, server.resolvedUrls.local[0])
         location.searchParams.set('lang', mobile ? 'en' : 'zh')
+        await page.route('**/api/v2/public/integrations', route => route.fulfill({
+          json: { enabled: true, providers: [], methods: [] },
+        }))
+        if (name === 'accounts') {
+          await page.route('**/api/v2/admin/accounts', route => route.fulfill({ json: { items: [
+            { id: '1', name: 'A', enabled: true, platform: 'openai', access_mode: 'oauth', configured: true },
+            { id: '2', name: 'B', enabled: false, platform: 'claude', access_mode: 'oauth', configured: true },
+          ] } }))
+          await page.route('**/api/v2/admin/accounts/1/health', route => route.fulfill({
+            json: { status: 'healthy', expires_at: new Date().toISOString() },
+          }))
+        }
+        if (name === 'checkout') {
+          let status = 'pending'
+          await page.route(url => ['/api/v2/orders/1', '/api/v2/orders/1/confirm'].includes(url.pathname), route => {
+            if (route.request().method() === 'POST') status = 'paid'
+            return route.fulfill({ json: {
+              id: '1', status, total: { currency: 'USD', minor_units: '10000', scale: 2 },
+            } })
+          })
+        }
         await page.goto(location.href)
         await page.locator('main h1').waitFor({ timeout: 8000 })
         const ready = await page.evaluate(

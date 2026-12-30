@@ -7,13 +7,13 @@ import { Notice } from '../../shared/ui/Notice'
 
 function Account({ account }: { account: Schema['AccountView'] }) {
   const { t } = useTranslation('accounts')
-  const { data } = useIntegrations()
+  const { data, isError } = useIntegrations()
   const start = useAuthorization()
   const path = { id: account.id }
   const probe = useMutation({
     mutationFn: (operation: 'checkAccount' | 'refreshAccount') => api(operation, { path }),
   })
-  const pending = probe.isPending || start.isPending
+  const pending = !account.enabled || probe.isPending || start.isPending
   return (
     <li className="panel grid gap-3">
       <h2 className="font-semibold">{account.name} · {account.platform}</h2>
@@ -28,7 +28,8 @@ function Account({ account }: { account: Schema['AccountView'] }) {
         </>}
       </div>
       {probe.data && <p role="status">{probe.data.status} · {t('expires')} {new Date(probe.data.expires_at).toLocaleString()}</p>}
-      {(start.isError || probe.isError) && <Notice kind="danger" title={t('unavailable', { ns: 'app' })} />}
+      {!account.enabled && <p>{t('readonly')}</p>}
+      {(isError || start.isError || probe.isError) && <Notice kind="danger" title={t('unavailable', { ns: 'app' })} />}
     </li>
   )
 }

@@ -1,61 +1,112 @@
-use inference::{ProxyPolicy, Transport};
-use std::time::Duration;
-use wire::Payload;
+#[cfg(feature = "fixtures")]
+use core_types::{AccountId, CallId};
+use inference::chat::{Chat, Proof};
+use std::collections::VecDeque;
+use wire::{
+    chat::{Part, ResponseDecoder},
+    messages,
+};
 
-pub struct EndpointPolicy {
-    pub destination: String,
-    pub allowed_hosts: Vec<String>,
-    pub proxy: ProxyPolicy,
-    pub transport: Transport,
-    pub max_redirects: u8,
-    pub deadline: Duration,
-    pub response_limit: u64,
+#[cfg(feature = "fixtures")]
+#[path = "simulated.rs"]
+pub mod simulated;
+
+pub(crate) enum Decoder {
+    Chat(ResponseDecoder),
+    Messages(messages::Parser),
 }
 
-#[allow(dead_code)]
-pub struct Network {
-    pub(crate) client: reqwest::Client,
-}
-
-#[allow(dead_code)]
-pub struct ResponseSource {
+pub struct Exchange {
     response: reqwest::Response,
-    remaining_bytes: u64,
+    #[cfg(feature = "fixtures")]
+    pull: Option<(AccountId, CallId)>,
+    decoder: Option<Decoder>,
+    pending: VecDeque<Part>,
 }
 
-#[derive(Debug)]
-pub enum TransportFailure {
-    TargetDenied,
-    AddressDenied,
-    ProxyUnavailable,
-    RedirectDenied,
-    NotSent,
-    Unknown,
-    Timeout,
+fn check_response(response: &reqwest::Response, stream: bool) -> Result<(), Proof> {
+    let media = if stream {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    if response.status() != 200
+        || response.headers().get_all("content-type").iter().count() != 1
+        || response.headers().contains_key("content-encoding")
+        || response
+            .content_length()
+            .is_some_and(|n| n > wire::chat::LIMITS.total_bytes as u64)
+        || response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(';').next())
+            .is_none_or(|s| !s.trim().eq_ignore_ascii_case(media))
+    {
+        return Err(Proof::Unknown);
+    }
+    Ok(())
 }
 
-impl Network {
-    fn builder(timeout: Duration) -> reqwest::ClientBuilder {
-        reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .connect_timeout(timeout)
+impl Exchange {
+    pub async fn next(&mut self, input: &Chat) -> Result<Part, Proof> {
+        loop {
+            if let Some(part) = self.pending.pop_front() {
+                return Ok(part);
+            }
+            match self.response.chunk().await.map_err(|_| Proof::Unknown)? {
+                Some(chunk) => {
+                    let parts = match self.decoder.as_mut().ok_or(Proof::Unknown)? {
+                        Decoder::Chat(decoder) => decoder.push(&chunk, &input.model, input.stream),
+                        Decoder::Messages(decoder) => {
+                            decoder.push(&chunk, &input.model, input.stream)
+                        }
+                    };
+                    self.pending.extend(parts.map_err(|_| Proof::Unknown)?);
+                }
+                None => {
+                    #[cfg(feature = "fixtures")]
+                    if let Some(value) = self.response.headers().get("x-simulation-next-bound") {
+                        let Some(Decoder::Chat(decoder)) = &mut self.decoder else {
+                            return Err(Proof::Unknown);
+                        };
+                        if self.pull.is_none() {
+                            return Err(Proof::Unknown);
+                        }
+                        let next = value
+                            .to_str()
+                            .ok()
+                            .and_then(|s| s.parse().ok())
+                            .ok_or(Proof::Unknown)?;
+                        return decoder
+                            .checkpoint(next, input.max_tokens.unwrap_or(30))
+                            .map_err(|_| Proof::Unknown);
+                    }
+                    return match self.decoder.take().ok_or(Proof::Unknown)? {
+                        Decoder::Chat(decoder) => decoder.finish(&input.model, input.stream),
+                        Decoder::Messages(decoder) => decoder.finish(&input.model, input.stream),
+                    }
+                    .map_err(|_| Proof::Unknown);
+                }
+            }
+        }
     }
+}
 
-    pub fn new(timeout: Duration) -> Result<Self, TransportFailure> {
-        let client = Self::builder(timeout)
-            .build()
-            .map_err(|_| TransportFailure::NotSent)?;
-        Ok(Self { client })
-    }
-
-    pub async fn connect(
-        &self,
-        _policy: &EndpointPolicy,
-        _request: Payload,
-    ) -> Result<ResponseSource, TransportFailure> {
-        todo!()
+impl Exchange {
+    pub(crate) fn start(
+        response: reqwest::Response,
+        decoder: Decoder,
+        stream: bool,
+    ) -> Result<Self, Proof> {
+        check_response(&response, stream)?;
+        Ok(Self {
+            response,
+            decoder: Some(decoder),
+            pending: VecDeque::new(),
+            #[cfg(feature = "fixtures")]
+            pull: None,
+        })
     }
 }
 

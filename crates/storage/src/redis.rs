@@ -71,13 +71,36 @@ impl RedisWaitRoom {
             .map_err(|_| Error::Unavailable)
     }
 
-    pub async fn throttle_login(&self) -> Result<(), Error> {
-        let used:i64=Script::new("local n=redis.call('incr',KEYS[1]); if n==1 then redis.call('expire',KEYS[1],60) end; return n")
-            .key("nextapi.login").invoke_async(&mut self.connection.clone()).await.map_err(|_|Error::Unavailable)?;
-        if used > 60 {
+    pub async fn throttle(
+        &self,
+        ip: std::net::IpAddr,
+        category: &str,
+        limit: i64,
+    ) -> Result<(), Error> {
+        let used: i64 = Script::new(
+            "
+            if tonumber(redis.call('get',KEYS[2]) or 0)>=30 then return -1 end
+            local n=redis.call('incr',KEYS[1])
+            if n==1 then redis.call('expire',KEYS[1],60) end
+            return n",
+        )
+        .key(format!("nextapi.{{{ip}}}.{category}"))
+        .key(format!("nextapi.{{{ip}}}.invalid"))
+        .invoke_async(&mut self.connection.clone())
+        .await
+        .map_err(|_| Error::Unavailable)?;
+        if used < 0 || used > limit {
             return Err(Error::Rate);
         }
         Ok(())
+    }
+
+    pub async fn reject_identity(&self, ip: std::net::IpAddr) -> Result<(), Error> {
+        Script::new("if redis.call('incr',KEYS[1])==1 then redis.call('expire',KEYS[1],60) end")
+            .key(format!("nextapi.{{{ip}}}.invalid"))
+            .invoke_async(&mut self.connection.clone())
+            .await
+            .map_err(|_| Error::Unavailable)
     }
 
     async fn update(&self, resource: i64, call: i64, action: &str, ttl: u64) -> Result<i64, Error> {

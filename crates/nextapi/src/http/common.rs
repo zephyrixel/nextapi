@@ -24,7 +24,8 @@ pub type Result<T, E = ErrorCode> = std::result::Result<T, E>;
 tokio::task_local! {static REQUEST_ID:String;}
 
 pub async fn context(req: Request, next: Next) -> Response {
-    let request_id = rand::random::<u64>().to_string();
+    let id = rand::random::<u64>();
+    let request_id = id.to_string();
     REQUEST_ID
         .scope(request_id.clone(), async move {
             let payment_callback = req.uri().path().starts_with("/payments/");
@@ -43,17 +44,27 @@ pub async fn context(req: Request, next: Next) -> Response {
                 res = code.into_response();
                 if matches!(
                     status,
-                    StatusCode::METHOD_NOT_ALLOWED | StatusCode::PAYLOAD_TOO_LARGE
+                    StatusCode::METHOD_NOT_ALLOWED
+                        | StatusCode::PAYLOAD_TOO_LARGE
+                        | StatusCode::UNSUPPORTED_MEDIA_TYPE
                 ) {
                     *res.status_mut() = status
                 }
             }
-            res.headers_mut()
-                .insert("x-request-id", request_id.parse().unwrap());
-            res.headers_mut()
-                .insert("cache-control", "no-store".parse().unwrap());
-            res.headers_mut()
-                .insert("x-content-type-options", "nosniff".parse().unwrap());
+            let headers = res.headers_mut();
+            headers.insert("x-request-id", id.into());
+            for (name, value) in [
+                ("cache-control", "no-store"),
+                ("x-content-type-options", "nosniff"),
+                ("referrer-policy", "no-referrer"),
+                ("x-frame-options", "DENY"),
+                (
+                    "content-security-policy",
+                    "base-uri 'self'; object-src 'none'; frame-ancestors 'none'",
+                ),
+            ] {
+                headers.insert(name, axum::http::HeaderValue::from_static(value));
+            }
             res
         })
         .await
@@ -85,28 +96,33 @@ impl From<StorageError> for ErrorCode {
 }
 impl IntoResponse for ErrorCode {
     fn into_response(self) -> Response {
+        self.response(None)
+    }
+}
+
+impl ErrorCode {
+    pub(crate) fn response(self, retry_after: Option<u32>) -> Response {
         use ErrorCode::*;
         let status = match self {
-            InvalidInput => 400,
-            Unauthenticated => 401,
-            Forbidden => 403,
-            NotFound => 404,
-            Conflict => 409,
-            RevisionMismatch => 412,
-            Unsatisfied => 422,
-            PreconditionRequired => 428,
-            RateLimited | Capacity => 429,
-            Upstream => 502,
-            Unavailable => 503,
-            Timeout => 504,
+            InvalidInput => StatusCode::BAD_REQUEST,
+            Unauthenticated => StatusCode::UNAUTHORIZED,
+            Forbidden => StatusCode::FORBIDDEN,
+            NotFound => StatusCode::NOT_FOUND,
+            Conflict => StatusCode::CONFLICT,
+            RevisionMismatch => StatusCode::PRECONDITION_FAILED,
+            Unsatisfied => StatusCode::UNPROCESSABLE_ENTITY,
+            PreconditionRequired => StatusCode::PRECONDITION_REQUIRED,
+            RateLimited | Capacity => StatusCode::TOO_MANY_REQUESTS,
+            Upstream => StatusCode::BAD_GATEWAY,
+            Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Timeout => StatusCode::GATEWAY_TIMEOUT,
         };
-        let status = StatusCode::from_u16(status).unwrap();
         let request_id = REQUEST_ID.try_with(Clone::clone).unwrap_or_default();
         let message = status
             .canonical_reason()
             .unwrap_or("Request failed")
             .to_owned();
-        (
+        let mut response = (
             status,
             [("x-request-id", request_id.clone())],
             Json(ErrorEnvelope {
@@ -115,11 +131,15 @@ impl IntoResponse for ErrorCode {
                     message,
                     request_id,
                     field_errors: None,
-                    retry_after_ms: None,
+                    retry_after_ms: retry_after.map(|n| n.saturating_mul(1000)),
                 },
             }),
         )
-            .into_response()
+            .into_response();
+        if let Some(seconds) = retry_after {
+            response.headers_mut().insert("retry-after", seconds.into());
+        }
+        response
     }
 }
 
@@ -130,13 +150,22 @@ pub fn digest(data: impl AsRef<[u8]>) -> Vec<u8> {
     Sha256::digest(data).to_vec()
 }
 
+pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str> {
+    let mut matches = headers
+        .get_all("cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|line| line.split(';'))
+        .filter_map(|field| field.trim().split_once('='))
+        .filter(|(key, _)| *key == name);
+    match (matches.next(), matches.next()) {
+        (Some((_, value)), None) if !value.is_empty() => Ok(value),
+        _ => Err(ErrorCode::Unauthenticated),
+    }
+}
+
 pub fn session_digest(headers: &HeaderMap) -> Result<Vec<u8>> {
-    headers
-        .get("cookie")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(';').find_map(|v| v.trim().strip_prefix("session=")))
-        .map(digest)
-        .ok_or(ErrorCode::Unauthenticated)
+    Ok(digest(cookie(headers, "session")?))
 }
 pub struct User(pub Actor);
 pub struct Admin(pub Actor);

@@ -6,18 +6,16 @@ use commerce::{
 use payments::Rail;
 use storage::pg::payments::Quote;
 
-use super::{
-    common::*,
-    dto::{ErrorCode, SimulatedNotice},
-};
+use super::{common::*, dto::ErrorCode};
 
+#[cfg(feature = "fixtures")]
 pub async fn receive(
     State(app): State<Services>,
-    Json(notice): Json<SimulatedNotice>,
+    Json(notice): Json<super::dto::SimulatedNotice>,
 ) -> Result<StatusCode> {
-    if app.integrations.is_some() {
+    let crate::Deployment::Fixtures { rail, .. } = &app.deployment else {
         return Err(ErrorCode::NotFound);
-    }
+    };
     let order = core_types::OrderId::try_from(id(&notice.order_id)?)
         .map_err(|_| ErrorCode::InvalidInput)?;
     let payment = commerce::top_up::Payment {
@@ -26,7 +24,7 @@ pub async fn receive(
         transaction: id(&notice.transaction_id)?,
         minor: id(&notice.minor_units)?,
     };
-    if notice.currency != "USD" || !app.rail.verify_notice(payment, &notice.proof) {
+    if notice.currency != "USD" || !rail.verify_notice(payment, &notice.proof) {
         return Err(ErrorCode::Forbidden);
     }
     app.store.confirm(payment).await?;
@@ -45,14 +43,13 @@ pub fn quote(rail: &Rail) -> Quote {
 }
 
 fn original<'a>(app: &'a Services, q: &Quote) -> Result<&'a Rail> {
-    app.integrations
-        .as_ref()
+    app.integrations()
         .and_then(|i| i.rails.values().find(|r| quote(r) == *q))
         .ok_or(ErrorCode::Unsatisfied)
 }
 
 pub async fn create(app: &Services, owner: i64, id: i64, rail: &Rail) -> Result<()> {
-    let config = app.integrations.as_ref().ok_or(ErrorCode::Unavailable)?;
+    let config = app.integrations().ok_or(ErrorCode::Unavailable)?;
     let row = app.store.order(owner, id).await?;
     let request = commerce::ChargeRequest {
         order: id.try_into().map_err(|_| ErrorCode::InvalidInput)?,
@@ -113,8 +110,7 @@ pub async fn notify(
     body: Bytes,
 ) -> Result<Response> {
     let rail = app
-        .integrations
-        .as_ref()
+        .integrations()
         .and_then(|i| i.rails.get(method.as_str()))
         .ok_or(ErrorCode::NotFound)?;
     let method = match http {

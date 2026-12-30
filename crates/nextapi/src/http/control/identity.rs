@@ -47,7 +47,12 @@ pub async fn create_session(
     State(app): State<Services>,
     Json(input): Json<SessionRequest>,
 ) -> Result<Response> {
-    app.waiting.throttle_login().await?;
+    if input.name.trim().is_empty()
+        || input.name.len() > 96
+        || !(12..=256).contains(&input.password.len())
+    {
+        return Err(ErrorCode::Unauthenticated);
+    }
     let _permit = app
         .login_budget
         .try_acquire()

@@ -3,6 +3,7 @@ use super::*;
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PaymentMethod {
+    #[cfg(feature = "fixtures")]
     Simulated,
     Easypay,
     Alipay,
@@ -91,6 +92,7 @@ pub struct WalletView {
     pub currency: String,
 }
 
+#[cfg(feature = "fixtures")]
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SimulatedNotice {

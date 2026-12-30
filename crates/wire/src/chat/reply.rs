@@ -8,7 +8,7 @@ use crate::{
 use inference::chat::ServiceTier;
 use serde::{Deserialize, Serialize};
 
-pub(crate) const LIMITS: DecodeBudget = DecodeBudget {
+pub const LIMITS: DecodeBudget = DecodeBudget {
     total_bytes: 1 << 20,
     event_bytes: 64 << 10,
     batch_events: 512,
@@ -33,6 +33,12 @@ struct Usage {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Text {
+    // These fields are often null or empty in an ordinary Chat completion.
+    // A non-empty refusal or annotation needs an explicit representation.
+    #[serde(default, skip_serializing, rename = "refusal")]
+    _refusal: Option<()>,
+    #[serde(default, skip_serializing, rename = "annotations")]
+    _annotations: Option<[(); 0]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tool_calls: Vec<tools::Fragment>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -85,6 +91,7 @@ pub struct ResponseDecoder {
     calls: super::Calls,
     frames: FrameState,
     source: Option<String>,
+    upstream: Option<String>,
     pending: Vec<u8>,
     tier: Option<ServiceTier>,
     usage: Option<inference::chat::Usage>,
@@ -106,6 +113,11 @@ impl ResponseDecoder {
         };
         decoder.calls.declared = tools.to_vec();
         decoder
+    }
+
+    pub fn upstream(mut self, name: &str) -> Self {
+        self.upstream = Some(name.to_owned());
+        self
     }
 
     pub fn push(&mut self, bytes: &[u8], model: &str, stream: bool) -> Result<Vec<Part>, Error> {
@@ -142,8 +154,8 @@ impl ResponseDecoder {
     }
 
     fn parse(&mut self, bytes: &[u8], model: &str, stream: bool) -> Result<Vec<u8>, Error> {
-        let reply: Reply = serde_json::from_slice(bytes).map_err(|_| Error::Malformed)?;
-        if reply.model != model
+        let mut reply: Reply = serde_json::from_slice(bytes).map_err(|_| Error::Malformed)?;
+        if reply.model != self.upstream.as_deref().unwrap_or(model)
             || reply.object
                 != if stream {
                     "chat.completion.chunk"
@@ -154,6 +166,10 @@ impl ResponseDecoder {
             || self.source.get_or_insert_with(|| reply.id.clone()) != &reply.id
         {
             return Err(Error::ModelConflict);
+        }
+        if self.upstream.is_some() {
+            reply.model = model.to_owned();
+            reply.id = self.renderer.call.to_string();
         }
         if let Some(tier) = reply.service_tier
             && *self.tier.get_or_insert(tier) != tier
@@ -204,6 +220,7 @@ impl ResponseDecoder {
         if let Some(u) = &reply.usage {
             let cached_input = u.prompt_tokens_details.and_then(|d| d.cached_tokens);
             if !self.stopped
+                || u.total_tokens == 0
                 || cached_input.is_some_and(|cached| cached > u.prompt_tokens)
                 || self.usage.is_some()
                 || u.prompt_tokens.checked_add(u.completion_tokens) != Some(u.total_tokens)

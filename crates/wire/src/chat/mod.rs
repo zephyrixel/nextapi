@@ -12,9 +12,9 @@ pub struct Parser {
 }
 
 mod bridge;
-pub use bridge::{Format, MessagesRequest, ResponsesRequest};
+pub use bridge::{CountRequest, Format, MessagesRequest, ResponsesRequest};
 mod calls;
 pub(crate) use calls::Calls;
 mod reply;
-pub(crate) use reply::LIMITS;
+pub use reply::LIMITS;
 pub use reply::{Part, ResponseDecoder};

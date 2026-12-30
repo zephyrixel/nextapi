@@ -1,6 +1,6 @@
 //! Native Messages exchange with validated text and string-only function blocks.
 mod request;
-pub use request::request;
+pub use request::{count_request, request, request_for};
 
 use crate::{
     DecodeError as Error,
@@ -30,23 +30,34 @@ impl Stop {
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Meter {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_read_input_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_creation_input_tokens: Option<u32>,
     input_tokens: u32,
     output_tokens: u32,
 }
 
 impl Meter {
     fn usage(&self) -> Result<Usage, Error> {
-        let total = self
+        // A cache write has its own tariff. Do not silently price it as a read.
+        if self.cache_creation_input_tokens.unwrap_or_default() != 0 {
+            return Err(Error::Malformed);
+        }
+        let input = self
             .input_tokens
+            .checked_add(self.cache_read_input_tokens.unwrap_or_default())
+            .ok_or(Error::Malformed)?;
+        let total = input
             .checked_add(self.output_tokens)
+            .filter(|n| *n > 0)
             .ok_or(Error::Malformed)?;
         Ok(Usage {
-            cached_input: None,
+            cached_input: self.cache_read_input_tokens,
             tier: None,
             total,
-            input: Some(self.input_tokens),
+            input: Some(input),
         })
     }
 }
@@ -79,8 +90,8 @@ struct Document {
 }
 
 impl Document {
-    fn bind(&mut self, call: i64, model: &str) -> Result<(), Error> {
-        if self.model != model
+    fn bind(&mut self, call: i64, model: &str, upstream: Option<&str>) -> Result<(), Error> {
+        if self.model != upstream.unwrap_or(model)
             || self.id.is_empty()
             || self.kind != "message"
             || self.role != "assistant"
@@ -88,6 +99,7 @@ impl Document {
             return Err(Error::Malformed);
         }
         self.id = call.to_string();
+        self.model = model.to_owned();
         Ok(())
     }
 }
@@ -96,6 +108,12 @@ impl Document {
 #[serde(deny_unknown_fields)]
 struct Output {
     output_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_read_input_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_creation_input_tokens: Option<u32>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -142,6 +160,7 @@ pub struct Parser {
     meter: Option<Meter>,
     pending: Vec<u8>,
     call: i64,
+    upstream: Option<String>,
 }
 
 impl Parser {
@@ -152,6 +171,11 @@ impl Parser {
         };
         parser.calls.declared = tools.to_vec();
         parser
+    }
+
+    pub fn upstream(mut self, name: &str) -> Self {
+        self.upstream = Some(name.to_owned());
+        self
     }
 
     pub fn push(&mut self, bytes: &[u8], model: &str, stream: bool) -> Result<Vec<Part>, Error> {
@@ -172,7 +196,8 @@ impl Parser {
                 (State::Start, Event::MessageStart { message })
                     if message.content.is_empty() && message.stop_reason.is_none() =>
                 {
-                    message.bind(self.call, model)?;
+                    message.bind(self.call, model, self.upstream.as_deref())?;
+                    message.usage.usage()?;
                     self.meter = Some(message.usage);
                     self.state = State::Block(0);
                     "message_start"
@@ -229,7 +254,15 @@ impl Parser {
                 (State::Block(1..), Event::MessageDelta { delta, usage }) => {
                     delta.stop_reason.validate(&self.calls)?;
                     let meter = self.meter.as_mut().ok_or(Error::EventOrder)?;
-                    if usage.output_tokens < meter.output_tokens {
+                    if usage.output_tokens < meter.output_tokens
+                        || usage
+                            .input_tokens
+                            .is_some_and(|input| input != meter.input_tokens)
+                        || usage.cache_read_input_tokens.is_some_and(|cached| {
+                            cached != meter.cache_read_input_tokens.unwrap_or_default()
+                        })
+                        || usage.cache_creation_input_tokens.unwrap_or_default() != 0
+                    {
                         return Err(Error::Malformed);
                     }
                     meter.output_tokens = usage.output_tokens;
@@ -278,7 +311,7 @@ impl Parser {
         }
         let mut reply: Document =
             serde_json::from_slice(&self.pending).map_err(|_| Error::Malformed)?;
-        reply.bind(self.call, model)?;
+        reply.bind(self.call, model, self.upstream.as_deref())?;
         if reply.content.is_empty() {
             return Err(Error::Malformed);
         }

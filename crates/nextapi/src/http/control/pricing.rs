@@ -170,7 +170,7 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
     }) {
         return Err(ErrorCode::Unsatisfied);
     }
-    let c = app
+    let mut c = app
         .store
         .catalog_for(
             id(&body.group_id)?,
@@ -179,6 +179,12 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
             if images { "images" } else { "total_tokens" },
         )
         .await?;
+    let route = app
+        .deployment
+        .route(&c.platform, &body.model, &body.operation)
+        .ok_or(ErrorCode::Unsatisfied)?;
+    route.select(&mut c);
+    let upstream = route.model(&body.model).to_owned();
     let candidates = c
         .selection
         .candidates
@@ -188,7 +194,7 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
             account_id: a.get().to_string(),
             rank: i as u32 + 1,
             platform: c.platform.clone(),
-            upstream_model: body.model.clone(),
+            upstream_model: upstream.clone(),
             factors: vec!["utilization".into(), "id".into()],
         })
         .collect();
@@ -198,7 +204,7 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
         .into_iter()
         .map(|a| Exclusion {
             account_id: a.get().to_string(),
-            reason: "disabled_or_zero_capacity".into(),
+            reason: "ineligible_account".into(),
         })
         .collect();
     if body.service_tier.is_some() && (images || body.meter.is_none()) {
@@ -255,7 +261,7 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
         matched_rule: c.route.to_string(),
         pricing_source: c.price.to_string(),
         public_model: body.model.clone(),
-        channel_model: body.model,
+        channel_model: upstream,
         candidates,
         exclusions,
         price: amount.map(|a| money(storage::pg::numeric(&a).to_string())),

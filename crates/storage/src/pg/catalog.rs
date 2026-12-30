@@ -158,13 +158,81 @@ pub struct Price {
     pub from: Time,
     pub to: Time,
 }
+#[derive(sqlx::FromRow)]
+pub struct Model {
+    pub revision: i64,
+    pub model: String,
+    pub billable: bool,
+    pub platform: String,
+    pub providers: Vec<String>,
+}
+
 pub struct Catalog {
+    authorizations: std::collections::BTreeMap<AccountId, (String, i64)>,
     pub platform: String,
     pub revision: i64,
     pub route: i64,
     pub price: i64,
     pub rate: Rate,
     pub selection: Selection,
+}
+
+impl Catalog {
+    pub fn into_plan(
+        self,
+        invocation: gateway::chat::Invocation,
+        model: String,
+        stream: bool,
+        bound: u32,
+        dimension: &'static str,
+    ) -> Result<gateway::chat::Plan> {
+        if self.selection.candidates.is_empty() {
+            return Err(Error::Denied);
+        }
+        Ok(gateway::chat::Plan {
+            authorizations: self
+                .authorizations
+                .into_iter()
+                .map(|(a, (_, generation))| (a, generation))
+                .collect(),
+            platform: self.platform,
+            turn_digest: None,
+            invocation,
+            model,
+            stream,
+            price: self.price,
+            route: self.route,
+            revision: self.revision,
+            candidates: self.selection.candidates,
+            excluded: self
+                .selection
+                .excluded
+                .into_iter()
+                .map(AccountId::get)
+                .collect(),
+            bound,
+            dimension,
+        })
+    }
+
+    pub fn require_provider(&mut self, provider: &str) {
+        let Selection {
+            candidates,
+            excluded,
+        } = &mut self.selection;
+        candidates.retain(|account| {
+            if self
+                .authorizations
+                .get(account)
+                .is_some_and(|(name, _)| name == provider)
+            {
+                true
+            } else {
+                excluded.push(*account);
+                false
+            }
+        });
+    }
 }
 
 impl PgStore {
@@ -301,13 +369,15 @@ impl PgStore {
         }
         w.commit().await
     }
-    pub async fn models(
-        &self,
-        groups: &[i64],
-        dimension: &str,
-    ) -> Result<Vec<(i64, String, bool, String)>> {
-        Ok(sqlx::query_as("SELECT g.revision,r.model,EXISTS(SELECT FROM prices p WHERE p.group_id=g.id AND p.model=r.model AND p.dimension=$2 AND now()>=starts_at AND now()<ends_at),ch.platform
-          FROM routes r JOIN channels ch ON ch.group_id=r.group_id JOIN groups g ON g.id=r.group_id WHERE g.id=ANY($1) ORDER BY g.id,r.model").bind(groups).bind(dimension).fetch_all(&self.ordinary).await?)
+    pub async fn models(&self, groups: &[i64], dimension: &str) -> Result<Vec<Model>> {
+        Ok(sqlx::query_as("SELECT g.revision,r.model,ch.platform,
+            EXISTS(SELECT FROM prices p WHERE p.group_id=g.id AND p.model=r.model
+                AND p.dimension=$2 AND now()>=starts_at AND now()<ends_at) billable,
+            ARRAY(SELECT DISTINCT coalesce(a.provider,'') FROM inference_accounts a
+                  WHERE a.group_id=g.id) providers
+            FROM routes r JOIN channels ch ON ch.group_id=r.group_id JOIN groups g ON g.id=r.group_id
+            WHERE g.id=ANY($1) ORDER BY g.id,r.model")
+            .bind(groups).bind(dimension).fetch_all(&self.ordinary).await?)
     }
     pub async fn catalog(&self, group: i64, model: &str, at: Option<Time>) -> Result<Catalog> {
         self.catalog_for(group, model, at, "total_tokens").await
@@ -329,23 +399,31 @@ impl PgStore {
             rate: Rate,
             id: i64,
             enabled: bool,
+            provider: Option<String>,
+            generation: Option<i64>,
             ceiling: i32,
             used: i64,
         }
-        let rows:Vec<Row>=sqlx::query_as("SELECT ch.platform,g.revision,r.id route,p.id price,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,a.id,a.enabled,c.ceiling,
+        let rows:Vec<Row>=sqlx::query_as("SELECT ch.platform,g.revision,r.id route,p.id price,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,a.id,ia.id IS NOT NULL enabled,ia.provider,ia.generation,c.ceiling,
             (SELECT count(*) FROM slot s WHERE s.kind='account' AND s.resource_id=a.id AND (s.expires_at>now() OR s.hold_until_confirmed)) used
             FROM groups g JOIN channels ch ON ch.group_id=g.id JOIN routes r ON r.group_id=g.id
             JOIN LATERAL (SELECT id,unit_price,output_unit_price,cached_input_unit_price,flex_multiplier,denominator,factors,steps FROM prices WHERE group_id=g.id AND model=r.model AND dimension=$4
                  AND starts_at<=coalesce($3,now()) AND ends_at>coalesce($3,now()) ORDER BY priority,id DESC LIMIT 1) p ON true
             JOIN account_groups ag ON ag.group_id=g.id JOIN accounts a ON a.id=ag.account_id
             JOIN capacity c ON c.kind='account' AND c.resource_id=a.id
+            LEFT JOIN inference_accounts ia ON ia.id=a.id AND ia.group_id=g.id
             WHERE g.id=$1 AND r.model=$2").bind(group).bind(model).bind(at).bind(dimension).fetch_all(&self.ordinary).await?;
         let info = rows.first().ok_or(Error::Denied)?;
+        let mut authorizations = std::collections::BTreeMap::new();
         let mut options = rows
             .iter()
             .map(|r| {
+                let account = AccountId::try_from(r.id)?;
+                if let (Some(name), Some(generation)) = (&r.provider, r.generation) {
+                    authorizations.insert(account, (name.clone(), generation));
+                }
                 Ok(OptionState {
-                    account: AccountId::try_from(r.id).map_err(|_| Error::Invalid)?,
+                    account,
                     enabled: r.enabled,
                     ceiling: r.ceiling as u32,
                     in_use: r.used as u32,
@@ -353,6 +431,7 @@ impl PgStore {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Catalog {
+            authorizations,
             platform: info.platform.clone(),
             revision: info.revision,
             route: info.route,

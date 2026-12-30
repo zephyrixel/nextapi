@@ -1,4 +1,3 @@
-use super::Network;
 use std::{sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
@@ -75,7 +74,8 @@ async fn connect_validates_tls_and_a_slow_consumer_bounds_the_stream() {
         }
     });
     let client = || {
-        Network::builder(LIMIT)
+        reqwest::Client::builder()
+            .connect_timeout(LIMIT)
             .proxy(reqwest::Proxy::https(format!("http://{addr}")).unwrap())
             .read_timeout(LIMIT)
     };

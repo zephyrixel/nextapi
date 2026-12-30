@@ -42,4 +42,5 @@ tokio = { workspace = true, features = ["macros"] }
 workspace = true
 
 [features]
+fixtures = ["providers/fixtures","payments/fixtures"]
 embed-web = []

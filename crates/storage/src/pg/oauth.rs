@@ -19,6 +19,36 @@ pub struct Authorization {
 }
 
 impl PgStore {
+    pub async fn inference_material(
+        &self,
+        account: i64,
+        invocation: &gateway::chat::Invocation,
+        generation: i64,
+        provider: &str,
+    ) -> Result<Vec<u8>> {
+        sqlx::query_scalar(
+            "SELECT auth.sealed FROM inference_accounts a
+            JOIN account_authorizations auth ON auth.account_id=a.id
+            JOIN grants k ON k.group_id=a.group_id
+            JOIN users u ON u.id=k.user_id AND u.enabled
+            JOIN memberships m ON m.user_id=u.id AND m.group_id=k.group_id
+            JOIN operator_settings cfg ON cfg.section='gateway' AND cfg.enabled
+            WHERE a.id=$1 AND a.group_id=$2 AND a.generation=$3 AND a.provider=$4
+              AND k.id=$5 AND k.revision=$6 AND k.active AND k.user_id=$7
+              AND (k.expires_at IS NULL OR k.expires_at>now())",
+        )
+        .bind(account)
+        .bind(invocation.group.get())
+        .bind(generation)
+        .bind(provider)
+        .bind(invocation.grant.get())
+        .bind(invocation.revision)
+        .bind(invocation.user.get())
+        .fetch_optional(&self.ordinary)
+        .await?
+        .ok_or(Error::Stale)
+    }
+
     pub async fn start_flow(&self, state: &[u8], browser: &[u8], flow: Flow) -> Result<()> {
         sqlx::query("INSERT INTO authorization_flows(state_digest,browser_digest,provider,verifier,session_digest,account_id,register)
             VALUES($1,$2,$3,$4,$5,$6,$7)")
@@ -112,7 +142,7 @@ impl PgStore {
         let mut tx = self.ordinary.begin().await?;
         let actor:i64=sqlx::query_scalar("SELECT u.id FROM sessions s JOIN users u ON u.id=s.user_id
             JOIN accounts a ON a.id=$2 WHERE s.digest=$1 AND u.enabled AND u.admin AND u.revision=s.revision
-            AND s.expires_at>clock_timestamp() AND a.platform=$3 FOR SHARE")
+            AND s.expires_at>clock_timestamp() AND a.platform=$3 AND a.enabled FOR SHARE")
             .bind(session).bind(account).bind(platform).fetch_optional(&mut *tx).await?.ok_or(Error::Forbidden)?;
         sqlx::query("INSERT INTO account_authorizations(account_id,provider,sealed,expires_at) VALUES($1,$2,$3,$4)
             ON CONFLICT(account_id) DO UPDATE SET provider=$2,sealed=$3,expires_at=$4,
@@ -140,6 +170,18 @@ impl PgStore {
         Ok(())
     }
 
+    pub async fn recheck_authorization(&self, account: i64, generation: i64) -> Result<()> {
+        sqlx::query(
+            "UPDATE account_authorizations SET health='unknown',next_check=now()
+            WHERE account_id=$1 AND generation=$2 AND leased_until IS NULL",
+        )
+        .bind(account)
+        .bind(generation)
+        .execute(&self.renewal)
+        .await?;
+        Ok(())
+    }
+
     pub async fn due_authorizations(&self) -> Result<Vec<i64>> {
         sqlx::query("DELETE FROM authorization_flows WHERE expires_at<=now()")
             .execute(&self.renewal)
@@ -158,7 +200,7 @@ impl PgStore {
         sqlx::query_as(
             "UPDATE account_authorizations SET generation=nextval('entity_id'),
             leased_until=clock_timestamp()+interval '45 seconds'
-            WHERE account_id=$1 AND (leased_until IS NULL OR leased_until<=clock_timestamp())
+            WHERE account_id=$1 AND EXISTS(SELECT FROM accounts WHERE id=$1 AND enabled) AND (leased_until IS NULL OR leased_until<=clock_timestamp())
             RETURNING account_id,provider,sealed,generation,expires_at",
         )
         .bind(account)
@@ -172,6 +214,7 @@ impl PgStore {
     pub async fn save_rotation(&self, auth: &Authorization) -> Result<()> {
         sqlx::query("UPDATE account_authorizations SET sealed=$3,expires_at=$4,health='unknown',
             next_check=now() WHERE account_id=$1 AND generation=$2 AND leased_until>clock_timestamp()
+            AND EXISTS(SELECT FROM accounts WHERE id=$1 AND enabled)
             RETURNING account_id")
             .bind(auth.account_id).bind(auth.generation).bind(&auth.sealed).bind(auth.expires_at)
             .fetch_optional(&self.renewal).await?.ok_or(Error::Stale)?;
@@ -184,7 +227,8 @@ impl PgStore {
             WHEN $3='revoked' THEN 'infinity'::timestamptz
             WHEN $3='healthy' THEN greatest(now()+interval '30 seconds',least(expires_at-interval '2 minutes',now()+interval '10 minutes'))
             ELSE now()+interval '2 minutes' END
-            WHERE account_id=$1 AND generation=$2 AND leased_until>clock_timestamp() RETURNING checked_at")
+            WHERE account_id=$1 AND generation=$2 AND leased_until>clock_timestamp()
+            AND EXISTS(SELECT FROM accounts WHERE id=$1 AND enabled) RETURNING checked_at")
             .bind(auth.account_id).bind(auth.generation).bind(status)
             .fetch_optional(&self.renewal).await?.ok_or(Error::Stale)
     }

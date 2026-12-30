@@ -53,7 +53,6 @@ export const endpoints = {
   "retryFulfillment": { method: 'POST', path: "/api/v2/admin/orders/{id}/fulfill" },
   "revokeKey": { method: 'DELETE', path: "/api/v2/keys/{id}" },
   "setPermissions": { method: 'PUT', path: "/api/v2/admin/users/{id}/permissions" },
-  "simulateNotice": { method: 'POST', path: "/api/v2/orders/{id}/notice" },
   "startAuthorization": { method: 'POST', path: "/api/v2/oauth/{provider}/start" },
   "updateAccount": { method: 'PATCH', path: "/api/v2/admin/accounts/{id}" },
   "updateKey": { method: 'PATCH', path: "/api/v2/keys/{id}" },

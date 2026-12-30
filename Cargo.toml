@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/outbound",
     "crates/core-types",
     "crates/inference",
     "crates/wire",
@@ -21,6 +22,7 @@ version = "0.1.0"
 publish = false
 
 [workspace.dependencies]
+outbound = { path = "crates/outbound" }
 core-types = { path = "crates/core-types" }
 inference = { path = "crates/inference" }
 wire = { path = "crates/wire" }

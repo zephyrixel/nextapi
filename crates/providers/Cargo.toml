@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+outbound.workspace = true
 base64.workspace = true
 url.workspace = true
 serde.workspace = true
@@ -25,3 +26,6 @@ tokio = { workspace = true, features = ["net", "macros", "io-util"] }
 
 [lints]
 workspace = true
+
+[features]
+fixtures = []

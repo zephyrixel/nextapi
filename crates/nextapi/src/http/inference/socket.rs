@@ -145,7 +145,7 @@ async fn exchange(
     )
     .await?;
     while let Some(frame) = rx.recv().await {
-        let bytes = frame?;
+        let bytes = frame.map_err(|failure| failure.code)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| ErrorCode::Upstream)?;
         // The renderer owns event boundaries. A single upstream chunk may
         // produce several events, each sent as its own WebSocket message.

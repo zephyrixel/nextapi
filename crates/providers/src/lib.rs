@@ -4,10 +4,11 @@ pub mod catalog;
 pub mod connector;
 pub mod oauth;
 pub mod probe;
-pub mod simulated;
+#[cfg(feature = "fixtures")]
+pub use transport::simulated;
 pub mod transport;
 pub use auth::*;
 pub use catalog::*;
-pub use connector::*;
+
 pub use probe::*;
 pub use transport::*;

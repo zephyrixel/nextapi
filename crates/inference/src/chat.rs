@@ -64,7 +64,10 @@ pub struct Chat {
     pub tools: Vec<Tool>,
     #[serde(default)]
     pub stream: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        alias = "max_completion_tokens",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub max_tokens: Option<u32>,
 }
 

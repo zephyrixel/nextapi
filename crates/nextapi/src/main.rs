@@ -1,3 +1,4 @@
+#[cfg(feature = "fixtures")]
 mod adapters;
 mod bootstrap;
 mod cli;
@@ -6,19 +7,34 @@ pub mod http;
 mod integrations;
 mod workers;
 
-use payments::simulated::Simulated;
-use providers::simulated::SimulatedConnector;
 use std::sync::Arc;
 use storage::{PgStore, RedisWaitRoom};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 type Services = Arc<Application>;
+enum Deployment {
+    Integration(Box<integrations::Integrations>),
+    #[cfg(feature = "fixtures")]
+    Fixtures {
+        models: providers::simulated::SimulatedConnector,
+        rail: Box<payments::simulated::Simulated>,
+    },
+}
+
+impl Application {
+    fn integrations(&self) -> Option<&integrations::Integrations> {
+        match &self.deployment {
+            Deployment::Integration(config) => Some(config),
+            #[cfg(feature = "fixtures")]
+            Deployment::Fixtures { .. } => None,
+        }
+    }
+}
+
 pub struct Application {
-    integrations: Option<integrations::Integrations>,
+    deployment: Deployment,
     store: PgStore,
     waiting: RedisWaitRoom,
-    models: SimulatedConnector,
-    rail: Simulated,
     origin: String,
     shutdown: CancellationToken,
     tasks: TaskTracker,

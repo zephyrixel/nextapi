@@ -19,7 +19,7 @@ pub(super) fn profiles(operation: &str) -> Result<&'static [InputProfile]> {
         "chat" => &[InputProfile {
             transports: HTTP,
             required: &["model", "messages"],
-            optional: &["stream", "max_tokens", "tools"],
+            optional: &["stream", "max_tokens", "max_completion_tokens", "tools"],
         }],
         "responses" => &[
             InputProfile {
@@ -77,27 +77,35 @@ pub async fn capabilities(
         .store
         .models(&groups, if images { "images" } else { "total_tokens" })
         .await?;
-    let revision = models
-        .iter()
-        .map(|r| r.0.to_string())
-        .collect::<Vec<_>>()
-        .join("-");
     let strings = |values: &[&str]| values.iter().map(|s| (*s).to_owned()).collect();
     let mut entries = Vec::new();
-    for (_, model, billable, platform) in models {
+    for row in models {
+        let Some(route) = app.deployment.route(&row.platform, &row.model, operation) else {
+            continue;
+        };
+        if !route.available(&row.providers) {
+            continue;
+        }
+        let billable = row.billable;
+        let limit = route.limit().to_string();
         for profile in profiles {
             let (dimension, unit, value) = if images {
                 ("images", "image", "1")
             } else {
-                ("total_tokens", "token", "30")
+                ("total_tokens", "token", limit.as_str())
             };
             entries.push(Capability {
-                platform: platform.clone(),
-                access_mode: "local".into(),
+                platform: row.platform.clone(),
+                access_mode: if app.integrations().is_some() {
+                    "oauth"
+                } else {
+                    "local"
+                }
+                .into(),
                 operation: operation.into(),
                 protocols: vec![operation.into()],
                 transports: strings(profile.transports),
-                models: vec![model.clone()],
+                models: vec![row.model.clone()],
                 limits: vec![CapabilityLimit {
                     dimension: dimension.into(),
                     unit: unit.into(),
@@ -114,6 +122,9 @@ pub async fn capabilities(
             });
         }
     }
+    let revision = hex::encode(digest(
+        serde_json::to_vec(&entries).map_err(|_| ErrorCode::Unavailable)?,
+    ));
     Ok(tagged(
         &revision,
         CapabilityCatalog {
@@ -155,6 +166,13 @@ pub async fn create_group(
     Json(body): Json<GroupCreate>,
 ) -> Result<(StatusCode, Json<GroupView>)> {
     if body.mixed || body.models.is_empty() || body.member_ids.is_empty() {
+        return Err(ErrorCode::Unsatisfied);
+    }
+    if let Some(config) = app.integrations()
+        && !config.oauth.values().any(|client| {
+            client.upstream().is_some() && client.upstream() == body.platform.as_deref()
+        })
+    {
         return Err(ErrorCode::Unsatisfied);
     }
     let cmd = command(actor.id, &headers, "create_group", None, &body)?;
@@ -211,8 +229,11 @@ pub async fn create_account(
     Json(body): Json<AccountCreate>,
 ) -> Result<(StatusCode, Json<AccountView>)> {
     let supported = match body.access_mode.as_str() {
-        "local" => matches!(body.platform.as_str(), "simulated" | "compatible"),
-        "oauth" => app.integrations.as_ref().is_some_and(|i| {
+        "local" => {
+            app.integrations().is_none()
+                && matches!(body.platform.as_str(), "simulated" | "compatible")
+        }
+        "oauth" => app.integrations().is_some_and(|i| {
             i.oauth
                 .values()
                 .any(|p| p.upstream() == Some(&body.platform))

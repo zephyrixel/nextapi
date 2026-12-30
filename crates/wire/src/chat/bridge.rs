@@ -54,6 +54,16 @@ pub struct ResponsesRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct CountRequest {
+    #[serde(default)]
+    tools: Vec<MessageTool>,
+    model: String,
+    messages: Vec<TextMessage>,
+    system: Option<Content>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MessagesRequest {
     #[serde(default)]
     tools: Vec<MessageTool>,
@@ -107,6 +117,21 @@ impl ResponsesRequest {
 
 impl MessagesRequest {
     pub fn into_chat(self) -> Option<Chat> {
+        let mut chat = CountRequest {
+            model: self.model,
+            messages: self.messages,
+            system: self.system,
+            tools: self.tools,
+        }
+        .into_chat()?;
+        chat.stream = self.stream;
+        chat.max_tokens = Some(self.max_tokens);
+        Some(chat)
+    }
+}
+
+impl CountRequest {
+    pub fn into_chat(self) -> Option<Chat> {
         let system = match self.system {
             Some(value) => Some(value.text(Format::Messages)?),
             None => None,
@@ -126,8 +151,8 @@ impl MessagesRequest {
                     },
                 })
                 .collect(),
-            max_tokens: Some(self.max_tokens),
-            stream: self.stream,
+            max_tokens: None,
+            stream: false,
         })
     }
 }

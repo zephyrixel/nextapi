@@ -1,4 +1,7 @@
+pub(super) mod models;
 mod relay;
+mod routing;
+use routing::Target;
 pub(super) mod socket;
 mod wait;
 use super::{common::*, dto::ErrorCode};
@@ -66,12 +69,40 @@ impl Timing {
     }
 }
 
+struct DeliveryError {
+    code: ErrorCode,
+    retry_after: Option<u32>,
+}
+
+impl From<ErrorCode> for DeliveryError {
+    fn from(code: ErrorCode) -> Self {
+        Self {
+            code,
+            retry_after: None,
+        }
+    }
+}
+
+impl From<storage::StorageError> for DeliveryError {
+    fn from(error: storage::StorageError) -> Self {
+        ErrorCode::from(error).into()
+    }
+}
+
+impl IntoResponse for DeliveryError {
+    fn into_response(self) -> Response {
+        self.code.response(self.retry_after)
+    }
+}
+
+type Delivery = Result<Vec<u8>, DeliveryError>;
+
 struct Call {
     app: Services,
     plan: Plan,
     input: Chat,
-    format: Format,
-    output: mpsc::Sender<Result<Vec<u8>>>,
+    target: Target,
+    output: mpsc::Sender<Delivery>,
     started: Instant,
     timing: Option<Timing>,
 }
@@ -134,7 +165,7 @@ async fn run(app: Services, headers: HeaderMap, input: Chat, format: Format) -> 
         } else {
             ("application/json", Body::from(first))
         };
-        Ok::<_, ErrorCode>(
+        Ok::<_, DeliveryError>(
             ([("content-type", media), ("x-accel-buffering", "no")], body).into_response(),
         )
     }
@@ -153,7 +184,7 @@ async fn invoke(
     format: Format,
     diagnostics: bool,
     turn: Option<Vec<u8>>,
-) -> Result<(i64, mpsc::Receiver<Result<Vec<u8>>>)> {
+) -> Result<(i64, mpsc::Receiver<Delivery>)> {
     let started = Instant::now();
     if !input.valid() {
         return Err(ErrorCode::InvalidInput);
@@ -175,24 +206,31 @@ async fn invoke(
         let _capacity = capacity;
         let result = async {
             if !chat::moderate(&input) {
-                return Err(ErrorCode::Forbidden);
+                return Err(ErrorCode::Forbidden.into());
             }
-            let mut plan = services
+            let mut catalog = services
                 .store
-                .plan(
-                    invocation,
-                    input.model.clone(),
-                    input.stream,
-                    input.max_tokens.unwrap_or(30).max(30),
-                )
+                .catalog(invocation.group.get(), &input.model, None)
                 .await?;
-            if !providers::simulated::SimulatedConnector::supports_history(
-                &plan.platform,
-                format,
-                &input,
-            ) {
-                return Err(ErrorCode::Unsatisfied);
-            }
+            let operation = match format {
+                Format::Chat => "chat",
+                Format::Messages => "messages",
+                Format::Responses => "responses",
+                Format::Live => "live",
+            };
+            let route = services
+                .deployment
+                .route(&catalog.platform, &input.model, operation)
+                .ok_or(ErrorCode::Unsatisfied)?;
+            route.select(&mut catalog);
+            let (target, bound) = route.prepare(&catalog.platform, &input, format)?;
+            let mut plan = catalog.into_plan(
+                invocation,
+                input.model.clone(),
+                input.stream,
+                bound,
+                "total_tokens",
+            )?;
             plan.turn_digest = turn;
             if let Some(t) = &timing {
                 t.planned.get_or_init(Instant::now);
@@ -201,7 +239,7 @@ async fn invoke(
                 app: services,
                 plan,
                 input,
-                format,
+                target,
                 output: output.clone(),
                 started,
                 timing,
@@ -217,18 +255,18 @@ async fn invoke(
 }
 
 impl Runtime for Call {
-    type Error = ErrorCode;
-    async fn start(&self, previous: Option<Lease>) -> Result<Permit> {
+    type Error = DeliveryError;
+    async fn start(&self, previous: Option<Lease>) -> Result<Permit, DeliveryError> {
         let permit = self.acquire(previous).await?;
         if let Some(t) = &self.timing {
             t.admitted.get_or_init(Instant::now);
         }
         Ok(permit)
     }
-    async fn relay(&self, permit: Permit) -> Outcome {
+    async fn relay(&self, permit: Permit) -> Outcome<DeliveryError> {
         self.exchange(permit).await
     }
-    async fn finish(&self, cmd: Finish) -> Result<()> {
+    async fn finish(&self, cmd: Finish) -> Result<(), DeliveryError> {
         let result = self.app.store.finish(cmd).await;
         if matches!(result, Err(storage::StorageError::CommitUnknown)) {
             // The locked root returns the exact previous result or performs C.
@@ -266,17 +304,22 @@ impl Runtime for Call {
             self.app.waiting.wake(self.plan.invocation.user.get())
         );
     }
-    fn failed(&self, _proof: Proof) -> ErrorCode {
-        ErrorCode::Upstream
-    }
 }
 
 pub(super) fn grant_digest(headers: &HeaderMap) -> Result<Vec<u8>> {
-    let value = headers
-        .get("authorization")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .or_else(|| headers.get("x-api-key").and_then(|h| h.to_str().ok()))
-        .ok_or(ErrorCode::Unauthenticated)?;
+    let mut bearer = headers.get_all("authorization").iter();
+    let mut keys = headers.get_all("x-api-key").iter();
+    let value = match (bearer.next(), keys.next()) {
+        (Some(auth), None) if bearer.next().is_none() => auth
+            .to_str()
+            .ok()
+            .and_then(|v| v.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, v)| v),
+        (None, Some(key)) if keys.next().is_none() => key.to_str().ok(),
+        _ => None,
+    }
+    .filter(|s| !s.is_empty() && s.len() <= 256 && !s.contains([',', ' ']))
+    .ok_or(ErrorCode::Unauthenticated)?;
     Ok(digest(value))
 }

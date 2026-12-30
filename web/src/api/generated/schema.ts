@@ -628,22 +628,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v2/orders/{id}/notice": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["simulateNotice"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v2/orders/{id}/refund-requests": {
         parameters: {
             query?: never;
@@ -1292,7 +1276,7 @@ export interface components {
             next_cursor: string | null;
         };
         /** @enum {string} */
-        PaymentMethod: "simulated" | "easypay" | "alipay" | "wxpay_native" | "wxpay_jsapi" | "stripe" | "airwallex";
+        PaymentMethod: "easypay" | "alipay" | "wxpay_native" | "wxpay_jsapi" | "stripe" | "airwallex";
         PaymentOption: {
             method: components["schemas"]["PaymentMethod"];
             total: components["schemas"]["Tender"];
@@ -1453,14 +1437,6 @@ export interface components {
             fields: components["schemas"]["Setting"][];
             revision: string;
             section: components["schemas"]["Section"];
-        };
-        SimulatedNotice: {
-            currency: string;
-            instance_id: string;
-            minor_units: string;
-            order_id: string;
-            proof: string;
-            transaction_id: string;
         };
         Site: {
             registration_open: boolean;
@@ -3175,35 +3151,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrderView"];
-                };
-            };
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    simulateNotice: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SimulatedNotice"];
                 };
             };
             default: {

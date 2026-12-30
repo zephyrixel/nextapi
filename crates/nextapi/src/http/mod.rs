@@ -1,9 +1,11 @@
 pub mod assets;
+mod boundary;
 mod common;
 pub mod control;
 pub mod dto;
 pub mod federation;
 mod health;
+#[cfg(feature = "fixtures")]
 mod images;
 mod inference;
 pub(crate) use inference::AdmissionLanes;
@@ -96,7 +98,6 @@ pub fn routes(app: Services) -> Router {
         .route("/orders/{id}", get(commerce::get_order))
         .route("/orders/{id}/cancel", post(commerce::cancel_order))
         .route("/orders/{id}/confirm", post(commerce::confirm_order))
-        .route("/orders/{id}/notice", post(commerce::simulate_notice))
         .route("/wallet", get(commerce::wallet))
         .route("/usage", get(usage::list_usage))
         .route("/calls/{id}", get(usage::get_call))
@@ -118,11 +119,13 @@ pub fn routes(app: Services) -> Router {
         .route("/subscriptions", get(usage::list_subscriptions))
         .route("/admin/calls/{id}", get(usage::diagnose_call))
         .route("/admin/reviews", get(usage::list_reviews))
-        .route("/admin/reviews/{id}/resolve", post(usage::resolve_review))
-        .route_layer(middleware::from_fn_with_state(app.clone(), common::origin));
-    Router::new()
-        .nest("/api/v2", control)
-        .route("/v1/chat/completions", post(inference::infer))
+        .route("/admin/reviews/{id}/resolve", post(usage::resolve_review));
+    #[cfg(feature = "fixtures")]
+    let control = control.route("/orders/{id}/notice", post(commerce::simulate_notice));
+    let control = control.route_layer(middleware::from_fn_with_state(app.clone(), common::origin));
+    let routes = Router::new();
+    #[cfg(feature = "fixtures")]
+    let routes = routes
         .route("/v1/images/generations/async", post(images::create))
         .route(
             "/v1/images/tasks/{id}",
@@ -131,6 +134,15 @@ pub fn routes(app: Services) -> Router {
         .route("/v1/images/tasks/{id}/cancel", post(images::task))
         .route("/v1/images/tasks/{id}/content", get(images::content))
         .route(
+            "/payments/simulated/notify",
+            post(payment::receive).layer(DefaultBodyLimit::max(2048)),
+        );
+    routes
+        .nest("/api/v2", control)
+        .route("/v1/models", get(inference::models::list))
+        .route("/v1/models/{model}", get(inference::models::get))
+        .route("/v1/chat/completions", post(inference::infer))
+        .route(
             "/v1/responses",
             post(inference::responses).get(inference::socket::responses),
         )
@@ -138,11 +150,8 @@ pub fn routes(app: Services) -> Router {
             "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
             get(inference::socket::live),
         )
+        .route("/v1/messages/count_tokens", post(inference::models::count))
         .route("/v1/messages", post(inference::messages))
-        .route(
-            "/payments/simulated/notify",
-            post(payment::receive).layer(DefaultBodyLimit::max(2048)),
-        )
         .route(
             "/payments/{method}/notify",
             get(payment::notify).post(payment::notify),
@@ -151,6 +160,10 @@ pub fn routes(app: Services) -> Router {
         .route("/health/live", get(|| async { "ok" }))
         .fallback(assets::serve)
         .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            boundary::enforce,
+        ))
         .layer(middleware::from_fn(common::context))
         .with_state(app)
 }

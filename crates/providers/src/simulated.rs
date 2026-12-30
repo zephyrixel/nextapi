@@ -1,37 +1,26 @@
+use super::{Decoder, Exchange, check_response};
 use core_types::{AccountId, CallId};
 use inference::chat::{Chat, Message, Proof};
 use std::{collections::VecDeque, net::SocketAddr, time::Duration};
 use wire::{
-    chat::{Format, Part, ResponseDecoder},
+    chat::{Format, ResponseDecoder},
     messages,
 };
 
 pub struct SimulatedConnector {
-    network: crate::Network,
+    network: reqwest::Client,
     endpoint: String,
     compatible: String,
     messages: String,
 }
 
-enum Decoder {
-    Chat(ResponseDecoder),
-    Messages(messages::Parser),
-}
-
-pub struct Exchange {
-    response: reqwest::Response,
-    pull: Option<(AccountId, CallId)>,
-    decoder: Option<Decoder>,
-    pending: VecDeque<Part>,
-}
-
 impl SimulatedConnector {
-    pub fn local(address: SocketAddr) -> Result<Self, crate::TransportFailure> {
+    pub fn local(address: SocketAddr) -> Result<Self, &'static str> {
         if !address.ip().is_loopback() {
-            return Err(crate::TransportFailure::AddressDenied);
+            return Err("loopback required");
         }
         Ok(Self {
-            network: crate::Network::new(Duration::from_secs(3))?,
+            network: outbound::client(Duration::from_secs(120)).map_err(|_| "model unavailable")?,
             messages: format!("http://{address}/compatible/v1/messages"),
             compatible: format!("http://{address}/compatible/v1/chat/completions"),
             endpoint: format!("http://{address}/v1/chat/completions"),
@@ -75,7 +64,6 @@ impl SimulatedConnector {
         };
         let response = self
             .network
-            .client
             .post(endpoint)
             .header("content-type", "application/json")
             .header("x-simulation-account", account.get())
@@ -114,7 +102,6 @@ impl SimulatedConnector {
         let (account, call) = exchange.pull.ok_or(Proof::Unknown)?;
         let response = self
             .network
-            .client
             .post(format!("{}/continue", self.endpoint))
             .header("x-simulation-account", account.get())
             .header("x-simulation-call", call.get())
@@ -125,68 +112,5 @@ impl SimulatedConnector {
         check_response(&response, true)?;
         exchange.response = response;
         Ok(())
-    }
-}
-
-fn check_response(response: &reqwest::Response, stream: bool) -> Result<(), Proof> {
-    let media = if stream {
-        "text/event-stream"
-    } else {
-        "application/json"
-    };
-    if response.status() != 200
-        || response
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.split(';').next())
-            != Some(media)
-    {
-        return Err(Proof::Unknown);
-    }
-    Ok(())
-}
-
-impl Exchange {
-    pub async fn next(&mut self, input: &Chat) -> Result<Part, Proof> {
-        loop {
-            if let Some(part) = self.pending.pop_front() {
-                return Ok(part);
-            }
-            match self.response.chunk().await.map_err(|_| Proof::Unknown)? {
-                Some(chunk) => {
-                    let parts = match self.decoder.as_mut().ok_or(Proof::Unknown)? {
-                        Decoder::Chat(decoder) => decoder.push(&chunk, &input.model, input.stream),
-                        Decoder::Messages(decoder) => {
-                            decoder.push(&chunk, &input.model, input.stream)
-                        }
-                    };
-                    self.pending.extend(parts.map_err(|_| Proof::Unknown)?);
-                }
-                None => {
-                    if let Some(value) = self.response.headers().get("x-simulation-next-bound") {
-                        let Some(Decoder::Chat(decoder)) = &mut self.decoder else {
-                            return Err(Proof::Unknown);
-                        };
-                        if self.pull.is_none() {
-                            return Err(Proof::Unknown);
-                        }
-                        let next = value
-                            .to_str()
-                            .ok()
-                            .and_then(|s| s.parse().ok())
-                            .ok_or(Proof::Unknown)?;
-                        return decoder
-                            .checkpoint(next, input.max_tokens.unwrap_or(30))
-                            .map_err(|_| Proof::Unknown);
-                    }
-                    return match self.decoder.take().ok_or(Proof::Unknown)? {
-                        Decoder::Chat(decoder) => decoder.finish(&input.model, input.stream),
-                        Decoder::Messages(decoder) => decoder.finish(&input.model, input.stream),
-                    }
-                    .map_err(|_| Proof::Unknown);
-                }
-            }
-        }
     }
 }

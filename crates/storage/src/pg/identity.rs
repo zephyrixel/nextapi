@@ -87,6 +87,13 @@ impl PgStore {
         Ok(true)
     }
 
+    pub async fn require_installation(&self) -> Result<()> {
+        sqlx::query("SELECT 1 FROM installation")
+            .fetch_one(&self.ordinary)
+            .await?;
+        Ok(())
+    }
+
     pub async fn rail_material(&self) -> Result<Vec<u8>> {
         Ok(sqlx::query_scalar("SELECT rail_material FROM installation")
             .fetch_one(&self.ordinary)

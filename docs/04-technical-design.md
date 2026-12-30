@@ -27,7 +27,7 @@
 | 十二个 crate，把渠道适配抽到 `payments` | 两类适配器可独立检查，模型侧不再编译交易和账本，支付侧不引入推理协议 | 多一个构建单元和一组装配测试。根类型变更仍可影响全部包，完整发布仍要编译两侧 |
 | 再按供应商、协议、存储引擎或每个端口拆包 | 独立发布、重型可选依赖、独立维护者有收益 | 当前单产物，跨表事务与共用测试大量存在。过多装配、特性组合与类型转交，尚无独立发布证据 |
 
-**选择十二个，M1 全部贯通。** `inference` 保留推理契约，`commerce` 保留订单规则和支付端口，只把渠道实现拆出。按 §2 的表计算，内部直接依赖从 34 条增至 36 条，单独构建 `providers` 所需的工作区包从 6 个减至 4 个（均含自身）。换得的确定收益是编译期隔离，整库构建耗时仍待测。M1 用真实的最小余额路径、仿真收款确认和两账号文本调用验证各包，不建空壳。后续功能按需补齐。日常改动的影响范围和合并条件见 [§2.2](#build-cost)。
+**M1 选择十二个，当前增加共享出站策略包 outbound。** `inference` 保留推理契约，`commerce` 保留订单规则和支付端口，只把渠道实现拆出。按 §2 的表计算，内部直接依赖从 34 条增至 36 条，单独构建 `providers` 所需的工作区包从 6 个减至 4 个（均含自身）。换得的确定收益是编译期隔离，整库构建耗时仍待测。M1 用真实的最小余额路径、仿真收款确认和两账号文本调用验证各包，不建空壳。后续功能按需补齐。日常改动的影响范围和合并条件见 [§2.2](#build-cost)。
 
 ### 1.2 Redis 放哪些状态
 
@@ -76,8 +76,9 @@ Redis 必需，负责登录及公共接口短时防滥用、跨副本等待登�
 | pool | core-types、inference | `resolve → Route`、`rank → Candidates`、`check(target, facts, margin)`、`CatalogStore`、`WaitRoom`。管理资源和规则，仅处理授权引用与已算成本 |
 | commerce | core-types、ledger | `Order`、`Receipt`、`Refund`、`decide(order, fact) → Effect`、`Orders`、`PaymentRail`。用 ledger 生成权益变动 |
 | gateway | core-types、inference、access、pool、ledger | `run(input, sink, cancel) → Outcome`、`Runs`、`Moderation`、`MediaJobs`。组合调用与尝试，跟踪输出提交和计量，不选择具体供应商实现 |
-| providers | core-types、inference、wire | 模型适配器实现 `Connector` 与平台目录，负责授权刷新、代理和探测，不自行换号或计费 |
-| payments | core-types、commerce | 渠道适配器实现 `PaymentRail`，负责下单、验签、查单和退款的渠道交互。返回核实的渠道事实，不决定订单状态或发放权益 |
+| outbound | 无 | 共享 HTTP 直连和 DNS 地址约束，不持有业务凭据 |
+| providers | core-types、inference、wire、outbound | 模型适配器维护平台目录及推理协议，负责授权刷新、代理和探测，不自行换号或计费 |
+| payments | core-types、commerce、outbound | 渠道适配器实现 `PaymentRail`，负责下单、验签、查单和退款的渠道交互。返回核实的渠道事实，不决定订单状态或发放权益 |
 | storage | core-types、access、ledger、pool、commerce、gateway | `pg`、`redis`、`objects`、`migration`。实现各消费方定义的存储端口与只读投影。接收 gateway 持久化摘要，不保存推理报文或依赖编解码 |
 | nextapi | core-types、inference、wire、access、ledger、pool、commerce、gateway、providers、payments、storage | 唯一二进制。配置、组合根、Axum 入口、DTO、静态文件、受控初始化、运维、CLI、后台执行器和关停。路由不计算价格与权重 |
 

@@ -4,9 +4,19 @@ use serde_json::{Value, json};
 
 /// Keep parallel tool results together in one user turn.
 pub fn request(input: &Chat) -> Result<Vec<u8>, Error> {
+    request_for(input, &input.model)
+}
+
+pub fn request_for(input: &Chat, model: &str) -> Result<Vec<u8>, Error> {
+    let mut body = count_request(input, model)?;
+    body["stream"] = json!(input.stream);
+    body["max_tokens"] = json!(input.max_tokens.ok_or(Error::Malformed)?);
+    serde_json::to_vec(&body).map_err(|_| Error::Malformed)
+}
+
+pub fn count_request(input: &Chat, model: &str) -> Result<Value, Error> {
     let mut history = input.messages.iter().peekable();
-    let mut body = json!({"model":input.model, "stream":input.stream,
-        "max_tokens":input.max_tokens.ok_or(Error::Malformed)?});
+    let mut body = json!({"model":model});
     if let Some(Message::System { content }) = history.peek() {
         body["system"] = json!(content);
         history.next();
@@ -85,7 +95,7 @@ pub fn request(input: &Chat) -> Result<Vec<u8>, Error> {
         }
     }
     body["messages"] = Value::Array(messages);
-    serde_json::to_vec(&body).map_err(|_| Error::Malformed)
+    Ok(body)
 }
 
 #[cfg(test)]

@@ -33,13 +33,16 @@ pub struct Config {
     #[serde(default)]
     pub allow_registration: bool,
     pub anthropic_beta: Option<String>,
+    #[serde(default)]
+    pub models: std::collections::BTreeMap<String, crate::connector::Model>,
 }
 
 pub struct Provider {
-    client: Client,
-    config: Config,
+    pub(crate) client: Client,
+    pub(crate) config: Config,
     callback: String,
     authorize: Url,
+    pub(crate) resource: Url,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -67,31 +70,29 @@ struct Exchange {
 }
 
 pub fn endpoint(value: &str, local: bool) -> Result<Url, Error> {
-    let url = Url::parse(value).map_err(|_| Error::Invalid)?;
-    let loopback = matches!(url.host(),Some(url::Host::Ipv4(ip)) if ip.is_loopback())
-        || matches!(url.host(),Some(url::Host::Ipv6(ip)) if ip.is_loopback());
-    if !url.has_host()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || if local {
-            !loopback || !matches!(url.scheme(), "http" | "https")
-        } else {
-            url.scheme() != "https"
-        }
-    {
-        return Err(Error::Invalid);
-    }
-    Ok(url)
+    outbound::endpoint(value, local).ok_or(Error::Invalid)
 }
 
 impl Provider {
     pub fn new(config: Config, callback: String, local: bool) -> Result<Self, Error> {
         let authorize = endpoint(&config.authorize_url, local)?;
         endpoint(&config.token_url, local)?;
-        endpoint(&config.resource_url, local)?;
+        let resource = endpoint(&config.resource_url, local)?;
         endpoint(&callback, local)?;
         if authorize.query().is_some()
+            || config
+                .models
+                .iter()
+                .any(|(alias, model)| !model.valid(alias))
+            || (!config.models.is_empty()
+                && !matches!(
+                    config.platform,
+                    Platform::Openai | Platform::Claude | Platform::Gemini
+                ))
+            || config.anthropic_beta.as_deref().is_some_and(|s| {
+                config.platform != Platform::Claude
+                    || s.parse::<reqwest::header::HeaderValue>().is_err()
+            })
             || config.scope.trim().is_empty()
             || config.client_id.trim().is_empty()
             || config
@@ -101,19 +102,13 @@ impl Provider {
         {
             return Err(Error::Invalid);
         }
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(10))
-            .user_agent("NextAPI")
-            .build()
-            .map_err(|_| Error::Unavailable)?;
+        let client = outbound::client(Duration::from_secs(10)).map_err(|_| Error::Unavailable)?;
         Ok(Self {
             client,
             config,
             callback,
             authorize,
+            resource,
         })
     }
     pub fn upstream(&self) -> Option<&'static str> {
@@ -240,7 +235,7 @@ impl Provider {
 
     fn resource(&self, tokens: &Tokens) -> RequestBuilder {
         self.client
-            .get(&self.config.resource_url)
+            .get(self.resource.clone())
             .bearer_auth(&tokens.access_token)
             .header("accept", "application/json")
     }
@@ -263,22 +258,26 @@ impl Provider {
         if self.upstream().is_none() {
             return Err(Error::Denied);
         }
-        let mut req = self.resource(tokens);
-        if self.config.platform == Platform::Claude {
-            req = req.header("anthropic-version", "2023-06-01");
-            if let Some(beta) = &self.config.anthropic_beta {
-                req = req.header("anthropic-beta", beta)
-            }
-        }
+        let req = self.headers(self.resource(tokens));
         let json = read(req).await?;
         if !json.is_object() || json.get("error").is_some() {
             return Err(Error::Invalid);
         }
         Ok(())
     }
+
+    pub(crate) fn headers(&self, mut req: RequestBuilder) -> RequestBuilder {
+        if self.config.platform == Platform::Claude {
+            req = req.header("anthropic-version", "2023-06-01");
+            if let Some(beta) = &self.config.anthropic_beta {
+                req = req.header("anthropic-beta", beta)
+            }
+        }
+        req
+    }
 }
 
-async fn read(request: RequestBuilder) -> Result<serde_json::Value, Error> {
+pub(crate) async fn read(request: RequestBuilder) -> Result<serde_json::Value, Error> {
     let mut response = request.send().await.map_err(|_| Error::Unavailable)?;
     match response.status() {
         StatusCode::UNAUTHORIZED => return Err(Error::Revoked),

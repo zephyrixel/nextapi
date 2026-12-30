@@ -8,12 +8,12 @@ use reqwest::{Client, RequestBuilder};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
-use url::Url;
 
 mod airwallex;
 mod alipay;
 mod crypto;
 mod easypay;
+#[cfg(feature = "fixtures")]
 pub mod simulated;
 mod stripe;
 mod wxpay;
@@ -88,26 +88,11 @@ impl Rail {
         {
             return Err(Failure::Rejected);
         }
-        let url = Url::parse(&config.api_base).map_err(|_| Failure::Rejected)?;
-        let loopback = matches!(url.host(),Some(url::Host::Ipv4(ip)) if ip.is_loopback())
-            || matches!(url.host(),Some(url::Host::Ipv6(ip)) if ip.is_loopback());
-        if url.origin().ascii_serialization() != config.api_base
-            || !url.has_host()
-            || if local {
-                !loopback || url.scheme() != "http"
-            } else {
-                url.scheme() != "https"
-            }
-        {
+        let url = outbound::endpoint(&config.api_base, local).ok_or(Failure::Rejected)?;
+        if url.origin().ascii_serialization() != config.api_base {
             return Err(Failure::Rejected);
         }
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(12))
-            .build()
-            .map_err(|_| Failure::Unavailable)?;
+        let client = outbound::client(Duration::from_secs(12)).map_err(|_| Failure::Unavailable)?;
         let instance = Instance {
             id: InstanceId(id),
             kind,

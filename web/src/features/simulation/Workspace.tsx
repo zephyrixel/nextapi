@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next'
 import { api, type Schema } from '../../api/http'
 import { Field } from '../../shared/ui/Field'
 import { ActionForm, intent } from './shared'
-import { Checkout } from './Checkout'
 import { ChatPanel } from './ChatPanel'
 import { Plans } from './Finance'
 import { History } from './History'
@@ -30,7 +29,6 @@ function Wallet({ owner }: { owner: string }) {
         </dl>
       )}
       <Plans owner={owner} />
-      <Checkout owner={owner} />
     </section>
   )
 }

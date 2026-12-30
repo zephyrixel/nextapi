@@ -5,7 +5,7 @@ use super::{
 };
 use crate::integrations::Integrations;
 use chrono::{Duration, Utc};
-use providers::oauth::{Error, Tokens};
+use providers::oauth::Error;
 use serde::{Deserialize, Serialize};
 use storage::pg::oauth::{Authorization, Flow};
 use utoipa::ToSchema;
@@ -49,7 +49,7 @@ pub async fn start(
     headers: HeaderMap,
     Json(input): Json<Start>,
 ) -> Result<Response> {
-    let config = app.integrations.as_ref().ok_or(ErrorCode::NotFound)?;
+    let config = app.integrations().ok_or(ErrorCode::NotFound)?;
     let provider = config.oauth.get(&name).ok_or(ErrorCode::NotFound)?;
     let register = matches!(input, Start::Register);
     let (session, account) = match (input, provider.upstream()) {
@@ -57,7 +57,7 @@ pub async fn start(
             if register && !provider.registration() {
                 return Err(ErrorCode::Forbidden);
             }
-            app.waiting.throttle_login().await?;
+
             (None, None)
         }
         (Start::Bind, None) => {
@@ -76,7 +76,7 @@ pub async fn start(
                 .accounts(Some(account))
                 .await?
                 .iter()
-                .any(|row| row.platform == platform)
+                .any(|row| row.enabled && row.platform == platform)
             {
                 return Err(ErrorCode::Unsatisfied);
             }
@@ -116,13 +116,9 @@ pub async fn callback(
     headers: HeaderMap,
     Query(query): Query<Callback>,
 ) -> Result<Response> {
-    let config = app.integrations.as_ref().ok_or(ErrorCode::NotFound)?;
+    let config = app.integrations().ok_or(ErrorCode::NotFound)?;
     let provider = config.oauth.get(&name).ok_or(ErrorCode::NotFound)?;
-    let browser = headers
-        .get("cookie")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.split(';').find_map(|v| v.trim().strip_prefix("flow=")))
-        .ok_or(ErrorCode::Unauthenticated)?;
+    let browser = cookie(&headers, "flow")?;
     let namespace = provider.namespace();
     let mut flow = app
         .store
@@ -173,9 +169,6 @@ pub async fn callback(
             identity::issue(&app, user, revision, None).await?
         }
     };
-    response
-        .headers_mut()
-        .insert("referrer-policy", "no-referrer".parse().unwrap());
     if headers
         .get("accept")
         .and_then(|h| h.to_str().ok())
@@ -241,9 +234,7 @@ async fn probe(
 ) -> Result<(), Error> {
     let provider = config.oauth.get(&auth.provider).ok_or(Error::Unavailable)?;
     let context = format!("{}/{}", auth.account_id, provider.namespace());
-    let mut data = std::mem::take(&mut auth.sealed);
-    let mut tokens: Tokens = serde_json::from_slice(config.open(context.as_bytes(), &mut data)?)
-        .map_err(|_| Error::Invalid)?;
+    let mut tokens = config.tokens(auth.account_id, provider, std::mem::take(&mut auth.sealed))?;
     if !force && auth.expires_at > Utc::now() + Duration::minutes(2) {
         match provider.check(&tokens).await {
             Err(Error::Revoked) => {}
@@ -264,7 +255,7 @@ async fn probe(
 }
 
 async fn inspect(app: &Services, account: i64, force: bool) -> Result<Health> {
-    let config = app.integrations.as_ref().ok_or(ErrorCode::NotFound)?;
+    let config = app.integrations().ok_or(ErrorCode::NotFound)?;
     let mut auth = app.store.claim_authorization(account).await?;
     let status = match probe(&app.store, config, &mut auth, force).await {
         Ok(()) => "healthy",
@@ -330,7 +321,7 @@ pub struct PaymentOption {
 pub async fn options(State(app): State<Services>) -> Result<Json<IntegrationOptions>> {
     let mut providers = Vec::new();
     let mut methods = Vec::new();
-    if let Some(config) = &app.integrations {
+    if let Some(config) = app.integrations() {
         for (name, provider) in &config.oauth {
             providers.push(LoginOption {
                 name: name.clone(),
@@ -351,7 +342,7 @@ pub async fn options(State(app): State<Services>) -> Result<Json<IntegrationOpti
         }
     }
     Ok(Json(IntegrationOptions {
-        enabled: app.integrations.is_some(),
+        enabled: app.integrations().is_some(),
         providers,
         methods,
     }))

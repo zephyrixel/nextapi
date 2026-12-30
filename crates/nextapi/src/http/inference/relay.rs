@@ -2,10 +2,55 @@ use super::*;
 use tokio::time::{sleep_until, timeout_at};
 use wire::chat::Part;
 
+use providers::{Exchange, connector::Failure};
+
+struct Interrupted {
+    proof: Proof,
+    cause: &'static str,
+    error: DeliveryError,
+}
+
+impl Interrupted {
+    fn new(proof: Proof, cause: &'static str, code: ErrorCode) -> Self {
+        Self {
+            proof,
+            cause,
+            error: code.into(),
+        }
+    }
+
+    fn unknown(cause: &'static str) -> Self {
+        Self::new(Proof::Unknown, cause, ErrorCode::Upstream)
+    }
+}
+
+impl From<Failure> for Interrupted {
+    fn from(error: Failure) -> Self {
+        match error {
+            Failure::NotSent => Self::new(Proof::NotSent, "connect", ErrorCode::Unavailable),
+            Failure::Rejected => Self::new(Proof::Rejected, "authorization", ErrorCode::Upstream),
+            Failure::RateLimited(retry_after) => Self {
+                proof: Proof::Rejected,
+                cause: "upstream_limit",
+                error: DeliveryError {
+                    code: ErrorCode::RateLimited,
+                    retry_after,
+                },
+            },
+            Failure::Timeout => Self::new(Proof::Unknown, "deadline", ErrorCode::Timeout),
+            Failure::Unavailable => {
+                Self::new(Proof::Unknown, "unavailable", ErrorCode::Unavailable)
+            }
+            Failure::Invalid => Self::unknown("open"),
+        }
+    }
+}
+
 impl Call {
-    pub(super) async fn exchange(&self, permit: Permit) -> Outcome {
+    pub(super) async fn exchange(&self, permit: Permit) -> Outcome<DeliveryError> {
         let lease = permit.lease();
         let mut bound = false;
+        let mut sent = false;
         // Measure from before the database took its snapshot. Pool and commit
         // latency must never extend an unconfirmed lease.
         let checked = Instant::from_std(permit.checked());
@@ -14,33 +59,32 @@ impl Call {
             || checked.elapsed() >= Duration::from_secs(27)
             || self.started.elapsed() >= Duration::from_secs(40)
         {
-            return Outcome {
+            return Outcome::Interrupted {
                 proof: Proof::NotSent,
                 bound,
-                terminal: None,
+                error: ErrorCode::Unavailable.into(),
                 cause: "cancel_before_send",
             };
         }
         let outcome = tokio::select! {
             biased;
-            result=self.forward(permit,&mut bound)=>result,
-            _=self.output.closed()=>Err((Proof::Unknown,"client_gone")),
-            _=self.app.shutdown.cancelled()=>Err((Proof::Unknown,"shutdown")),
-            _=sleep_until(self.started+Duration::from_secs(120))=>Err((Proof::Unknown,"deadline")),
-            _=self.keep_alive(lease,checked)=>Err((Proof::Unknown,"lost_lease")),
+            result=self.forward(permit,&mut bound,&mut sent)=>result,
+            _=self.output.closed()=>Err(Interrupted::unknown("client_gone")),
+            _=self.app.shutdown.cancelled()=>Err(Interrupted::unknown("shutdown")),
+            _=sleep_until(self.started+Duration::from_secs(120))=>Err(Interrupted::from(Failure::Timeout)),
+            _=self.keep_alive(lease,checked)=>Err(Interrupted::unknown("lost_lease")),
         };
         match outcome {
-            Ok((body, units)) => Outcome {
-                proof: Proof::Complete(units),
-                bound,
-                terminal: Some(body),
-                cause: "metered",
-            },
-            Err((proof, cause)) => Outcome {
+            Ok((terminal, usage)) => Outcome::Complete { usage, terminal },
+            Err(Interrupted {
                 proof,
-                bound,
-                terminal: None,
                 cause,
+                error,
+            }) => Outcome::Interrupted {
+                proof: if sent { proof } else { Proof::NotSent },
+                bound,
+                cause,
+                error,
             },
         }
     }
@@ -59,24 +103,69 @@ impl Call {
         }
     }
 
+    async fn open(&self, permit: Permit, sent: &mut bool) -> Result<Exchange, Interrupted> {
+        let checked = permit.checked();
+        let call = permit.lease().call;
+        let account = permit.consume();
+        let stale = || {
+            Interrupted::new(
+                Proof::NotSent,
+                "authorization_changed",
+                ErrorCode::Unsatisfied,
+            )
+        };
+        match (&self.app.deployment, &self.target) {
+            (crate::Deployment::Integration(config), Target::Remote { provider, request }) => {
+                let (client, tokens) = config
+                    .credentials(&self.app.store, &self.plan, account, provider)
+                    .await
+                    .map_err(|_| stale())?;
+                if self.output.is_closed()
+                    || self.app.shutdown.is_cancelled()
+                    || checked.elapsed() >= Duration::from_secs(27)
+                {
+                    return Err(Interrupted::new(
+                        Proof::NotSent,
+                        "cancel_before_send",
+                        ErrorCode::Unavailable,
+                    ));
+                }
+                *sent = true;
+                let result = client.infer(&tokens, request, call, &self.input).await;
+                if let Err(Failure::Rejected) = result
+                    && let Some(generation) = self.plan.authorizations.get(&account)
+                {
+                    // A denial belongs to this material only. Never invalidate a
+                    // successor written during the exchange.
+                    let _ = self
+                        .app
+                        .store
+                        .recheck_authorization(account.get(), *generation)
+                        .await;
+                }
+                result.map_err(Into::into)
+            }
+            #[cfg(feature = "fixtures")]
+            (crate::Deployment::Fixtures { models, .. }, Target::Fixture(format)) => {
+                *sent = true;
+                models
+                    .open(account, call, &self.plan.platform, &self.input, *format)
+                    .await
+                    .map_err(|p| Interrupted::new(p, "open", ErrorCode::Upstream))
+            }
+            #[cfg(feature = "fixtures")]
+            _ => Err(stale()),
+        }
+    }
+
     async fn forward(
         &self,
         permit: Permit,
         bound: &mut bool,
-    ) -> Result<(Vec<u8>, chat::Usage), (Proof, &'static str)> {
+        sent: &mut bool,
+    ) -> Result<(Vec<u8>, chat::Usage), Interrupted> {
         let lease = permit.lease();
-        let mut exchange = self
-            .app
-            .models
-            .open(
-                permit.consume(),
-                lease.call,
-                &self.plan.platform,
-                &self.input,
-                self.format,
-            )
-            .await
-            .map_err(|p| (p, "open"))?;
+        let mut exchange = self.open(permit, sent).await?;
         if let Some(t) = &self.timing {
             t.upstream_open.get_or_init(Instant::now);
         }
@@ -84,7 +173,7 @@ impl Call {
             let part = exchange
                 .next(&self.input)
                 .await
-                .map_err(|p| (p, "incomplete"))?;
+                .map_err(|_| Interrupted::unknown("incomplete"))?;
             if let Some(t) = &self.timing {
                 t.upstream_frame.get_or_init(Instant::now);
             }
@@ -93,7 +182,7 @@ impl Call {
                     .store
                     .bind_output(lease)
                     .await
-                    .map_err(|_| (Proof::Unknown, "bind_failed"))?;
+                    .map_err(|_| Interrupted::unknown("bind_failed"))?;
                 if let Some(t) = &self.timing {
                     t.bind.get_or_init(Instant::now);
                 }
@@ -105,17 +194,22 @@ impl Call {
                         timeout(Duration::from_secs(5), self.output.send(Ok(bytes))).await,
                         Ok(Ok(()))
                     ) {
-                        return Err((Proof::Unknown, "slow_client"));
+                        return Err(Interrupted::unknown("slow_client"));
                     }
                     if let Some(t) = &self.timing {
                         t.first_write.get_or_init(Instant::now);
                     }
                 }
+                #[cfg(not(feature = "fixtures"))]
+                Part::Checkpoint { .. } => {
+                    return Err(Interrupted::unknown("unexpected_checkpoint"));
+                }
+                #[cfg(feature = "fixtures")]
                 Part::Checkpoint { body, units, next } => {
                     // Until the pull, the last complete meter is authoritative.
                     // Failure to confirm new funds must never start more work.
                     if !*bound {
-                        return Err((Proof::Unknown, "missing_source"));
+                        return Err(Interrupted::unknown("missing_source"));
                     }
                     if self
                         .app
@@ -129,13 +223,18 @@ impl Call {
                         }
                         return Ok((body, units));
                     }
-                    self.app
-                        .models
+                    let crate::Deployment::Fixtures { models, .. } = &self.app.deployment else {
+                        return Err(Interrupted::unknown("unexpected_checkpoint"));
+                    };
+                    models
                         .resume(&mut exchange, next)
                         .await
-                        .map_err(|p| (p, "continuation"))?;
+                        .map_err(|_| Interrupted::unknown("continuation"))?;
                 }
                 Part::Final { body, units } => {
+                    if self.app.integrations().is_some() && units.total > self.plan.bound {
+                        return Err(Interrupted::unknown("meter_over_limit"));
+                    }
                     if let Some(t) = &self.timing {
                         t.upstream_end.get_or_init(Instant::now);
                     }

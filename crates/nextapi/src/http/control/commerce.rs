@@ -27,8 +27,7 @@ pub async fn create_order(
     let method = serde_json::to_value(body.method).map_err(|_| ErrorCode::InvalidInput)?;
     let method = method.as_str().ok_or(ErrorCode::InvalidInput)?;
     let rail = app
-        .integrations
-        .as_ref()
+        .integrations()
         .map(|c| {
             c.rails
                 .get(method)
@@ -171,7 +170,7 @@ pub async fn approve_refund(
             reason,
         )
         .await?;
-    if app.integrations.is_some() {
+    if app.integrations().is_some() {
         let worker = app.clone();
         app.tasks.spawn(async move {
             let _ = payment::refund(&worker, row).await;
@@ -281,7 +280,7 @@ pub async fn list_admin_orders(
 async fn read_order(app: &Services, owner: i64, id: i64) -> Result<OrderView> {
     let mut view = order(app.store.order(owner, id).await?);
     if view.next_action.is_some()
-        && let Some(c) = &app.integrations
+        && let Some(c) = app.integrations()
         && let Some(mut sealed) = app.store.checkout(id).await?.and_then(|r| r.sealed_action)
     {
         let context = format!("checkout/{id}");
@@ -344,25 +343,28 @@ pub async fn confirm_order(
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<Json<OrderView>> {
-    if app.integrations.is_some() {
-        payment::reconcile(&app, actor.id, id).await?;
-    } else if let Some(payment) = app.store.capture(actor.id, id).await? {
-        app.store.confirm(payment).await?;
+    match &app.deployment {
+        crate::Deployment::Integration(_) => payment::reconcile(&app, actor.id, id).await?,
+        #[cfg(feature = "fixtures")]
+        crate::Deployment::Fixtures { .. } => {
+            if let Some(payment) = app.store.capture(actor.id, id).await? {
+                app.store.confirm(payment).await?;
+            }
+        }
     }
     Ok(Json(read_order(&app, actor.id, id).await?))
 }
-#[utoipa::path(post,path="/api/v2/orders/{id}/notice",operation_id="simulateNotice",params(("id"=String,Path)),
- responses((status=200,body=SimulatedNotice),(status="default",body=ErrorEnvelope)))]
+#[cfg(feature = "fixtures")]
 pub async fn simulate_notice(
     State(app): State<Services>,
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<Json<SimulatedNotice>> {
-    if app.integrations.is_some() {
+    let crate::Deployment::Fixtures { rail, .. } = &app.deployment else {
         return Err(ErrorCode::NotFound);
-    }
+    };
     let payment = app.store.simulate_capture(actor.id, id).await?;
-    let proof = app.rail.issue_notice(payment);
+    let proof = rail.issue_notice(payment);
     Ok(Json(SimulatedNotice {
         order_id: id.to_string(),
         instance_id: payment.instance.to_string(),

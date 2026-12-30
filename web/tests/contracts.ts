@@ -15,7 +15,7 @@ export type ContractChecks = [
   Expect<Rejects<AccountScope['actions'], ['udpate']>>,
   Expect<Rejects<RouteSpec['handle']['actions'], ['approveRefund']>>,
   Expect<Rejects<Schema['Me']['actions'], string[]>>,
-  Expect<Accepts<PaymentMethod, 'simulated'>>,
+  Expect<Rejects<PaymentMethod, 'simulated'>>,
   Expect<Accepts<Page<Schema['CallView']>, Output<'listUsage'>>>,
   Expect<Accepts<QueryKey<'publicSite'>, readonly ['public', 'publicSite']>>,
   Expect<Accepts<QueryKey<'getOrder'>, readonly ['private', Scope, 'getOrder', { path: { id: string } }]>>,

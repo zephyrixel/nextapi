@@ -1359,6 +1359,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "outbound"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1410,6 +1419,7 @@ dependencies = [
  "hex",
  "hmac",
  "md-5",
+ "outbound",
  "rand 0.8.8",
  "reqwest",
  "ring",
@@ -1420,7 +1430,6 @@ dependencies = [
  "sha2",
  "subtle",
  "tokio",
- "url",
 ]
 
 [[package]]
@@ -1527,6 +1536,7 @@ dependencies = [
  "chrono",
  "core-types",
  "inference",
+ "outbound",
  "rand 0.8.8",
  "rcgen",
  "reqwest",

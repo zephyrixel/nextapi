@@ -31,7 +31,7 @@ test('login, upstream checks and checkout use server state', async ({ page }) =>
       case 'me':
         return json({ display_name: 'Operator', actions: ['publish'] })
       case 'admin/accounts':
-        return json({ items: [{ id: '1', name: 'Agent', platform: 'openai', access_mode: 'oauth', configured: true }] })
+        return json({ items: [{ id: '1', name: 'Agent', enabled: true, platform: 'openai', access_mode: 'oauth', configured: true }] })
       case 'admin/accounts/1/health':
         return json({ status: 'healthy', expires_at: new Date().toISOString() })
       case 'orders':

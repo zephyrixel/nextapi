@@ -57,13 +57,14 @@ async fn revalidate(
             AND (future.priority,-future.id)<(p.priority,-p.id) AND starts_at>now())) END) valid_until
     FROM authorized auth CROSS JOIN prices p
     WHERE p.id=$7 AND p.group_id=$3 AND p.model=$8 AND p.dimension=$10
-      AND EXISTS(SELECT FROM accounts a JOIN account_groups ag ON ag.account_id=a.id
-        WHERE a.id=$6 AND a.enabled AND ag.group_id=$3)
+      AND EXISTS(SELECT FROM inference_accounts a
+        WHERE a.id=$6 AND a.group_id=$3 AND a.platform=$11
+        AND a.generation IS NOT DISTINCT FROM $12)
       AND ($9 OR (p.starts_at<=now() AND NOT EXISTS(
         SELECT FROM prices newer WHERE newer.group_id=$3 AND newer.model=p.model AND newer.dimension=p.dimension
         AND (newer.priority,-newer.id)<(p.priority,-p.id) AND starts_at<=now() AND ends_at>now())))")
         .bind(i.grant.get()).bind(i.user.get()).bind(i.group.get()).bind(i.revision)
-        .bind(plan.revision).bind(account.get()).bind(plan.price).bind(&plan.model).bind(retry).bind(plan.dimension).bind(&plan.platform)
+        .bind(plan.revision).bind(account.get()).bind(plan.price).bind(&plan.model).bind(retry).bind(plan.dimension).bind(&plan.platform).bind(plan.authorizations.get(&account))
         .fetch_optional(&mut **tx).await?.ok_or(Error::Stale)
 }
 
@@ -106,7 +107,10 @@ async fn reserve(
 impl PgStore {
     pub async fn authenticate(&self, digest: &[u8]) -> Result<Invocation> {
         let (id,user,grant,group,revision):(i64,i64,i64,i64,i64)=sqlx::query_as("SELECT nextval('entity_id'),k.user_id,k.id,k.group_id,k.revision
-            FROM grants k JOIN users u ON u.id=k.user_id WHERE k.digest=$1 AND k.active AND u.enabled AND (k.expires_at IS NULL OR k.expires_at>now())")
+            FROM grants k JOIN users u ON u.id=k.user_id
+              JOIN memberships m ON m.user_id=u.id AND m.group_id=k.group_id
+              JOIN operator_settings cfg ON cfg.section='gateway' AND cfg.enabled
+              WHERE k.digest=$1 AND k.active AND u.enabled AND (k.expires_at IS NULL OR k.expires_at>now())")
             .bind(digest).fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)?;
         Ok(Invocation {
             id: CallId::try_from(id)?,
@@ -139,28 +143,10 @@ impl PgStore {
         let c = self
             .catalog_for(invocation.group.get(), &model, None, dimension)
             .await?;
-        if c.selection.candidates.is_empty() {
+        if !matches!(c.platform.as_str(), "simulated" | "compatible") {
             return Err(Error::Denied);
         }
-        Ok(Plan {
-            platform: c.platform,
-            turn_digest: None,
-            invocation,
-            model,
-            stream,
-            price: c.price,
-            route: c.route,
-            revision: c.revision,
-            candidates: c.selection.candidates,
-            excluded: c
-                .selection
-                .excluded
-                .into_iter()
-                .map(AccountId::get)
-                .collect(),
-            bound,
-            dimension,
-        })
+        c.into_plan(invocation, model, stream, bound, dimension)
     }
 
     pub async fn admit(
