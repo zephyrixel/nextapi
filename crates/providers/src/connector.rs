@@ -288,6 +288,7 @@ pub struct Request {
 #[derive(Debug)]
 pub enum Failure {
     Content,
+    JobFailed,
     NotSent,
     Rejected,
     Forbidden,

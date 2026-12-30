@@ -1,15 +1,31 @@
 use crate::{config::Config, *};
+use storage::pg::identity::Installation;
 use tokio::net::TcpListener;
 
 pub async fn run() -> Result<(), &'static str> {
     let mut args = std::env::args().skip(1);
     let command = args
         .next()
-        .ok_or("expected preflight, init, serve or export-contract")?;
+        .ok_or("expected version, preflight, init, serve or export-contract")?;
     if args.next().is_some() {
         return Err("unexpected arguments");
     }
     match command.as_str() {
+        "version" => {
+            let latest = storage::pg::MIGRATIONS
+                .iter()
+                .next_back()
+                .ok_or("no migrations")?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "schema": latest.version,
+                    "embedded_web": cfg!(feature = "embed-web"),
+                })
+            );
+            return Ok(());
+        }
         "export-contract" => {
             println!(
                 "{}",
@@ -34,22 +50,28 @@ pub async fn run() -> Result<(), &'static str> {
             .ping()
             .await
             .map_err(|_| "wait service unavailable")?;
-        if command == "preflight" {
-            println!(
-                "{}",
-                store
-                    .preflight()
-                    .await
-                    .map_err(|_| "unrecognized installation")?
-            );
-            return Ok(());
-        }
+    }
+    if command == "init" {
         store.migrate().await.map_err(|_| "migration failed")?;
     }
-    let installed = store
-        .installed()
+    let state = store
+        .preflight()
         .await
-        .map_err(|_| "run init before serving")?;
+        .map_err(|_| "unrecognized installation")?;
+    if command == "preflight" {
+        let status = match state {
+            Installation::Empty => "empty",
+            Installation::NeedsInit => "init required",
+            Installation::Ready => "initialized",
+            Installation::Incompatible => "incompatible schema",
+        };
+        println!("{status}");
+        return Ok(());
+    }
+    if matches!(state, Installation::Incompatible) {
+        return Err("incompatible schema");
+    }
+    let installed = matches!(state, Installation::Ready);
     if command == "init" {
         if installed {
             println!("already initialized");

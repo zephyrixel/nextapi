@@ -153,6 +153,15 @@ def due(root):
 
 
 def operate(root, args):
+    if args.action == "health":
+        # Use the same libpq service and tools as a dump, without starting a backup.
+        for tool in ("pg_dump", "pg_restore", "initdb", "pg_ctl"):
+            run(tool, "--version")
+        version = run("psql", "-XAtqw", "-v", "ON_ERROR_STOP=1", "-c",
+                      "SELECT max(version) FROM _sqlx_migrations WHERE EXISTS (SELECT FROM installation) "
+                      "HAVING bool_and(success)", env=dict(os.environ, PGCONNECT_TIMEOUT="5")).strip()
+        print(json.dumps(dict(healthy=True, schema=int(version))))
+        return
     if args.action == "create":
         return create(root)
     if args.action == "plan":
@@ -195,7 +204,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("create", "due", "list", "status"):
+    for action in ("create", "due", "list", "status", "health"):
         commands.add_parser(action)
     for action in ("verify", "archive", "delete", "export"):
         sub = commands.add_parser(action)

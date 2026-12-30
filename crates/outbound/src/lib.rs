@@ -49,6 +49,16 @@ impl Resolve for PublicDns {
 
 /// A loopback deployment is isolated from public providers, even over HTTPS.
 pub fn endpoint(value: &str, local: bool) -> Option<Url> {
+    validated_url(value, local, false)
+}
+
+/// The WebAuthn relying party may use localhost in a local browser. This host
+/// must never become a permitted network destination for the server.
+pub fn browser_url(value: &str, local: bool) -> Option<Url> {
+    validated_url(value, local, true)
+}
+
+fn validated_url(value: &str, local: bool, browser: bool) -> Option<Url> {
     let url = Url::parse(value).ok()?;
     if !url.username().is_empty()
         || url.password().is_some()
@@ -59,6 +69,7 @@ pub fn endpoint(value: &str, local: bool) -> Option<Url> {
         return None;
     }
     let allowed = match url.host()? {
+        Host::Domain("localhost") => local && browser,
         Host::Domain(_) => !local,
         Host::Ipv4(ip) if local => ip.is_loopback(),
         Host::Ipv6(ip) if local => ip.is_loopback(),
@@ -97,6 +108,16 @@ fn build(timeout: Duration, proxy: Option<reqwest::Proxy>) -> Result<Client, req
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relying_party_is_not_an_outbound_destination() {
+        let callback = "http://localhost:9000/return";
+        assert!(browser_url(callback, true).is_some());
+        assert!(endpoint(callback, true).is_none());
+        assert!(browser_url(callback, false).is_none());
+        assert!(browser_url("http://localhost.invalid", true).is_none());
+        assert!(browser_url("http://localhost:0", true).is_none());
+    }
 
     #[test]
     fn literal_hosts_cannot_bypass_dns_policy() {

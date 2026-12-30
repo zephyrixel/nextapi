@@ -48,6 +48,13 @@ pub struct GrantChange {
     pub revoke: bool,
 }
 
+pub enum Installation {
+    Empty,
+    NeedsInit,
+    Ready,
+    Incompatible,
+}
+
 impl PgStore {
     pub async fn migrate(&self) -> Result<()> {
         MIGRATIONS
@@ -97,7 +104,7 @@ impl PgStore {
     }
 
     /// Inspect only. A completely fresh database has no migration ledger.
-    pub async fn preflight(&self) -> Result<&'static str> {
+    pub async fn preflight(&self) -> Result<Installation> {
         let empty: bool = sqlx::query_scalar(
             "SELECT NOT EXISTS (
             SELECT FROM pg_class WHERE relnamespace=current_schema()::regnamespace
@@ -106,25 +113,25 @@ impl PgStore {
         .fetch_one(&self.ordinary)
         .await?;
         if empty {
-            return Ok("empty");
+            return Ok(Installation::Empty);
         }
-        Ok(if self.installed().await? {
-            "initialized"
-        } else {
-            "init required"
-        })
-    }
-
-    pub async fn installed(&self) -> Result<bool> {
         let latest = MIGRATIONS.iter().next_back().ok_or(Error::Unavailable)?;
-        Ok(sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM installation)
-            AND EXISTS(SELECT FROM _sqlx_migrations WHERE version=$1 AND success AND checksum=$2)",
+        let (compatible, installed): (bool, bool) = sqlx::query_as(
+            "SELECT NOT EXISTS(SELECT FROM _sqlx_migrations
+             WHERE version>$1 OR NOT success OR (version=$1 AND checksum<>$2)),
+             EXISTS(SELECT FROM installation) AND EXISTS(SELECT FROM _sqlx_migrations WHERE version=$1)",
         )
         .bind(latest.version)
         .bind(latest.checksum.as_ref())
         .fetch_one(&self.ordinary)
-        .await?)
+        .await?;
+        Ok(if !compatible {
+            Installation::Incompatible
+        } else if installed {
+            Installation::Ready
+        } else {
+            Installation::NeedsInit
+        })
     }
 
     pub async fn rail_material(&self) -> Result<Vec<u8>> {

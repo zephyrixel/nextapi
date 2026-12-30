@@ -37,6 +37,11 @@ def exercise():
             assert (result.returncode==0)==ok, args[0]
             return result.stdout.decode().strip()
 
+        assert json.loads(run("health")) == dict(healthy=True, schema=db.execute(
+            "SELECT max(version) FROM _sqlx_migrations").fetchone()[0])
+        root.chmod(0o755)
+        run("health", ok=False)
+        root.chmod(0o700)
         run("plan","--at","00:00","--zone","Invalid","--keep","2",ok=False)
         run("plan","--at","00:00","--zone","UTC","--keep","2")
         run("due")

@@ -237,11 +237,11 @@ class Providers:
 
 
 @contextmanager
-def instance(mock):
+def instance(mock, *, host=HOST, before_serve=None):
     binary = ROOT / "target/debug/nextapi"
-    with postgres() as pg, redis_server() as cache, tempfile.TemporaryDirectory() as tmp:
+    with postgres() as pg, redis_server() as cache, tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
         listen = f"{HOST}:{port()}"
-        origin = "http://"+listen
+        origin = f"http://{host}:{listen.rsplit(':', 1)[1]}"
         path = Path(tmp, "config")
         path.write_text(json.dumps(mock.config(origin)))
         env = dict(NEXTAPI_MODE="integration", NEXTAPI_LISTEN=listen, NEXTAPI_INTEGRATIONS=str(path),
@@ -253,9 +253,11 @@ def instance(mock):
         installed = subprocess.run([binary, "init"], stdin=subprocess.DEVNULL, check=True, env=env, stdout=subprocess.PIPE)
         assert installed.stdout.strip() == b"already initialized"
         assert subprocess.check_output([binary, "preflight"], env=env).strip() == b"initialized"
-        with service([binary, "serve"], tmp, b"integration ready", env=env) as pid, \
-                psycopg.connect(host=HOST, port=pg, user="postgres", autocommit=True) as db:
-            yield origin, users, db, pid
+        with psycopg.connect(host=HOST, port=pg, user="postgres", autocommit=True) as db:
+            if before_serve:
+                binary = before_serve(binary, env, db)
+            with service([binary, "serve"], tmp, b"integration ready", env=env) as pid:
+                yield origin, users, db, pid
 
 
 async def authorize(mock, console, provider, purpose, *, account=None, status=204, session=None):

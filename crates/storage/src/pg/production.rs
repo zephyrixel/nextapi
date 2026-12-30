@@ -151,7 +151,7 @@ impl PgStore {
         Ok(())
     }
     pub async fn poll_media(&self, id: Option<i64>) -> Result<Option<(i64, i64)>> {
-        Ok(sqlx::query_scalar("WITH due AS (SELECT call_id FROM media_jobs WHERE next_poll<=clock_timestamp()
+        Ok(sqlx::query_as("WITH due AS (SELECT call_id FROM media_jobs WHERE next_poll<=clock_timestamp()
              AND ($1::bigint IS NULL OR call_id=$1) ORDER BY next_poll LIMIT 1 FOR UPDATE SKIP LOCKED)
              UPDATE media_jobs j SET claim=claim+1,next_poll=clock_timestamp()+interval '90 seconds'
              FROM due WHERE j.call_id=due.call_id RETURNING j.call_id,j.claim")

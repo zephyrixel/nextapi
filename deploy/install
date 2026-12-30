@@ -1,0 +1,14 @@
+#!/bin/sh
+# Install one trusted release into a new directory. Activation is a separate step.
+set -eu
+if [ "$#" -ne 2 ]; then
+    echo 'usage: install BINARY NEW_DIRECTORY' >&2
+    exit 2
+fi
+if [ ! -f "$1" ]; then
+    echo "missing nextapi binary: $1" >&2
+    exit 1
+fi
+mkdir -- "$2"
+install -m 0755 -- "$1" "$2/nextapi"
+"$2/nextapi" version

@@ -151,6 +151,9 @@ impl Provider {
                 match doc["status"].as_str() {
                     Some("pending" | "processing" | "queued") => continue,
                     Some("done" | "completed") => break,
+                    Some("failed" | "cancelled" | "canceled" | "expired") => {
+                        return Err(Failure::JobFailed);
+                    }
                     _ => return Err(Failure::Invalid),
                 }
             }

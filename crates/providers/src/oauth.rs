@@ -188,7 +188,7 @@ impl Provider {
             endpoint(&config.token_url, local)?;
             endpoint(&config.authorize_url, local)?
         };
-        endpoint(&callback, local)?;
+        outbound::browser_url(&callback, local).ok_or(Error::Invalid)?;
         match (&config.issuer, config.platform) {
             (Some(issuer), Platform::Oidc)
                 if endpoint(issuer, local)?.query().is_none()

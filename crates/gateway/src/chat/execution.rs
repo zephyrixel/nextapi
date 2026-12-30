@@ -57,7 +57,7 @@ pub async fn execute<R: Runtime>(runtime: &R, candidates: usize) -> Result<(), R
             proof,
             cause,
         };
-        if cause != "content" && retry(proof, bound, lease.generation, candidates) {
+        if retry(proof, bound, lease.generation, candidates, cause) {
             match runtime.start(Some(lease)).await {
                 Ok(next) => {
                     permit = next;

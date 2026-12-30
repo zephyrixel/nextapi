@@ -521,14 +521,13 @@ impl Runtime for Call {
                 | "unavailable" | "connect" | "open" | "content" => *cause,
                 _ => "delivery",
             });
-            if *cause != "content"
-                && chat::retry(
-                    *proof,
-                    *bound,
-                    lease.generation,
-                    self.plan.candidate_count(),
-                )
-            {
+            if chat::retry(
+                *proof,
+                *bound,
+                lease.generation,
+                self.plan.candidate_count(),
+                cause,
+            ) {
                 let _ = self.app.store.record_retry(lease, cause).await;
             }
         }

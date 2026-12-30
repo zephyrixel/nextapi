@@ -97,7 +97,7 @@ impl Integrations {
             return Err("invalid public content");
         }
         let local = file.origin.starts_with("http://");
-        let origin = oauth::endpoint(&file.origin, local).map_err(|_| "invalid public origin")?;
+        let origin = outbound::browser_url(&file.origin, local).ok_or("invalid public origin")?;
         if origin.origin().ascii_serialization() != file.origin {
             return Err("expected a canonical origin");
         }

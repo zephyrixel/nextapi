@@ -130,6 +130,7 @@ pub async fn payout(
     h: HeaderMap,
     Json(body): Json<Payout>,
 ) -> Result<Json<String>> {
+    actor.require("payout")?;
     if !body.confirmed {
         return Err(ErrorCode::PreconditionRequired);
     }
