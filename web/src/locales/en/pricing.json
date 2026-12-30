@@ -49,5 +49,12 @@
   "weekdays": "Weekdays",
   "factor": "Factor",
   "yes": "Yes",
-  "no": "No"
+  "no": "No",
+  "saveTariff": "Save time-based pricing",
+  "confirmTariff": "Replace time-based pricing for group #{{id}} with {{count}} periods?",
+  "periodHint": "Select at least one option. Use a single time zone per layer and avoid overlaps. Enter 24:00 for midnight or an earlier end time for overnight periods.",
+  "channelLayer": "Channel",
+  "start": "Start time",
+  "end": "End time (HH:mm)",
+  "addPeriod": "Add period"
 }

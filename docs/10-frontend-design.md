@@ -84,7 +84,7 @@
 | 地址 | 页面骨架与主操作 | 数据 |
 |---|---|---|
 | `/wallet`、`/subscriptions`、`/redeem` | 钱包分可用、已入账、冻结和通知。订阅按组列有效期、时区、用量窗口。兑换后回显结果与历史 | `getWallet`、`listNotices`、`listSubscriptions`、`redeemVoucher`、`myRedemptions`。兑换后按结果刷新钱包或订阅 |
-| `/referrals` · 空页 | 返佣摘要、记录与查询、可转金额和确认 | `myReferrals`，`transferRebate` 写入前需先解决第 4 节请求头缺口 |
+| `/referrals` | 返佣摘要、记录与查询、可转金额和确认 | `myReferrals`，`transferRebate` 确认后提交，成功后刷新返佣和钱包 |
 | `/purchase` | 商品、到账、赠送、费用、有效时间和方式总额，确认所选报价后下单 | `integrationOptions.methods` → `createOrder`，提交商品修订和方式。价格变化后重新选择，不读管理员商品目录 |
 | `/orders` · 空页、`/orders/:id` | 列表待契约，先隐藏菜单。已知本人订单从下单和回跳直达，详情保留现有转收银行为 | `getOrder` 仅按 ID 查询。没有用户订单列表，不使用管理列表或本机历史补全 |
 | `/orders/:id/refund` · 空页 | 原订单、申请额、原因、提交确认与申请回执 | `getOrder` → `requestRefund`。当前处理器只接受 USD 且精度为 2。可退额和资格由后端裁定 |
@@ -135,11 +135,10 @@
 
 | 现场差异 | 发布条件 |
 |---|---|
-| [增长](../crates/nextapi/src/http/control/growth.rs)、[审核](../crates/nextapi/src/http/control/moderation.rs)、[运维](../crates/nextapi/src/http/control/operations.rs)共 16 个写操作调用 [command](../crates/nextapi/src/http/common.rs) 要求幂等头，导出却未声明 | 暂停相关写入口。补齐声明、重新生成、验证同一意图重试后再启用。 |
 | [浏览器专用路由](../crates/nextapi/src/http/mod.rs)有通行密钥、组织、通知地址、MCP 同意及外部身份回调，并非全部进入导出 | 已有流程沿用独立适配器，校验返回结构与错误。能走生成操作的优先走生成操作。二进制下载、推理流、实时指标各有传输边界，不走通用 JSON 解析 |
 | `ListQuery`、`Selection`、`Section` 等类型比实现接受的范围大 | 各域明确列出可用筛选、选择及编辑能力。未实现的参数不发送，不能仅按类型自动生成管理表单 |
 
-**待补幂等声明的操作清单**
+下列 16 个操作均要求 `Idempotency-Key`。服务端按主体、动作和请求键核对目标、前置条件与载荷。同一意图回放提交结果，指纹不同返回 409。
 
 | 处理器 | 操作 |
 |---|---|

@@ -53,8 +53,8 @@ pub async fn mine(
     Ok(Json(ReferralView { summary, history }))
 }
 
-#[utoipa::path(post,path="/api/v2/me/referrals",operation_id="transferRebate",request_body=Money,
- responses((status=200,body=String),(status="default",body=ErrorEnvelope)))]
+#[utoipa::path(post,path="/api/v2/me/referrals",operation_id="transferRebate",params(("Idempotency-Key"=String,Header)),request_body=Money,
+ responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn transfer(
     State(app): State<Services>,
     User(actor): User,
@@ -96,8 +96,8 @@ pub struct RuleChanges {
     reason: String,
 }
 
-#[utoipa::path(put,path="/api/v2/admin/affiliates",operation_id="setAffiliates",request_body=RuleChanges,
- responses((status=200,body=String),(status="default",body=ErrorEnvelope)))]
+#[utoipa::path(put,path="/api/v2/admin/affiliates",operation_id="setAffiliates",params(("Idempotency-Key"=String,Header)),request_body=RuleChanges,
+ responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn rules(
     State(app): State<Services>,
     User(actor): User,
@@ -122,8 +122,8 @@ pub struct Payout {
     receipt: String,
 }
 
-#[utoipa::path(post,path="/api/v2/admin/affiliates/payout",operation_id="recordPayout",request_body=Payout,
- responses((status=200,body=String),(status="default",body=ErrorEnvelope)))]
+#[utoipa::path(post,path="/api/v2/admin/affiliates/payout",operation_id="recordPayout",params(("Idempotency-Key"=String,Header)),request_body=Payout,
+ responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn payout(
     State(app): State<Services>,
     User(actor): User,
@@ -182,8 +182,8 @@ pub struct ProfileQuery {
     users: Option<String>,
 }
 
-#[utoipa::path(put,path="/api/v2/admin/profiles",operation_id="saveProfiles",request_body=Profiles,
- responses((status=200,body=String),(status="default",body=ErrorEnvelope)))]
+#[utoipa::path(put,path="/api/v2/admin/profiles",operation_id="saveProfiles",params(("Idempotency-Key"=String,Header)),request_body=Profiles,
+ responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn save_profiles(
     State(app): State<Services>,
     User(actor): User,
@@ -230,8 +230,8 @@ pub async fn tariff(
 ) -> Result<Json<Tariff>> {
     Ok(Json(app.store.tariff(id(&group)?).await?))
 }
-#[utoipa::path(put,path="/api/v2/admin/groups/{id}/tariff",operation_id="saveTariff",params(("id"=String,Path)),request_body=Tariff,
- responses((status=200,body=String),(status="default",body=ErrorEnvelope)))]
+#[utoipa::path(put,path="/api/v2/admin/groups/{id}/tariff",operation_id="saveTariff",params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=Tariff,
+ responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn change_tariff(
     State(app): State<Services>,
     Admin(actor): Admin,

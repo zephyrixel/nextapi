@@ -40,12 +40,35 @@ def deployment(binary, env, db):
     return candidate
 
 
+async def replay(console, path, body, changed, method="POST"):
+    operation = random()
+    result = await console.api(path, body, method=method, operation=operation)
+    assert result == await console.api(path, body, method=method, operation=operation)
+    await console.api(path, changed, method=method, operation=operation, status=409)
+    return result
+
+
+async def empty_instance(admin):
+    metrics = await admin.api("admin/metrics")
+    current = metrics["current"]
+    assert all(current[field] == 0 for field in ("active", "capacity", "accounts", "healthy", "users", "qps"))
+    assert current["health_percent"] is None and not metrics["history"] and not metrics["models"]
+    await admin.api("admin/metrics?group_id=1", status=404)
+    for path, accept in (("/models", "application/json"), ("/models", "*/*"),
+                         ("/models", "text/html;q=0"), ("/v1/models", "text/html")):
+        async with admin.client.get(admin.origin+path, headers={"Accept": accept}) as response:
+            assert response.status == 401
+
+
 async def profiles(admin, buyer, user):
     path = "admin/profiles"
     await buyer.api(path, status=403)
     field = dict(name="Region", kind="text", position=2, from_display_name=False, revision="0")
     create = dict(fields=[field], values=[])
-    await admin.api(path, create, method="PUT")
+    operation = random()
+    first, retry = await asyncio.gather(*(admin.api(path, create, method="PUT", operation=operation) for _ in range(2)))
+    assert first == retry
+    await admin.api(path, dict(create, fields=[dict(field, position=3)]), method="PUT", operation=operation, status=409)
     await admin.api(path, dict(create, fields=[dict(field, name="region")]), method="PUT", status=409)
     field, = (await admin.api(path))["fields"]
     value = dict(user_id=user, field_id=field["id"], revision="0", value="north")
@@ -67,7 +90,7 @@ async def referrals(admin, buyer, db, user):
     await admin.api(path, dict(changes, rules=[rule, dict(rule, user_id=user, basis_points=10001)]),
                     method="PUT", status=400)
     assert db.execute("SELECT count(*) FROM affiliate_changes").fetchone() == (0,)
-    await admin.api(path, changes, method="PUT")
+    await replay(admin, path, changes, dict(changes, reason="another campaign"), "PUT")
     match, = await admin.api(path+"?search=NORTH")
     assert match["user_id"] == owner
     update = dict(changes, rules=[dict(rule, revision=match["revision"]), dict(rule, user_id=user, code="SOUTH")])
@@ -92,8 +115,7 @@ async def referrals(admin, buyer, db, user):
     await admin.api(path+"/payout", dict(payout, confirmed=False), status=428)
     await buyer.api(path+"/payout", payout, status=403)
     for target, body in ((path+"/payout", payout), (mine, amount)):
-        operation = random()
-        assert await admin.api(target, body, operation=operation) == await admin.api(target, body, operation=operation)
+        await replay(admin, target, body, dict(body, amount="4") if target == mine else dict(body, receipt=random()))
         if target != mine:
             await admin.api(target, body, status=409)
     assert Decimal((await admin.api("wallet"))["available"]) == 5
@@ -104,15 +126,25 @@ async def referrals(admin, buyer, db, user):
 async def operations(admin, buyer):
     path = "admin/ops/policy"
     policy = await admin.api(path)
+    async with admin.client.put(admin.origin+"/api/v2/"+path, json=policy,
+                                headers={"Origin": admin.origin}, cookies=admin.session) as response:
+        assert response.status == 400
     await admin.api(path, dict(policy, retention_days=1), method="PUT", status=400)
-    await admin.api(path, dict(policy, retention_days=45), method="PUT")
+    await replay(admin, path, dict(policy, retention_days=45), policy, "PUT")
     await admin.api(path, policy, method="PUT", status=412)
     assert (await admin.api(path))["retention_days"] == 45
     log = "admin/ops/log"
     await buyer.api(log, status=403)
-    for level, status in (("trace", 400), ("debug", 200), (None, 200)):
-        await admin.api(log, dict(level=level, seconds=60), method="PUT", status=status)
-        assert (await admin.api(log))["level"] == ("debug" if level == "debug" else "warn")
+    await admin.api(log, dict(level="trace", seconds=60), method="PUT", status=400)
+    operation = random()
+    debug = dict(level="debug", seconds=60)
+    assert await admin.api(log, debug, method="PUT", operation=operation) == debug
+    assert (await admin.api(log))["level"] == "debug"
+    reset = dict(level=None, seconds=0)
+    await admin.api(log, reset, method="PUT", operation=operation, status=409)
+    await admin.api(log, reset, method="PUT")
+    assert await admin.api(log, debug, method="PUT", operation=operation) == debug
+    assert (await admin.api(log))["level"] == "warn"
 
 
 async def retention(admin, buyer, db):
@@ -131,9 +163,12 @@ async def retention(admin, buyer, db):
                                RETURNING date_trunc('minute',sampled_at)""").fetchone()
         db.execute("SELECT replace_minute(%s)", (stamp,))
         assert await admin.api(preview) == dict(buckets=1, probes=1, errors=0)
-        job = await admin.api(path, cutoff)
+        job = await replay(admin, path, cutoff, dict(cutoff=datetime.now(timezone.utc).isoformat()))
         db.execute("SELECT cleanup_page(%s)", (job,))
-        await admin.api(path+"/"+job, method="DELETE")
+        operation = random()
+        for _ in range(2):
+            assert await admin.api(path+"/"+job, method="DELETE", operation=operation) == job
+        await admin.api(path+"/"+str(int(job)+1), method="DELETE", operation=operation, status=409)
         await admin.api(path+"/"+job, method="DELETE", status=409)
         row, = await admin.api(path)
         assert row["id"] == job and row["status"] == "cancelled" and row["removed"] == 2
@@ -146,6 +181,7 @@ async def retention(admin, buyer, db):
 async def setup(mock, admin, buyer, user):
     group = (await admin.api("admin/groups", dict(name="north", platform="openai", models=["public"],
                                                  member_ids=[user], mixed=False), status=201))["id"]
+    assert (await admin.api("admin/metrics?group_id="+group))["current"]["accounts"] == 0
     account = (await admin.api("admin/accounts", dict(name="primary", platform="openai", access_mode="oauth",
                                group_ids=[group], capacity=1, enabled=True, cost_multiplier="1"), status=201))["id"]
     await price(admin, group, "public")
@@ -163,7 +199,7 @@ async def probes(admin, *accounts):
     path = "admin/probe-templates"
     body = dict(name="standard", seconds=300, remove=False)
     await admin.api(path, dict(body, seconds=3600), method="PUT", status=400)
-    template = await admin.api(path, body, method="PUT")
+    template = await replay(admin, path, body, dict(body, seconds=301), "PUT")
     impact = path+"/impact?accounts="+",".join(accounts)
     targets = await admin.api(impact)
     assert {t["id"] for t in targets if t["eligible"]} == set(accounts)
@@ -172,7 +208,7 @@ async def probes(admin, *accounts):
     stale = dict(rows[0], revision=str(int(rows[0]["revision"])+1))
     await admin.api(path+"/apply", dict(change, targets=[stale, rows[1]]), status=412)
     assert await admin.api(impact) == targets
-    await admin.api(path+"/apply", change)
+    await replay(admin, path+"/apply", change, dict(change, targets=[stale]))
     await admin.api(path+"/apply", change, status=412)
     item, = await admin.api(path)
     assert set(item["references"]) == set(accounts)
@@ -233,7 +269,7 @@ async def moderation(mock, admin, buyer, group, grant, account, db):
                       ([int(key) for key in action["events"]],)).fetchone() == (2,)
     await buyer.api(path+"/actions", dict(action, action="reverse"), status=403)
     await admin.api(path+"/actions", dict(action, action="purge"), status=409)
-    await admin.api(path+"/actions", dict(action, action="reverse"))
+    await replay(admin, path+"/actions", dict(action, action="reverse"), dict(action, action="purge"))
     assert all(e["reversed"] for e in await admin.api(path+"/events", events))
     await admin.api(path+"/actions", dict(action, action="purge"))
     assert await admin.api(path+"/events", events) == []
@@ -249,8 +285,10 @@ async def moderation(mock, admin, buyer, group, grant, account, db):
     rules = dict(current, model="guard", strikes=0, sample_bps=10000, notify=False)
     for detector, status in (("moderation", 502), ("typesafe", 422), ("safety", 200)):
         config = dict(rules, detector=detector, scan_images=detector != "moderation")
-        await admin.api(path, dict(policy=config, remove=0), method="PUT", status=status)
-        if status != 200:
+        if status == 200:
+            await replay(admin, path, dict(policy=config, remove=0), dict(policy=config, remove=1), "PUT")
+        else:
+            await admin.api(path, dict(policy=config, remove=0), method="PUT", status=status)
             assert (await admin.api(view))["policy"] == current
     assert (await admin.api(view))["policy"]["keyword_count"] == 0
     assert await admin.api(path+"/preview", dict(group_id=group, sample=term)) == []
@@ -427,7 +465,7 @@ async def tariffs(admin, buyer, group, grant, db):
     policy = dict(original, usage_only=True, enforce_grant_window=False, periods=[period])
     for invalid in ([period, period], [dict(period, zone="Unknown")]):
         await admin.api(path, dict(policy, periods=invalid), method="PUT", status=400)
-    await admin.api(path, policy, method="PUT")
+    await replay(admin, path, policy, original, "PUT")
     await admin.api(path, policy, method="PUT", status=412)
     before = (await buyer.api("wallet"))["available"]
     body = dict(model="public", max_tokens=16, messages=[dict(role="user", content="hello")])
@@ -498,8 +536,8 @@ async def traffic(admin, buyer, db, user, grant):
     target = "admin/traffic/rebuild"
     await admin.api(target, span, status=422)
     window = dict(span, to=now.isoformat())
-    for _ in range(2):
-        await admin.api(target, window)
+    await replay(admin, target, window, span)
+    await admin.api(target, window)
     assert db.execute("SELECT count(*)=count(DISTINCT bucket) FROM dirty_minutes").fetchone()[0]
 
 
@@ -512,10 +550,11 @@ async def reports(mock, admin, buyer, group, grant, account, db):
     owner = (await admin.api("me"))["id"]
     db.execute("UPDATE users SET verified_email=%s WHERE id=%s", ("ops@example.org", owner))
     await admin.api(path, dict(settings, hour_utc=24), method="PUT", status=400)
-    await admin.api(path, settings, method="PUT")
+    await replay(admin, path, settings, dict(settings, hour_utc=13), "PUT")
     cmd = random()
     source = await admin.api(path, {}, operation=cmd)
     assert source == await admin.api(path, {}, operation=cmd)
+    await admin.api(path, settings, method="PUT", operation=cmd, status=409)
     await moderation(mock, admin, buyer, group, grant, account, db)
     delivery, = db.execute("SELECT id::text FROM ops_mail WHERE owner_id=%s AND kind='test' AND source=%s",
                            (owner, source)).fetchall()
@@ -558,6 +597,7 @@ async def main():
                 admin, buyer = Console(client, origin), Console(client, origin)
                 await admin.login(users[0])
                 user = await buyer.login(users[1])
+                await empty_instance(admin)
                 await profiles(admin, buyer, user)
                 await referrals(admin, buyer, db, user)
                 await operations(admin, buyer)

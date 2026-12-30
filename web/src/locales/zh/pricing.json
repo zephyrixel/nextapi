@@ -49,5 +49,12 @@
   "weekdays": "工作日",
   "factor": "倍率",
   "yes": "是",
-  "no": "否"
+  "no": "否",
+  "saveTariff": "保存分时配置",
+  "confirmTariff": "替换分组 #{{id}} 的分时配置？共 {{count}} 个时段。",
+  "periodHint": "至少勾选一项。每层使用同一时区，时段不可重叠。结束时间可填 24:00，早于开始时间表示跨日。",
+  "channelLayer": "渠道",
+  "start": "开始时间",
+  "end": "结束时间（HH:mm）",
+  "addPeriod": "添加时段"
 }

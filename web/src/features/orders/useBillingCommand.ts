@@ -4,8 +4,8 @@ import type { Result, Schema } from '@/api/http'
 import { validId } from './order'
 import { BillingError } from './queries'
 
-type Operation = 'place' | 'redeem_voucher' | 'refund_request'
-type Submit = (key: string, signal: AbortSignal) => Promise<Result<Schema['Reference']>>
+type Operation = 'place' | 'redeem_voucher' | 'refund_request' | 'transfer_rebate'
+type Submit = (key: string, signal: AbortSignal) => Promise<Result<Schema['Reference'] | string>>
 type State =
   | { kind: 'idle' }
   | { kind: 'sending' | 'checking' | 'unknown'; key: string }
@@ -44,8 +44,10 @@ export function useBillingCommand(operation: Operation, onCommit?: () => void) {
     setState({ kind: 'sending', key })
     const result = await send(key, AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]))
     if (controller.signal.aborted) return
-    if (result.kind === 'success' && validId(result.data?.id)) {
-      commit(result.data.id)
+    const data = result.kind === 'success' ? result.data : undefined
+    const id = typeof data === 'string' ? data : data?.id
+    if (validId(id)) {
+      commit(id)
     } else if (result.kind === 'rejected' && !outcomeUnknown(result)) {
       active.current = null
       setState({ kind: 'rejected', key, error: new BillingError(result.status, result.error) })

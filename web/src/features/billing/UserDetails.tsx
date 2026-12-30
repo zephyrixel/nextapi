@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Schema } from '@/api/http'
-import { Choices, Command, scalarParams, Details, ReadState, Section, useMember, useResource } from '@/features/ops/admin'
+import { Choices, Command, scalarParams, ReadState, Section, useMember, useResource } from '@/features/ops/admin'
 import { Field } from '@/shared/ui/Field'
 import { Input } from '@/shared/ui/primitives/input'
+import { Profiles } from './Profiles'
 import { Permissions } from './Permissions'
 
 export default function UserDetails({ user }: { user: Schema['UserRow'] }) {
@@ -36,9 +37,7 @@ export default function UserDetails({ user }: { user: Schema['UserRow'] }) {
     {tab === 'identities' && <><ReadState query={identities} /><p>{identities.data?.join(', ') || (identities.data && t('app:empty'))}</p></>}
     {tab === 'profile' && <>
       <ReadState query={profiles} />
-      {profiles.data && <Details items={profiles.data.fields.map(field => [field.name,
-        profiles.data?.values.find(v => v.user_id === user.id && v.field_id === field.id)?.value])} />}
-      <p>{t('ops:blocked')}</p>
+      {profiles.data && <Profiles user={user.id} data={profiles.data} />}
     </>}
     {tab === 'permissions' && !self && user.enabled && <Permissions user={user} />}
     {tab === 'status' && !self && <>

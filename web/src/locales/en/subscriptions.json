@@ -57,7 +57,6 @@
     "frozen": "Frozen",
     "available": "Available to transfer",
     "rules": "Rate {{rate}}% · Hold period {{hours}} hours",
-    "readOnly": "Wallet transfers are unavailable. You can review your available balance and history here.",
     "history": "Referral activity",
     "search": "Search this page by ID, type or amount",
     "clear": "Clear search",
@@ -73,7 +72,14 @@
       "refund": "Refund reversal",
       "wallet": "Wallet transfer",
       "offline": "Offline payout"
-    }
+    },
+    "transfer": "Transfer to wallet",
+    "confirm": "Transfer {{amount}} USD of your referral credit to your wallet?",
+    "cancel": "Cancel",
+    "failed": "Transfer failed. Check the amount and your available balance.",
+    "transferred": "Transferred to wallet. Receipt #{{id}}.",
+    "transferAmount": "Amount to transfer (USD)",
+    "again": "New transfer"
   },
   "user_id": "User ID",
   "group_id": "Group ID",

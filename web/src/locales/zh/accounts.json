@@ -119,5 +119,8 @@
   "checkedNow": "已完成检查",
   "selectionLimit": "最多勾选 100 个账号，请先取消部分选择。",
   "discardSelected": "更换筛选条件会清除当前选择和预览。",
-  "changeFilters": "更换筛选条件"
+  "changeFilters": "更换筛选条件",
+  "newTemplate": "新建模板",
+  "applyTemplate": "应用模板",
+  "confirmTemplate": "将模板 {{name}} 应用到账号 #{{id}}，每 {{seconds}} 秒检查一次？"
 }

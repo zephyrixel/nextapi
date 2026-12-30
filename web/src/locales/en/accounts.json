@@ -119,5 +119,8 @@
   "checkedNow": "Check complete",
   "selectionLimit": "Select up to 100 accounts. Deselect some rows first.",
   "discardSelected": "Changing filters will clear the selection and preview.",
-  "changeFilters": "Change filters"
+  "changeFilters": "Change filters",
+  "newTemplate": "Create template",
+  "applyTemplate": "Apply template",
+  "confirmTemplate": "Apply {{name}} to account #{{id}} and check it every {{seconds}} seconds?"
 }

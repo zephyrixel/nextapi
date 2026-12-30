@@ -30,7 +30,7 @@ pub struct Preference {
     pub hour_utc: i32,
 }
 #[derive(sqlx::FromRow, Serialize, ToSchema)]
-pub struct Delivery {
+pub struct ReportDelivery {
     id: String,
     kind: String,
     state: String,
@@ -61,9 +61,9 @@ impl PgStore {
         &self,
         cmd: Command,
         rev: i64,
-        level: Option<String>,
+        level: Option<&str>,
         seconds: i32,
-    ) -> Result<i64> {
+    ) -> Result<bool> {
         if level.is_some() && !(30..=3600).contains(&seconds) {
             return Err(Error::Invalid);
         }
@@ -72,7 +72,9 @@ impl PgStore {
             sqlx::query("UPDATE ops_policy SET log_level=$1,log_until=CASE WHEN $1::text IS NOT NULL THEN clock_timestamp()+make_interval(secs=>$2::int) END")
                 .bind(level).bind(seconds).execute(&mut *w.tx).await?;
         }
-        w.commit().await
+        let changed = w.fresh;
+        w.commit().await?;
+        Ok(changed)
     }
     pub async fn templates(&self) -> Result<Vec<ProbeTemplate>> {
         Ok(sqlx::query_as("SELECT id::text,name,seconds,revision::text,ARRAY(SELECT a.id::text FROM accounts a
@@ -156,7 +158,7 @@ impl PgStore {
         }
         w.commit().await
     }
-    pub async fn report_settings(&self, user: i64) -> Result<(Preference, Vec<Delivery>)> {
+    pub async fn report_settings(&self, user: i64) -> Result<(Preference, Vec<ReportDelivery>)> {
         let p = sqlx::query_as("SELECT enabled,hour_utc FROM report_preferences WHERE owner_id=$1")
             .bind(user)
             .fetch_optional(&self.ordinary)

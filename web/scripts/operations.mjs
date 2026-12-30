@@ -35,6 +35,12 @@ try {
     await page.locator('a[href="/dashboard"]').waitFor()
   }
 
+  for (const response of [await go('/models'), await page.reload()]) {
+    assert.equal(response.status(), 200)
+    assert.match(response.headers()['content-type'], /^text\/html/)
+  }
+  await page.locator('main h1').first().waitFor()
+
   // External resources are blocked. A missing challenge must never queue mail.
   await go('/register')
   await page.getByText(/Could not load the verification widget/).waitFor()
@@ -101,7 +107,8 @@ try {
   await go('/orders')
   await page.getByRole('link', { name: 'Back to wallet' }).waitFor()
   await go('/referrals')
-  await page.getByText(/Wallet transfers are unavailable/).waitFor()
+  await expect(button('Transfer to wallet')).toBeDisabled()
+  await fits()
   await go('/redeem')
   await field('code').fill(code)
   await write('vouchers/redeem', submit, 200)

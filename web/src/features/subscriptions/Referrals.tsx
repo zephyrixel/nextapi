@@ -1,7 +1,10 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
-import type { Schema } from '@/api/http'
+import { useQueryClient } from '@tanstack/react-query'
+import { CommandFeedback, useBillingCommand } from '../orders/public'
+import { Dialog } from '@/shared/ui/Dialog'
+import { request, type Schema } from '@/api/http'
 import { Button } from '@/shared/ui/Button'
 import { DataTable } from '@/shared/ui/DataTable'
 import { Field } from '@/shared/ui/Field'
@@ -11,6 +14,7 @@ import { useBenefits, useCursor } from './queries'
 
 function ReferralSummary({ summary }: { summary: Schema['Affiliate'] }) {
   const { t } = useTranslation('subscriptions')
+  const [intent, setIntent] = useState(0)
   return <section className="panel grid min-w-0 gap-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="text-lg font-semibold">{t('ref.summary')}</h2>
@@ -25,8 +29,45 @@ function ReferralSummary({ summary }: { summary: Schema['Affiliate'] }) {
     <p className="text-sm text-muted-foreground">{t('ref.rules', {
       rate: summary.basis_points / 100, hours: summary.freeze_hours,
     })}</p>
-    <p className="border-t pt-3 text-sm">{t('ref.readOnly')}</p>
+    <Transfer key={intent} available={summary.available} again={() => setIntent(intent + 1)} />
   </section>
+}
+
+function Transfer({ available, again }: { available: string; again: () => void }) {
+  const { t } = useTranslation('subscriptions')
+  const client = useQueryClient()
+  const [amount, setAmount] = useState('')
+  const [confirm, setConfirm] = useState(false)
+  const transfer = useBillingCommand('transfer_rebate', () => {
+    for (const op of ['myReferrals', 'getWallet']) void client.invalidateQueries({ queryKey: [op] })
+  })
+  if (transfer.state.kind === 'committed') return <>
+    <p role="status">{t('ref.transferred', { id: transfer.state.id })}</p>
+    {Number(available) > 0 && <Button label={t('ref.again')} intent="secondary" onClick={again} />}
+  </>
+  return <>
+    <CommandFeedback command={transfer} message={t('ref.failed')} />
+    <form className="flex flex-wrap items-end gap-3 border-t pt-3" onSubmit={e => {
+      e.preventDefault()
+      if (!transfer.locked) setConfirm(true)
+    }}>
+      <Field label={t('ref.transferAmount')} control={<Input name="amount" inputMode="decimal" required pattern="(?=.*[1-9])[0-9]+([.][0-9]{1,8})?"
+        value={amount} disabled={transfer.locked} onChange={e => { transfer.edit(); setAmount(e.target.value) }} />} />
+      <Button type="submit" intent="primary" label={t('ref.transfer')} busy={transfer.state.kind === 'sending'}
+        disabled={transfer.locked || Number(available) <= 0} />
+    </form>
+    {confirm && <Dialog open onOpenChange={setConfirm} title={t('ref.transfer')} description={t('ref.confirm', { amount })}>
+      <div className="flex justify-end gap-2">
+        <Button label={t('ref.cancel')} intent="secondary" autoFocus onClick={() => setConfirm(false)} />
+        <Button intent="primary" label={t('ref.transfer')} onClick={() => {
+          setConfirm(false)
+          void transfer.submit((key, signal) => request('transferRebate', {
+            header: { 'Idempotency-Key': key }, body: { amount, currency: 'USD' },
+          }, signal))
+        }} />
+      </div>
+    </Dialog>}
+  </>
 }
 
 function Earnings({ history }: { history: Schema['Earning'][] }) {

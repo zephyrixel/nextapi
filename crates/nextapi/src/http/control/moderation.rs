@@ -105,8 +105,8 @@ pub struct GuardUpdate {
     replace: Option<Vec<String>>,
     remove: Option<u32>,
 }
-#[utoipa::path(put,path="/api/v2/admin/moderation",operation_id="publishModeration",request_body=GuardUpdate,
- responses((status=200,body=String),(status="default",body=ErrorEnvelope)))]
+#[utoipa::path(put,path="/api/v2/admin/moderation",operation_id="publishModeration",params(("Idempotency-Key"=String,Header)),request_body=GuardUpdate,
+ responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn publish(
     State(app): State<Services>,
     User(actor): User,
@@ -115,6 +115,9 @@ pub async fn publish(
 ) -> Result<Json<String>> {
     actor.require("moderation")?;
     let cmd = command(actor.id, &h, "moderation", None, &body)?;
+    if let Some(result) = app.store.replay(&cmd).await? {
+        return Ok(Json(result.to_string()));
+    }
     let mut p = body.policy;
     let group = id(&p.group_id)?;
     let excluded = ids(&p.excluded)?;
@@ -245,8 +248,8 @@ pub struct ReviewEvents {
     reason: String,
     minutes: Option<i32>,
 }
-#[utoipa::path(post,path="/api/v2/admin/moderation/actions",operation_id="reviewModeration",request_body=ReviewEvents,
- responses((status=200,body=String),(status="default",body=ErrorEnvelope)))]
+#[utoipa::path(post,path="/api/v2/admin/moderation/actions",operation_id="reviewModeration",params(("Idempotency-Key"=String,Header)),request_body=ReviewEvents,
+ responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn action(
     State(app): State<Services>,
     User(actor): User,
@@ -254,12 +257,10 @@ pub async fn action(
     Json(q): Json<ReviewEvents>,
 ) -> Result<Json<String>> {
     actor.require("moderation")?;
-    let scope = if q.action == "purge" {
-        "purge_events"
-    } else {
-        "moderation"
-    };
-    let cmd = command(actor.id, &h, scope, None, &q)?;
+    if q.action == "purge" {
+        actor.require("purge_events")?;
+    }
+    let cmd = command(actor.id, &h, "moderation", None, &q)?;
     if !(1..=100).contains(&q.events.len()) {
         return Err(ErrorCode::InvalidInput);
     }

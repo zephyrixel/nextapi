@@ -4,7 +4,7 @@ import type { Params } from '@/api/http'
 import { Button } from '@/shared/ui/Button'
 import { Field } from '@/shared/ui/Field'
 import { Input } from '@/shared/ui/primitives/input'
-import { ReadState, Records, Section, useResource } from './admin'
+import { Command, ReadState, Records, Section, useMember, useResource } from './admin'
 
 type Range = Params<'trafficMinutes'>['query']
 
@@ -43,10 +43,19 @@ export default function Minutes({ scope }: { scope: NonNullable<Params<'traffic'
 
 function Results({ query }: { query: Range }) {
   const { t } = useTranslation('ops')
+  const { can } = useMember()
+  const { from, to } = query
+  const canRebuild = Date.parse(to) <= Date.now() && Date.parse(to) - Date.parse(from) <= 86400000
   const minutes = useResource('trafficMinutes', { query })
   return <>
     <ReadState query={minutes} />
     {minutes.data && <>
+      {can('analytics') && <>
+        <p className="text-sm text-muted-foreground">{t('rebuildHint')}</p>
+        <Command key={from + to} op="rebuildMinutes" action="analytics" label={t('rebuild')} disabled={!canRebuild}
+          confirm={t('rebuildHint') + ' · ' + from + ' – ' + to} invalidate={['trafficMinutes']}
+          params={(_, header) => ({ header, body: { from, to } })} />
+      </>}
       {minutes.data.length >= 1000 && <p role="status" className="text-warning">{t('rowLimit')}</p>}
       <Records rows={minutes.data} caption={[t(query.source === 'active' ? 'activeProbe' : 'passive'), t(query.interval), t('dim_' + query.dimension)].join(' · ')}
         getRowId={r => r.bucket + '/' + r.dimension} pageSize={25} columns={[

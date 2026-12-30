@@ -20,6 +20,11 @@ export type ContractChecks = [
   Expect<Accepts<QueryKey<'publicSite'>, readonly ['public', 'publicSite']>>,
   Expect<Accepts<QueryKey<'getOrder'>, readonly ['private', Scope, 'getOrder', { path: { id: string } }]>>,
   Expect<Rejects<ReadOperation, 'createOrder' | 'refreshSession' | 'endSession'>>,
+  Expect<Accepts<{ header: { 'Idempotency-Key': string } }, Params<
+    'transferRebate' | 'setAffiliates' | 'recordPayout' | 'saveProfiles' | 'saveTariff' |
+    'publishModeration' | 'reviewModeration' | 'rebuildMinutes' | 'saveOpsPolicy' | 'setLogLevel' |
+    'subscribeReports' | 'testReport' | 'cleanupUsage' | 'cancelCleanup' | 'saveProbeTemplate' | 'applyProbeTemplate'
+  >>>,
   Expect<Rejects<Params<'getOperation'>, { path: { id: string } }>>,
   Expect<Rejects<Params<'createOrder'>, { body: Schema['OrderCreate'] }>>,
   Expect<Rejects<Schema['AccountPatch'], { enabled: null }>>,

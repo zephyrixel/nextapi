@@ -158,6 +158,27 @@ pub struct Command {
     pub digest: Vec<u8>,
     pub target: Option<i64>,
 }
+
+impl Command {
+    async fn result<'a>(&self, db: impl sqlx::PgExecutor<'a>) -> Result<Option<i64>> {
+        let row: Option<(i64, bool)> = sqlx::query_as(
+            "SELECT result_id,fingerprint=$4 FROM operations
+             WHERE principal_id=$1 AND operation=$2 AND operation_id=$3",
+        )
+        .bind(self.actor)
+        .bind(self.action)
+        .bind(&self.operation)
+        .bind(&self.digest)
+        .fetch_optional(db)
+        .await?;
+        match row {
+            Some((_, false)) => Err(Error::Conflict),
+            Some((id, true)) => Ok(Some(id)),
+            None => Ok(None),
+        }
+    }
+}
+
 struct Write<'a> {
     tx: Tx<'a>,
     id: i64,
@@ -166,6 +187,12 @@ struct Write<'a> {
 }
 
 impl PgStore {
+    // Skip external preflight on a committed retry. begin still arbitrates
+    // concurrent writers after preflight, without holding locks over the network.
+    pub async fn replay(&self, command: &Command) -> Result<Option<i64>> {
+        command.result(&self.ordinary).await
+    }
+
     // A session snapshot can become stale while an operation waits on
     // another writer. Hold the admin revision until this command commits.
     async fn begin_admin(&self, command: Command, revision: i64) -> Result<Write<'static>> {
@@ -188,11 +215,9 @@ impl PgStore {
             VALUES($1,$2,$3,$4,coalesce($5,nextval('entity_id'))) ON CONFLICT DO NOTHING RETURNING result_id")
             .bind(command.actor).bind(command.action).bind(&command.operation).bind(&command.digest).bind(command.target)
             .fetch_optional(&mut *tx).await?;
-        let id=match inserted {
-            Some(id)=>id,
-            None=>sqlx::query_scalar("SELECT result_id FROM operations WHERE principal_id=$1 AND operation=$2 AND operation_id=$3 AND fingerprint=$4")
-                .bind(command.actor).bind(command.action).bind(&command.operation).bind(&command.digest)
-                .fetch_optional(&mut *tx).await?.ok_or(Error::Conflict)?,
+        let id = match inserted {
+            Some(id) => id,
+            None => command.result(&mut *tx).await?.ok_or(Error::Conflict)?,
         };
         Ok(Write {
             tx,

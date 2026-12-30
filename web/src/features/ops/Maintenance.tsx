@@ -1,13 +1,15 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { Schema } from '@/api/http'
 import { Button } from '@/shared/ui/Button'
 import { Field } from '@/shared/ui/Field'
 import { Input } from '@/shared/ui/primitives/input'
-import { Choices, Clock, Details, ReadState, Records, Section, useResource } from './admin'
+import { Choices, Clock, Command, Details, ReadState, Records, Section, useResource } from './admin'
 
 export default function Maintenance() {
   const { t } = useTranslation('ops')
   const [tab, setTab] = useState('policy')
+  const [level, setLevel] = useState('')
   const policy = useResource('opsPolicy', {}, tab === 'policy')
   const log = useResource('logLevel', {}, tab === 'log')
   const tasks = useResource('cleanupTasks', {}, tab === 'cleanup')
@@ -15,15 +17,22 @@ export default function Maintenance() {
     <Choices label={t('maintenance')} value={tab} onChange={setTab} options={[['policy', t('policy')], ['log', t('log')], ['cleanup', t('cleanup')]]} />
     {tab === 'policy' && <>
       <ReadState query={policy} />
-      {policy.data && <Details items={[
-        [t('activeProbe'), t(policy.data.active ? 'yes' : 'no')], [t('passive'), t(policy.data.passive ? 'yes' : 'no')],
-        [t('retention'), policy.data.retention_days], [t('slow'), policy.data.slow_ms],
-        [t('hidden'), policy.data.hidden_models.join(', ') || '—'], [t('revision'), policy.data.revision],
-      ]} />}
+      {policy.data && <Policy key={policy.data.revision} policy={policy.data} />}
     </>}
     {tab === 'log' && <>
       <ReadState query={log} />
-      {log.data && <Details items={[[t('log'), log.data.level], [t('seconds'), log.data.seconds]]} />}
+      {log.data && <>
+        <Details items={[[t('log'), log.data.level], [t('seconds'), log.data.seconds]]} />
+        <Command op="setLogLevel" action="operations" label={t('saveLog')} invalidate={['logLevel']}
+          confirm={f => f.get('level') ? [f.get('level'), f.get('seconds'), t('logDuration')].join(' · ') : t('resetLog')}
+          params={(f, header) => ({ header, body: { level: String(f.get('level')) || null, seconds: Number(f.get('seconds')) } })}>
+          <Field label={t('log')} control={<select name="level" className="control" value={level} onChange={event => setLevel(event.target.value)}>
+            <option value="">{t('resetLog')}</option>
+            {['error', 'warn', 'info', 'debug'].map(level => <option key={level}>{level}</option>)}
+          </select>} />
+          {level && <Field label={t('logDuration')} control={<Input type="number" name="seconds" min={30} max={3600} defaultValue={300} required />} />}
+        </Command>
+      </>}
     </>}
     {tab === 'cleanup' && <>
       <CleanupPreview />
@@ -33,18 +42,39 @@ export default function Maintenance() {
         { header: 'ID', accessorKey: 'id' }, { header: t('time'), cell: ({ row }) => <Clock value={row.original.created_at} /> },
         { header: t('cutoff'), cell: ({ row }) => <Clock value={row.original.cutoff} /> },
         { header: t('state'), accessorKey: 'status' }, { header: t('removed'), accessorKey: 'removed' },
+        { header: t('action'), cell: ({ row }) => ['pending', 'running'].includes(row.original.status) &&
+          <Command op="cancelCleanup" label={t('cancelCleanup')} action="operations" invalidate={['cleanupTasks']}
+            confirm={t('cancelCleanup') + ' #' + row.id} params={(_, header) => ({ header, path: { id: row.id } })} /> },
       ]} />}
     </>}
-    <p className="text-sm text-muted-foreground">{t('blocked')}</p>
   </Section>
+}
+
+function Policy({ policy }: { policy: Schema['OpsPolicy'] }) {
+  const { t } = useTranslation('ops')
+  return <Command op="saveOpsPolicy" action="operations" label={t('save')} invalidate={['opsPolicy']}
+    confirm={f => t('savePolicyConfirm', { days: f.get('retention_days') })}
+    params={(f, header) => ({ header, body: {
+      revision: policy.revision, active: f.has('active'), passive: f.has('passive'),
+      retention_days: Number(f.get('retention_days')), slow_ms: Number(f.get('slow_ms')),
+      hidden_models: String(f.get('hidden_models')).split('\n').map(s => s.trim()).filter(Boolean),
+    } })}>
+    <p>{t('revision')} · {policy.revision}</p>
+    <label><input name="active" type="checkbox" defaultChecked={policy.active} /> {t('activeProbe')}</label>
+    <label><input name="passive" type="checkbox" defaultChecked={policy.passive} /> {t('passive')}</label>
+    <div className="grid gap-3 sm:grid-cols-2">
+      <Field label={t('retention')} control={<Input name="retention_days" type="number" required min={30} max={365} defaultValue={policy.retention_days} />} />
+      <Field label={t('slow')} control={<Input name="slow_ms" type="number" required min={50} max={600000} defaultValue={policy.slow_ms} />} />
+    </div>
+    <Field label={t('hidden')} hint={t('onePerLine')} control={<textarea name="hidden_models" className="control" rows={3} defaultValue={policy.hidden_models.join('\n')} />} />
+  </Command>
 }
 
 function CleanupPreview() {
   const { t } = useTranslation('ops')
   const [cutoff, setCutoff] = useState('')
   const preview = useResource('previewCleanup', { query: { cutoff } }, !!cutoff)
-  // The exporter currently merges telemetry::Preview with the pricing schema.
-  const data: unknown = preview.data
+  const data = preview.data
   return <>
     <form className="flex flex-wrap items-end gap-3" onChange={() => setCutoff('')} onSubmit={event => {
       event.preventDefault()
@@ -54,9 +84,11 @@ function CleanupPreview() {
       <Button type="submit" intent="secondary" label={t('preview')} />
     </form>
     {cutoff && <ReadState query={preview} />}
-    {preview.isSuccess && (data && typeof data === 'object' && 'buckets' in data && typeof data.buckets === 'number'
-      && 'probes' in data && typeof data.probes === 'number' && 'errors' in data && typeof data.errors === 'number'
-      ? <Details items={[[t('buckets'), data.buckets], [t('probe'), data.probes], [t('failures'), data.errors]]} />
-      : <p role="alert">{t('app:unavailable')}</p>)}
+    {cutoff && data && <>
+      <Details items={[[t('buckets'), data.buckets], [t('probe'), data.probes], [t('failures'), data.errors]]} />
+      <Command key={cutoff} op="cleanupUsage" action="operations" danger label={t('startCleanup')}
+        confirm={t('cleanupConfirm', { cutoff })} invalidate={['cleanupTasks', 'previewCleanup']}
+        params={(_, header) => ({ header, body: { cutoff } })} />
+    </>}
   </>
 }

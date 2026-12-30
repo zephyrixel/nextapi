@@ -43,7 +43,7 @@ pub struct Cleanup {
     created_at: String,
 }
 #[derive(sqlx::FromRow, Serialize, ToSchema)]
-pub struct Preview {
+pub struct CleanupPreview {
     buckets: i64,
     probes: i64,
     errors: i64,
@@ -170,7 +170,7 @@ impl PgStore {
         Ok(())
     }
 
-    pub async fn cleanup_preview(&self, cutoff: Time) -> Result<Preview> {
+    pub async fn cleanup_preview(&self, cutoff: Time) -> Result<CleanupPreview> {
         sqlx::query_as("SELECT (SELECT count(*) FROM traffic_minutes WHERE bucket<$1) buckets,
            (SELECT count(*) FROM probe_samples WHERE sampled_at<$1) probes,
            (SELECT count(*) FROM gateway_errors WHERE observed_at<$1 AND resolved_at IS NOT NULL) errors

@@ -60,6 +60,13 @@ pub async fn enforce(
     {
         return Err(ErrorCode::Forbidden);
     }
+    // Only the unversioned discovery alias shares its path with a console page.
+    // Resolve navigation before inference policy and credential extraction.
+    if path == "/models"
+        && let Some(page) = super::assets::navigation(&request)
+    {
+        return Ok(page);
+    }
     let inference = path.starts_with("/v1/")
         || path.starts_with("/v1beta/")
         || path.starts_with("/antigravity/")

@@ -57,7 +57,6 @@
     "frozen": "冻结中",
     "available": "可转金额",
     "rules": "返佣比例 {{rate}}% · 冻结 {{hours}} 小时",
-    "readOnly": "转入钱包暂未开放。可在此核对可转金额和历史记录。",
     "history": "返佣记录",
     "search": "搜索当前页的编号、类型或金额",
     "clear": "清除查询",
@@ -73,7 +72,14 @@
       "refund": "退款冲回",
       "wallet": "转入钱包",
       "offline": "线下结算"
-    }
+    },
+    "transfer": "转入钱包",
+    "confirm": "将 {{amount}} USD 返佣转入钱包？",
+    "cancel": "取消",
+    "failed": "转入失败，请核对金额和可转余额。",
+    "transferred": "已转入钱包，回执编号 {{id}}。",
+    "transferAmount": "转入金额（USD）",
+    "again": "再次转入"
   },
   "user_id": "用户编号",
   "group_id": "组编号",

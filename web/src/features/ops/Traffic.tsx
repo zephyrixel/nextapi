@@ -51,7 +51,6 @@ export function UsageExplorer() {
           <option value="">—</option><option value="yes">{t('yes')}</option><option value="no">{t('no')}</option>
         </select>} />
       </Command>
-      <p>{t('rebuildUnavailable')}</p>
     </Section>}
     {data && <>
       <Records focusId={typeof state?.focus === 'string' ? state.focus : undefined} caption={t('recentHint')} rows={data.calls} getRowId={c => c.call_id} pageSize={20} columns={[

@@ -71,8 +71,8 @@ pub struct MinuteRange {
     from: String,
     to: String,
 }
-#[utoipa::path(post,path="/api/v2/admin/traffic/rebuild",operation_id="rebuildMinutes",request_body=MinuteRange,
- responses((status=200,body=String),(status="default",body=ErrorEnvelope)))]
+#[utoipa::path(post,path="/api/v2/admin/traffic/rebuild",operation_id="rebuildMinutes",params(("Idempotency-Key"=String,Header)),request_body=MinuteRange,
+ responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn rebuild(
     State(app): State<Services>,
     User(actor): User,
@@ -98,8 +98,8 @@ pub async fn policy(State(app): State<Services>, User(actor): User) -> Result<Js
     actor.require("operations")?;
     Ok(Json(app.store.ops_policy().await?))
 }
-#[utoipa::path(put,path="/api/v2/admin/ops/policy",operation_id="saveOpsPolicy",request_body=OpsPolicy,
- responses((status=200,body=String),(status="default",body=ErrorEnvelope)))]
+#[utoipa::path(put,path="/api/v2/admin/ops/policy",operation_id="saveOpsPolicy",params(("Idempotency-Key"=String,Header)),request_body=OpsPolicy,
+ responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn update(
     State(app): State<Services>,
     User(actor): User,
@@ -125,7 +125,7 @@ pub async fn level(State(app): State<Services>, User(actor): User) -> Result<Jso
     actor.require("operations")?;
     Ok(Json(app.store.log_level().await?))
 }
-#[utoipa::path(put,path="/api/v2/admin/ops/log",operation_id="setLogLevel",request_body=LogRequest,
+#[utoipa::path(put,path="/api/v2/admin/ops/log",operation_id="setLogLevel",params(("Idempotency-Key"=String,Header)),request_body=LogRequest,
  responses((status=200,body=LogLevel),(status="default",body=ErrorEnvelope)))]
 pub async fn set_level(
     State(app): State<Services>,
@@ -134,18 +134,29 @@ pub async fn set_level(
     Json(body): Json<LogRequest>,
 ) -> Result<Json<LogLevel>> {
     let cmd = command(actor.id, &h, "operations", None, &("log", &body))?;
-    app.store
-        .set_log(cmd, actor.revision, body.level, body.seconds)
+    let changed = app
+        .store
+        .set_log(cmd, actor.revision, body.level.as_deref(), body.seconds)
         .await?;
-    let config = app.store.log_level().await?;
-    crate::operations::update(&config);
+    // A write acknowledges the requested duration. GET reports the live countdown.
+    let config = LogLevel {
+        seconds: if body.level.is_some() {
+            body.seconds
+        } else {
+            0
+        },
+        level: body.level.unwrap_or_else(|| "warn".into()),
+    };
+    if changed {
+        crate::operations::update(&config);
+    }
     Ok(Json(config))
 }
 
 #[derive(Serialize, ToSchema)]
 pub struct Reports {
     settings: Preference,
-    deliveries: Vec<Delivery>,
+    deliveries: Vec<ReportDelivery>,
     configured: bool,
 }
 #[utoipa::path(get,path="/api/v2/admin/ops/reports",operation_id="reports",responses((status=200,body=Reports),(status="default",body=ErrorEnvelope)))]
@@ -160,8 +171,8 @@ pub async fn reports(State(app): State<Services>, User(actor): User) -> Result<J
         configured: app.integrations().is_some_and(|i| i.email.is_some()),
     }))
 }
-#[utoipa::path(put,path="/api/v2/admin/ops/reports",operation_id="subscribeReports",request_body=Preference,
- responses((status=200,body=String),(status="default",body=ErrorEnvelope)))]
+#[utoipa::path(put,path="/api/v2/admin/ops/reports",operation_id="subscribeReports",params(("Idempotency-Key"=String,Header)),request_body=Preference,
+ responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn subscribe(
     State(app): State<Services>,
     User(actor): User,
@@ -181,16 +192,22 @@ pub async fn subscribe(
             .to_string(),
     ))
 }
-#[utoipa::path(post,path="/api/v2/admin/ops/reports",operation_id="testReport",responses((status=200,body=String),(status="default",body=ErrorEnvelope)))]
+#[utoipa::path(post,path="/api/v2/admin/ops/reports",operation_id="testReport",params(("Idempotency-Key"=String,Header)),responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn test(
     State(app): State<Services>,
     User(actor): User,
     h: HeaderMap,
 ) -> Result<Json<String>> {
-    if !app.integrations().is_some_and(|i| i.email.is_some()) {
-        return Err(ErrorCode::Unsatisfied);
-    }
     let cmd = command(actor.id, &h, "operations", None, &"test")?;
+    if !app.integrations().is_some_and(|i| i.email.is_some()) {
+        actor.require("operations")?;
+        let result = app
+            .store
+            .replay(&cmd)
+            .await?
+            .ok_or(ErrorCode::Unsatisfied)?;
+        return Ok(Json(result.to_string()));
+    }
     Ok(Json(
         app.store
             .change_report(cmd, actor.revision, None)
@@ -205,12 +222,12 @@ pub struct Retention {
     cutoff: String,
 }
 #[utoipa::path(get,path="/api/v2/admin/ops/cleanup/preview",operation_id="previewCleanup",params(Retention),
- responses((status=200,body=Preview),(status="default",body=ErrorEnvelope)))]
+ responses((status=200,body=CleanupPreview),(status="default",body=ErrorEnvelope)))]
 pub async fn preview(
     State(app): State<Services>,
     User(actor): User,
     Query(q): Query<Retention>,
-) -> Result<Json<Preview>> {
+) -> Result<Json<CleanupPreview>> {
     actor.require("operations")?;
     Ok(Json(app.store.cleanup_preview(instant(&q.cutoff)?).await?))
 }
@@ -220,8 +237,8 @@ pub async fn jobs(State(app): State<Services>, User(actor): User) -> Result<Json
     actor.require("operations")?;
     Ok(Json(app.store.cleanup_tasks().await?))
 }
-#[utoipa::path(post,path="/api/v2/admin/ops/cleanup",operation_id="cleanupUsage",request_body=Retention,
- responses((status=200,body=String),(status="default",body=ErrorEnvelope)))]
+#[utoipa::path(post,path="/api/v2/admin/ops/cleanup",operation_id="cleanupUsage",params(("Idempotency-Key"=String,Header)),request_body=Retention,
+ responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn clean(
     State(app): State<Services>,
     User(actor): User,
@@ -236,8 +253,8 @@ pub async fn clean(
             .to_string(),
     ))
 }
-#[utoipa::path(delete,path="/api/v2/admin/ops/cleanup/{id}",operation_id="cancelCleanup",params(("id"=String,Path)),
- responses((status=200,body=String),(status="default",body=ErrorEnvelope)))]
+#[utoipa::path(delete,path="/api/v2/admin/ops/cleanup/{id}",operation_id="cancelCleanup",params(("id"=String,Path),("Idempotency-Key"=String,Header)),
+ responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn cancel(
     State(app): State<Services>,
     User(actor): User,
@@ -270,8 +287,8 @@ pub async fn templates(
 ) -> Result<Json<Vec<ProbeTemplate>>> {
     Ok(Json(app.store.templates().await?))
 }
-#[utoipa::path(put,path="/api/v2/admin/probe-templates",operation_id="saveProbeTemplate",request_body=TemplateEdit,
- responses((status=200,body=String),(status="default",body=ErrorEnvelope)))]
+#[utoipa::path(put,path="/api/v2/admin/probe-templates",operation_id="saveProbeTemplate",params(("Idempotency-Key"=String,Header)),request_body=TemplateEdit,
+ responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn save(
     State(app): State<Services>,
     Admin(actor): Admin,
@@ -325,8 +342,8 @@ pub struct ApplicationRequest {
     revision: String,
     targets: Vec<ProbeTarget>,
 }
-#[utoipa::path(post,path="/api/v2/admin/probe-templates/apply",operation_id="applyProbeTemplate",request_body=ApplicationRequest,
- responses((status=200,body=String),(status="default",body=ErrorEnvelope)))]
+#[utoipa::path(post,path="/api/v2/admin/probe-templates/apply",operation_id="applyProbeTemplate",params(("Idempotency-Key"=String,Header)),request_body=ApplicationRequest,
+ responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn apply(
     State(app): State<Services>,
     Admin(actor): Admin,

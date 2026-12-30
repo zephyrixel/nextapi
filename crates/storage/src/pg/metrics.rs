@@ -37,10 +37,12 @@ pub struct Distribution {
 
 impl PgStore {
     pub async fn load(&self, group: i64) -> Result<Load> {
-        Ok(sqlx::query_as("SELECT f.*,
+        Ok(sqlx::query_as("SELECT coalesce(f.active,0) active,coalesce(f.capacity,0) capacity,
+           coalesce(f.healthy,0) healthy,coalesce(f.accounts,0) accounts,
            (SELECT count(DISTINCT user_id) FROM calls WHERE state='running' AND ($1=0 OR group_id=$1)) users,
            (SELECT count(*)::float8/60 FROM calls WHERE created_at>now()-interval '1 minute' AND ($1=0 OR group_id=$1)) qps
-           FROM fleet_capacity f WHERE f.group_id=$1")
+           FROM (SELECT 0::bigint group_id UNION ALL SELECT id FROM groups) scope
+           LEFT JOIN fleet_capacity f USING(group_id) WHERE scope.group_id=$1")
             .bind(group).fetch_one(&self.ordinary).await?)
     }
     pub async fn samples(&self, group: i64) -> Result<Vec<Sample>> {
