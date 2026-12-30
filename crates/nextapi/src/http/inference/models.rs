@@ -58,35 +58,47 @@ async fn discovery(
     };
     let mut data = Vec::new();
     for row in models {
-        if material.dedicated && row.platform != "antigravity"
-            || !row.billable
-            || name.as_ref().is_some_and(|name| *name != row.model)
+        if !row.billable
+            || name
+                .as_ref()
+                .is_some_and(|name| *name != row.model && !(row.is_fallback && name == "default"))
         {
             continue;
         }
-        let supported: Vec<_> = operations
+        let mut supported: Vec<_> = operations
             .iter()
             .copied()
             .filter(|operation| {
                 app.deployment
-                    .route(row.group_id, &row.platform, &row.model, operation)
-                    .is_some_and(|route| route.available(&row))
+                    .discover(&row, operation, material.dedicated)
+                    .is_some()
             })
             .collect();
         if !supported.is_empty() {
+            if gemini && supported.contains(&"generateContent") {
+                supported.push("countTokens");
+            }
             if codex
-                && matches!(app.deployment.route(row.group_id,&row.platform,&row.model,"responses"),
+                && matches!(app.deployment.discover(&row,"responses", material.dedicated),
                 Some(routing::Route::Remote{model,..}) if model.pinned)
             {
                 pinned.push(row.model.clone());
             }
-            data.push(if gemini {
-                let mut methods = supported;
-                if methods.contains(&"generateContent") {
-                    methods.push("countTokens")
+            if row.is_fallback && name.as_deref().is_none_or(|n| n == "default") {
+                data.push(if gemini {
+                    json!({"name":"models/default","displayName":row.model,"pricingModel":row.model,
+                        "supportedGenerationMethods":supported})
+                } else {
+                    json!({"id":"default","object":"model","created":0,"owned_by":row.platform,
+                        "resolved_model":row.model,"pricing_model":row.model})
+                });
+                if name.is_some() {
+                    continue;
                 }
+            }
+            data.push(if gemini {
                 json!({"name":format!("models/{}",row.model),"displayName":row.model,
-                    "supportedGenerationMethods":methods})
+                    "supportedGenerationMethods":supported})
             } else {
                 json!({"id":row.model,"object":"model","created":0,"owned_by":row.platform})
             });
@@ -236,19 +248,26 @@ async fn count_input(
         .store
         .catalog(invocation.group.get(), input.model(), None)
         .await?;
-    if material.dedicated && catalog.route.platform != chat::Platform::Antigravity {
-        return Err(ErrorCode::Unsatisfied);
-    }
-    let route = app
+    let routes = app
         .deployment
-        .route(
-            invocation.group.get(),
-            catalog.route.platform.as_str(),
-            input.model(),
-            input.operation(),
+        .resolve(&mut catalog, input.operation(), material.dedicated)?;
+    app.store
+        .personalize(
+            &mut catalog,
+            &invocation,
+            history::pinned(&input, material.previous)?,
+            material.affinity.as_deref(),
         )
+        .await?;
+    let first = *catalog
+        .selection
+        .candidates
+        .first()
         .ok_or(ErrorCode::Unsatisfied)?;
-    route.select(&mut catalog);
+    let route = routes
+        .into_iter()
+        .find(|r| r.accepts(catalog.provider(first)))
+        .ok_or(ErrorCode::Unsatisfied)?;
     let (provider, model) = match route {
         routing::Route::Remote {
             provider,
@@ -257,27 +276,20 @@ async fn count_input(
                 providers::connector::Protocol::Messages
                 | providers::connector::Protocol::Responses
                 | providers::connector::Protocol::Generate,
+            ..
         } => (provider, model),
         routing::Route::Remote { .. } => return Err(ErrorCode::Unsatisfied),
         #[cfg(feature = "fixtures")]
         routing::Route::Fixture => return Err(ErrorCode::Unsatisfied),
     };
-    let previous = history::restore(
+    history::restore(
         &app,
         &invocation,
         &mut input,
         &model.upstream,
-        material.previous,
+        &catalog.route.model,
     )
     .await?;
-    app.store
-        .personalize(
-            &mut catalog,
-            &invocation,
-            previous,
-            material.affinity.as_deref(),
-        )
-        .await?;
     let plan = catalog.into_plan(invocation, false, model.context_tokens, None)?;
     let account = plan.candidate(None).ok_or(ErrorCode::Unsatisfied)?;
     if local && let Input::Conversation(chat, Format::Messages) = &input {

@@ -73,7 +73,7 @@ impl PgStore {
               SELECT $1,$2,$3,$4,$5,$6,$11,e.expires_at,now()+make_interval(hours=>s.retention_hours),$7,$8,$9,$10,s.id
               FROM expiry e CROSS JOIN image_stores s WHERE s.active
               AND (SELECT count(*) FROM image_jobs WHERE owner_id=$3 AND state IN ('queued','sending'))<16
-              AND (SELECT count(*) FROM image_jobs WHERE account_id=$6 AND state IN ('queued','sending'))<64")
+              AND (SELECT count(*) FROM image_jobs WHERE capacity_owner(account_id)=capacity_owner($6) AND state IN ('queued','sending'))<64")
               .bind(inv.id.get()).bind(w.id).bind(inv.user.get()).bind(inv.grant.get()).bind(inv.group.get()).bind(lease.account.get())
               .bind(batch.provider).bind(batch.upstream).bind(plan.authorization(lease.account)).bind(&batch.sealed).bind(plan.route().platform.as_str()).execute(&mut *w.tx).await?;
             if result.rows_affected() != 1 {
@@ -89,17 +89,17 @@ impl PgStore {
         let Some(job)=sqlx::query_as::<_,Pending>("SELECT j.call_id id,j.batch_id,j.account_id account,j.provider,c.model alias,j.upstream,j.sealed
             FROM image_jobs j JOIN calls c ON c.id=j.call_id
             WHERE j.provider IS NOT NULL AND j.state='queued' AND c.state='running' AND j.expires_at>clock_timestamp()
-            AND NOT EXISTS(SELECT FROM image_jobs s WHERE s.account_id=j.account_id AND s.state='sending')
+            AND NOT EXISTS(SELECT FROM image_jobs s WHERE capacity_owner(s.account_id)=capacity_owner(j.account_id) AND s.state='sending')
             ORDER BY j.call_id LIMIT 1 FOR UPDATE OF c SKIP LOCKED")
             .fetch_optional(&mut *tx).await? else{return Ok(None)};
-        sqlx::query("SELECT 1 FROM accounts WHERE id=$1 FOR NO KEY UPDATE")
+        sqlx::query("SELECT 1 FROM accounts WHERE id=capacity_owner($1) FOR NO KEY UPDATE")
             .bind(job.account)
             .fetch_one(&mut *tx)
             .await?;
         let sent=sqlx::query("WITH dispatch AS (
             UPDATE image_jobs SET state='sending',sealed=NULL,expires_at=clock_timestamp()+interval '150 seconds'
             WHERE call_id=$1 AND state='queued' AND expires_at>clock_timestamp()
-              AND NOT EXISTS(SELECT FROM image_jobs WHERE account_id=$2 AND state='sending')
+              AND NOT EXISTS(SELECT FROM image_jobs WHERE capacity_owner(account_id)=capacity_owner($2) AND state='sending')
             RETURNING expires_at
         ) UPDATE calls SET expires_at=dispatch.expires_at FROM dispatch WHERE id=$1")
             .bind(job.id).bind(job.account).execute(&mut *tx).await?;
@@ -107,21 +107,24 @@ impl PgStore {
         Ok((sent.rows_affected() == 1).then_some(job))
     }
 
-    pub async fn image_material(&self, job: &Pending) -> Result<(Vec<u8>, monitor::Egress)> {
-        let (sealed,proxy,groups)=sqlx::query_as("SELECT h.sealed,owner.proxy_name,ARRAY(SELECT group_id FROM account_groups WHERE account_id=j.account_id)
+    pub async fn image_material(
+        &self,
+        job: &Pending,
+    ) -> Result<(i64, Vec<u8>, monitor::Egress, serde_json::Value)> {
+        let (root,sealed,proxy,groups,headers)=sqlx::query_as("SELECT h.account_id,h.sealed,owner.proxy_name,ARRAY(SELECT group_id FROM account_groups WHERE account_id=j.account_id),owner.header_overrides
             FROM image_jobs j JOIN calls c ON c.id=j.call_id JOIN quotes q ON q.id=c.id
             JOIN grants k ON k.id=j.grant_id AND k.user_id=j.owner_id AND k.group_id=j.group_id AND k.revision=q.grant_revision
             JOIN users u ON u.id=j.owner_id AND u.enabled
             JOIN groups g ON g.id=j.group_id AND g.revision=q.revision
             JOIN accounts owner ON owner.id=j.account_id
             JOIN inference_routes r ON r.id=j.account_id AND r.group_id=j.group_id AND r.model=c.model
-            JOIN account_authorizations h ON h.account_id=r.id AND h.generation=j.authorization_generation AND h.provider=j.provider
+            JOIN account_authorizations h ON h.account_id=coalesce(owner.parent_id,owner.id) AND h.generation=j.authorization_generation AND h.provider=j.provider
             JOIN operator_settings cfg ON cfg.section='gateway' AND cfg.enabled
             WHERE j.call_id=$1 AND j.state='sending' AND j.expires_at>clock_timestamp()+interval '120 seconds'
                 AND k.active AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp()) AND c.state='running'
                 AND owner.cost_multiplier*10000<=q.price_factor*(10000-g.min_margin_bps-g.buffer_bps)")
             .bind(job.id).fetch_one(&self.ordinary).await?;
-        Ok((sealed, monitor::Egress { proxy, groups }))
+        Ok((root, sealed, monitor::Egress { proxy, groups }, headers))
     }
 
     pub async fn publish_image(

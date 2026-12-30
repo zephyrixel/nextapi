@@ -46,12 +46,12 @@ impl PgStore {
         plan: &gateway::chat::Plan,
         generation: i64,
         provider: &str,
-    ) -> Result<(Vec<u8>, super::monitor::Egress)> {
+    ) -> Result<(i64, Vec<u8>, super::monitor::Egress, serde_json::Value)> {
         let invocation = plan.invocation();
-        let (sealed,proxy,groups)=sqlx::query_as(
-            "SELECT auth.sealed,owner.proxy_name,ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id)
+        let (root,sealed,proxy,groups,headers)=sqlx::query_as(
+            "SELECT auth.account_id,auth.sealed,owner.proxy_name,ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id),owner.header_overrides
             FROM inference_routes a JOIN accounts owner ON owner.id=a.id
-            JOIN account_authorizations auth ON auth.account_id=a.id
+            JOIN account_authorizations auth ON auth.account_id=coalesce(owner.parent_id,owner.id)
             JOIN grants k ON k.group_id=a.group_id
             JOIN users u ON u.id=k.user_id AND u.enabled
             JOIN memberships m ON m.user_id=u.id AND m.group_id=k.group_id
@@ -73,7 +73,7 @@ impl PgStore {
         .fetch_optional(&self.ordinary)
         .await?
         .ok_or(Error::Stale)?;
-        Ok((sealed, monitor::Egress { proxy, groups }))
+        Ok((root, sealed, monitor::Egress { proxy, groups }, headers))
     }
 
     pub async fn start_flow(&self, state: &[u8], browser: &[u8], flow: Flow) -> Result<()> {
@@ -92,6 +92,21 @@ impl PgStore {
             .bind(state).bind(browser).bind(provider).fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)
     }
 
+    async fn sync_organization(
+        tx: &mut Tx<'_>,
+        issuer: &str,
+        subject: &str,
+        organization: Option<(String, serde_json::Value)>,
+    ) -> Result<()> {
+        if let Some((corp, attributes)) = organization {
+            sqlx::query("INSERT INTO organization_identities(issuer,subject,organization,attributes) VALUES($1,$2,$3,$4)
+                ON CONFLICT(issuer,subject) DO UPDATE SET attributes=$4,synced_at=now()
+                WHERE organization_identities.organization=$3 RETURNING issuer")
+                .bind(issuer).bind(subject).bind(corp).bind(attributes).fetch_optional(&mut **tx).await?.ok_or(Error::Forbidden)?;
+        }
+        Ok(())
+    }
+
     pub async fn external_login(
         &self,
         issuer: &str,
@@ -99,26 +114,29 @@ impl PgStore {
         register: bool,
         display: Option<String>,
         group: Option<i64>,
-    ) -> Result<(i64, i64)> {
+        organization: Option<(String, serde_json::Value)>,
+    ) -> Result<(i64, i64, i64)> {
         let mut tx = self.ordinary.begin().await?;
         let row = sqlx::query_as(
-            "SELECT u.id,u.revision FROM external_identities e JOIN users u ON u.id=e.user_id
-            WHERE issuer=$1 AND subject=$2 AND u.enabled",
+            "SELECT u.id,u.revision,u.password_generation FROM external_identities e JOIN users u ON u.id=e.user_id
+            WHERE issuer=$1 AND subject=$2 AND u.enabled FOR SHARE OF e,u",
         )
         .bind(issuer)
         .bind(subject)
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(existing) = row {
+            Self::sync_organization(&mut tx, issuer, subject, organization).await?;
+            tx.commit().await?;
             return Ok(existing);
         }
         if !register {
             return Err(Error::Authentication);
         }
         // No matching on name or email. An empty verifier cannot pass Argon2 verification.
-        let user: i64 = sqlx::query_scalar(
+        let (user,generation):(i64,i64) = sqlx::query_as(
             "WITH n AS (SELECT nextval('entity_id') id)
-            INSERT INTO users(id,name,verifier,display_name) SELECT id,'external-'||id,'',$1 FROM n RETURNING id",
+            INSERT INTO users(id,name,verifier,display_name) SELECT id,'external-'||id,'',$1 FROM n RETURNING id,password_generation",
         ).bind(display)
         .fetch_one(&mut *tx)
         .await?;
@@ -140,8 +158,9 @@ impl PgStore {
             .bind(user)
             .execute(&mut *tx)
             .await?;
+        Self::sync_organization(&mut tx, issuer, subject, organization).await?;
         tx.commit().await?;
-        Ok((user, 1))
+        Ok((user, 1, generation))
     }
 
     pub async fn identity_issuers(&self, user: i64) -> Result<Vec<String>> {
@@ -159,6 +178,7 @@ impl PgStore {
         issuer: &str,
         subject: &str,
         group: Option<i64>,
+        organization: Option<(String, serde_json::Value)>,
     ) -> Result<()> {
         let mut tx = self.ordinary.begin().await?;
         let user:i64=sqlx::query_scalar("INSERT INTO external_identities
@@ -176,6 +196,7 @@ impl PgStore {
             .bind(user)
             .execute(&mut *tx)
             .await?;
+        Self::sync_organization(&mut tx, issuer, subject, organization).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -192,22 +213,22 @@ impl PgStore {
         let mut tx = self.ordinary.begin().await?;
         let actor:i64=sqlx::query_scalar("SELECT u.id FROM sessions s JOIN users u ON u.id=s.user_id
             JOIN accounts a ON a.id=$2 WHERE s.digest=$1 AND u.enabled AND u.admin AND u.revision=s.revision
-            AND s.expires_at>clock_timestamp() AND a.platform=$3 AND a.enabled FOR SHARE")
+            AND s.expires_at>clock_timestamp() AND a.platform=$3 AND a.parent_id IS NULL AND a.enabled FOR SHARE")
             .bind(session).bind(account).bind(platform).fetch_optional(&mut *tx).await?.ok_or(Error::Forbidden)?;
         sqlx::query("INSERT INTO account_authorizations(account_id,provider,sealed,expires_at) VALUES($1,$2,$3,$4)
             ON CONFLICT(account_id) DO UPDATE SET provider=$2,sealed=$3,expires_at=$4,
             generation=nextval('entity_id'),leased_until=NULL,checked_at=NULL,health='unknown',next_check=now(),proposed_models=NULL,sampled_models_at=NULL")
             .bind(account).bind(provider).bind(sealed).bind(expires).execute(&mut *tx).await?;
         if platform == "grok" {
-            sqlx::query("INSERT INTO grok_access(account_id,authorization) SELECT account_id,generation FROM account_authorizations WHERE account_id=$1
-                ON CONFLICT(account_id) DO UPDATE SET authorization=excluded.authorization,media=false,team=NULL,free_calls=NULL,reset_at=clock_timestamp()")
+            sqlx::query("INSERT INTO grok_access(account_id,authorization_generation) SELECT account_id,generation FROM account_authorizations WHERE account_id=$1
+                ON CONFLICT(account_id) DO UPDATE SET authorization_generation=excluded.authorization_generation,media=false,team=NULL,free_calls=NULL,reset_at=clock_timestamp()")
                 .bind(account).execute(&mut *tx).await?;
         }
         sqlx::query("DELETE FROM probe_samples WHERE account_id=$1")
             .bind(account)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("DELETE FROM model_pauses WHERE account_id=$1")
+        sqlx::query("DELETE FROM model_pauses WHERE account_id=$1 OR account_id IN(SELECT id FROM accounts WHERE parent_id=$1)")
             .bind(account)
             .execute(&mut *tx)
             .await?;
@@ -235,7 +256,7 @@ impl PgStore {
 
     pub async fn authorization_status(&self, account: i64) -> Result<(Status, Vec<ModelPause>)> {
         let status = sqlx::query_as(
-            "SELECT CASE WHEN health='healthy' AND (expires_at<=now() OR next_check<=now()) THEN 'unknown' ELSE health END health,expires_at,checked_at FROM account_authorizations WHERE account_id=$1",
+            "SELECT CASE WHEN health='healthy' AND (expires_at<=now() OR next_check<=now()) THEN 'unknown' ELSE health END health,expires_at,checked_at FROM account_authorizations WHERE account_id=capacity_owner($1)",
         )
         .bind(account)
         .fetch_one(&self.ordinary)
@@ -265,12 +286,12 @@ impl PgStore {
         // Lock the grant before recording the failure. A late result cannot
         // disable a successor or shorten a longer concurrent exclusion.
         sqlx::query("INSERT INTO model_pauses(account_id,model,reason,retry_at)
-            SELECT h.account_id,$3,$4,now()+make_interval(secs=>$5)
+            SELECT CASE WHEN h.account_id=capacity_owner($1) THEN $1 ELSE h.account_id END,$3,$4,now()+make_interval(secs=>$5)
             FROM account_authorizations h WHERE EXISTS (
-                SELECT FROM account_authorizations src WHERE src.account_id=$1 AND src.generation=$2)
-            AND (h.account_id=$1 OR ($4='limited' AND EXISTS (
+                SELECT FROM account_authorizations src WHERE src.account_id=capacity_owner($1) AND src.generation=$2)
+            AND (h.account_id=capacity_owner($1) OR ($4='limited' AND EXISTS (
                 SELECT FROM grok_access a JOIN grok_access b ON b.team=a.team
-                WHERE a.account_id=$1 AND a.authorization=$2 AND b.account_id=h.account_id AND b.authorization=h.generation)))
+                WHERE a.account_id=capacity_owner($1) AND a.authorization_generation=$2 AND b.account_id=h.account_id AND b.authorization_generation=h.generation)))
             ORDER BY h.account_id FOR UPDATE
             ON CONFLICT(account_id,model) DO UPDATE SET reason=excluded.reason,retry_at=excluded.retry_at
             WHERE model_pauses.retry_at IS NOT NULL
@@ -283,7 +304,7 @@ impl PgStore {
     pub async fn recheck_authorization(&self, account: i64, generation: i64) -> Result<()> {
         sqlx::query(
             "UPDATE account_authorizations SET health='unknown',next_check=now()
-            WHERE account_id=$1 AND generation=$2 AND leased_until IS NULL",
+            WHERE account_id=capacity_owner($1) AND generation=$2 AND leased_until IS NULL",
         )
         .bind(account)
         .bind(generation)

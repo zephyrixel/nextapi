@@ -11,7 +11,7 @@ CREATE TABLE provider_objects (
     call_id bigint PRIMARY KEY REFERENCES calls,
     kind text NOT NULL CHECK(kind IN ('cache','interaction','video')),
     account_id bigint NOT NULL REFERENCES accounts,
-    authorization bigint NOT NULL,
+    authorization_generation bigint NOT NULL,
     upstream text NOT NULL,
     sealed bytea NOT NULL,
     expires_at timestamptz NOT NULL,

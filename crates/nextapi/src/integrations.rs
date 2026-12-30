@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, fs};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
+    protocol: Option<ProtocolPolicy>,
     #[serde(default)]
     publication: crate::http::control::publication::Publication,
     origin: String,
@@ -51,7 +52,18 @@ impl Proxy {
     }
 }
 
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtocolPolicy {
+    pub minimum: semver::Version,
+    pub maximum: semver::Version,
+    pub recommended: semver::Version,
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub required: bool,
+}
 pub struct Integrations {
+    pub protocol: Option<ProtocolPolicy>,
     pub publication: crate::http::control::publication::Publication,
     pub proxies: BTreeMap<String, Proxy>,
     pub origin: String,
@@ -125,6 +137,18 @@ impl Integrations {
                 return Err("invalid proxy fallback");
             }
         }
+        if let Some(p) = &file.protocol
+            && (p.minimum.cmp_precedence(&p.recommended).is_gt()
+                || p.recommended.cmp_precedence(&p.maximum).is_gt()
+                || p.capabilities.iter().any(|v| {
+                    !matches!(
+                        v.as_str(),
+                        "json" | "sse" | "ws" | "tools" | "history" | "images" | "embeddings"
+                    )
+                }))
+        {
+            return Err("invalid protocol policy");
+        }
         let mut oauth = BTreeMap::new();
         let mut routes = std::collections::BTreeSet::new();
         for (name, config) in file.oauth {
@@ -169,6 +193,7 @@ impl Integrations {
             rails.push(rail);
         }
         Ok(Self {
+            protocol: file.protocol,
             publication: file.publication,
             email: file
                 .email
@@ -259,15 +284,21 @@ impl Integrations {
     ) -> Result<(Provider, oauth::Tokens), oauth::Error> {
         let client = self.oauth.get(provider).ok_or(oauth::Error::Unavailable)?;
         let generation = plan.authorization(account).ok_or(oauth::Error::Denied)?;
-        let (sealed, egress) = store
+        let (root, sealed, egress, headers) = store
             .inference_material(account.get(), plan, generation, provider)
             .await
             .map_err(|_| oauth::Error::Unavailable)?;
-        let tokens = self.tokens(account.get(), client, sealed)?;
+        let tokens = self.tokens(root, client, sealed)?;
         if tokens.expires_at.is_none_or(|at| at <= chrono::Utc::now()) {
             return Err(oauth::Error::Denied);
         }
-        Ok((self.routed(store, client, &egress).await?.0, tokens))
+        Ok((
+            self.routed(store, client, &egress)
+                .await?
+                .0
+                .with_overrides(&headers, account.get(), plan.invocation().id.get())?,
+            tokens,
+        ))
     }
 
     pub fn tokens(

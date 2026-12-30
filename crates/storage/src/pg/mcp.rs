@@ -1,0 +1,231 @@
+//! Public clients have no shared secret. All bearer material is persisted as digests.
+use super::*;
+use identity::Actor;
+use serde_json::Value;
+#[derive(sqlx::FromRow)]
+pub struct Client {
+    pub name: String,
+    pub redirects: Vec<String>,
+}
+pub struct Approval<'a> {
+    pub client: &'a str,
+    pub redirect: &'a str,
+    pub challenge: &'a str,
+    pub code: &'a [u8],
+    pub scopes: &'a [String],
+}
+pub enum Exchange<'a> {
+    Code {
+        redirect: &'a str,
+        challenge: &'a str,
+    },
+    Refresh,
+}
+#[derive(sqlx::FromRow)]
+pub struct Access {
+    #[sqlx(flatten)]
+    pub actor: Actor,
+    pub delegation: i64,
+    pub tools: Vec<String>,
+}
+pub struct Binding {
+    pub delegation: i64,
+    pub session: Vec<u8>,
+    pub tool: &'static str,
+    pub access: Vec<u8>,
+}
+// Every existing control write starts at PgStore::begin. Keep delegation and
+// actor locked through that same transaction, including on a retry.
+tokio::task_local! {static TOOL:Binding;}
+pub async fn dispatch<T>(b: Binding, f: impl Future<Output = T>) -> T {
+    TOOL.scope(b, f).await
+}
+pub(super) async fn guard(tx: &mut Tx<'_>, command: &mut Command) -> Result<()> {
+    if let Ok((grant, session, tool, token)) =
+        TOOL.try_with(|b| (b.delegation, b.session.clone(), b.tool, b.access.clone()))
+    {
+        // A public client must not collide with a panel operation or another grant.
+        command.operation = format!("mcp/{grant}/{tool}/{}", command.operation);
+        sqlx::query("SELECT 1 FROM mcp_grants g JOIN users u ON u.id=g.user_id JOIN mcp_sessions s ON s.delegation=g.id
+        WHERE g.id=$1 AND u.id=$2 AND u.enabled AND g.revision=u.revision AND u.password_generation=g.generation
+         AND g.revoked_at IS NULL AND g.access_hash=$3 AND g.access_until>clock_timestamp() AND g.expires_at>clock_timestamp()
+         AND $4=ANY(g.scopes) AND (u.admin OR NOT $5) AND s.digest=$6 AND s.ready AND s.expires_at>clock_timestamp() FOR SHARE")
+      .bind(grant).bind(command.actor).bind(token).bind(tool).bind(tool.starts_with("admin_")).bind(session)
+      .fetch_optional(&mut **tx).await?.ok_or(Error::Forbidden)?;
+    }
+    Ok(())
+}
+impl PgStore {
+    pub async fn register_mcp(&self, id: &str, name: &str, uris: &[String]) -> Result<()> {
+        // Bound each sweep. A client that still owns a grant is never removed.
+        sqlx::query("WITH expired AS (DELETE FROM mcp_grants WHERE id IN
+        (SELECT id FROM mcp_grants WHERE expires_at<=now() OR (access_hash IS NULL AND code_until<=now())
+         LIMIT 128 FOR UPDATE SKIP LOCKED))
+        DELETE FROM mcp_clients WHERE id IN (SELECT c.id FROM mcp_clients c
+          WHERE registered_at<now()-interval '30 days' AND NOT EXISTS(SELECT FROM mcp_grants WHERE client_id=c.id)
+          LIMIT 128 FOR UPDATE SKIP LOCKED)").execute(&self.ordinary).await?;
+        sqlx::query("INSERT INTO mcp_clients(id,name,redirects) VALUES($1,$2,$3)")
+            .bind(id)
+            .bind(name)
+            .bind(uris)
+            .execute(&self.ordinary)
+            .await?;
+        Ok(())
+    }
+    pub async fn mcp_client(&self, id: &str) -> Result<Client> {
+        Ok(
+            sqlx::query_as("SELECT name,redirects FROM mcp_clients WHERE id=$1")
+                .bind(id)
+                .fetch_one(&self.ordinary)
+                .await?,
+        )
+    }
+    pub async fn approve_mcp(&self, actor: &Actor, a: Approval<'_>) -> Result<()> {
+        sqlx::query("WITH approved AS (INSERT INTO mcp_grants(user_id,revision,generation,client_id,scopes,redirect,challenge,code_hash)
+        SELECT u.id,u.revision,u.password_generation,c.id,$4,$5,$6,$7 FROM users u CROSS JOIN mcp_clients c
+        WHERE u.id=$1 AND u.enabled AND u.revision=$2 AND c.id=$3 AND $5=ANY(c.redirects)
+        AND u.password_generation=$8 FOR SHARE OF u RETURNING id)
+        INSERT INTO audit(actor,action,subject) SELECT $1,'mcp_approve',id FROM approved RETURNING id")
+      .bind(actor.id).bind(actor.revision).bind(a.client).bind(a.scopes).bind(a.redirect).bind(a.challenge).bind(a.code).bind(actor.password_generation)
+      .fetch_optional(&self.ordinary).await?.ok_or(Error::Forbidden)?;
+        Ok(())
+    }
+    pub async fn exchange_mcp(
+        &self,
+        client: &str,
+        exchange: Exchange<'_>,
+        presented: &[u8],
+        access: &[u8],
+        refresh: &[u8],
+    ) -> Result<Vec<String>> {
+        let mut tx = self.ordinary.begin().await?;
+        let (redirect, challenge) = match exchange {
+            Exchange::Code {
+                redirect,
+                challenge,
+            } => (Some(redirect), Some(challenge)),
+            Exchange::Refresh => (None, None),
+        };
+        let scopes=sqlx::query_scalar("UPDATE mcp_grants g SET code_hash=NULL,access_hash=$5,access_until=now()+interval '1 hour',refresh_hash=$6
+        FROM users u WHERE g.client_id=$1 AND u.id=g.user_id AND u.enabled AND u.revision=g.revision AND u.password_generation=g.generation
+        AND g.expires_at>clock_timestamp() AND g.revoked_at IS NULL AND
+        (($3::text IS NOT NULL AND g.code_hash=$2 AND g.code_until>clock_timestamp() AND g.redirect=$3 AND g.challenge=$4)
+         OR ($3 IS NULL AND g.refresh_hash=$2)) RETURNING g.scopes")
+      .bind(client).bind(presented).bind(redirect).bind(challenge).bind(access).bind(refresh).fetch_optional(&mut *tx).await?;
+        if redirect.is_none() {
+            if scopes.is_some() {
+                sqlx::query(
+                    "INSERT INTO mcp_rotations SELECT $1,id FROM mcp_grants WHERE refresh_hash=$2",
+                )
+                .bind(presented)
+                .bind(refresh)
+                .execute(&mut *tx)
+                .await?;
+            } else {
+                // Reuse of a rotated refresh token invalidates the complete family.
+                sqlx::query("UPDATE mcp_grants SET revoked_at=now() WHERE client_id=$1 AND revoked_at IS NULL AND id=(SELECT delegation FROM mcp_rotations WHERE digest=$2)")
+               .bind(client).bind(presented).execute(&mut *tx).await?;
+            }
+        }
+        tx.commit().await?;
+        scopes.ok_or(Error::Authentication)
+    }
+    pub async fn connections(&self, user: i64) -> Result<Vec<Value>> {
+        Ok(sqlx::query_scalar("SELECT jsonb_build_object('id',g.id::text,'name',c.name,'redirect_uri',g.redirect,'scopes',g.scopes,'issued_at',g.issued_at,'expires_at',g.expires_at)
+        FROM mcp_grants g JOIN mcp_clients c ON c.id=g.client_id JOIN users u ON u.id=g.user_id
+        WHERE g.user_id=$1 AND g.revision=u.revision AND g.generation=u.password_generation AND g.revoked_at IS NULL AND g.expires_at>now()
+          AND (access_hash IS NOT NULL OR code_until>now()) ORDER BY g.id DESC").bind(user).fetch_all(&self.ordinary).await?)
+    }
+    pub async fn revoke_mcp(
+        &self,
+        owner: Option<(i64, i64)>,
+        client: Option<&str>,
+        hash: Option<&[u8]>,
+    ) -> Result<()> {
+        let (user, id) = owner.unzip();
+        sqlx::query("WITH revoked AS (UPDATE mcp_grants SET revoked_at=now() WHERE revoked_at IS NULL AND
+        ((user_id=$1 AND id=$2) OR (($3::text IS NULL OR client_id=$3) AND (access_hash=$4 OR refresh_hash=$4)))
+        RETURNING id,user_id), closed AS (DELETE FROM mcp_sessions s USING revoked r WHERE s.delegation=r.id)
+        INSERT INTO audit(actor,action,subject) SELECT user_id,'mcp_revoke',id FROM revoked")
+       .bind(user).bind(id).bind(client).bind(hash).execute(&self.ordinary).await?;
+        Ok(())
+    }
+    pub async fn mcp_access(&self, hash: &[u8]) -> Result<Access> {
+        sqlx::query_as(&format!("{}, g.id delegation,g.scopes tools FROM active_mcp_grants g JOIN users u ON u.id=g.user_id WHERE g.access_hash=$1",identity::ACTOR_COLUMNS))
+       .bind(hash).fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)
+    }
+    pub async fn open_mcp(
+        &self,
+        grant: i64,
+        access: &[u8],
+        digest: &[u8],
+        protocol: &str,
+    ) -> Result<()> {
+        let mut tx = self.ordinary.begin().await?;
+        // Serialize admission by grant, then count in a fresh statement.
+        sqlx::query("SELECT 1 FROM active_mcp_grants WHERE id=$1 AND access_hash=$2 FOR UPDATE")
+            .bind(grant)
+            .bind(access)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(Error::Authentication)?;
+        sqlx::query("WITH expired AS (DELETE FROM mcp_sessions WHERE digest IN
+       (SELECT digest FROM mcp_sessions WHERE expires_at<=now() LIMIT 128 FOR UPDATE SKIP LOCKED))
+       INSERT INTO mcp_sessions(digest,delegation,protocol) SELECT $1,$2,$3 WHERE
+       (SELECT count(*) FROM mcp_sessions WHERE delegation=$2 AND expires_at>now())<32 RETURNING digest")
+      .bind(digest).bind(grant).bind(protocol).fetch_optional(&mut *tx).await?.ok_or(Error::Rate)?;
+        tx.commit().await?;
+        Ok(())
+    }
+    pub async fn resume_mcp(
+        &self,
+        grant: i64,
+        digest: &[u8],
+        access: &[u8],
+        protocol: Option<&str>,
+        ready: bool,
+        stream: bool,
+    ) -> Result<(bool, i64)> {
+        sqlx::query_as("UPDATE mcp_sessions s SET expires_at=now()+interval '30 minutes',ready=s.ready OR $4,
+        stream_revision=s.stream_revision+CASE WHEN $6 THEN 1 ELSE 0 END FROM active_mcp_grants g
+        WHERE s.digest=$1 AND s.delegation=$2 AND g.id=$2 AND g.access_hash=$5 AND s.expires_at>clock_timestamp()
+        AND ($3::text IS NULL OR s.protocol=$3) RETURNING s.ready,s.stream_revision")
+       .bind(digest).bind(grant).bind(protocol).bind(ready).bind(access).bind(stream)
+       .fetch_optional(&self.ordinary).await?.ok_or(Error::Missing)
+    }
+    pub async fn stream_active(&self, digest: &[u8], access: &[u8], revision: i64) -> Result<bool> {
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT FROM mcp_sessions s JOIN active_mcp_grants g ON g.id=s.delegation
+        WHERE s.digest=$1 AND g.access_hash=$2 AND s.stream_revision=$3 AND s.expires_at>clock_timestamp())")
+       .bind(digest).bind(access).bind(revision).fetch_one(&self.ordinary).await?)
+    }
+    pub async fn close_mcp(
+        &self,
+        grant: i64,
+        digest: &[u8],
+        access: &[u8],
+        protocol: Option<&str>,
+    ) -> Result<()> {
+        sqlx::query("DELETE FROM mcp_sessions s USING active_mcp_grants g WHERE s.digest=$1 AND s.delegation=$2
+        AND g.id=$2 AND g.access_hash=$3 AND ($4::text IS NULL OR s.protocol=$4) RETURNING s.digest")
+      .bind(digest).bind(grant).bind(access).bind(protocol).fetch_one(&self.ordinary).await?;
+        Ok(())
+    }
+    pub async fn audit_tool(
+        &self,
+        actor: i64,
+        grant: i64,
+        tool: &str,
+        allowed: bool,
+    ) -> Result<()> {
+        sqlx::query("INSERT INTO audit(actor,action,subject) VALUES($1,$2,$3)")
+            .bind(actor)
+            .bind(format!(
+                "mcp.{}.{tool}",
+                if allowed { "invoke" } else { "denied" }
+            ))
+            .bind(grant)
+            .execute(&self.ordinary)
+            .await?;
+        Ok(())
+    }
+}

@@ -199,6 +199,48 @@ impl Mailer {
     }
 }
 
+async fn notify(app: &Services, n: storage::pg::presence::Notice) {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let Some(cfg) = app.integrations() else {
+        return;
+    };
+    let Some(mailer) = &cfg.email else { return };
+    let title = match n.kind.as_str() {
+        "low_balance" => "余额不足",
+        "subscription_ending" => "订阅即将到期",
+        "quota_low" => "剩余额度较低",
+        _ => return,
+    };
+    let Ok(proof) = serde_json::to_vec(&(n.destination, n.verified)) else {
+        return;
+    };
+    let Ok(bytes) = cfg.seal(b"unsubscribe", proof) else {
+        return;
+    };
+    let url = format!(
+        "{}/api/v2/notifications/unsubscribe?proof={}",
+        app.origin,
+        URL_SAFE_NO_PAD.encode(bytes)
+    );
+    let sent = mailer
+        .client
+        .post(&mailer.config.endpoint)
+        .bearer_auth(&mailer.config.api_key)
+        .header(
+            "Idempotency-Key",
+            format!("notice/{}/{}", n.inbox_id, n.destination),
+        )
+        .json(
+            &serde_json::json!({"from":mailer.config.sender,"to":[n.address],"subject":title,
+         "text":format!("{title}。请登录查看详情。\n退订此邮箱的通知：{url}")}),
+        )
+        .send()
+        .await;
+    if sent.is_ok_and(|r| r.status().is_success()) {
+        let _ = app.store.complete_notification(&n).await;
+    }
+}
+
 pub async fn deliver(app: Services) {
     let Some(_) = app.integrations().and_then(|i| i.email.as_ref()) else {
         return;
@@ -217,6 +259,12 @@ pub async fn deliver(app: Services) {
                                 mailer.send(&service,job).await;
                             }
                         });
+                    }
+                    if let Ok(notices)=app.store.due_notifications().await{
+                        for n in notices{
+                            let service=app.clone();
+                            workers.spawn(async move{notify(&service,n).await;});
+                        }
                     }
                     while workers.join_next().await.is_some() {}
                 }

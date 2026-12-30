@@ -47,6 +47,10 @@ pub fn routes(app: Services) -> Router {
     use axum::routing::put;
     use control::{community, overview, promotions};
     let control = Router::new()
+        .merge(control::governance::routes())
+        .merge(control::passkeys::routes())
+        .merge(control::notifications::routes())
+        .merge(mcp::control())
         .route(
             "/admin/promotions",
             get(promotions::list).post(promotions::create),
@@ -375,6 +379,7 @@ pub fn routes(app: Services) -> Router {
         .route("/x_search", post(inference::search::search))
         .route("/chat/completions", post(inference::infer));
     routes
+        .merge(mcp::routes())
         .nest("/api/v2", control)
         .nest("/backend-api/codex", responses)
         .nest("/v1", openai.clone())

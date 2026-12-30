@@ -238,16 +238,17 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
             dimension,
         )
         .await?;
-    let route = app
-        .deployment
-        .route(
-            id(&body.group_id)?,
-            c.route.platform.as_str(),
-            &body.model,
-            &body.operation,
-        )
-        .ok_or(ErrorCode::Unsatisfied)?;
-    route.select(&mut c);
+    let routes = app.deployment.resolve(&mut c, &body.operation, false)?;
+    let matched =
+        storage::pg::routing::matching(&c.rules, &c.route.model, &body.operation).map(|r| {
+            format!(
+                "{} {} {} ({})",
+                r.endpoint,
+                if r.prefix { "prefix" } else { "exact" },
+                r.pattern,
+                r.priority
+            )
+        });
     c.apply_margin("1")?;
     let cost_factor = c
         .selection
@@ -255,17 +256,33 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
         .first()
         .and_then(|id| c.costs.get(id))
         .cloned();
-    let upstream = route.model(&body.model).to_owned();
+    let selected = |id| routes.iter().find(|r| r.accepts(c.provider(id)));
+    let upstream = c
+        .selection
+        .candidates
+        .first()
+        .and_then(|a| selected(*a))
+        .or(routes.first())
+        .ok_or(ErrorCode::Unsatisfied)?
+        .model(&c.route.model)
+        .to_owned();
     let candidates = c
         .selection
         .candidates
-        .into_iter()
+        .iter()
+        .copied()
         .enumerate()
         .map(|(i, a)| Candidate {
             account_id: a.get().to_string(),
             rank: i as u32 + 1,
-            platform: c.route.platform.as_str().into(),
-            upstream_model: upstream.clone(),
+            platform: c
+                .provider(a)
+                .and_then(|p| app.integrations()?.oauth.get(p)?.upstream())
+                .unwrap_or(c.route.platform.as_str())
+                .into(),
+            upstream_model: selected(a)
+                .map_or(upstream.as_str(), |r| r.model(&c.route.model))
+                .to_owned(),
             factors: vec!["utilization".into(), "id".into()],
         })
         .collect();
@@ -348,9 +365,9 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
     Ok(Json(Preview {
         model_basis: c.basis,
         revision: c.route.revision.to_string(),
-        matched_rule: c.route.route_id.get().to_string(),
+        matched_rule: matched.unwrap_or_else(|| c.route.route_id.get().to_string()),
         pricing_source: c.route.price_id.get().to_string(),
-        public_model: body.model.clone(),
+        public_model: c.route.model.clone(),
         channel_model: upstream,
         candidates,
         exclusions,

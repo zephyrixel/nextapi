@@ -1,5 +1,7 @@
 //! Authorization code clients. Only the operator supplies endpoint URLs.
 //! No redirects, cookies, fallback proxies, raw provider errors or automatic retries.
+#[path = "social.rs"]
+mod social;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use reqwest::{Client, RequestBuilder, StatusCode};
@@ -28,6 +30,10 @@ pub enum Platform {
     Linuxdo,
     Userinfo,
     Oidc,
+    WechatOpen,
+    WechatOfficial,
+    WechatMobile,
+    Dingtalk,
 }
 
 #[derive(Deserialize)]
@@ -35,6 +41,10 @@ pub enum Platform {
 pub struct Config {
     pub platform: Platform,
     pub issuer: Option<String>,
+    #[serde(default)]
+    pub organizations: Vec<String>,
+    #[serde(default)]
+    pub organization_fields: Vec<String>,
     pub display_name_field: Option<String>,
     #[serde(default)]
     pub direct: bool,
@@ -67,6 +77,7 @@ pub struct Config {
 
 #[derive(Clone)]
 pub struct Provider {
+    overrides: reqwest::header::HeaderMap,
     pub(crate) client: Client,
     pub(crate) config: std::sync::Arc<Config>,
     pub(crate) local: bool,
@@ -113,6 +124,26 @@ pub fn endpoint(value: &str, local: bool) -> Result<Url, Error> {
 
 impl Provider {
     pub fn new(mut config: Config, callback: String, local: bool) -> Result<Self, Error> {
+        if config.platform == Platform::Dingtalk
+            && (config.organizations.is_empty()
+                || config
+                    .organizations
+                    .iter()
+                    .any(|id| id.trim().is_empty() || id.len() > 128)
+                || config.organization_fields.iter().any(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "deptIdList" | "title" | "orgEmail" | "jobNumber" | "department" | "nick"
+                    )
+                }))
+        {
+            return Err(Error::Invalid);
+        }
+        if (config.platform.wechat() || config.platform == Platform::Dingtalk)
+            && config.client_secret.is_none()
+        {
+            return Err(Error::Invalid);
+        }
         let resource = endpoint(&config.resource_url, local)?;
         let api = match &config.api_url {
             Some(url) => {
@@ -215,6 +246,7 @@ impl Provider {
         let client = outbound::client(Duration::from_secs(10)).map_err(|_| Error::Unavailable)?;
         Ok(Self {
             client,
+            overrides: Default::default(),
             config: std::sync::Arc::new(config),
             local,
             callback,
@@ -223,6 +255,16 @@ impl Provider {
             resource,
         })
     }
+    pub fn with_overrides(
+        mut self,
+        values: &serde_json::Value,
+        account: i64,
+        call: i64,
+    ) -> Result<Self, Error> {
+        self.overrides = override_headers(values, account, call)?;
+        Ok(self)
+    }
+
     pub fn with_client(&self, client: Client) -> Self {
         Self {
             client,
@@ -269,6 +311,12 @@ impl Provider {
                 )
             )));
         }
+        if let Some(channel) = c.platform.channel() {
+            return URL_SAFE_NO_PAD.encode(Sha256::digest(format!(
+                "{channel}\n{}\n{}\n{}\n{}",
+                c.authorize_url, c.token_url, c.resource_url, c.client_id
+            )));
+        }
         let suffix = c
             .personal_account
             .as_ref()
@@ -287,6 +335,16 @@ impl Provider {
     pub fn authorize(&self, state: &str, verifier: &str) -> Url {
         let mut url = self.authorize.clone();
         let mut q = url.query_pairs_mut();
+        if self.config.platform.wechat() {
+            q.append_pair("appid", &self.config.client_id)
+                .append_pair("redirect_uri", &self.callback)
+                .append_pair("response_type", "code")
+                .append_pair("scope", &self.config.scope)
+                .append_pair("state", state);
+            drop(q);
+            url.set_fragment(Some("wechat_redirect"));
+            return url;
+        }
         q.append_pair("client_id", &self.config.client_id)
             .append_pair("redirect_uri", &self.callback)
             .append_pair("response_type", "code")
@@ -491,8 +549,44 @@ impl Provider {
                 req = req.header("anthropic-beta", beta)
             }
         }
-        req
+        req.headers(self.overrides.clone())
     }
+}
+
+// Only these non-routing fields may use server-side substitutions. No client
+// headers, environment variables or authorization material are in scope.
+pub fn override_headers(
+    values: &serde_json::Value,
+    account: i64,
+    call: i64,
+) -> Result<reqwest::header::HeaderMap, Error> {
+    use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+    let mut result = HeaderMap::new();
+    for (name, template) in values.as_object().ok_or(Error::Invalid)? {
+        if !matches!(
+            name.as_str(),
+            "user-agent" | "accept-language" | "x-client-name" | "x-request-id"
+        ) {
+            return Err(Error::Invalid);
+        }
+        let value = template
+            .as_str()
+            .ok_or(Error::Invalid)?
+            .replace("${account_id}", &account.to_string())
+            .replace("${call_id}", &call.to_string());
+        if value.trim().is_empty()
+            || value.len() > 256
+            || value.contains(['{', '}', '$'])
+            || !value.is_ascii()
+        {
+            return Err(Error::Invalid);
+        }
+        result.insert(
+            HeaderName::from_bytes(name.as_bytes()).map_err(|_| Error::Invalid)?,
+            HeaderValue::from_str(&value).map_err(|_| Error::Invalid)?,
+        );
+    }
+    Ok(result)
 }
 
 pub(crate) async fn read(request: RequestBuilder) -> Result<serde_json::Value, Error> {

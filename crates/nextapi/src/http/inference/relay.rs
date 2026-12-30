@@ -135,7 +135,10 @@ impl Call {
                 ErrorCode::Unsatisfied,
             )
         };
-        match (&self.app.deployment, &self.target) {
+        match (
+            &self.app.deployment,
+            self.target.for_account(account).map_err(|_| stale())?,
+        ) {
             (crate::Deployment::Integration(config), Target::Remote { provider, request }) => {
                 let (client, tokens) = config
                     .credentials(&self.app.store, &self.plan, account, provider)
@@ -254,7 +257,6 @@ impl Call {
                     .map(|s| Source::Exchange(Box::new(s)))
                     .map_err(|p| Interrupted::new(p, "open", ErrorCode::Upstream))
             }
-            #[cfg(feature = "fixtures")]
             _ => Err(stale()),
         }
     }
@@ -348,7 +350,7 @@ impl Call {
                         if let Some(t) = &self.timing {
                             t.upstream_end.get_or_init(Instant::now);
                         }
-                        self.capture(&body)
+                        self.capture(lease.account, &body)
                             .map_err(|_| Interrupted::unknown("incomplete"))?;
                         return Ok((body, units));
                     }
@@ -381,7 +383,7 @@ impl Call {
                     }
                     self.capture_object(lease, &mut body)
                         .map_err(|_| Interrupted::unknown("incomplete"))?;
-                    self.capture(&body)
+                    self.capture(lease.account, &body)
                         .map_err(|_| Interrupted::unknown("incomplete"))?;
                     return Ok((body, units));
                 }

@@ -73,6 +73,7 @@ export const userRoutes = [
   userAuth('profile', '/profile', 'Profile', 'read'),
   userAuth('security', '/security', 'Security', 'read'),
   userAuth('delegations', '/mcp', 'Delegations', 'delegate'),
+  userAuth('authorizeMcp', '/mcp/authorize', 'Authorize'),
   keys('keys', '/keys', 'KeyList', 'list'),
   keys('key', '/keys/:id', 'KeyEditor', 'read'),
   userUsage('usage', '/usage', 'UsageOverview', 'list'),

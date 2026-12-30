@@ -21,6 +21,7 @@ pub struct AdmissionTiming {
 
 #[derive(sqlx::FromRow)]
 struct Checked {
+    platform: String,
     membership: i64,
     price_factor: String,
     window_id: Option<i64>,
@@ -47,29 +48,27 @@ async fn revalidate(
           JOIN operator_settings cfg ON cfg.section='gateway' AND cfg.enabled
           JOIN memberships m ON m.user_id=u.id AND m.group_id=k.group_id
           JOIN groups g ON g.id=m.group_id
-          JOIN channels ch ON ch.group_id=g.id
         WHERE k.id=$1 AND k.user_id=$2 AND k.group_id=$3 AND k.active AND k.revision=$4
-          AND u.enabled AND ($9 OR g.revision=$5)
+          AND u.enabled AND g.revision=$5
         FOR SHARE OF k,u,m,g,cfg
     )
-    SELECT auth.window_id,auth.membership,auth.group_rpm,factor::text price_factor,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,
+    SELECT a.platform,auth.window_id,auth.membership,auth.group_rpm,factor::text price_factor,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,
         least(auth.expires_at,CASE WHEN NOT $9 THEN least(p.ends_at,
           (SELECT min(starts_at) FROM prices future WHERE future.group_id=$3
             AND future.model=p.model AND future.dimension=p.dimension
             AND (future.priority,-future.id)<(p.priority,-p.id) AND starts_at>now())) END) valid_until
     FROM authorized auth CROSS JOIN prices p
-    CROSS JOIN LATERAL (SELECT CASE WHEN $9 THEN (SELECT price_factor FROM quotes WHERE id=$13) ELSE auth.price_factor END factor) frozen
+    CROSS JOIN LATERAL (SELECT CASE WHEN $9 THEN (SELECT price_factor FROM quotes WHERE id=$12) ELSE auth.price_factor END factor) frozen
+    JOIN inference_routes a ON a.model=$8 AND a.id=$6 AND a.group_id=$3
+    JOIN accounts owner ON owner.id=a.id
     WHERE p.id=$7 AND p.group_id=$3 AND p.model=$8 AND p.dimension=$10
-      AND EXISTS(SELECT FROM inference_routes a
-        JOIN accounts owner ON owner.id=a.id
-        WHERE owner.cost_multiplier*10000<=factor*(10000-auth.margin)
-        AND a.model=$8 AND a.id=$6 AND a.group_id=$3 AND a.platform=$11
-        AND a.generation IS NOT DISTINCT FROM $12)
+      AND owner.cost_multiplier*10000<=factor*(10000-auth.margin)
+      AND a.generation IS NOT DISTINCT FROM $11
       AND ($9 OR (p.starts_at<=now() AND NOT EXISTS(
         SELECT FROM prices newer WHERE newer.group_id=$3 AND newer.model=p.model AND newer.dimension=p.dimension
         AND (newer.priority,-newer.id)<(p.priority,-p.id) AND starts_at<=now() AND ends_at>now())))")
         .bind(i.grant.get()).bind(i.user.get()).bind(i.group.get()).bind(i.revision)
-        .bind(plan.route().revision).bind(account.get()).bind(plan.route().price_id.get()).bind(&plan.route().model).bind(retry).bind(catalog::price_dimension(&plan.route().dimension)?).bind(plan.route().platform.as_str()).bind(plan.authorization(account)).bind(i.id.get())
+        .bind(plan.route().revision).bind(account.get()).bind(plan.route().price_id.get()).bind(&plan.route().model).bind(retry).bind(catalog::price_dimension(&plan.route().dimension)?).bind(plan.authorization(account)).bind(i.id.get())
         .fetch_optional(&mut **tx).await?.ok_or(Error::Stale)?;
     checked.rate.factors.push(checked.price_factor.clone());
     Ok(checked)
@@ -323,14 +322,14 @@ impl PgStore {
         if let Some(t) = timing.as_deref_mut() {
             t.reserved = Some(Instant::now());
         }
-        if plan.route().platform == gateway::chat::Platform::Grok {
+        if checked.platform == "grok" {
             grok::admit(tx, plan, lease).await?;
         }
         // Issue one intent only if both same-generation claims succeeded.
         sqlx::query(
             "WITH owned AS (
                 INSERT INTO slot(kind,resource_id,holder,generation,expires_at) VALUES
-                ('account',$3,$1,$2,$6),('user',$7,$1,$2,$6)
+                ('account',capacity_owner($3),$1,$2,$6),('user',$7,$1,$2,$6)
                 ON CONFLICT(kind,resource_id,holder) DO UPDATE SET generation=$2,expires_at=$6
                 WHERE slot.generation=$2-1 AND slot.expires_at>clock_timestamp() RETURNING 1
             )

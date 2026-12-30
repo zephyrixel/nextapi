@@ -7,6 +7,7 @@ use storage::pg::catalog::Catalog;
 pub(crate) enum Route<'a> {
     Remote {
         provider: &'a str,
+        platform: &'static str,
         protocol: Protocol,
         model: &'a Model,
     },
@@ -15,6 +16,7 @@ pub(crate) enum Route<'a> {
 }
 
 pub(super) enum Target {
+    Pool(std::collections::BTreeMap<core_types::AccountId, Target>),
     Remote {
         provider: String,
         request: Request,
@@ -33,7 +35,8 @@ impl Deployment {
     ) -> Option<Route<'_>> {
         match self {
             Self::Integration(config) => config.oauth.iter().find_map(|(name, client)| {
-                if client.upstream()? != platform
+                let upstream = client.upstream()?;
+                if upstream != platform
                     || operation == "proxy_search" && client.search_quota(group).is_none()
                 {
                     return None;
@@ -41,6 +44,7 @@ impl Deployment {
                 let (protocol, model) = client.route(alias, operation)?;
                 Some(Route::Remote {
                     provider: name,
+                    platform: upstream,
                     protocol,
                     model,
                 })
@@ -57,26 +61,18 @@ impl Deployment {
 }
 
 impl<'a> Route<'a> {
-    pub(crate) fn select(&self, catalog: &mut Catalog) {
-        if catalog
-            .basis_name
-            .as_deref()
-            .is_some_and(|name| name != self.model(&catalog.route.model))
-        {
-            catalog
-                .selection
-                .excluded
-                .append(&mut catalog.selection.candidates);
-            return;
-        }
-        match self {
-            Self::Remote { provider, .. } => catalog.require_provider(provider),
-            #[cfg(feature = "fixtures")]
-            Self::Fixture => {}
-        }
+    fn allowed(&self, dedicated: bool) -> bool {
+        !dedicated
+            || matches!(
+                self,
+                Self::Remote {
+                    platform: "antigravity",
+                    ..
+                }
+            )
     }
 
-    pub(crate) fn available(&self, row: &storage::pg::catalog::Model) -> bool {
+    fn available(&self, row: &storage::pg::catalog::Model) -> bool {
         if row
             .basis_name
             .as_deref()
@@ -117,11 +113,12 @@ impl<'a> Route<'a> {
         match self {
             Self::Remote {
                 provider,
+                platform,
                 protocol,
                 model,
             } => {
                 let request = protocol
-                    .prepare(model, input, _platform, display_upstream)
+                    .prepare(model, input, platform, display_upstream)
                     .ok_or(ErrorCode::Unsatisfied)?;
                 Ok((
                     Target::Remote {
@@ -151,6 +148,121 @@ impl<'a> Route<'a> {
                     input.max_tokens.unwrap_or(30).max(30),
                 ))
             }
+        }
+    }
+}
+
+use storage::pg::routing::{Rule, matching};
+
+impl Deployment {
+    fn choices<'a>(
+        &'a self,
+        group: i64,
+        platform: &str,
+        model: &str,
+        operation: &str,
+        policy: (&[Rule], bool, &[String]),
+    ) -> Result<Vec<Route<'a>>> {
+        let (rules, mixed, platforms) = policy;
+        if let Some(rule) = matching(rules, model, operation) {
+            let alias = rule.rewrite.as_deref().unwrap_or(model);
+            return rule
+                .platforms
+                .iter()
+                .map(|p| {
+                    self.route(group, p, alias, operation)
+                        .ok_or(ErrorCode::Unsatisfied)
+                })
+                .collect();
+        }
+        if mixed {
+            let mut owners = platforms
+                .iter()
+                .filter_map(|p| self.route(group, p, model, operation));
+            let owner = owners.next().ok_or(ErrorCode::Unsatisfied)?;
+            if owners.next().is_some() {
+                return Err(ErrorCode::Conflict);
+            }
+            Ok(vec![owner])
+        } else {
+            Ok(vec![
+                self.route(group, platform, model, operation)
+                    .ok_or(ErrorCode::Unsatisfied)?,
+            ])
+        }
+    }
+    pub(crate) fn discover(
+        &self,
+        row: &storage::pg::catalog::Model,
+        operation: &str,
+        dedicated: bool,
+    ) -> Option<Route<'_>> {
+        self.choices(
+            row.group_id,
+            &row.platform,
+            &row.model,
+            operation,
+            (&row.rules, row.composite, &row.platforms),
+        )
+        .ok()?
+        .into_iter()
+        .find(|r| r.allowed(dedicated) && r.available(row))
+    }
+    pub(crate) fn resolve(
+        &self,
+        c: &mut Catalog,
+        operation: &str,
+        dedicated: bool,
+    ) -> Result<Vec<Route<'_>>> {
+        let mut routes = self.choices(
+            c.group,
+            c.route.platform.as_str(),
+            &c.route.model,
+            operation,
+            (&c.rules, c.composite, &c.platforms),
+        )?;
+        routes.retain(|r| {
+            r.allowed(dedicated)
+                && c.basis_name
+                    .as_deref()
+                    .is_none_or(|name| name == r.model(&c.route.model))
+        });
+        if routes.is_empty() {
+            return Err(ErrorCode::Unsatisfied);
+        }
+        let mut allowed = Vec::new();
+        let candidates = std::mem::take(&mut c.selection.candidates);
+        for route in &routes {
+            allowed.extend(
+                candidates
+                    .iter()
+                    .copied()
+                    .filter(|a| route.accepts(c.provider(*a))),
+            );
+        }
+        c.selection
+            .excluded
+            .extend(candidates.into_iter().filter(|a| !allowed.contains(a)));
+        c.selection.candidates = allowed;
+        Ok(routes)
+    }
+}
+
+impl Route<'_> {
+    pub(crate) fn accepts(&self, name: Option<&str>) -> bool {
+        match self {
+            Self::Remote { provider, .. } => Some(*provider) == name,
+            #[cfg(feature = "fixtures")]
+            Self::Fixture => name.is_none(),
+        }
+    }
+}
+
+impl Target {
+    pub(super) fn for_account(&self, account: core_types::AccountId) -> Result<&Self> {
+        match self {
+            Self::Pool(entries) => entries.get(&account).ok_or(ErrorCode::Unsatisfied),
+            _ => Ok(self),
         }
     }
 }

@@ -203,7 +203,7 @@ impl PgStore {
             let lock = match kind {
                 "invocation" => "SELECT id FROM grants WHERE id=$1 AND active FOR UPDATE",
                 "account" => {
-                    "SELECT resource_id FROM capacity WHERE kind='account' AND resource_id=$1 FOR UPDATE"
+                    "SELECT resource_id FROM capacity WHERE kind='account' AND resource_id=capacity_owner($1) FOR UPDATE"
                 }
                 "platform" => "SELECT id FROM platforms WHERE id=$1 FOR UPDATE",
                 _ => return Err(Error::Invalid),
@@ -213,5 +213,45 @@ impl PgStore {
                 .bind(w.id).bind(kind).bind(scope).bind(period).bind(numeric(ceiling)).execute(&mut *w.tx).await?;
         }
         w.commit().await
+    }
+}
+
+impl PgStore {
+    pub async fn extend_subscription(
+        &self,
+        cmd: Command,
+        actor: i64,
+        expected: i64,
+        days: i32,
+    ) -> Result<()> {
+        let mut w = self.begin_admin(cmd, actor).await?;
+        if w.fresh {
+            // Copy the final generation, even when that period starts in the future.
+            // Follow grant_subscription's wallet-before-plan lock order.
+            sqlx::query("SELECT owner_id FROM wallets WHERE owner_id=(SELECT user_id FROM subscriptions WHERE id=$1) FOR UPDATE")
+                .bind(w.id).fetch_one(&mut *w.tx).await?;
+            let (user,group,timezone,generation):(i64,i64,String,i64)=sqlx::query_as(
+                "SELECT user_id,group_id,timezone,generation FROM subscriptions
+                 WHERE id=$1 AND revision=$2 AND revoked_at IS NULL AND valid_until>now() FOR UPDATE")
+                .bind(w.id).bind(expected).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+            let (daily,weekly,monthly):(String,Option<String>,Option<String>)=sqlx::query_as(
+                "SELECT (max(ceiling) FILTER(WHERE dimension='daily'))::text,
+                    (max(ceiling) FILTER(WHERE dimension='weekly'))::text,(max(ceiling) FILTER(WHERE dimension='monthly'))::text
+                 FROM quota_windows WHERE scope_kind='subscription' AND scope_id=$1 AND generation=$2")
+                .bind(w.id).bind(generation).fetch_one(&mut *w.tx).await?;
+            let usd = |s: &str| ::ledger::charge::usd(s).map_err(|_| Error::Invalid);
+            let grant = SubscriptionGrant {
+                user,
+                group,
+                days,
+                timezone,
+                daily: usd(&daily)?,
+                weekly: weekly.as_deref().map(usd).transpose()?,
+                monthly: monthly.as_deref().map(usd).transpose()?,
+            };
+            Self::grant_subscription(&mut w.tx, w.id, grant).await?;
+        }
+        w.commit().await?;
+        Ok(())
     }
 }

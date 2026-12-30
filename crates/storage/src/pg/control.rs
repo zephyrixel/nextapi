@@ -119,10 +119,11 @@ impl PgStore {
             let tx = &mut *w.tx;
             // Same order as an individual edit. Validate the whole set before writing.
             let current: Vec<i64> = sqlx::query_scalar(
-                "SELECT revision FROM accounts WHERE id=ANY($1)
+                "SELECT revision FROM accounts WHERE id=ANY($1) AND ($2 OR parent_id IS NULL)
                 ORDER BY id FOR NO KEY UPDATE",
             )
             .bind(&batch.ids)
+            .bind(edit.ceiling.is_none())
             .fetch_all(&mut *tx)
             .await?;
             // Association edits take the account lock too. Take a fresh

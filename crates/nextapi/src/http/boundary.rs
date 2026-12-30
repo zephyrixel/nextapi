@@ -90,6 +90,39 @@ pub async fn enforce(
     {
         return Err(ErrorCode::Unsatisfied);
     }
+    let mut recommended = None;
+    if inference && let Some(policy) = app.integrations().and_then(|c| c.protocol.as_ref()) {
+        if headers.get_all("x-client-version").iter().count() > 1 {
+            return Err(ErrorCode::InvalidInput);
+        }
+        if let Some(v) = headers.get("x-client-version") {
+            let version = v
+                .to_str()
+                .ok()
+                .and_then(|v| v.parse::<semver::Version>().ok())
+                .ok_or(ErrorCode::InvalidInput)?;
+            if version.cmp_precedence(&policy.minimum).is_lt()
+                || version.cmp_precedence(&policy.maximum).is_gt()
+            {
+                return Err(ErrorCode::Unsatisfied);
+            }
+            if version.cmp_precedence(&policy.recommended).is_lt() {
+                recommended = Some(policy.recommended.to_string());
+            }
+        } else if policy.required {
+            return Err(ErrorCode::Unsatisfied);
+        }
+        for list in headers.get_all("x-client-capabilities") {
+            if list
+                .to_str()
+                .map_err(|_| ErrorCode::InvalidInput)?
+                .split(',')
+                .any(|cap| !policy.capabilities.iter().any(|v| v == cap.trim()))
+            {
+                return Err(ErrorCode::Unsatisfied);
+            }
+        }
+    }
     let compressed = headers.contains_key("content-encoding");
     if compressed
         && !(inference
@@ -106,11 +139,19 @@ pub async fn enforce(
         || path.ends_with("/rebuild")
         || path.ends_with("/confirm")
         || path.ends_with("/archive");
-    let (category, limit) = if path == "/api/v2/sessions"
+    let (category, limit) = if path == "/api/v2/mcp/oauth/register" {
+        ("mcp_register", 10)
+    } else if path.starts_with("/api/v2/mcp/oauth/") {
+        ("mcp_oauth", 60)
+    } else if path == "/api/v2/mcp" {
+        ("mcp_transport", 600)
+    } else if path == "/api/v2/sessions"
         || path.starts_with("/api/v2/sessions/")
         || path.starts_with("/api/v2/oauth/")
         || path.starts_with("/api/v2/auth/callback/")
         || path.starts_with("/api/v2/email/")
+        || path.starts_with("/api/v2/passkeys/")
+        || path.starts_with("/api/v2/me/passkeys")
         || path.starts_with("/api/v2/wechat/")
         || path.ends_with("/wechat")
     {
@@ -163,7 +204,13 @@ pub async fn enforce(
         parts.headers.remove("content-length");
         request = Request::from_parts(parts, body);
     }
-    let response = next.run(request).await;
+    let mut response = next.run(request).await;
+    if let Some(v) = recommended {
+        response.headers_mut().insert(
+            "x-recommended-version",
+            v.parse().map_err(|_| ErrorCode::Unavailable)?,
+        );
+    }
     if response.status() == StatusCode::UNAUTHORIZED {
         app.waiting.reject_identity(ip).await?;
     }

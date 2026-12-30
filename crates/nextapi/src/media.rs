@@ -13,7 +13,7 @@ async fn produce(app: &Services, mut job: Pending) -> Result<Vec<u8>, Proof> {
         .filter(|(_, m)| m.upstream == job.upstream)
         .ok_or(Proof::NotSent)?;
     let context = format!("image/{}/{}", job.batch_id, job.provider);
-    let (sealed, policy) = app
+    let (root, sealed, policy, headers) = app
         .store
         .image_material(&job)
         .await
@@ -31,7 +31,10 @@ async fn produce(app: &Services, mut job: Pending) -> Result<Vec<u8>, Proof> {
         .await
         .map_err(|_| Proof::NotSent)?;
     let tokens = config
-        .tokens(job.account, &client, sealed)
+        .tokens(root, &client, sealed)
+        .map_err(|_| Proof::NotSent)?;
+    let client = client
+        .with_overrides(&headers, job.account, job.id)
         .map_err(|_| Proof::NotSent)?;
     let bytes = client
         .generate_png(&tokens, &model.upstream, prompt, source)

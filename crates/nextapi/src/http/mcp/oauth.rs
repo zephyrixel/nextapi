@@ -1,0 +1,279 @@
+use super::*;
+use axum::Form;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use storage::pg::mcp::{Approval, Exchange};
+use url::Url;
+
+pub(super) async fn resource(State(app): State<Services>) -> Json<Value> {
+    Json(
+        json!({"resource":format!("{}/api/v2/mcp",app.origin),"authorization_servers":[app.origin],"bearer_methods_supported":["header"],"scopes_supported":tools::names()}),
+    )
+}
+pub(super) async fn server(State(app): State<Services>) -> Json<Value> {
+    let o = &app.origin;
+    Json(
+        json!({"issuer":o,"authorization_endpoint":format!("{o}/mcp/authorize"),"token_endpoint":format!("{o}/api/v2/mcp/oauth/token"),
+ "registration_endpoint":format!("{o}/api/v2/mcp/oauth/register"),"revocation_endpoint":format!("{o}/api/v2/mcp/oauth/revoke"),
+ "response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],
+ "token_endpoint_auth_methods_supported":["none"],"revocation_endpoint_auth_methods_supported":["none"],"scopes_supported":tools::names()}),
+    )
+}
+fn redirect(raw: &str) -> Option<Url> {
+    let url = Url::parse(raw).ok()?;
+    let local = matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"));
+    (raw.len() <= 2048
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+        && (url.scheme() == "https" || (local && url.scheme() == "http"))
+        && !url
+            .query_pairs()
+            .any(|(k, _)| matches!(k.as_ref(), "state" | "code" | "error" | "iss")))
+    .then_some(url)
+}
+#[derive(Deserialize)]
+pub(super) struct Registration {
+    client_name: Option<String>,
+    redirect_uris: Vec<String>,
+    token_endpoint_auth_method: Option<String>,
+    grant_types: Option<Vec<String>>,
+    response_types: Option<Vec<String>>,
+}
+fn failure(code: &str) -> Response {
+    (StatusCode::BAD_REQUEST, Json(json!({"error":code}))).into_response()
+}
+pub(super) async fn register(State(app): State<Services>, Json(b): Json<Registration>) -> Response {
+    let name = b.client_name.unwrap_or_else(|| "MCP client".into());
+    if name.trim().is_empty()
+        || name.len() > 128
+        || name.contains(char::is_control)
+        || !(1..=8).contains(&b.redirect_uris.len())
+        || b.redirect_uris.iter().any(|s| redirect(s).is_none())
+        || b.token_endpoint_auth_method.is_some_and(|m| m != "none")
+        || b.grant_types.is_some_and(|list| {
+            list.iter()
+                .any(|s| !matches!(s.as_str(), "authorization_code" | "refresh_token"))
+        })
+        || b.response_types.is_some_and(|list| list != ["code"])
+    {
+        return failure("invalid_client_metadata");
+    }
+    let client = random_value();
+    if let Err(e) = app
+        .store
+        .register_mcp(&client, &name, &b.redirect_uris)
+        .await
+    {
+        return ErrorCode::from(e).into_response();
+    }
+    (StatusCode::CREATED,Json(json!({"client_id":client,"client_name":name,"redirect_uris":b.redirect_uris,
+     "token_endpoint_auth_method":"none","response_types":["code"],"grant_types":["authorization_code","refresh_token"]}))).into_response()
+}
+#[derive(Deserialize)]
+pub(super) struct Consent {
+    client_id: String,
+    redirect_uri: String,
+    response_type: String,
+    code_challenge: String,
+    code_challenge_method: String,
+    resource: Option<String>,
+    state: Option<String>,
+    scope: Option<String>,
+    approved: Option<Vec<String>>,
+    password: Option<String>,
+}
+fn audience(app: &Services, resource: Option<&str>) -> bool {
+    resource.is_none_or(|s| s == format!("{}/api/v2/mcp", app.origin))
+}
+pub(super) async fn consent(
+    State(app): State<Services>,
+    User(actor): User,
+    h: HeaderMap,
+    Json(b): Json<Consent>,
+) -> Result<Json<Value>> {
+    let client = app.store.mcp_client(&b.client_id).await?;
+    let mut url = redirect(&b.redirect_uri).ok_or(ErrorCode::InvalidInput)?;
+    if b.response_type != "code"
+        || !client.redirects.contains(&b.redirect_uri)
+        || b.code_challenge_method != "S256"
+        || b.code_challenge.len() != 43
+        || !URL_SAFE_NO_PAD
+            .decode(&b.code_challenge)
+            .is_ok_and(|v| v.len() == 32)
+        || !audience(&app, b.resource.as_deref())
+        || b.state.as_ref().is_some_and(|v| v.len() > 2048)
+    {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let scopes = if let Some(raw) = b.scope {
+        let list: Vec<String> = raw.split_ascii_whitespace().map(String::from).collect();
+        if list.is_empty()
+            || list.len() > 37
+            || list.iter().collect::<std::collections::BTreeSet<_>>().len() != list.len()
+            || list
+                .iter()
+                .any(|s| tools::lookup(s).is_none_or(|t| !actor.admin && t.admin()))
+        {
+            return Err(ErrorCode::Forbidden);
+        }
+        list
+    } else {
+        tools::names()
+            .into_iter()
+            .filter(|s| tools::lookup(s).is_some_and(|t| !t.admin() && !t.write))
+            .map(String::from)
+            .collect()
+    };
+    let Some(approved) = b.approved else {
+        return Ok(Json(
+            json!({"client":client.name,"redirect_uri":b.redirect_uri,"tools":tools::list(actor.admin,&scopes)}),
+        ));
+    };
+    if let Some(state) = b.state {
+        url.query_pairs_mut().append_pair("state", &state);
+    }
+    url.query_pairs_mut().append_pair("iss", &app.origin);
+    if approved.is_empty() {
+        url.query_pairs_mut().append_pair("error", "access_denied");
+    } else {
+        if approved.len() > 37
+            || approved
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != approved.len()
+            || approved.iter().any(|s| !scopes.contains(s))
+        {
+            return Err(ErrorCode::Forbidden);
+        }
+        if approved
+            .iter()
+            .any(|s| tools::lookup(s).is_some_and(|t| t.write || t.admin()))
+        {
+            use crate::http::control::factors;
+            factors::reauthenticate(&app, &actor, b.password.ok_or(ErrorCode::Forbidden)?).await?;
+            factors::sensitive(&app, actor.id, &h).await?;
+        }
+        let code = random_value();
+        app.store
+            .approve_mcp(
+                &actor,
+                Approval {
+                    client: &b.client_id,
+                    redirect: &b.redirect_uri,
+                    challenge: &b.code_challenge,
+                    code: &digest(&code),
+                    scopes: &approved,
+                },
+            )
+            .await?;
+        url.query_pairs_mut().append_pair("code", &code);
+    }
+    Ok(Json(json!({"location":url.as_str()})))
+}
+#[derive(Deserialize)]
+pub(super) struct Token {
+    grant_type: String,
+    client_id: String,
+    code: Option<String>,
+    code_verifier: Option<String>,
+    redirect_uri: Option<String>,
+    resource: Option<String>,
+    refresh_token: Option<String>,
+    scope: Option<String>,
+}
+pub(super) async fn token(State(app): State<Services>, Form(b): Form<Token>) -> Response {
+    if !audience(&app, b.resource.as_deref()) {
+        return failure("invalid_target");
+    }
+    if b.scope.is_some() {
+        return failure("invalid_scope");
+    }
+    let challenge;
+    let (exchange, raw) = match b.grant_type.as_str() {
+        "authorization_code" => {
+            let (Some(code), Some(v), Some(uri)) =
+                (b.code, b.code_verifier, b.redirect_uri.as_deref())
+            else {
+                return failure("invalid_request");
+            };
+            if !(43..=128).contains(&v.len())
+                || !v
+                    .bytes()
+                    .all(|x| x.is_ascii_alphanumeric() || b"-._~".contains(&x))
+            {
+                return failure("invalid_grant");
+            }
+            challenge = URL_SAFE_NO_PAD.encode(digest(v));
+            (
+                Exchange::Code {
+                    redirect: uri,
+                    challenge: &challenge,
+                },
+                code,
+            )
+        }
+        "refresh_token" => match b.refresh_token {
+            Some(r) => (Exchange::Refresh, r),
+            None => return failure("invalid_request"),
+        },
+        _ => return failure("unsupported_grant_type"),
+    };
+    let access = random_value();
+    let refresh = random_value();
+    match app.store.exchange_mcp(&b.client_id,exchange,&digest(raw),&digest(&access),&digest(&refresh)).await{
+    Ok(scopes)=>Json(json!({"access_token":access,"token_type":"Bearer","expires_in":3600,"refresh_token":refresh,"scope":scopes.join(" ")})).into_response(),
+    Err(storage::StorageError::Authentication)=>failure("invalid_grant"),
+    Err(e)=>ErrorCode::from(e).into_response()
+ }
+}
+#[derive(Deserialize)]
+pub(super) struct Revoke {
+    client_id: Option<String>,
+    token: String,
+}
+pub(super) async fn revoke(
+    State(app): State<Services>,
+    Form(b): Form<Revoke>,
+) -> Result<StatusCode> {
+    app.store
+        .revoke_mcp(None, b.client_id.as_deref(), Some(&digest(b.token)))
+        .await?;
+    Ok(StatusCode::OK)
+}
+pub(super) async fn connections(
+    State(app): State<Services>,
+    User(actor): User,
+) -> Result<Json<Value>> {
+    Ok(Json(
+        json!({"endpoint":format!("{}/api/v2/mcp",app.origin),"connections":app.store.connections(actor.id).await?,"scopes":tools::names().into_iter().filter(|s|actor.admin||!s.starts_with("admin_")).collect::<Vec<_>>()}),
+    ))
+}
+pub(super) async fn remove(
+    State(app): State<Services>,
+    User(actor): User,
+    Path(id): Path<i64>,
+) -> Result<StatusCode> {
+    app.store
+        .revoke_mcp(Some((actor.id, id)), None, None)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn redirects_are_exact_and_have_no_reserved_parameters() {
+        for s in [
+            "http://example.org/",
+            "https://example.org/#fragment",
+            "https://example.org/?code=1",
+            "file:///tmp",
+        ] {
+            assert!(redirect(s).is_none())
+        }
+        assert!(redirect("http://127.0.0.1:8989/callback").is_some());
+    }
+}

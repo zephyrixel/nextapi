@@ -50,8 +50,8 @@ impl PgStore {
                 SELECT $1,$1,$2,$3,$4,$5,$6,clock_timestamp()+interval '2 seconds',clock_timestamp()+interval '1 day'
                 WHERE (SELECT count(*) FROM image_jobs WHERE owner_id=$2 AND state='queued')
                     < (SELECT ceiling FROM capacity WHERE kind='user' AND resource_id=$2)
-                AND (SELECT count(*) FROM image_jobs WHERE account_id=$5 AND state='queued')
-                    < (SELECT ceiling FROM capacity WHERE kind='account' AND resource_id=$5)")
+                AND (SELECT count(*) FROM image_jobs WHERE capacity_owner(account_id)=capacity_owner($5) AND state='queued')
+                    < (SELECT ceiling FROM capacity WHERE kind='account' AND resource_id=capacity_owner($5))")
                 .bind(w.id).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(lease.account.get()).bind(plan.route().platform.as_str())
                 .execute(&mut *w.tx).await?;
             if claimed.rows_affected() != 1 {

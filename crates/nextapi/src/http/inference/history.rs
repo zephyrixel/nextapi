@@ -42,25 +42,36 @@ fn context(call: i64, operation: &str, upstream: &str) -> Vec<u8> {
     format!("history/{call}/{operation}/{upstream}").into_bytes()
 }
 
+// A previous call may have succeeded on a secondary pool. Select its
+// account before opening history with the corresponding upstream model.
+pub(super) fn pinned(input: &Input, previous: Option<i64>) -> Result<Option<i64>> {
+    if let Input::Conversation(chat, _) = input
+        && let Some(call) = chat.native.previous
+    {
+        if previous.is_some_and(|id| id != call) {
+            return Err(ErrorCode::InvalidInput);
+        }
+        return Ok(Some(call));
+    }
+    Ok(previous)
+}
+
 pub(super) async fn restore(
     app: &Services,
     i: &chat::Invocation,
     input: &mut Input,
     upstream: &str,
-    mut previous: Option<i64>,
-) -> Result<Option<i64>> {
+    resolved_model: &str,
+) -> Result<()> {
     let operation = input.operation();
     let Input::Conversation(chat, _) = input else {
-        return Ok(previous);
+        return Ok(());
     };
     if chat.native.retain && (chat.stream || !chat.tools.is_empty()) {
         return Err(ErrorCode::InvalidInput);
     }
     if let Some(call) = chat.native.previous {
-        if previous.is_some_and(|id| id != call) {
-            return Err(ErrorCode::InvalidInput);
-        }
-        let mut sealed = app.store.conversation(i, call, &chat.model).await?;
+        let mut sealed = app.store.conversation(i, call, resolved_model).await?;
         let raw = app
             .integrations()
             .ok_or(ErrorCode::Unsatisfied)?
@@ -72,20 +83,20 @@ pub(super) async fn restore(
         {
             return Err(ErrorCode::InvalidInput);
         }
-        previous = Some(call);
     }
-    Ok(previous)
+    Ok(())
 }
 
 impl Call {
-    pub(super) fn capture(&self, body: &[u8]) -> Result<()> {
+    pub(super) fn capture(&self, account: core_types::AccountId, body: &[u8]) -> Result<()> {
         let Input::Conversation(chat, format) = &self.input else {
             return Ok(());
         };
         if !chat.native.retain {
             return Ok(());
         }
-        let (mut items, upstream) = match &self.target {
+        let (mut items, upstream) = match self.target.for_account(account)? {
+            Target::Pool(_) => return Err(ErrorCode::Unsatisfied),
             Target::Remote { request, .. } => (
                 request.history().ok_or(ErrorCode::Upstream)?,
                 request.upstream(),

@@ -3,7 +3,7 @@ pub(super) mod history;
 pub(super) mod models;
 pub(super) mod objects;
 mod relay;
-mod routing;
+pub(crate) mod routing;
 pub(super) mod search;
 use routing::Target;
 pub(super) mod socket;
@@ -344,42 +344,68 @@ async fn invoke(
                 .store
                 .catalog_for(invocation.group.get(), input.model(), None, dimension)
                 .await?;
-            if dedicated && catalog.route.platform != chat::Platform::Antigravity {
-                return Err(ErrorCode::Unsatisfied.into());
-            }
-            let route = services
+            let routes = services
                 .deployment
-                .route(
-                    invocation.group.get(),
-                    catalog.route.platform.as_str(),
-                    input.model(),
-                    operation,
-                )
-                .ok_or(ErrorCode::Unsatisfied)?;
-            route.select(&mut catalog);
-            planning = false;
-            let upstream = route.model(input.model()).to_owned();
-            if let Some(object) = object {
-                if object.upstream != upstream || previous.is_some_and(|id| id != object.call_id) {
-                    return Err(ErrorCode::Unsatisfied.into());
-                }
-                catalog.pin(object.account_id, object.authorization)?;
-            }
-            let previous =
-                history::restore(&services, &invocation, &mut input, &upstream, previous).await?;
-            let (target, bound) = route.prepare(
-                catalog.route.platform.as_str(),
-                &input,
-                catalog.display_upstream,
-            )?;
+                .resolve(&mut catalog, operation, dedicated)?;
+            let pinned = history::pinned(&input, previous)?;
             services
                 .store
-                .personalize(&mut catalog, &invocation, previous, affinity.as_deref())
+                .personalize(&mut catalog, &invocation, pinned, affinity.as_deref())
                 .await?;
-            if catalog.selection.candidates.is_empty() {
-                planning = true;
+            if let Some(object) = &object {
+                if pinned.is_some_and(|id| id != object.call_id) {
+                    return Err(ErrorCode::Unsatisfied.into());
+                }
+                catalog.pin(object.account_id, object.authorization_generation)?;
+            }
+            let first = *catalog
+                .selection
+                .candidates
+                .first()
+                .ok_or(ErrorCode::Unsatisfied)?;
+            let route = routes
+                .iter()
+                .find(|r| r.accepts(catalog.provider(first)))
+                .ok_or(ErrorCode::Unsatisfied)?;
+            planning = false;
+            let upstream = route.model(&catalog.route.model);
+            if object.is_some_and(|o| o.upstream != upstream) {
                 return Err(ErrorCode::Unsatisfied.into());
             }
+            history::restore(
+                &services,
+                &invocation,
+                &mut input,
+                upstream,
+                &catalog.route.model,
+            )
+            .await?;
+            // All members of an explicit pool must be able to represent the request.
+            // Freeze each prepared request before reserving the largest applicable bound.
+            let (target, bound) = if routes.len() == 1 {
+                route.prepare(
+                    catalog.route.platform.as_str(),
+                    &input,
+                    catalog.display_upstream,
+                )?
+            } else {
+                let mut entries = std::collections::BTreeMap::new();
+                let mut limit = 0;
+                for &account in &catalog.selection.candidates {
+                    let selected = routes
+                        .iter()
+                        .find(|r| r.accepts(catalog.provider(account)))
+                        .ok_or(ErrorCode::Unsatisfied)?;
+                    let (target, bound) = selected.prepare(
+                        catalog.route.platform.as_str(),
+                        &input,
+                        catalog.display_upstream,
+                    )?;
+                    entries.insert(account, target);
+                    limit = limit.max(bound);
+                }
+                (Target::Pool(entries), limit)
+            };
             let plan = catalog
                 .into_plan(invocation, input.stream(), bound, turn)?
                 .with_affinity(affinity);

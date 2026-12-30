@@ -13,7 +13,7 @@ ALTER TABLE image_jobs ADD CONSTRAINT image_jobs_provider_origin
 
 CREATE TABLE grok_access(
     account_id bigint PRIMARY KEY REFERENCES account_authorizations ON DELETE CASCADE,
-    authorization bigint NOT NULL,
+    authorization_generation bigint NOT NULL,
     media boolean NOT NULL DEFAULT false,
     team bytea, free_calls integer CHECK(free_calls>=0),
     reset_at timestamptz NOT NULL DEFAULT now()

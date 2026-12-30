@@ -6,7 +6,7 @@ pub struct Object {
     pub call_id: i64,
     pub model: String,
     pub account_id: i64,
-    pub authorization: i64,
+    pub authorization_generation: i64,
     pub upstream: String,
     pub sealed: Vec<u8>,
     pub expires_at: Time,
@@ -19,7 +19,7 @@ pub enum Change {
         kind: &'static str,
         upstream: String,
         sealed: Vec<u8>,
-        authorization: i64,
+        authorization_generation: i64,
         expires_at: Time,
         tokens: Option<i64>,
     },
@@ -36,10 +36,10 @@ impl Change {
         let call = lease.call.get();
         let account = lease.account.get();
         let result=match self {
-            Self::Create{kind,upstream,sealed,authorization,expires_at,tokens}=>sqlx::query(
-                "INSERT INTO provider_objects(call_id,kind,account_id,authorization,upstream,sealed,expires_at,tokens)
+            Self::Create{kind,upstream,sealed,authorization_generation,expires_at,tokens}=>sqlx::query(
+                "INSERT INTO provider_objects(call_id,kind,account_id,authorization_generation,upstream,sealed,expires_at,tokens)
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-                .bind(call).bind(kind).bind(account).bind(authorization).bind(upstream).bind(sealed).bind(expires_at).bind(tokens)
+                .bind(call).bind(kind).bind(account).bind(authorization_generation).bind(upstream).bind(sealed).bind(expires_at).bind(tokens)
                 .execute(&mut **tx).await?,
             Self::Update{id,expires_at}=>sqlx::query(
                 "UPDATE provider_objects SET expires_at=$4,version=version+1,modifying=NULL WHERE call_id=$1 AND modifying=$2 AND account_id=$3")
@@ -63,9 +63,9 @@ impl PgStore {
         before: Option<i64>,
         limit: i64,
     ) -> Result<Vec<Object>> {
-        Ok(sqlx::query_as("SELECT o.call_id,c.model,o.account_id,o.authorization,o.upstream,o.sealed,o.expires_at,o.tokens,o.version
+        Ok(sqlx::query_as("SELECT o.call_id,c.model,o.account_id,o.authorization_generation,o.upstream,o.sealed,o.expires_at,o.tokens,o.version
             FROM provider_objects o JOIN calls c ON c.id=o.call_id JOIN quotes q ON q.id=c.id
-            JOIN account_authorizations a ON a.account_id=o.account_id AND a.generation=o.authorization
+            JOIN account_authorizations a ON a.account_id=capacity_owner(o.account_id) AND a.generation=o.authorization_generation
             JOIN inference_routes r ON r.id=o.account_id AND r.group_id=c.group_id AND r.model=c.model
             WHERE c.user_id=$1 AND c.grant_id=$2 AND c.group_id=$3 AND q.grant_revision=$4 AND c.state='settled'
              AND o.kind=$5 AND ($6::bigint IS NULL OR o.call_id=$6) AND o.expires_at>now() AND o.modifying IS NULL

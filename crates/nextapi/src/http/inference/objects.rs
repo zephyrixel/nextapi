@@ -338,16 +338,15 @@ impl Call {
                 let config = self.app.integrations().ok_or(ErrorCode::Unsatisfied)?;
                 let sealed = config.seal(context(kind, call).as_bytes(), remote.into_bytes())?;
                 *body = serde_json::to_vec(&doc).map_err(|_| ErrorCode::Unavailable)?;
-                let upstream = match &self.target {
+                let upstream = match self.target.for_account(lease.account)? {
                     Target::Remote { request, .. } => request.upstream().to_owned(),
-                    #[cfg(feature = "fixtures")]
                     _ => return Err(ErrorCode::Unsatisfied),
                 };
                 Change::Create {
                     kind,
                     upstream,
                     sealed,
-                    authorization: self
+                    authorization_generation: self
                         .plan
                         .authorization(lease.account)
                         .ok_or(ErrorCode::Unsatisfied)?,
