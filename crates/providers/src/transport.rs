@@ -4,7 +4,7 @@ use inference::chat::{Chat, Proof};
 use std::collections::VecDeque;
 use wire::{
     chat::{Part, ResponseDecoder},
-    messages,
+    messages, responses,
 };
 
 #[cfg(feature = "fixtures")]
@@ -13,6 +13,7 @@ pub mod simulated;
 
 pub(crate) enum Decoder {
     Chat(ResponseDecoder),
+    Responses(responses::Parser),
     Messages(messages::Parser),
 }
 
@@ -58,6 +59,9 @@ impl Exchange {
                 Some(chunk) => {
                     let parts = match self.decoder.as_mut().ok_or(Proof::Unknown)? {
                         Decoder::Chat(decoder) => decoder.push(&chunk, &input.model, input.stream),
+                        Decoder::Responses(decoder) => {
+                            decoder.push(&chunk, &input.model, input.stream)
+                        }
                         Decoder::Messages(decoder) => {
                             decoder.push(&chunk, &input.model, input.stream)
                         }
@@ -84,6 +88,7 @@ impl Exchange {
                     }
                     return match self.decoder.take().ok_or(Proof::Unknown)? {
                         Decoder::Chat(decoder) => decoder.finish(&input.model, input.stream),
+                        Decoder::Responses(decoder) => decoder.finish(&input.model, input.stream),
                         Decoder::Messages(decoder) => decoder.finish(&input.model, input.stream),
                     }
                     .map_err(|_| Proof::Unknown);

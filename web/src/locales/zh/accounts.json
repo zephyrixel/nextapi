@@ -27,6 +27,9 @@
   "connect": "授权 {{name}}",
   "probe": "检查连接",
   "refresh": "刷新授权",
+  "checked": "检查时间",
+  "retryAt": "{{time}} 后可重试",
+  "reconnect": "需重新授权",
   "expires": "到期时间",
   "emptyList": "请先创建上游账号。"
 }

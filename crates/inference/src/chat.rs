@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     System,
+    Developer,
     User,
     Assistant,
 }
@@ -22,6 +23,14 @@ pub struct TextBlock {
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(tag = "role", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Message {
+    // Responses instructions are separate from system turns on the wire.
+    #[serde(rename(serialize = "system"), skip_deserializing)]
+    Instructions {
+        content: String,
+    },
+    Developer {
+        content: String,
+    },
     System {
         content: String,
     },
@@ -45,9 +54,11 @@ pub enum Message {
 impl Message {
     pub fn content(&self) -> Option<&str> {
         match self {
-            Self::System { content } | Self::User { content } | Self::Tool { content, .. } => {
-                Some(content)
-            }
+            Self::Instructions { content }
+            | Self::Developer { content }
+            | Self::System { content }
+            | Self::User { content }
+            | Self::Tool { content, .. } => Some(content),
             Self::Assistant { content, .. } => content.as_deref(),
         }
     }
@@ -89,10 +100,11 @@ impl Chat {
         let mut pending = HashSet::new();
         let mut bytes = 0;
         for message in &self.messages {
-            if message
-                .content()
-                .is_some_and(|s| s.trim().is_empty() || s.len() > 16384)
-            {
+            if message.content().is_some_and(|s| {
+                s.trim().is_empty()
+                    || s.len() > 16384
+                    || s.chars().any(|c| c.is_control() && !c.is_whitespace())
+            }) {
                 return false;
             }
             match message {

@@ -176,12 +176,16 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
             id(&body.group_id)?,
             &body.model,
             body.at.as_deref().map(instant).transpose()?,
-            if images { "images" } else { "total_tokens" },
+            if images {
+                ledger::Dimension::ImageCount
+            } else {
+                ledger::Dimension::TotalTokens
+            },
         )
         .await?;
     let route = app
         .deployment
-        .route(&c.platform, &body.model, &body.operation)
+        .route(c.route.platform.as_str(), &body.model, &body.operation)
         .ok_or(ErrorCode::Unsatisfied)?;
     route.select(&mut c);
     let upstream = route.model(&body.model).to_owned();
@@ -193,7 +197,7 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
         .map(|(i, a)| Candidate {
             account_id: a.get().to_string(),
             rank: i as u32 + 1,
-            platform: c.platform.clone(),
+            platform: c.route.platform.as_str().into(),
             upstream_model: upstream.clone(),
             factors: vec!["utilization".into(), "id".into()],
         })
@@ -257,9 +261,9 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
         None => None,
     };
     Ok(Json(Preview {
-        revision: c.revision.to_string(),
-        matched_rule: c.route.to_string(),
-        pricing_source: c.price.to_string(),
+        revision: c.route.revision.to_string(),
+        matched_rule: c.route.route_id.get().to_string(),
+        pricing_source: c.route.price_id.get().to_string(),
         public_model: body.model.clone(),
         channel_model: upstream,
         candidates,

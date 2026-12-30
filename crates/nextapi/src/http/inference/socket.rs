@@ -1,7 +1,7 @@
 //! Sequential text and function turns. The socket owns no execution rights. Every turn
 //! authenticates again and claims its id in the admission transaction.
 use super::*;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use serde::Deserialize;
 use serde_json::json;
 use wire::gemini::LiveSession;
@@ -41,15 +41,13 @@ async fn upgrade(
     }
     let material = grant_digest(&headers)?;
     app.store.authenticate(&material).await?;
+    let pending = app.tasks.token();
     Ok(ws
         .max_message_size(256 * 1024)
         .max_frame_size(256 * 1024)
         .on_upgrade(move |socket| async move {
-            let stop = app.shutdown.clone();
-            tokio::select! {
-                _=stop.cancelled()=>{},
-                _=serve(socket,mode,app,material)=>{},
-            }
+            let _pending = pending;
+            let _ = serve(socket, mode, app, material).await;
         }))
 }
 
@@ -98,7 +96,17 @@ async fn serve(
     app: Services,
     material: Vec<u8>,
 ) -> Result<()> {
-    while let Ok(Some(Ok(message))) = timeout(Duration::from_secs(90), socket.recv()).await {
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = app.shutdown.cancelled() => {
+                let close = CloseFrame { code: close_code::AWAY, reason: "shutdown".into() };
+                let _ = timeout(Duration::from_secs(2), socket.send(Message::Close(Some(close)))).await;
+                break;
+            }
+            incoming = timeout(Duration::from_secs(90), socket.recv()) => incoming,
+        };
+        let Ok(Some(Ok(message))) = next else { break };
         match message {
             Message::Ping(_) | Message::Pong(_) => continue,
             Message::Text(text) => {

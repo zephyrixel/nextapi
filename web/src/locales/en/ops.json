@@ -1,3 +1,21 @@
 {
-  "title": "Operations and audit"
+  "title": "Operations and audit",
+  "audit": "Compliance and audit",
+  "notice": "Compliance notice",
+  "confirm": "I have read and confirm",
+  "accepted": "Confirmed on {{time}}",
+  "changed": "The notice changed. Review the new version before confirming.",
+  "history": "Audit log",
+  "more": "Load older entries",
+  "system": "System",
+  "event": "Event {{id}} · Actor {{actor}} · Subject {{subject}}",
+  "ingress": "Instance ingress",
+  "ready": "Dependencies ready",
+  "unavailable": "Dependencies unavailable",
+  "summary": "Requests rejected before admission since this instance started.",
+  "unauthorized": "Unauthenticated",
+  "forbidden": "Forbidden",
+  "throttled": "Rate limited",
+  "other": "Other client errors",
+  "refresh": "Refresh"
 }

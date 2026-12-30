@@ -27,6 +27,9 @@
   "connect": "Connect {{name}}",
   "probe": "Check connection",
   "refresh": "Refresh authorization",
+  "checked": "Checked",
+  "retryAt": "Retry after {{time}}",
+  "reconnect": "Reauthorization required",
   "expires": "Expires",
   "emptyList": "Create an upstream account first."
 }

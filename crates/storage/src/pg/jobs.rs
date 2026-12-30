@@ -13,16 +13,35 @@ pub struct Image {
 }
 
 impl PgStore {
-    pub async fn enqueue_image(&self, cmd: Command, inv: Invocation, model: String) -> Result<i64> {
-        let mut plan = self.plan_for(inv, model, false, 1, "images").await?;
+    pub async fn enqueue_image(
+        &self,
+        cmd: Command,
+        mut inv: Invocation,
+        model: String,
+    ) -> Result<i64> {
+        let catalog = self
+            .catalog_for(
+                inv.group.get(),
+                &model,
+                None,
+                ::ledger::Dimension::ImageCount,
+            )
+            .await?;
+        if !matches!(
+            catalog.route.platform,
+            gateway::chat::Platform::Simulated | gateway::chat::Platform::Compatible
+        ) {
+            return Err(Error::Denied);
+        }
         let mut w = self.begin(cmd).await?;
         if w.fresh {
-            plan.invocation.id = core_types::CallId::try_from(w.id)?;
+            inv.id = core_types::CallId::try_from(w.id)?;
+            let plan = catalog.into_plan(inv, false, 1, None)?;
             let Admission::Granted(lease, _) = Self::stage(&mut w.tx, &plan, None, None).await?
             else {
                 return Err(Error::Rate);
             };
-            let i = &plan.invocation;
+            let i = plan.invocation();
             // The capacity rows are locked by A. A queued job consumes a
             // separate task allowance and no longer owns HTTP slots.
             let claimed=sqlx::query("INSERT INTO image_jobs(call_id,owner_id,grant_id,group_id,account_id,platform,expires_at,retain_until)
@@ -31,7 +50,7 @@ impl PgStore {
                     < (SELECT ceiling FROM capacity WHERE kind='user' AND resource_id=$2)
                 AND (SELECT count(*) FROM image_jobs WHERE account_id=$5 AND state='queued')
                     < (SELECT ceiling FROM capacity WHERE kind='account' AND resource_id=$5)")
-                .bind(w.id).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(lease.account.get()).bind(&plan.platform)
+                .bind(w.id).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(lease.account.get()).bind(plan.route().platform.as_str())
                 .execute(&mut *w.tx).await?;
             if claimed.rows_affected() != 1 {
                 return Err(Error::Rate);
@@ -40,7 +59,7 @@ impl PgStore {
         } else {
             // A replay discloses the job id. Apply the same current access
             // check as a metadata read, without reserving funds again.
-            Image::load(&mut w.tx, &plan.invocation, w.id, false).await?;
+            Image::load(&mut w.tx, &inv, w.id, false).await?;
         }
         w.commit().await
     }

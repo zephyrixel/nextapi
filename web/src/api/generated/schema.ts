@@ -52,6 +52,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/admin/accounts/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["refreshAccounts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/admin/accounts/{id}": {
         parameters: {
             query?: never;
@@ -75,7 +91,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["authorizationStatus"];
         put?: never;
         post?: never;
         delete: operations["disconnectAccount"];
@@ -132,6 +148,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/admin/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listAudit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/audit/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAudit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/admin/calls/{id}": {
         parameters: {
             query?: never;
@@ -148,6 +196,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/admin/compliance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getCompliance"];
+        put?: never;
+        post: operations["confirmCompliance"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/admin/groups": {
         parameters: {
             query?: never;
@@ -158,6 +222,22 @@ export interface paths {
         get: operations["listGroups"];
         put?: never;
         post: operations["createGroup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/ingress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getIngress"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -516,6 +596,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/me/identities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["linkedIdentities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/notices": {
         parameters: {
             query?: never;
@@ -838,8 +934,19 @@ export interface components {
             /** Format: int32 */
             sequence: number;
         };
+        AuditEvent: {
+            action: string;
+            actor?: string | null;
+            created_at: string;
+            id: string;
+            subject: string;
+        };
         AuthorizationLink: {
             url: string;
+        };
+        AuthorizationStatus: {
+            health: components["schemas"]["Health"];
+            pauses: components["schemas"]["ModelPause"][];
         };
         BalanceCheck: {
             booked: string;
@@ -936,6 +1043,14 @@ export interface components {
             /** @enum {string} */
             kind: "pending";
         };
+        Compliance: {
+            confirmed_at?: string | null;
+            notice: string;
+            revision: string;
+        };
+        Confirmation: {
+            revision: string;
+        };
         Delegation: {
             actions: string[];
             /** @description Required only for batch scheduling. Include every affected group. */
@@ -1002,6 +1117,17 @@ export interface components {
             expires_at: string;
             status: string;
         };
+        Ingress: {
+            /** Format: int64 */
+            forbidden: number;
+            /** Format: int64 */
+            other: number;
+            ready: boolean;
+            /** Format: int64 */
+            throttled: number;
+            /** Format: int64 */
+            unauthorized: number;
+        };
         IntegrationOptions: {
             enabled: boolean;
             methods: components["schemas"]["PaymentOption"][];
@@ -1066,6 +1192,11 @@ export interface components {
         };
         /** @enum {string} */
         ModelBasis: "requested" | "display" | "channel" | "upstream" | "response";
+        ModelPause: {
+            model: string;
+            reason: string;
+            retry_at?: string | null;
+        };
         Money: {
             amount: string;
             currency: string;
@@ -1144,6 +1275,17 @@ export interface components {
                 platform: string;
                 proxy_id?: string | null;
                 revision: string;
+            }[];
+            next_cursor: string | null;
+        };
+        Page_AuditEvent: {
+            as_of: string;
+            items: {
+                action: string;
+                actor?: string | null;
+                created_at: string;
+                id: string;
+                subject: string;
             }[];
             next_cursor: string | null;
         };
@@ -1339,6 +1481,20 @@ export interface components {
         Reference: {
             id: string;
             revision: string;
+        };
+        RefreshBatch: {
+            account_ids: string[];
+        };
+        RefreshResult: {
+            account_id: string;
+            health: components["schemas"]["Health"];
+            /** @enum {string} */
+            outcome: "checked";
+        } | {
+            account_id: string;
+            error: components["schemas"]["ErrorCode"];
+            /** @enum {string} */
+            outcome: "rejected";
         };
         RefundApproval: {
             order_id: string;
@@ -1667,6 +1823,37 @@ export interface operations {
             };
         };
     };
+    refreshAccounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RefreshBatch"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RefreshResult"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     getAccount: {
         parameters: {
             query?: never;
@@ -1744,6 +1931,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    authorizationStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorizationStatus"];
                 };
             };
             default: {
@@ -1882,6 +2098,65 @@ export interface operations {
             };
         };
     };
+    listAudit: {
+        parameters: {
+            query?: {
+                before?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_AuditEvent"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getAudit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditEvent"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     diagnoseCall: {
         parameters: {
             query?: never;
@@ -1900,6 +2175,62 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Diagnostic"];
                 };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getCompliance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Compliance"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    confirmCompliance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Confirmation"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             default: {
                 headers: {
@@ -1975,6 +2306,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getIngress: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ingress"];
                 };
             };
             default: {
@@ -2922,6 +3280,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Me"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    linkedIdentities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string[];
                 };
             };
             default: {

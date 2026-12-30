@@ -34,12 +34,22 @@ pub async fn run() -> Result<(), &'static str> {
             .ping()
             .await
             .map_err(|_| "wait service unavailable")?;
-        return bootstrap::initialize(&store).await;
+        store.migrate().await.map_err(|_| "migration failed")?;
     }
-    store
-        .require_installation()
+    let installed = store
+        .installed()
         .await
         .map_err(|_| "run init before serving")?;
+    if command == "init" {
+        if installed {
+            println!("already initialized");
+            return Ok(());
+        }
+        return bootstrap::initialize(&store).await;
+    }
+    if !installed {
+        return Err("run init before serving");
+    }
     let deployment = match config.integrations {
         Some(config) => Deployment::Integration(Box::new(config)),
         #[cfg(feature = "fixtures")]
@@ -72,6 +82,7 @@ pub async fn run() -> Result<(), &'static str> {
         deployment,
         origin,
         shutdown: CancellationToken::new(),
+        rejections: Default::default(),
         tasks: TaskTracker::new(),
         login_budget: tokio::sync::Semaphore::new(4),
         lanes: Default::default(),

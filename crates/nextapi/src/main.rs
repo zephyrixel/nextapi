@@ -37,6 +37,7 @@ pub struct Application {
     waiting: RedisWaitRoom,
     origin: String,
     shutdown: CancellationToken,
+    rejections: http::Rejections,
     tasks: TaskTracker,
     login_budget: tokio::sync::Semaphore,
     lanes: http::AdmissionLanes,

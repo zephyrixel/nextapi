@@ -10,6 +10,7 @@ use std::{collections::BTreeMap, fs};
 #[serde(deny_unknown_fields)]
 struct File {
     origin: String,
+    compliance_notice: Option<String>,
     trusted_proxy: Option<std::net::IpAddr>,
     sealing_key: String,
     #[serde(default)]
@@ -20,9 +21,10 @@ struct File {
 
 pub struct Integrations {
     pub origin: String,
+    pub compliance_notice: Option<String>,
     pub trusted_proxy: Option<std::net::IpAddr>,
     pub oauth: BTreeMap<String, Provider>,
-    pub rails: BTreeMap<&'static str, payments::Rail>,
+    pub rails: Vec<payments::Rail>,
     seal: LessSafeKey,
 }
 
@@ -33,6 +35,13 @@ impl Integrations {
         let data = fs::read(path).map_err(|_| "integration configuration unreadable")?;
         let file: File =
             serde_json::from_slice(&data).map_err(|_| "invalid integration configuration")?;
+        if file
+            .compliance_notice
+            .as_ref()
+            .is_some_and(|n| n.trim().is_empty() || n.len() > 16384)
+        {
+            return Err("invalid compliance notice");
+        }
         let local = file.origin.starts_with("http://");
         let origin = oauth::endpoint(&file.origin, local).map_err(|_| "invalid public origin")?;
         if origin.origin().ascii_serialization() != file.origin {
@@ -64,16 +73,22 @@ impl Integrations {
             }
             oauth.insert(name, provider);
         }
-        let mut rails = BTreeMap::new();
+        let mut rails = Vec::new();
+        let mut revisions = std::collections::BTreeSet::new();
+        let mut active = std::collections::BTreeSet::new();
         for item in file.payments {
             let rail = payments::Rail::new(item, &file.origin, local)
                 .map_err(|_| "invalid payment configuration")?;
-            if rails.insert(rail.method, rail).is_some() {
-                return Err("duplicate payment method");
+            if !revisions.insert((rail.method, rail.instance.revision))
+                || (rail.instance.accepts_new && !active.insert(rail.method))
+            {
+                return Err("ambiguous payment configuration");
             }
+            rails.push(rail);
         }
         Ok(Self {
             origin: file.origin,
+            compliance_notice: file.compliance_notice,
             trusted_proxy: file.trusted_proxy,
             oauth,
             seal,
@@ -88,12 +103,9 @@ impl Integrations {
         provider: &str,
     ) -> Result<(&Provider, oauth::Tokens), oauth::Error> {
         let client = self.oauth.get(provider).ok_or(oauth::Error::Unavailable)?;
-        let generation = plan
-            .authorizations
-            .get(&account)
-            .ok_or(oauth::Error::Denied)?;
+        let generation = plan.authorization(account).ok_or(oauth::Error::Denied)?;
         let sealed = store
-            .inference_material(account.get(), &plan.invocation, *generation, provider)
+            .inference_material(account.get(), plan, generation, provider)
             .await
             .map_err(|_| oauth::Error::Unavailable)?;
         let tokens = self.tokens(account.get(), client, sealed)?;

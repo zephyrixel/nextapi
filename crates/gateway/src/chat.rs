@@ -1,12 +1,15 @@
 //! The consumer of execution rights. A retry is only legal before binding
 //! output, on explicit proof of non-execution and with the original budget.
 pub mod execution;
-use core_types::{AccountId, CallId, GrantId, GroupId, UserId};
+use core_types::{AccountId, CallId, GrantId, GroupId, PriceId, RouteId, UserId};
 pub use execution::Runtime;
-use inference::chat::Chat;
 pub use inference::chat::{Proof, ServiceTier, Usage};
 
-#[derive(Debug)]
+pub use inference::Platform;
+use pool::selection::Selection;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug)]
 pub struct Invocation {
     pub id: CallId,
     pub user: UserId,
@@ -15,27 +18,85 @@ pub struct Invocation {
     pub revision: i64,
 }
 
-pub struct Plan {
-    pub platform: String,
-    pub turn_digest: Option<Vec<u8>>,
-    pub invocation: Invocation,
+/// The database price reference is not a monetary amount. Admission resolves
+/// the frozen row and computes an Amount with its exact tariff.
+pub struct Route {
+    pub platform: Platform,
     pub model: String,
-    pub stream: bool,
-    pub price: i64,
-    pub route: i64,
+    pub price_id: PriceId,
+    pub route_id: RouteId,
     pub revision: i64,
-    pub excluded: Vec<i64>,
-    pub candidates: Vec<AccountId>,
-    pub authorizations: std::collections::BTreeMap<AccountId, i64>,
-    pub bound: u32,
-    pub dimension: &'static str,
+    pub dimension: ledger::Dimension,
+}
+
+#[derive(getset::Getters, getset::CopyGetters)]
+pub struct Plan {
+    #[getset(get = "pub")]
+    invocation: Invocation,
+    #[getset(get = "pub")]
+    route: Route,
+    #[getset(get_copy = "pub")]
+    stream: bool,
+    #[getset(get_copy = "pub")]
+    bound: u32,
+    #[getset(get = "pub")]
+    turn_digest: Option<Vec<u8>>,
+    selection: Selection,
+    authorizations: BTreeMap<AccountId, i64>,
 }
 
 impl Plan {
+    pub fn new(
+        invocation: Invocation,
+        route: Route,
+        stream: bool,
+        bound: u32,
+        turn_digest: Option<Vec<u8>>,
+        selection: Selection,
+        authorizations: BTreeMap<AccountId, i64>,
+    ) -> Option<Self> {
+        if bound == 0
+            || selection.candidates.is_empty()
+            || !matches!(
+                route.dimension,
+                ledger::Dimension::TotalTokens | ledger::Dimension::ImageCount
+            )
+            || (!matches!(route.platform, Platform::Compatible | Platform::Simulated)
+                && selection
+                    .candidates
+                    .iter()
+                    .any(|a| !authorizations.contains_key(a)))
+        {
+            return None;
+        }
+        Some(Self {
+            invocation,
+            route,
+            stream,
+            bound,
+            turn_digest,
+            selection,
+            authorizations,
+        })
+    }
+
     pub fn candidate(&self, previous: Option<Lease>) -> Option<AccountId> {
-        self.candidates
+        self.selection
+            .candidates
             .get(usize::from(previous.is_some()))
             .copied()
+    }
+
+    pub fn candidate_count(&self) -> usize {
+        self.selection.candidates.len()
+    }
+
+    pub fn excluded(&self) -> &[AccountId] {
+        &self.selection.excluded
+    }
+
+    pub fn authorization(&self, account: AccountId) -> Option<i64> {
+        self.authorizations.get(&account).copied()
     }
 }
 
@@ -72,19 +133,6 @@ pub struct Finish {
     pub lease: Lease,
     pub proof: Proof,
     pub cause: &'static str,
-}
-
-pub fn moderate(chat: &Chat) -> bool {
-    // The local test policy refuses control characters outside normal whitespace.
-    !chat
-        .messages
-        .iter()
-        .filter_map(|m| m.content())
-        .any(|content| {
-            content
-                .chars()
-                .any(|c| c.is_control() && !c.is_whitespace())
-        })
 }
 
 pub fn retry(proof: Proof, bound: bool, ordinal: i64, candidates: usize) -> bool {

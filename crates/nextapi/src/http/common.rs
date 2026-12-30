@@ -23,7 +23,7 @@ use storage::{
 pub type Result<T, E = ErrorCode> = std::result::Result<T, E>;
 tokio::task_local! {static REQUEST_ID:String;}
 
-pub async fn context(req: Request, next: Next) -> Response {
+pub async fn context(State(app): State<Services>, req: Request, next: Next) -> Response {
     let id = rand::random::<u64>();
     let request_id = id.to_string();
     REQUEST_ID
@@ -50,6 +50,12 @@ pub async fn context(req: Request, next: Next) -> Response {
                 ) {
                     *res.status_mut() = status
                 }
+            }
+            if !payment_callback
+                && res.status().is_client_error()
+                && !res.headers().contains_key("x-call-id")
+            {
+                app.rejections.record(res.status());
             }
             let headers = res.headers_mut();
             headers.insert("x-request-id", id.into());
@@ -150,22 +156,27 @@ pub fn digest(data: impl AsRef<[u8]>) -> Vec<u8> {
     Sha256::digest(data).to_vec()
 }
 
-pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str> {
-    let mut matches = headers
-        .get_all("cookie")
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|line| line.split(';'))
-        .filter_map(|field| field.trim().split_once('='))
-        .filter(|(key, _)| *key == name);
-    match (matches.next(), matches.next()) {
-        (Some((_, value)), None) if !value.is_empty() => Ok(value),
-        _ => Err(ErrorCode::Unauthenticated),
+pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
+    let mut found = None;
+    for line in headers.get_all("cookie") {
+        let line = line.to_str().map_err(|_| ErrorCode::Unauthenticated)?;
+        for field in line.split(';') {
+            let (key, value) = field.split_once('=').unwrap_or((field, ""));
+            if key.trim() == name {
+                if found.is_some() || value.trim().is_empty() {
+                    return Err(ErrorCode::Unauthenticated);
+                }
+                found = Some(value);
+            }
+        }
     }
+    Ok(found)
 }
 
 pub fn session_digest(headers: &HeaderMap) -> Result<Vec<u8>> {
-    Ok(digest(cookie(headers, "session")?))
+    cookie(headers, "session")?
+        .map(digest)
+        .ok_or(ErrorCode::Unauthenticated)
 }
 pub struct User(pub Actor);
 pub struct Admin(pub Actor);

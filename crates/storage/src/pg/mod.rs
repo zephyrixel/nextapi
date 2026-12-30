@@ -1,3 +1,4 @@
+pub mod audit;
 pub mod catalog;
 pub mod control;
 pub mod entitlements;

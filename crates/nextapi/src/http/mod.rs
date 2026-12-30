@@ -5,6 +5,7 @@ pub mod control;
 pub mod dto;
 pub mod federation;
 mod health;
+pub(crate) use health::Rejections;
 #[cfg(feature = "fixtures")]
 mod images;
 mod inference;
@@ -18,7 +19,7 @@ use axum::{
     middleware,
     routing::{delete, get, post},
 };
-use control::{catalog, commerce, identity, pricing, usage};
+use control::{audit, catalog, commerce, identity, pricing, usage};
 use utoipa::{OpenApi, openapi};
 
 pub fn contract() -> openapi::OpenApi {
@@ -30,14 +31,23 @@ pub fn routes(app: Services) -> Router {
         .route("/public/integrations", get(federation::options))
         .route("/oauth/{provider}/start", post(federation::start))
         .route("/oauth/{provider}/callback", get(federation::callback))
+        .route("/admin/ingress", get(health::ingress))
+        .route("/admin/audit", get(audit::list))
+        .route("/admin/audit/{id}", get(audit::get))
+        .route(
+            "/admin/compliance",
+            get(audit::compliance).post(audit::confirm),
+        )
         .route("/admin/accounts/{id}/health", post(federation::check))
+        .route("/admin/accounts/refresh", post(federation::refresh_batch))
         .route("/admin/accounts/{id}/refresh", post(federation::refresh))
         .route(
             "/admin/accounts/{id}/authorization",
-            delete(federation::disconnect),
+            get(federation::status).delete(federation::disconnect),
         )
         .route("/public/site", get(identity::public_site))
         .route("/me", get(identity::current_user))
+        .route("/me/identities", get(federation::identities))
         .route("/sessions", post(identity::create_session))
         .route("/sessions/refresh", post(identity::refresh_session))
         .route("/sessions/current", delete(identity::end_session))
@@ -137,23 +147,38 @@ pub fn routes(app: Services) -> Router {
             "/payments/simulated/notify",
             post(payment::receive).layer(DefaultBodyLimit::max(2048)),
         );
+    let responses = Router::new()
+        .route("/models", get(inference::models::list))
+        .route("/models/{model}", get(inference::models::get))
+        .route(
+            "/responses",
+            post(inference::responses).get(inference::socket::responses),
+        );
+    let openai = responses
+        .clone()
+        .route("/chat/completions", post(inference::infer));
     routes
         .nest("/api/v2", control)
-        .route("/v1/models", get(inference::models::list))
-        .route("/v1/models/{model}", get(inference::models::get))
-        .route("/v1/chat/completions", post(inference::infer))
-        .route(
-            "/v1/responses",
-            post(inference::responses).get(inference::socket::responses),
-        )
+        .nest("/backend-api/codex", responses)
+        .nest("/v1", openai.clone())
+        .merge(openai)
         .route(
             "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
             get(inference::socket::live),
         )
+        .route(
+            "/v1/responses/input_tokens",
+            post(inference::models::response_tokens),
+        )
         .route("/v1/messages/count_tokens", post(inference::models::count))
         .route("/v1/messages", post(inference::messages))
+        .route("/v1/usage", get(inference::usage))
         .route(
             "/payments/{method}/notify",
+            get(payment::notify).post(payment::notify),
+        )
+        .route(
+            "/payments/{method}/{revision}/notify",
             get(payment::notify).post(payment::notify),
         )
         .route("/health/ready", get(health::ready))
@@ -164,6 +189,6 @@ pub fn routes(app: Services) -> Router {
             app.clone(),
             boundary::enforce,
         ))
-        .layer(middleware::from_fn(common::context))
+        .layer(middleware::from_fn_with_state(app.clone(), common::context))
         .with_state(app)
 }

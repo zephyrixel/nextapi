@@ -12,41 +12,54 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use wire::{
     chat::{Format, ResponseDecoder},
-    messages,
+    messages, responses,
 };
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Model {
     pub upstream: String,
+    /// An explicit allowlist narrows the platform defaults, e.g. for a
+    /// Responses-only deployment. Unknown or empty sets fail at startup.
+    operations: Option<std::collections::BTreeSet<String>>,
     /// Hard upper bound on total billable tokens for this model, including
     /// input. The gateway reserves this ceiling before opening the exchange.
     pub context_tokens: u32,
 }
 
 impl Model {
-    pub(crate) fn valid(&self, alias: &str) -> bool {
+    pub(crate) fn valid(&self, alias: &str, platform: Platform) -> bool {
         [alias, self.upstream.as_str()].into_iter().all(|name| {
             (1..=128).contains(&name.len())
                 && name
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
         }) && (1..=i32::MAX as u32).contains(&self.context_tokens)
+            && self.operations.as_ref().is_none_or(|ops| {
+                !ops.is_empty()
+                    && ops
+                        .iter()
+                        .all(|op| Protocol::resolve(platform, op).is_some())
+            })
     }
 }
 
 #[derive(Clone, Copy)]
 pub enum Protocol {
     Chat,
+    Responses,
     Messages,
     GeminiChat,
 }
 
 impl Protocol {
-    pub fn supports(self, operation: &str) -> bool {
-        match self {
-            Self::Messages => operation == "messages",
-            Self::Chat | Self::GeminiChat => matches!(operation, "chat" | "responses"),
+    fn resolve(platform: Platform, operation: &str) -> Option<Self> {
+        match (platform, operation) {
+            (Platform::Openai, "chat") => Some(Self::Chat),
+            (Platform::Openai, "responses") => Some(Self::Responses),
+            (Platform::Claude, "messages") => Some(Self::Messages),
+            (Platform::Gemini, "chat" | "responses") => Some(Self::GeminiChat),
+            _ => None,
         }
     }
 
@@ -55,10 +68,16 @@ impl Protocol {
             return None;
         }
         let body = match self {
+            Self::Responses if format == Format::Responses => {
+                responses::request(input, &model.upstream).ok()?
+            }
             Self::Messages if format == Format::Messages && input.service_tier.is_none() => {
                 messages::request_for(input, &model.upstream).ok()?
             }
-            Self::Chat | Self::GeminiChat if matches!(format, Format::Chat | Format::Responses) => {
+            Self::Chat | Self::GeminiChat
+                if format == Format::Chat
+                    || (matches!(self, Self::GeminiChat) && format == Format::Responses) =>
+            {
                 if matches!(self, Self::GeminiChat) && input.service_tier.is_some() {
                     return None;
                 }
@@ -93,6 +112,7 @@ impl Protocol {
             _ => return None,
         };
         Some(Request {
+            protocol: self,
             body,
             upstream: model.upstream.clone(),
             format,
@@ -101,6 +121,7 @@ impl Protocol {
 }
 
 pub struct Request {
+    protocol: Protocol,
     body: Vec<u8>,
     upstream: String,
     format: Format,
@@ -110,6 +131,7 @@ pub struct Request {
 pub enum Failure {
     NotSent,
     Rejected,
+    Forbidden,
     RateLimited(Option<u32>),
     Timeout,
     Unavailable,
@@ -124,11 +146,18 @@ fn status(response: &Response) -> Result<(), Failure> {
                 .headers()
                 .get("retry-after")
                 .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u32>().ok())
+                .and_then(|v| {
+                    v.parse::<u32>().ok().or_else(|| {
+                        let when = chrono::DateTime::parse_from_rfc2822(v).ok()?;
+                        u32::try_from((when.timestamp() - chrono::Utc::now().timestamp()).max(0))
+                            .ok()
+                    })
+                })
                 .filter(|n| *n <= 86400);
             Err(Failure::RateLimited(seconds))
         }
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Failure::Rejected),
+        StatusCode::UNAUTHORIZED => Err(Failure::Rejected),
+        StatusCode::FORBIDDEN => Err(Failure::Forbidden),
         StatusCode::GATEWAY_TIMEOUT | StatusCode::REQUEST_TIMEOUT => Err(Failure::Timeout),
         StatusCode::SERVICE_UNAVAILABLE => Err(Failure::Unavailable),
         _ => Err(Failure::Invalid),
@@ -140,13 +169,16 @@ impl Provider {
         &self.config.models
     }
 
-    pub fn protocol(&self) -> Option<Protocol> {
-        match self.config.platform {
-            Platform::Openai => Some(Protocol::Chat),
-            Platform::Claude => Some(Protocol::Messages),
-            Platform::Gemini => Some(Protocol::GeminiChat),
-            _ => None,
+    pub fn route(&self, alias: &str, operation: &str) -> Option<(Protocol, &Model)> {
+        let model = self.models().get(alias)?;
+        if model
+            .operations
+            .as_ref()
+            .is_some_and(|ops| !ops.contains(operation))
+        {
+            return None;
         }
+        Some((Protocol::resolve(self.config.platform, operation)?, model))
     }
 
     pub async fn count_tokens(
@@ -156,19 +188,28 @@ impl Provider {
         input: &Chat,
     ) -> Result<u32, crate::oauth::Error> {
         use crate::oauth::{Error, read};
-        if self.config.platform != Platform::Claude {
-            return Err(Error::Denied);
-        }
-        let endpoint = self
-            .resource
-            .join("/v1/messages/count_tokens")
-            .map_err(|_| Error::Invalid)?;
-        let data = messages::count_request(input, &model.upstream).map_err(|_| Error::Invalid)?;
+        let (path, data) = match self.config.platform {
+            Platform::Claude => (
+                "/v1/messages/count_tokens",
+                messages::count_request(input, &model.upstream),
+            ),
+            Platform::Openai => (
+                "/v1/responses/input_tokens",
+                responses::count_request(input, &model.upstream),
+            ),
+            _ => return Err(Error::Denied),
+        };
+        let endpoint = self.resource.join(path).map_err(|_| Error::Invalid)?;
+        let data = data.map_err(|_| Error::Invalid)?;
         let request = self
             .headers(self.client.post(endpoint))
             .bearer_auth(&tokens.access_token)
             .json(&data);
         let response = read(request).await?;
+        if self.config.platform == Platform::Openai && response["object"] != "response.input_tokens"
+        {
+            return Err(Error::Invalid);
+        }
         response
             .get("input_tokens")
             .and_then(Value::as_u64)
@@ -183,8 +224,8 @@ impl Provider {
         call: CallId,
         input: &Chat,
     ) -> Result<Exchange, Failure> {
-        let protocol = self.protocol().ok_or(Failure::NotSent)?;
-        let path = match protocol {
+        let path = match request.protocol {
+            Protocol::Responses => "/v1/responses",
             Protocol::Chat => "/v1/chat/completions",
             Protocol::Messages => "/v1/messages",
             Protocol::GeminiChat => "/v1beta/openai/chat/completions",
@@ -216,11 +257,14 @@ impl Provider {
                 }
             })?;
         status(&response)?;
-        let decoder = match protocol {
+        let decoder = match request.protocol {
+            Protocol::Responses => Decoder::Responses(
+                responses::Parser::new(call.get(), &input.tools).upstream(&request.upstream),
+            ),
             Protocol::Messages => Decoder::Messages(
                 messages::Parser::new(call.get(), &input.tools).upstream(&request.upstream),
             ),
-            _ => Decoder::Chat(
+            Protocol::Chat | Protocol::GeminiChat => Decoder::Chat(
                 ResponseDecoder::new(request.format, call.get(), &input.tools)
                     .upstream(&request.upstream),
             ),

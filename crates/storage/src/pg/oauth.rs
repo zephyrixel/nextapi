@@ -1,5 +1,25 @@
 use super::*;
 
+pub enum Pause {
+    Permission,
+    Limited(u32),
+    Unavailable,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct ModelPause {
+    pub model: String,
+    pub reason: String,
+    pub retry_at: Option<Time>,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Status {
+    pub health: String,
+    pub expires_at: Time,
+    pub checked_at: Option<Time>,
+}
+
 #[derive(sqlx::FromRow)]
 pub struct Flow {
     pub provider: String,
@@ -22,18 +42,19 @@ impl PgStore {
     pub async fn inference_material(
         &self,
         account: i64,
-        invocation: &gateway::chat::Invocation,
+        plan: &gateway::chat::Plan,
         generation: i64,
         provider: &str,
     ) -> Result<Vec<u8>> {
+        let invocation = plan.invocation();
         sqlx::query_scalar(
-            "SELECT auth.sealed FROM inference_accounts a
+            "SELECT auth.sealed FROM inference_routes a
             JOIN account_authorizations auth ON auth.account_id=a.id
             JOIN grants k ON k.group_id=a.group_id
             JOIN users u ON u.id=k.user_id AND u.enabled
             JOIN memberships m ON m.user_id=u.id AND m.group_id=k.group_id
             JOIN operator_settings cfg ON cfg.section='gateway' AND cfg.enabled
-            WHERE a.id=$1 AND a.group_id=$2 AND a.generation=$3 AND a.provider=$4
+            WHERE a.id=$1 AND a.group_id=$2 AND a.generation=$3 AND a.provider=$4 AND a.model=$8
               AND k.id=$5 AND k.revision=$6 AND k.active AND k.user_id=$7
               AND (k.expires_at IS NULL OR k.expires_at>now())",
         )
@@ -44,6 +65,7 @@ impl PgStore {
         .bind(invocation.grant.get())
         .bind(invocation.revision)
         .bind(invocation.user.get())
+        .bind(&plan.route().model)
         .fetch_optional(&self.ordinary)
         .await?
         .ok_or(Error::Stale)
@@ -115,12 +137,21 @@ impl PgStore {
         Ok((user, 1))
     }
 
+    pub async fn identity_issuers(&self, user: i64) -> Result<Vec<String>> {
+        Ok(
+            sqlx::query_scalar("SELECT issuer FROM external_identities WHERE user_id=$1")
+                .bind(user)
+                .fetch_all(&self.ordinary)
+                .await?,
+        )
+    }
+
     pub async fn bind_identity(&self, session: &[u8], issuer: &str, subject: &str) -> Result<()> {
         let mut tx = self.ordinary.begin().await?;
         let user:i64=sqlx::query_scalar("INSERT INTO external_identities
             SELECT $2,$3,u.id FROM sessions s JOIN users u ON u.id=s.user_id
             WHERE s.digest=$1 AND s.expires_at>clock_timestamp() AND u.enabled AND u.revision=s.revision
-            RETURNING user_id")
+            FOR SHARE OF s,u RETURNING user_id")
             .bind(session).bind(issuer).bind(subject).fetch_optional(&mut *tx).await?.ok_or(Error::Authentication)?;
         sqlx::query("INSERT INTO audit(actor,action,subject) VALUES($1,'external_bind',$1)")
             .bind(user)
@@ -148,6 +179,10 @@ impl PgStore {
             ON CONFLICT(account_id) DO UPDATE SET provider=$2,sealed=$3,expires_at=$4,
             generation=nextval('entity_id'),leased_until=NULL,checked_at=NULL,health='unknown',next_check=now()")
             .bind(account).bind(provider).bind(sealed).bind(expires).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM model_pauses WHERE account_id=$1")
+            .bind(account)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("INSERT INTO audit(actor,action,subject) VALUES($1,'account_authorize',$2)")
             .bind(actor)
             .bind(account)
@@ -167,6 +202,48 @@ impl PgStore {
             SELECT FROM users WHERE id=$1 AND revision=$2 AND enabled AND admin) RETURNING account_id)
             INSERT INTO audit(actor,action,subject) SELECT $1,'account_disconnect',account_id FROM removed RETURNING id")
             .bind(actor).bind(revision).bind(account).fetch_one(&self.ordinary).await?;
+        Ok(())
+    }
+
+    pub async fn authorization_status(&self, account: i64) -> Result<(Status, Vec<ModelPause>)> {
+        let status = sqlx::query_as(
+            "SELECT health,expires_at,checked_at FROM account_authorizations WHERE account_id=$1",
+        )
+        .bind(account)
+        .fetch_one(&self.ordinary)
+        .await?;
+        let pauses = sqlx::query_as(
+            "SELECT model,reason,retry_at FROM model_pauses WHERE account_id=$1
+            AND (retry_at IS NULL OR retry_at>now()) ORDER BY model",
+        )
+        .bind(account)
+        .fetch_all(&self.ordinary)
+        .await?;
+        Ok((status, pauses))
+    }
+
+    pub async fn pause_model(
+        &self,
+        account: i64,
+        generation: i64,
+        model: &str,
+        pause: Pause,
+    ) -> Result<()> {
+        let (reason, seconds) = match pause {
+            Pause::Permission => ("permission", None),
+            Pause::Limited(seconds) => ("limited", Some(seconds)),
+            Pause::Unavailable => ("unavailable", Some(30)),
+        };
+        // Lock the grant before recording the failure. A late result cannot
+        // disable a successor or shorten a longer concurrent exclusion.
+        sqlx::query("INSERT INTO model_pauses(account_id,model,reason,retry_at)
+            SELECT account_id,$3,$4,now()+make_interval(secs=>$5)
+            FROM account_authorizations WHERE account_id=$1 AND generation=$2 FOR UPDATE
+            ON CONFLICT(account_id,model) DO UPDATE SET reason=excluded.reason,retry_at=excluded.retry_at
+            WHERE model_pauses.retry_at IS NOT NULL
+              AND (excluded.retry_at IS NULL OR excluded.retry_at>model_pauses.retry_at)")
+            .bind(account).bind(generation).bind(model).bind(reason).bind(seconds.map(f64::from))
+            .execute(&self.renewal).await?;
         Ok(())
     }
 
@@ -196,14 +273,19 @@ impl PgStore {
     }
 
     // A new lease consumes a unique generation, even across disconnect and reconnect.
-    pub async fn claim_authorization(&self, account: i64) -> Result<Authorization> {
+    pub async fn claim_authorization(
+        &self,
+        account: i64,
+        scheduled: bool,
+    ) -> Result<Authorization> {
         sqlx::query_as(
             "UPDATE account_authorizations SET generation=nextval('entity_id'),
             leased_until=clock_timestamp()+interval '45 seconds'
-            WHERE account_id=$1 AND EXISTS(SELECT FROM accounts WHERE id=$1 AND enabled) AND (leased_until IS NULL OR leased_until<=clock_timestamp())
+            WHERE account_id=$1 AND (NOT $2 OR next_check<=clock_timestamp()) AND EXISTS(SELECT FROM accounts WHERE id=$1 AND enabled) AND (leased_until IS NULL OR leased_until<=clock_timestamp())
             RETURNING account_id,provider,sealed,generation,expires_at",
         )
         .bind(account)
+        .bind(scheduled)
         .fetch_optional(&self.renewal)
         .await?
         .ok_or(Error::Conflict)

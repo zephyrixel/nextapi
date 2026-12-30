@@ -20,10 +20,13 @@ pub(crate) fn rate(
     }
     let mut total = BigRational::default();
     for (index, q) in meter.quantities.iter().enumerate() {
-        if meter.quantities[..index]
-            .iter()
-            .any(|item| item.dimension == q.dimension)
-        {
+        if meter.quantities[..index].iter().any(|item| {
+            use crate::Dimension::{ImageCount, TotalTokens};
+            item.dimension == q.dimension
+                || (item.unit == q.unit
+                    && (matches!(item.dimension, TotalTokens | ImageCount)
+                        || matches!(q.dimension, TotalTokens | ImageCount)))
+        }) {
             return Err(Error::InvalidRule);
         }
         let mut applicable = rates.iter().filter(|r| {

@@ -205,9 +205,6 @@ async fn invoke(
     app.tasks.spawn(async move {
         let _capacity = capacity;
         let result = async {
-            if !chat::moderate(&input) {
-                return Err(ErrorCode::Forbidden.into());
-            }
             let mut catalog = services
                 .store
                 .catalog(invocation.group.get(), &input.model, None)
@@ -220,18 +217,11 @@ async fn invoke(
             };
             let route = services
                 .deployment
-                .route(&catalog.platform, &input.model, operation)
+                .route(catalog.route.platform.as_str(), &input.model, operation)
                 .ok_or(ErrorCode::Unsatisfied)?;
             route.select(&mut catalog);
-            let (target, bound) = route.prepare(&catalog.platform, &input, format)?;
-            let mut plan = catalog.into_plan(
-                invocation,
-                input.model.clone(),
-                input.stream,
-                bound,
-                "total_tokens",
-            )?;
-            plan.turn_digest = turn;
+            let (target, bound) = route.prepare(catalog.route.platform.as_str(), &input, format)?;
+            let plan = catalog.into_plan(invocation, input.stream, bound, turn)?;
             if let Some(t) = &timing {
                 t.planned.get_or_init(Instant::now);
             }
@@ -244,7 +234,7 @@ async fn invoke(
                 started,
                 timing,
             };
-            chat::execution::execute(&call, call.plan.candidates.len()).await
+            chat::execution::execute(&call, call.plan.candidate_count()).await
         }
         .await;
         if let Err(error) = result {
@@ -301,7 +291,7 @@ impl Runtime for Call {
         tokio::join!(
             deliver,
             self.app.waiting.wake(lease.account.get()),
-            self.app.waiting.wake(self.plan.invocation.user.get())
+            self.app.waiting.wake(self.plan.invocation().user.get())
         );
     }
 }
@@ -322,4 +312,32 @@ pub(super) fn grant_digest(headers: &HeaderMap) -> Result<Vec<u8>> {
     .filter(|s| !s.is_empty() && s.len() <= 256 && !s.contains([',', ' ']))
     .ok_or(ErrorCode::Unauthenticated)?;
     Ok(digest(value))
+}
+
+pub async fn usage(
+    State(app): State<Services>,
+    headers: HeaderMap,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Result<Json<serde_json::Value>> {
+    use serde_json::json;
+
+    let material = grant_digest(&headers)?;
+    if query.is_some() {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let usage = app.store.grant_usage(&material).await?;
+    let limits: Vec<_> = usage
+        .limits
+        .into_iter()
+        .map(|(period, ceiling, used, held, remaining, ends_at)| {
+            json!({
+                "period": period, "ceiling": ceiling, "used": used, "held": held,
+                "remaining": remaining, "ends_at": ends_at
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "as_of": usage.as_of, "since": usage.since, "currency": "USD",
+        "settled_calls": usage.calls, "amount": usage.amount, "limits": limits
+    })))
 }

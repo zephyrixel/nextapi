@@ -30,14 +30,11 @@ impl Deployment {
                 if client.upstream()? != platform {
                     return None;
                 }
-                let protocol = client.protocol()?;
-                if !protocol.supports(operation) {
-                    return None;
-                }
+                let (protocol, model) = client.route(alias, operation)?;
                 Some(Route::Remote {
                     provider: name,
                     protocol,
-                    model: client.models().get(alias)?,
+                    model,
                 })
             }),
             #[cfg(feature = "fixtures")]

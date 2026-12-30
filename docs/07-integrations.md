@@ -14,7 +14,8 @@
 | `trusted_proxy` | 可选，受信任的直连代理 IP。配置后该代理须覆盖并提供唯一的 `X-Real-IP`，不能透传用户自带的值。默认只认 TCP 对端，反代后所有用户会共享该来源的限额 |
 | `sealing_key` | 标准 Base64 编码的随机 32 字节密钥，用于加密待换码材料、账号授权和收银步骤。多副本必须一致。未提供在线重封装，直接替换将无法读取旧密文 |
 | `oauth` | 名称到提供方的对象。名称由 1–40 个英文字母、数字、下划线或连字符组成。公开发现仅投影名称、平台、注册开关 |
-| `payments` | 渠道数组。每种方式当前限一个配置，缺省禁用。模拟通知和模拟捕获在集成模式下关闭 |
+| `compliance_notice` | 可选，当前管理员须知的非空纯文本，最多 16384 字节。所有副本须部署相同内容 |
+| `payments` | 渠道数组。每种方式的版本号唯一，至多一个版本允许新单。缺省禁用。模拟通知和模拟捕获在集成模式下关闭 |
 
 ## 授权
 
@@ -22,8 +23,14 @@
 
 - 上游选 `openai`、`claude` 或 `gemini`，对应同名分组与账号平台。创建账号时 `access_mode` 为 `oauth`。Claude 可配 `anthropic_beta`。Gemini 请求离线访问。先由管理员建组、建账号，在账号页发起授权，或在 start 请求选择 account 并带字符串 account_id。
 - 用户身份选 `github`、`google`、`linuxdo` 或 `userinfo`。GitHub 和 LinuxDo 取正整数 id，其他取稳定 sub。只接受来自已配置用户信息端点的主体。显式选择 `bind` 需本地会话。默认关闭新建，开启 `allow_registration` 后可选择 `register`，新用户没有管理权限和组。登录选 `login`。完整 OIDC 发现与 ID Token 验证在后续范围内。
-- GET `/api/v2/public/integrations` 获取非敏感选项。POST `/api/v2/oauth/{provider}/start` 需要同源 Origin。一次流程有效 10 分钟，同一浏览器同一提供方同时只保留最新发起的绑定。浏览器使用返回的授权地址导航。回调只接受对应浏览器，消费后重试需重新发起。管理绑定再次检查原会话。更改应用或资源端点会改变授权命名空间，需先安排重新绑定。
+- GET `/api/v2/public/integrations` 获取非敏感选项。POST `/api/v2/oauth/{provider}/start` 需要同源 Origin。一次流程有效 10 分钟，同一浏览器同一提供方同时只保留最新发起的绑定。浏览器使用返回的授权地址导航。回调只接受对应浏览器，消费后重试需重新发起。主会话 Cookie 保持 SameSite=Strict，流程 Cookie 使用 SameSite=Lax 且仅发送给对应回调路径。跨站顶层 GET 可省略主会话 Cookie。账号授权和身份绑定须通过服务端原会话校验，显式携带其他会话、空值、重名 Cookie 或已退出均拒绝。写入前重验用户、会话版本和有效期。GET `/api/v2/me/identities` 仅返回本人已绑定且当前配置可用的登录提供方名称。更改应用或资源端点会改变授权命名空间，需先安排重新绑定。
 - 管理员 POST `/api/v2/admin/accounts/{id}/health` 或 `/refresh` 核验、强制刷新。DELETE 同一账号下的 `/authorization` 断开本地授权，远端撤销需依提供方另行处理。后台每 30 秒扫描，检查前两分钟内到期的材料，成功后按到期时间与十分钟上限安排重查。已撤销的授权停止后台轮询。健康表示资源探测结果。模型调用还需要独立的模型映射、有效定价和预算。
+
+## 管理员确认与审计
+
+管理员从登录后的工作台进入 `/admin/audit`。GET `/api/v2/admin/compliance` 返回须知、内容版本及本人的确认时间。未配置时返回 404，页面仍可查看审计。POST 到同一路径时只提交所读版本。版本已变更返回 412，页面要求重新阅读。重复确认返回 204，每位管理员每个版本只新增一条审计记录。此操作只记录确认，不阻断其他入口。
+
+GET `/api/v2/admin/audit` 按事件编号倒序分页，支持 `before` 和 1–100 的 `limit`。详情在同路径追加事件编号。列表和详情仅含编号、操作者、动作、对象、时间。未提供审计删除或自动保留期配置。运维页 `/admin/ops` 读取 `/api/v2/admin/ingress`，统计本进程启动以来的入口拒绝数和当前依赖就绪状态。重启会重置计数。
 
 ## 推理接入
 
@@ -31,22 +38,31 @@
 
 - `upstream` 填供应商实际接受并在响应中返回的模型名。建议使用明确的快照名。返回不同模型时按结果不明处理。下游只看公开名。
 - `context_tokens` 填该模型单次输入和输出合计的硬上限，取正整数。生成前按这个总量预留，可信终帧按实收计量结算。上限由运营方根据供应商契约核实。配置过高会占用更多余额，配置过低可导致超界后转人工复核。客户端输出限制不能代替总量。
+- 可选 `operations` 显式缩小模型能力。OpenAI 与 Gemini 兼容入口支持 `chat`、`responses`，Claude 支持 `messages`。空列表或不支持的操作会拒绝启动。
 
 在控制面给组分配同平台账号、模型、成员和有效的 `total_tokens` 价格。为成员签发该组调用授权。探测成功后通过 `GET /v1/models` 和 `GET /v1/models/{model}` 核对可见集。两者不建调用单，条件查询先重验权限和实时可用性。可用性不保证当时的余额或并发槽位。账号停用、续期、授权过期或重查逾期时退出候选，要等新探测成功才恢复。
 
 | 平台 | 客户端入口 | 供应商请求 |
 |---|---|---|
-| openai | Chat Completions，Responses 的文本和工具子集，含既有 Responses WS 入口 | POST `/v1/chat/completions` |
-| gemini | 同上，须拥有兼容接口的调用权限 | POST `/v1beta/openai/chat/completions`，不代表原生 Gemini REST 或 Live |
+| openai | Chat Completions、原生 Responses 文本与工具子集、Responses WS、输入计数 | POST `/v1/chat/completions`、`/v1/responses`、`/v1/responses/input_tokens` |
+| gemini | Chat、Responses 经兼容接口转换，不支持 Responses 输入计数 | POST `/v1beta/openai/chat/completions`，不代表原生 Gemini REST 或 Live |
 | claude | Messages 文本和工具，输入计数 | POST `/v1/messages` 和 `/v1/messages/count_tokens` |
 
-模型请求以 `resource_url` 的源为准，替换为表内固定路径。只用已登记应用获得的 OAuth 授权。授权方能返回用户资料或模型列表，不能证明授予了生成权限。部署前逐项确认应用资格、作用域、模型名和实际配额。用户提供的 Beta 请求头会被拒绝。Claude Beta 由运营方设置。计数只接受模型、消息、系统和工具字段，依赖同一组的授权和价格，不创建生成预扣。Chat 的两个输出上限字段只允许选一个。流式 Chat 强制请求计量，完整终帧和 EOF 缺一不可。缓存读取按输入子集计量，非零 Claude 缓存写入尚无独立费率，进入复核。
+模型请求以 `resource_url` 的源为准，替换为表内固定路径。只用已登记应用获得的 OAuth 授权。授权方能返回用户资料或模型列表，不能证明授予了生成权限。部署前逐项确认应用资格、作用域、模型名和实际配额。用户提供的 Beta 请求头会被拒绝。Claude Beta 由运营方设置。Claude 计数只接受模型、消息、系统和工具字段，依赖同一组的授权和价格，不创建生成预扣。Chat 的两个输出上限字段只允许选一个。流式 Chat 强制请求计量，完整终帧和 EOF 缺一不可。缓存读取按输入子集计量，非零 Claude 缓存写入尚无独立费率，进入复核。
 
 公开部署使用 HTTPS，服务直连时校验 IP 和实际 DNS 结果。私网、回环、链路本地和非公网地址受限。不跟随重定向，不使用环境代理，不自动重发 HTTP 请求。回环 HTTP 站点只接受回环 IP 作为端点。入口正文最多 256 KiB，不接收压缩体。推理响应累计最多 1 MiB，SSE 事件最多 64 KiB。每来源按分钟限流，登录和授权流程合计 60 次，公开读取 600 次，控制面 2400 次，输入计数 120 次，其余推理和 WS 握手 6000 次。连续窗口内达到 30 次未认证响应会暂时拒绝该来源，网关的授权、容量和费用约束另算。
 
+### 调用凭证自查
+
+GET `/v1/usage` 使用和推理相同的调用凭证，不接受查询参数。返回 UTC 当日按调用创建时间统计的已结算笔数和金额、统计起点、快照时间和当前凭证的限额。金额为 USD 十进制字符串。单独的总额度标记为 `charge`，其他周期为 `5h`、`day`、`week`，起止点按各规则锚点计算。每项分列上限、已用、冻结、剩余与结束时间。尚未产生调用的周期按零使用量计算，读取不产生调用、额度行或扣款。空列表表示没有凭证自身限额。共享钱包、订阅和平台约束仍会影响实际准入。
+
+### 停机交接
+
+收到终止信号后停止接流，拒绝新工作，空闲 WebSocket 发送 1001。已转发的调用最多继续等待 15 秒，结果不明的进入复核。HTTP 排空上限为 20 秒，之后后台任务最多再等待 15 秒，最后最多用 2 秒核对未完成数。部署的终止宽限时间应覆盖这些阶段。复核前不要重发结果未知的请求。
+
 ## 付款与核对
 
-渠道对象含 `merchant`、正整数 `revision`、不带路径的 `api_base`、`currency`、整数 `price_minor`、布尔 `accepts_new` 及 `channel` 对象。两位小数，固定商品为 USD 100 余额，渠道报价由运营方指定。CNY 成交与 USD 钱包分别记账。退款申请以 USD 分计，按原价比例必须能精确折算为渠道最小单位。旧配置只将 accepts_new 置为 false 可停止新单并继续查旧单。存在存量交易时不可直接替换商户、报价或版本，尚无多版本解析器。
+渠道对象含 `merchant`、正整数 `revision`、不带路径的 `api_base`、`currency`、整数 `price_minor`、布尔 `accepts_new` 及 `channel` 对象。两位小数，固定商品为 USD 100 余额，渠道报价由运营方指定。CNY 成交与 USD 钱包分别记账。退款申请以 USD 分计，按原价比例必须能精确折算为渠道最小单位。轮换时将旧版本的 `accepts_new` 设为 false，保留其商户、报价和验签材料，新增不同版本供新单使用。旧单查单和退款继续按原实例执行。
 
 | channel.kind | 方式与回调路径段 | 额外注入字段 |
 |---|---|---|
@@ -56,7 +72,7 @@
 | easypay | easypay，CNY 经典兼容接口 | secret、payment_type，merchant 为 pid。按部署核对 submit.php 与 api.php、摘要和退款能力，成功通知必须再次查单 |
 | airwallex | airwallex，Payment Intent 与前端组件 | client_id、api_key、webhook_secret、live。live 默认 false。merchant 为事件账户。SDK 只在用户主动打开支付时动态加载，回环验证不向 SDK 发送支付请求 |
 
-支付宝和微信使用 PEM 格式 RSA 私钥和平台公钥，至少 2048 位。通知路径为 `/payments/{方式}/notify`，仅 EasyPay 同时允许 GET 和 POST。Stripe、微信和 Airwallex 校验五分钟时间窗。先验原始请求，再核对归属和金额，最后原子写入回执、过账和履约。验签或查询失败不发放。用户 POST `/api/v2/orders/{id}/confirm` 主动查单。创建响应丢失时不重发，若远端 ID 也缺失则需等已签通知或人工核对。退款结果不确定时保留占用，重试只查原退款，EasyPay 缺少可靠查退款能力时留待复核。
+支付宝和微信使用 PEM 格式 RSA 私钥和平台公钥，至少 2048 位。通知路径为 `/payments/{方式}/{版本}/notify`，仅 EasyPay 同时允许 GET 和 POST。旧路径 `/payments/{方式}/notify` 仅在该方式只配置一个版本时可用。多个版本返回 409，部署前需先调整渠道通知地址。Stripe、微信和 Airwallex 校验五分钟时间窗。先验原始请求，再核对归属和金额，最后原子写入回执、过账和履约。验签或查询失败不发放。用户 POST `/api/v2/orders/{id}/confirm` 主动查单。创建响应丢失时不重发，若远端 ID 也缺失则需等已签通知或人工核对。退款结果不确定时保留占用，重试只查原退款，EasyPay 缺少可靠查退款能力时留待复核。
 
 ## 回归
 
@@ -77,6 +93,8 @@ bun run build
 bunx playwright test tests/ui.spec.ts tests/integrations.spec.ts
 ```
 
+需要将控制台嵌入服务时，先在 web 目录完成生产构建，再在仓库根目录执行 `cargo build -p nextapi --features embed-web`。
+
 历史回环夹具需要显式 `cargo build -p nextapi --features fixtures`，只在独立测试库使用。默认二进制、生产 OpenAPI 与主页均不提供模拟收款或模型服务。
 
-本地证据覆盖模型列表、三种推理出站、输入计数、真实 HTTP 流结束及断流处置、三家上游换码、手动及临期刷新、轮换、竞争、撤销后旧代拒写，三种身份及错绑、重放，五渠道创建和签名回调、篡改、Stripe 主动查单和部分退款、收银页面回读。未验证生产应用准入、真实收银页面或每种退款方言。测试脚本通过不等于完成 m5 签收。
+本地证据覆盖授权跨站回调、版本确认与只读审计、调用凭证自查、停机交接、模型列表、原生 Responses、Chat 与 Messages、输入计数、真实 HTTP 流结束及断流处置、三家上游换码、手动及临期刷新、轮换、竞争、撤销后旧代拒写，三种身份及错绑、重放，五渠道创建和签名回调、篡改、Stripe 主动查单和部分退款、收银页面回读。未验证生产应用准入、真实收银页面或每种退款方言。测试脚本通过不等于完成 m5 签收。

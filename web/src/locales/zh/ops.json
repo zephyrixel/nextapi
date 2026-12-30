@@ -1,3 +1,21 @@
 {
-  "title": "运维与审计"
+  "title": "运维与审计",
+  "audit": "合规与审计",
+  "notice": "合规须知",
+  "confirm": "已阅读并确认",
+  "accepted": "已于 {{time}} 确认",
+  "changed": "须知已更新，请阅读最新版本后重新确认。",
+  "history": "审计记录",
+  "more": "加载更早记录",
+  "system": "系统",
+  "event": "事件 {{id}} · 操作人 {{actor}} · 对象 {{subject}}",
+  "ingress": "当前实例入口状态",
+  "ready": "依赖可用",
+  "unavailable": "依赖不可用",
+  "summary": "自本实例启动以来，以下请求在进入调用流程前被拒绝。",
+  "unauthorized": "未认证",
+  "forbidden": "无权限",
+  "throttled": "请求过多",
+  "other": "其他客户端错误",
+  "refresh": "刷新"
 }

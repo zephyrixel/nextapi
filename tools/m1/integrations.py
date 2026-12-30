@@ -79,7 +79,8 @@ class Providers:
         rails = [dict(merchant=self.merchant, revision=1, api_base=self.base, accepts_new=True, channel=channel,
                       currency="USD" if i < 2 else "CNY", price_minor=10000 if i < 2 else 72000)
                  for i, channel in enumerate(channels)]
-        return dict(origin=origin, sealing_key=encode(secrets.token_bytes(32)), oauth=oauth, payments=rails)
+        rails.append(dict(rails[0], revision=2, accepts_new=False, merchant=random()))
+        return dict(origin=origin, compliance_notice="Review authorized access", sealing_key=encode(secrets.token_bytes(32)), oauth=oauth, payments=rails)
 
     def stripe(self, order):
         return dict(id=self.created[order], payment_intent=self.created[order], status="complete",
@@ -214,12 +215,14 @@ def instance(mock):
                    NEXTAPI_REDIS=f"redis://{HOST}:{cache}")
         users = [dict(name=name, password=random()) for name in ("operator", "member")]
         subprocess.run([binary, "init"], input=compact(users), check=True, env=env, stdout=subprocess.DEVNULL)
-        with service([binary, "serve"], tmp, b"integration ready", env=env), \
+        installed = subprocess.run([binary, "init"], stdin=subprocess.DEVNULL, check=True, env=env, stdout=subprocess.PIPE)
+        assert installed.stdout.strip() == b"already initialized"
+        with service([binary, "serve"], tmp, b"integration ready", env=env) as pid, \
                 psycopg.connect(host=HOST, port=pg, user="postgres", autocommit=True) as db:
-            yield origin, users, db
+            yield origin, users, db, pid
 
 
-async def authorize(mock, console, provider, purpose, *, account=None, status=204):
+async def authorize(mock, console, provider, purpose, *, account=None, status=204, session=None):
     body = dict(purpose=purpose)
     if account:
         body["account_id"] = account
@@ -232,7 +235,11 @@ async def authorize(mock, console, provider, purpose, *, account=None, status=20
     callback = args["redirect_uri"][0]
     assert callback == console.origin+f"/api/v2/oauth/{provider}/callback"
     params = dict(state=mock.state, code=random())
-    for cookies, expected in [({}, 401), (console.session, status), (console.session, 401)]:
+    # A normal top-level cross-site GET does not carry the Strict session.
+    browser = {"flow": console.session["flow"]}
+    if session is not None:
+        browser["session"] = session
+    for cookies, expected in [({}, 401), (browser, status), (browser, 401)]:
         async with console.client.get(callback, params=params, cookies=cookies) as response:
             assert response.status == expected, (provider, purpose, response.status, expected)
             if expected == 201:
@@ -243,13 +250,18 @@ async def identities(mock, admin, buyer, db):
     user = (await buyer.api("me"))["id"]
     fresh = Console(buyer.client, buyer.origin)
     await authorize(mock, fresh, "github", "login", status=401)
+    await authorize(mock, buyer, "github", "bind", session=admin.session["session"], status=401)
+    await authorize(mock, buyer, "github", "bind", session="", status=401)
     await authorize(mock, buyer, "github", "bind")
     await authorize(mock, fresh, "github", "login", status=201)
     assert (await fresh.api("me"))["id"] == user
     await authorize(mock, admin, "github", "bind", status=409)
     await authorize(mock, fresh, "google", "register", status=201)
     assert (await fresh.api("me"))["id"] != user
-    await authorize(mock, buyer, "linuxdo", "bind")
+    await authorize(mock, buyer, "linuxdo", "bind", session=buyer.session["session"])
+    assert await buyer.api("me/identities") == ["github", "linuxdo"]
+    assert await fresh.api("me/identities") == ["google"]
+    assert await admin.api("me/identities") == []
     for platform in ("openai", "claude", "gemini"):
         group = await admin.api("admin/groups", dict(name=platform, platform=platform, models=["local"],
                                                      member_ids=[user], mixed=False), status=201)
@@ -269,7 +281,9 @@ async def identities(mock, admin, buyer, db):
             mock.release.set()
             assert (await task)["status"] == "healthy"
         else:
-            assert (await admin.api(path+"/refresh", {}))["status"] == "healthy"
+            await admin.api("admin/accounts/refresh", dict(account_ids=[account, account]), status=400)
+            results = await admin.api("admin/accounts/refresh", dict(account_ids=[account, "1"]))
+            assert results[0]["health"]["status"] == "healthy" and results[1]["error"] == "conflict"
         # The second exchange omits a new refresh value. An expiring account must
         # still renew using the value rotated by the first exchange.
         assert (await admin.api(path+"/refresh", {}))["status"] == "healthy"
@@ -303,6 +317,13 @@ async def payments(mock, admin, buyer, db):
         assert (await buyer.api("orders", params, operation=operation, status=201))["next_action"] == view["next_action"]
         await buyer.api("orders/"+order+"/notice", {}, status=404)
         endpoint = buyer.origin+"/payments/"+method+"/notify"
+        if method == "stripe":
+            body, headers = mock.notification(method, order)
+            async with buyer.client.post(endpoint, data=body, headers=headers) as res:
+                assert res.status == 409
+            async with buyer.client.post(buyer.origin+"/payments/stripe/2/notify", data=body, headers=headers) as res:
+                assert res.status == 400
+            endpoint = buyer.origin+"/payments/stripe/1/notify"
         if method == "easypay":
             mock.created[order] = random()
             fields = {k: v[0] for k, v in parse_qs(urlsplit(view["next_action"]["url"]).query).items()}
@@ -361,6 +382,36 @@ async def payments(mock, admin, buyer, db):
     assert db.execute("SELECT sum(booked),sum(held) FROM wallets").fetchone() == (599, 0)
 
 
+async def compliance(admin, buyer, db):
+    path = "admin/compliance"
+    policy = await admin.api(path)
+    assert policy["revision"] == hashlib.sha256(policy["notice"].encode()).hexdigest()
+    assert not policy.get("confirmed_at")
+    old = hashlib.sha256(b"Previous notice").hexdigest()
+    await admin.api(path, dict(revision=old), status=412)
+    assert db.execute("SELECT count(*) FROM compliance_confirmations").fetchone() == (0,)
+
+    body = dict(revision=policy["revision"])
+    await buyer.api(path, status=403)
+    await buyer.api(path, body, status=403)
+    await asyncio.gather(*(admin.api(path, body, status=204) for _ in range(2)))
+    assert (await admin.api(path))["confirmed_at"]
+    confirmation, = db.execute("SELECT id,actor FROM compliance_confirmations").fetchall()
+    assert db.execute("SELECT subject,actor FROM audit WHERE action='confirm_compliance'").fetchall() == [confirmation]
+
+    events = await admin.api("admin/audit?limit=1")
+    event, = events["items"]
+    assert set(event) == {"id", "actor", "action", "subject", "created_at"}
+    assert event["action"] == "confirm_compliance"
+    assert (event["subject"], event["actor"]) == tuple(map(str, confirmation))
+    detail = "admin/audit/"+event["id"]
+    assert await admin.api(detail) == event
+    await buyer.api("admin/audit", status=403)
+    await buyer.api(detail, status=403)
+    previous = await admin.api("admin/audit?before="+events["next_cursor"])
+    assert previous["items"] and all(int(e["id"]) < int(event["id"]) for e in previous["items"])
+
+
 async def exercise():
     mock = Providers()
     upstream = web.Application()
@@ -369,17 +420,32 @@ async def exercise():
     await runner.setup()
     await web.TCPSite(runner, HOST, mock.port).start()
     try:
-        with instance(mock) as (origin, users, db):
+        with instance(mock) as (origin, users, db, _):
             async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as client:
                 admin, buyer = Console(client, origin), Console(client, origin)
                 await admin.login(users[0])
                 await buyer.login(users[1])
                 await identities(mock, admin, buyer, db)
                 await payments(mock, admin, buyer, db)
+                await compliance(admin, buyer, db)
+                ingress = await admin.api("admin/ingress")
+                assert ingress["ready"] and ingress["forbidden"] and ingress["unauthorized"]
+                for revoked in (False, True):
+                    link = await buyer.api("oauth/google/start", dict(purpose="bind"))
+                    args = parse_qs(urlsplit(link["url"]).query)
+                    mock.challenge = args["code_challenge"][0]
+                    if revoked:
+                        await buyer.api("sessions/current", method="DELETE", status=204)
+                    else:
+                        db.execute("UPDATE authorization_flows SET expires_at=now()")
+                    async with client.get(args["redirect_uri"][0], params=dict(state=args["state"][0], code=random()),
+                                          cookies={"flow": buyer.session["flow"]}) as callback:
+                        assert callback.status == 401
+                await buyer.api("me/identities", status=401)
     finally:
         await runner.cleanup()
 
 
 if __name__ == "__main__":
     asyncio.run(exercise())
-    print("Local OAuth, identity, five payment rails and refund checks passed")
+    print("Local OAuth, identity, compliance, audit, five payment rails and refund checks passed")

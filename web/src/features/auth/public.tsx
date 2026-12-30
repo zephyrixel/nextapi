@@ -4,7 +4,8 @@ export function SiteHome() {
 
 export { SignIn } from './SignIn'
 
-export { Registration, ExternalReturn } from './External'
+export { Registration } from './External'
+export { ExternalReturn } from './ExternalReturn'
 
 export function Recovery() {
   return null

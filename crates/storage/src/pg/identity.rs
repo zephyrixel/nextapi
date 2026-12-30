@@ -36,11 +36,14 @@ pub struct GrantChange {
 }
 
 impl PgStore {
-    pub async fn initialize(&self, users: &[(String, String)], material: &[u8]) -> Result<bool> {
+    pub async fn migrate(&self) -> Result<()> {
         MIGRATIONS
             .run(&self.ordinary)
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(|_| Error::Unavailable)
+    }
+
+    pub async fn initialize(&self, users: &[(String, String)], material: &[u8]) -> Result<bool> {
         let mut tx = self.ordinary.begin().await?;
         sqlx::query("LOCK TABLE installation IN EXCLUSIVE MODE")
             .execute(&mut *tx)
@@ -87,11 +90,16 @@ impl PgStore {
         Ok(true)
     }
 
-    pub async fn require_installation(&self) -> Result<()> {
-        sqlx::query("SELECT 1 FROM installation")
-            .fetch_one(&self.ordinary)
-            .await?;
-        Ok(())
+    pub async fn installed(&self) -> Result<bool> {
+        let latest = MIGRATIONS.iter().next_back().ok_or(Error::Unavailable)?;
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM installation)
+            AND EXISTS(SELECT FROM _sqlx_migrations WHERE version=$1 AND success AND checksum=$2)",
+        )
+        .bind(latest.version)
+        .bind(latest.checksum.as_ref())
+        .fetch_one(&self.ordinary)
+        .await?)
     }
 
     pub async fn rail_material(&self) -> Result<Vec<u8>> {

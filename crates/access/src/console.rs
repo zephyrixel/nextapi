@@ -22,6 +22,7 @@ pub fn actions(admin: bool) -> Vec<Action> {
             ResolveReview,
             Adjust,
             ApproveRefund,
+            Audit,
         ]);
     }
     actions

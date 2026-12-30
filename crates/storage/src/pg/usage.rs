@@ -108,3 +108,52 @@ impl PgStore {
         })
     }
 }
+
+#[derive(sqlx::FromRow)]
+pub struct GrantUsage {
+    pub as_of: Time,
+    pub since: Time,
+    pub calls: i64,
+    pub amount: String,
+    pub limits: Vec<GrantLimit>,
+}
+
+// PostgreSQL record fields in the order projected by the limits array.
+pub type GrantLimit = (String, String, String, String, String, Option<Time>);
+
+impl PgStore {
+    /// One snapshot for eligibility, today's settled charges and current
+    /// limits. Never include a shared wallet, platform or account balance.
+    pub async fn grant_usage(&self, digest: &[u8]) -> Result<GrantUsage> {
+        sqlx::query_as(
+            "WITH auth AS (SELECT * FROM active_grant($1)), rules AS (
+                SELECT h.*, CASE h.dimension WHEN '5h' THEN interval '5 hours'
+                    WHEN 'day' THEN interval '24 hours' ELSE interval '168 hours' END AS span
+                FROM hard_limits h JOIN auth g ON h.scope_kind='invocation' AND h.scope_id=g.id
+            ), limits AS (
+                SELECT w.dimension,w.ceiling,w.used,w.held,w.ends_at
+                FROM quota_windows w JOIN auth g ON w.id=g.window_id
+                WHERE w.scope_kind='invocation' AND w.scope_id=g.id
+                UNION ALL
+                SELECT r.dimension,r.ceiling,coalesce(w.used,0),coalesce(w.held,0),
+                    date_bin(r.span,now(),r.anchor)+r.span
+                FROM rules r LEFT JOIN quota_windows w
+                  ON (w.scope_kind,w.scope_id,w.dimension,w.generation,w.starts_at)=
+                     (r.scope_kind,r.scope_id,r.dimension,r.id,date_bin(r.span,now(),r.anchor))
+            )
+            SELECT now() AS as_of,date_trunc('day',now(),'UTC') AS since,
+                totals.calls,totals.amount,
+                ARRAY(SELECT ROW(dimension,ceiling::text,used::text,held::text,
+                    greatest(0,ceiling-used-held)::text,ends_at) FROM limits ORDER BY dimension) AS limits
+            FROM auth g CROSS JOIN LATERAL (
+                SELECT count(*) AS calls,coalesce(sum(amount),0)::text AS amount
+                FROM calls WHERE grant_id=g.id AND state='settled'
+                  AND created_at>=date_trunc('day',now(),'UTC') AND created_at<=now()
+            ) totals",
+        )
+        .bind(digest)
+        .fetch_optional(&self.ordinary)
+        .await?
+        .ok_or(Error::Authentication)
+    }
+}

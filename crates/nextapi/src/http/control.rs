@@ -1,4 +1,5 @@
 //! Control handlers and the forward contract for later milestones. The operation names are the TypeScript client keys.
+pub mod audit;
 pub mod catalog;
 pub mod commerce;
 pub mod finance;
@@ -14,10 +15,18 @@ use utoipa::OpenApi;
 
 #[derive(OpenApi)]
 #[openapi(paths(
+    super::health::ingress,
+    audit::list,
+    audit::get,
+    audit::compliance,
+    audit::confirm,
     super::federation::options,
     super::federation::start,
+    super::federation::identities,
     super::federation::check,
+    super::federation::status,
     super::federation::refresh,
+    super::federation::refresh_batch,
     super::federation::disconnect,
     identity::public_site,
     identity::current_user,

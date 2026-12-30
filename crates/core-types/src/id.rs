@@ -39,6 +39,8 @@ define_ids!(
     GroupId,
     AccountId,
     CapacityId,
+    PriceId,
+    RouteId,
     CallId,
     AttemptId,
     SessionId,

@@ -1,6 +1,5 @@
-export function Operations() {
-  return null
-}
+export { AuditLog } from './AuditLog'
+export { Operations } from './Operations'
 
 export function CallTimeline() {
   return null
@@ -15,9 +14,5 @@ export function ChannelHealth() {
 }
 
 export function AlertInbox() {
-  return null
-}
-
-export function AuditLog() {
   return null
 }

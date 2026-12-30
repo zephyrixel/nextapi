@@ -44,7 +44,7 @@ pub fn quote(rail: &Rail) -> Quote {
 
 fn original<'a>(app: &'a Services, q: &Quote) -> Result<&'a Rail> {
     app.integrations()
-        .and_then(|i| i.rails.values().find(|r| quote(r) == *q))
+        .and_then(|i| i.rails.iter().find(|r| quote(r) == *q))
         .ok_or(ErrorCode::Unsatisfied)
 }
 
@@ -101,18 +101,32 @@ pub async fn reconcile(app: &Services, owner: i64, id: i64) -> Result<()> {
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+pub struct Callback {
+    method: String,
+    revision: Option<u64>,
+}
+
 pub async fn notify(
     State(app): State<Services>,
-    Path(method): Path<String>,
+    Path(callback): Path<Callback>,
     http: Method,
     RawQuery(raw): RawQuery,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
-    let rail = app
-        .integrations()
-        .and_then(|i| i.rails.get(method.as_str()))
-        .ok_or(ErrorCode::NotFound)?;
+    let config = app.integrations().ok_or(ErrorCode::NotFound)?;
+    let mut candidates = config.rails.iter().filter(|r| {
+        r.method == callback.method
+            && callback
+                .revision
+                .is_none_or(|rev| rev == r.instance.revision)
+    });
+    let rail = candidates.next().ok_or(ErrorCode::NotFound)?;
+    // A legacy URL identifies a rail only if the method has one revision.
+    if candidates.next().is_some() {
+        return Err(ErrorCode::Conflict);
+    }
     let method = match http {
         Method::GET => NoticeMethod::Get,
         Method::POST => NoticeMethod::Post,

@@ -48,6 +48,9 @@ pub struct ResponsesRequest {
     input: Input,
     instructions: Option<String>,
     max_output_tokens: Option<u32>,
+    service_tier: Option<inference::chat::ServiceTier>,
+    #[serde(default)]
+    store: bool,
     #[serde(default)]
     stream: bool,
 }
@@ -84,14 +87,20 @@ fn with_system(system: Option<String>, mut messages: Vec<Message>) -> Vec<Messag
 
 impl ResponsesRequest {
     pub fn into_chat(self) -> Option<Chat> {
-        let messages = match self.input {
+        if self.store {
+            return None;
+        }
+        let mut messages = match self.input {
             Input::Text(content) => vec![Message::User { content }],
             Input::History(messages) => history::responses(messages)?,
         };
+        if let Some(content) = self.instructions {
+            messages.insert(0, Message::Instructions { content });
+        }
         Some(Chat {
-            service_tier: None,
+            service_tier: self.service_tier,
             model: self.model,
-            messages: with_system(self.instructions, messages),
+            messages,
             tools: self
                 .tools
                 .into_iter()

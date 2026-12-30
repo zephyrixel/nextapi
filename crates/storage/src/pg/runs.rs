@@ -1,4 +1,5 @@
 use super::*;
+use ::ledger::Dimension;
 use core_types::{AccountId, CallId, GrantId, GroupId, UserId};
 use gateway::chat::{Invocation, Lease, Permit, Plan, Start};
 use tokio::time::Instant;
@@ -34,7 +35,7 @@ async fn revalidate(
     account: AccountId,
     retry: bool,
 ) -> Result<Checked> {
-    let i = &plan.invocation;
+    let i = plan.invocation();
     // A freezes the price. B rechecks access and the specific association
     // against current rows, even if the original price period has ended.
     // Lock the authorization roots as one small relation. Keeping pricing
@@ -57,14 +58,14 @@ async fn revalidate(
             AND (future.priority,-future.id)<(p.priority,-p.id) AND starts_at>now())) END) valid_until
     FROM authorized auth CROSS JOIN prices p
     WHERE p.id=$7 AND p.group_id=$3 AND p.model=$8 AND p.dimension=$10
-      AND EXISTS(SELECT FROM inference_accounts a
-        WHERE a.id=$6 AND a.group_id=$3 AND a.platform=$11
+      AND EXISTS(SELECT FROM inference_routes a
+        WHERE a.model=$8 AND a.id=$6 AND a.group_id=$3 AND a.platform=$11
         AND a.generation IS NOT DISTINCT FROM $12)
       AND ($9 OR (p.starts_at<=now() AND NOT EXISTS(
         SELECT FROM prices newer WHERE newer.group_id=$3 AND newer.model=p.model AND newer.dimension=p.dimension
         AND (newer.priority,-newer.id)<(p.priority,-p.id) AND starts_at<=now() AND ends_at>now())))")
         .bind(i.grant.get()).bind(i.user.get()).bind(i.group.get()).bind(i.revision)
-        .bind(plan.revision).bind(account.get()).bind(plan.price).bind(&plan.model).bind(retry).bind(plan.dimension).bind(&plan.platform).bind(plan.authorizations.get(&account))
+        .bind(plan.route().revision).bind(account.get()).bind(plan.route().price_id.get()).bind(&plan.route().model).bind(retry).bind(catalog::price_dimension(&plan.route().dimension)?).bind(plan.route().platform.as_str()).bind(plan.authorization(account))
         .fetch_optional(&mut **tx).await?.ok_or(Error::Stale)
 }
 
@@ -75,26 +76,31 @@ async fn reserve(
     until: Time,
     account: AccountId,
 ) -> Result<()> {
-    let i = &plan.invocation;
-    let amount = checked.rate.maximum(plan.bound)?;
+    let i = plan.invocation();
+    let amount = checked.rate.maximum(plan.bound())?;
     let held = numeric(&amount);
     // A denied reservation returns no row, so no quote or hold can be
     // created. Returning Denied rolls back all partial debits and RPM.
     let lines = sqlx::query(include_str!("reserve.sql"))
         .bind(i.id.get())
-        .bind(plan.price)
+        .bind(plan.route().price_id.get())
         .bind(held)
-        .bind(plan.route)
-        .bind(plan.revision)
-        .bind(&plan.excluded)
+        .bind(plan.route().route_id.get())
+        .bind(plan.route().revision)
+        .bind(
+            plan.excluded()
+                .iter()
+                .map(|id| id.get())
+                .collect::<Vec<_>>(),
+        )
         .bind(i.user.get())
         .bind(i.grant.get())
         .bind(i.group.get())
-        .bind(&plan.model)
-        .bind(plan.stream)
+        .bind(&plan.route().model)
+        .bind(plan.stream())
         .bind(until)
         .bind(checked.window_id)
-        .bind(plan.dimension)
+        .bind(catalog::price_dimension(&plan.route().dimension)?)
         .bind(account.get())
         .execute(&mut **tx)
         .await?;
@@ -106,12 +112,13 @@ async fn reserve(
 
 impl PgStore {
     pub async fn authenticate(&self, digest: &[u8]) -> Result<Invocation> {
-        let (id,user,grant,group,revision):(i64,i64,i64,i64,i64)=sqlx::query_as("SELECT nextval('entity_id'),k.user_id,k.id,k.group_id,k.revision
-            FROM grants k JOIN users u ON u.id=k.user_id
-              JOIN memberships m ON m.user_id=u.id AND m.group_id=k.group_id
-              JOIN operator_settings cfg ON cfg.section='gateway' AND cfg.enabled
-              WHERE k.digest=$1 AND k.active AND u.enabled AND (k.expires_at IS NULL OR k.expires_at>now())")
-            .bind(digest).fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)?;
+        let (id, user, grant, group, revision): (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT nextval('entity_id'),user_id,id,group_id,revision FROM active_grant($1)",
+        )
+        .bind(digest)
+        .fetch_optional(&self.ordinary)
+        .await?
+        .ok_or(Error::Authentication)?;
         Ok(Invocation {
             id: CallId::try_from(id)?,
             user: UserId::try_from(user)?,
@@ -128,25 +135,14 @@ impl PgStore {
         stream: bool,
         bound: u32,
     ) -> Result<Plan> {
-        self.plan_for(invocation, model, stream, bound, "total_tokens")
-            .await
-    }
-
-    pub(super) async fn plan_for(
-        &self,
-        invocation: Invocation,
-        model: String,
-        stream: bool,
-        bound: u32,
-        dimension: &'static str,
-    ) -> Result<Plan> {
-        let c = self
-            .catalog_for(invocation.group.get(), &model, None, dimension)
-            .await?;
-        if !matches!(c.platform.as_str(), "simulated" | "compatible") {
+        let catalog = self.catalog(invocation.group.get(), &model, None).await?;
+        if !matches!(
+            catalog.route.platform,
+            gateway::chat::Platform::Simulated | gateway::chat::Platform::Compatible
+        ) {
             return Err(Error::Denied);
         }
-        c.into_plan(invocation, model, stream, bound, dimension)
+        catalog.into_plan(invocation, stream, bound, None)
     }
 
     pub async fn admit(
@@ -155,7 +151,7 @@ impl PgStore {
         previous: Option<Lease>,
         mut timing: Option<&mut AdmissionTiming>,
     ) -> Result<Start> {
-        if plan.dimension != "total_tokens" {
+        if plan.route().dimension != Dimension::TotalTokens {
             return Err(Error::Denied);
         }
         if let Some(t) = timing.as_deref_mut() {
@@ -196,7 +192,7 @@ impl PgStore {
         previous: Option<Lease>,
         mut timing: Option<&mut AdmissionTiming>,
     ) -> Result<Admission> {
-        let i = &plan.invocation;
+        let i = plan.invocation();
         let user = i.user.get();
         let id = i.id.get();
         let account = plan.candidate(previous).ok_or(Error::Denied)?;
@@ -210,13 +206,13 @@ impl PgStore {
                 WHERE c.id=$1 AND c.generation=$2 AND c.state IN ('running','waiting') AND c.output_attempt IS NULL
                  AND a.account_id=$3 AND c.grant_id=$4 AND c.user_id=$5
                  AND EXISTS (SELECT FROM quotes WHERE id=c.id AND price_id=$6) FOR UPDATE OF c")
-                .bind(id).bind(old.generation).bind(old.account.get()).bind(i.grant.get()).bind(user).bind(plan.price).fetch_one(&mut **tx).await?;
+                .bind(id).bind(old.generation).bind(old.account.get()).bind(i.grant.get()).bind(user).bind(plan.route().price_id.get()).fetch_one(&mut **tx).await?;
             ids.push(old.account.get());
         }
         let checked = revalidate(tx, plan, account, previous.is_some()).await?;
         // A duplicate remains a conflict even if the first turn spent the
         // remaining balance. A denied or queued A rolls its claim back.
-        if let (None, Some(turn)) = (previous, &plan.turn_digest) {
+        if let (None, Some(turn)) = (previous, plan.turn_digest()) {
             sqlx::query("INSERT INTO socket_turns(grant_id,turn_digest,call_id) VALUES($1,$2,$3)")
                 .bind(i.grant.get())
                 .bind(turn)
@@ -284,7 +280,7 @@ impl PgStore {
         } else {
             let switched: bool = sqlx::query_scalar("SELECT adjust_hold($1,$2,$3)")
                 .bind(id)
-                .bind(numeric(&checked.rate.maximum(plan.bound)?))
+                .bind(numeric(&checked.rate.maximum(plan.bound())?))
                 .bind(account.get())
                 .fetch_one(&mut **tx)
                 .await?;

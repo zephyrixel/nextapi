@@ -1,30 +1,46 @@
 use super::*;
+use axum::extract::OriginalUri;
 use serde_json::{Value, json};
 
-pub async fn list(State(app): State<Services>, headers: HeaderMap) -> Result<Response> {
-    discovery(app, headers, None).await
+pub async fn list(
+    State(app): State<Services>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Result<Response> {
+    discovery(app, headers, uri.path(), None).await
 }
 
 pub async fn get(
     State(app): State<Services>,
     headers: HeaderMap,
     Path(name): Path<String>,
+    OriginalUri(uri): OriginalUri,
 ) -> Result<Response> {
-    discovery(app, headers, Some(name)).await
+    discovery(app, headers, uri.path(), Some(name)).await
 }
 
-async fn discovery(app: Services, headers: HeaderMap, name: Option<String>) -> Result<Response> {
+async fn discovery(
+    app: Services,
+    headers: HeaderMap,
+    path: &str,
+    name: Option<String>,
+) -> Result<Response> {
     let invocation = app.store.authenticate(&grant_digest(&headers)?).await?;
     let models = app
         .store
-        .models(&[invocation.group.get()], "total_tokens")
+        .models(&[invocation.group.get()], ledger::Dimension::TotalTokens)
         .await?;
+    let operations: &[&str] = if path.starts_with("/backend-api/codex/") {
+        &["responses"]
+    } else {
+        &["chat", "responses", "messages"]
+    };
     let mut data = Vec::new();
     for row in models {
         if !row.billable || name.as_ref().is_some_and(|name| *name != row.model) {
             continue;
         }
-        if ["chat", "messages"].iter().any(|operation| {
+        if operations.iter().any(|operation| {
             app.deployment
                 .route(&row.platform, &row.model, operation)
                 .is_some_and(|route| route.available(&row.providers))
@@ -57,14 +73,32 @@ pub async fn count(
     headers: HeaderMap,
     Json(request): Json<wire::chat::CountRequest>,
 ) -> Result<Json<Value>> {
-    let input = request
-        .into_chat()
+    let count = count_input(app, headers, request.into_chat(), "messages").await?;
+    Ok(Json(json!({"input_tokens":count})))
+}
+
+pub async fn response_tokens(
+    State(app): State<Services>,
+    headers: HeaderMap,
+    Json(request): Json<ResponsesRequest>,
+) -> Result<Json<Value>> {
+    let count = count_input(app, headers, request.into_chat(), "responses").await?;
+    Ok(Json(
+        json!({"object":"response.input_tokens","input_tokens":count}),
+    ))
+}
+
+async fn count_input(
+    app: Services,
+    headers: HeaderMap,
+    input: Option<Chat>,
+    operation: &str,
+) -> Result<u32> {
+    let input = input
         .filter(Chat::valid)
+        .filter(|c| !c.stream && c.max_tokens.is_none() && c.service_tier.is_none())
         .ok_or(ErrorCode::InvalidInput)?;
     let invocation = app.store.authenticate(&grant_digest(&headers)?).await?;
-    if !chat::moderate(&input) {
-        return Err(ErrorCode::Forbidden);
-    }
     let _permit = app
         .admission
         .try_acquire()
@@ -76,33 +110,30 @@ pub async fn count(
         .await?;
     let route = app
         .deployment
-        .route(&catalog.platform, &input.model, "messages")
+        .route(catalog.route.platform.as_str(), &input.model, operation)
         .ok_or(ErrorCode::Unsatisfied)?;
     route.select(&mut catalog);
     let (provider, model) = match route {
         routing::Route::Remote {
-            provider, model, ..
+            provider,
+            model,
+            protocol:
+                providers::connector::Protocol::Messages | providers::connector::Protocol::Responses,
         } => (provider, model),
+        routing::Route::Remote { .. } => return Err(ErrorCode::Unsatisfied),
         #[cfg(feature = "fixtures")]
         routing::Route::Fixture => return Err(ErrorCode::Unsatisfied),
     };
-    let plan = catalog.into_plan(
-        invocation,
-        input.model.clone(),
-        false,
-        model.context_tokens,
-        "total_tokens",
-    )?;
+    let plan = catalog.into_plan(invocation, false, model.context_tokens, None)?;
     let account = plan.candidate(None).ok_or(ErrorCode::Unsatisfied)?;
     let (client, tokens) = config
         .credentials(&app.store, &plan, account, provider)
         .await?;
-    let count = client
+    client
         .count_tokens(&tokens, model, &input)
         .await
         .map_err(|error| match error {
             providers::oauth::Error::Limited => ErrorCode::RateLimited,
             _ => ErrorCode::Upstream,
-        })?;
-    Ok(Json(json!({"input_tokens":count})))
+        })
 }

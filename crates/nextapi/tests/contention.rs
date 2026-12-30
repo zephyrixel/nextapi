@@ -14,6 +14,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     );
     let db = PgPool::connect(&endpoint).await?;
     let store = Arc::new(PgStore::connect(&endpoint).await?);
+    store.migrate().await?;
     let material = rand::random::<[u8; 32]>();
     store
         .initialize(
@@ -268,7 +269,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     store
         .resolve(
             storage::pg::Command {
-                actor: plan.invocation.user.get(),
+                actor: plan.invocation().user.get(),
                 action: "resolve",
                 operation: "clear pending".into(),
                 digest: rand::random::<[u8; 32]>().to_vec(),
@@ -291,25 +292,23 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     )
     .execute(&db)
     .await?;
-    let mut plan = store
-        .plan(
-            store.authenticate(&material).await?,
-            "chat".into(),
-            false,
-            24,
-        )
+    let invocation = store.authenticate(&material).await?;
+    let plan = store
+        .plan(invocation.clone(), "chat".into(), false, 24)
         .await?;
+    let oversized = store
+        .plan(invocation.clone(), "chat".into(), false, 31)
+        .await?;
+    let retry = store.plan(invocation, "chat".into(), false, 30).await?;
     let Start::Granted(first) = store.admit(&plan, None, None).await? else {
         panic!("initial claim")
     };
-    plan.bound = 31;
     assert!(matches!(
-        store.admit(&plan, Some(first.lease()), None).await,
+        store.admit(&oversized, Some(first.lease()), None).await,
         Err(storage::StorageError::Denied)
     ));
     assert_eq!(limits().await?, (3, 72, 54));
-    plan.bound = 30;
-    let Start::Granted(second) = store.admit(&plan, Some(first.lease()), None).await? else {
+    let Start::Granted(second) = store.admit(&retry, Some(first.lease()), None).await? else {
         panic!("switch")
     };
     assert_ne!(first.lease().account, second.lease().account);

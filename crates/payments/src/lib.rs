@@ -111,7 +111,7 @@ impl Rail {
             price,
             method,
             base: config.api_base,
-            notify: format!("{origin}/payments/{method}/notify"),
+            notify: format!("{origin}/payments/{method}/{}/notify", config.revision),
             origin: origin.into(),
             client,
             channel: config.channel,

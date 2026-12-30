@@ -314,7 +314,7 @@ mod tests {
                 identity: MaterialId(4),
                 revision: 1,
             },
-            platform: Platform("test".into()),
+            platform: Platform::Simulated,
             access: AccessMode::Direct,
             proxy: ProxyPolicy::Direct,
             protocol: Protocol::Chat,

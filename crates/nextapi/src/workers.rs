@@ -22,14 +22,9 @@ pub async fn serve(app: Services, listener: TcpListener) -> Result<(), &'static 
         listener,
         http::routes(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(async move {
-        tokio::select! {
-            _=term.recv()=>{},
-            _=signal::ctrl_c()=>{},
-            _=cancel.cancelled()=>{},
-        }
-        cancel.cancel();
-    });
+    .with_graceful_shutdown(cancel.clone().cancelled_owned())
+    .into_future();
+    tokio::pin!(server);
     if app.integrations().is_some() {
         tasks.spawn(http::federation::maintain(app.clone()));
         tasks.spawn(http::payment::maintain(app.clone()));
@@ -37,7 +32,25 @@ pub async fn serve(app: Services, listener: TcpListener) -> Result<(), &'static 
     } else {
         println!("simulation ready");
     }
-    server.await.map_err(|_| "server failed")?;
+    let stopped = tokio::select! {
+        _ = term.recv() => None,
+        _ = signal::ctrl_c() => None,
+        _ = cancel.cancelled() => None,
+        result = &mut server => Some(result),
+    };
+    cancel.cancel();
+    // Give active requests time to settle. A stalled client reading a body
+    // cannot hold the process indefinitely after the listener has stopped.
+    let result = match stopped {
+        Some(result) => result,
+        None => match timeout(Duration::from_secs(20), &mut server).await {
+            Ok(result) => result,
+            Err(_) => {
+                eprintln!("HTTP drain deadline reached");
+                Ok(())
+            }
+        },
+    };
     tasks.close();
     if timeout(Duration::from_secs(15), tasks.wait())
         .await
@@ -46,8 +59,9 @@ pub async fn serve(app: Services, listener: TcpListener) -> Result<(), &'static 
         eprintln!("unfinished intents handed to recovery")
     }
     recovery.abort();
-    if let Ok(pending) = app.store.pending().await {
+    let _ = recovery.await;
+    if let Ok(Ok(pending)) = timeout(Duration::from_secs(2), app.store.pending()).await {
         eprintln!("pending calls {pending}")
     }
-    Ok(())
+    result.map_err(|_| "server failed")
 }

@@ -70,7 +70,7 @@ impl Call {
                 .waiting
                 .join(
                     resource,
-                    self.plan.invocation.id.get(),
+                    self.plan.invocation().id.get(),
                     deadline.saturating_duration_since(Instant::now()),
                 )
                 .await?;

@@ -1,5 +1,7 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dimension {
+    TotalTokens,
+    ImageCount,
     Input,
     Output,
     Reasoning,
@@ -28,11 +30,14 @@ pub enum Unit {
 impl Dimension {
     pub(crate) fn supports(&self, unit: &Unit) -> bool {
         match self {
-            Self::Input | Self::Output | Self::Reasoning | Self::CacheRead | Self::CacheWrite => {
-                *unit == Unit::Tokens
-            }
+            Self::TotalTokens
+            | Self::Input
+            | Self::Output
+            | Self::Reasoning
+            | Self::CacheRead
+            | Self::CacheWrite => *unit == Unit::Tokens,
             Self::CacheStorage => *unit == Unit::ByteSeconds,
-            Self::Image { .. } => *unit == Unit::Images,
+            Self::ImageCount | Self::Image { .. } => *unit == Unit::Images,
             Self::Video | Self::Audio => matches!(unit, Unit::Seconds | Unit::Milliseconds),
             Self::SearchSuccess | Self::Request => *unit == Unit::Requests,
             Self::Speech => *unit == Unit::Characters,

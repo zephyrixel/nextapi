@@ -1,4 +1,5 @@
 use super::*;
+use storage::pg::oauth::Pause;
 use tokio::time::{sleep_until, timeout_at};
 use wire::chat::Part;
 
@@ -28,6 +29,9 @@ impl From<Failure> for Interrupted {
     fn from(error: Failure) -> Self {
         match error {
             Failure::NotSent => Self::new(Proof::NotSent, "connect", ErrorCode::Unavailable),
+            Failure::Forbidden => {
+                Self::new(Proof::Rejected, "model_permission", ErrorCode::Upstream)
+            }
             Failure::Rejected => Self::new(Proof::Rejected, "authorization", ErrorCode::Upstream),
             Failure::RateLimited(retry_after) => Self {
                 proof: Proof::Rejected,
@@ -70,7 +74,10 @@ impl Call {
             biased;
             result=self.forward(permit,&mut bound,&mut sent)=>result,
             _=self.output.closed()=>Err(Interrupted::unknown("client_gone")),
-            _=self.app.shutdown.cancelled()=>Err(Interrupted::unknown("shutdown")),
+            _=async {
+                self.app.shutdown.cancelled().await;
+                tokio::time::sleep(Duration::from_secs(15)).await;
+            }=>Err(Interrupted::unknown("shutdown")),
             _=sleep_until(self.started+Duration::from_secs(120))=>Err(Interrupted::from(Failure::Timeout)),
             _=self.keep_alive(lease,checked)=>Err(Interrupted::unknown("lost_lease")),
         };
@@ -132,16 +139,32 @@ impl Call {
                 }
                 *sent = true;
                 let result = client.infer(&tokens, request, call, &self.input).await;
-                if let Err(Failure::Rejected) = result
-                    && let Some(generation) = self.plan.authorizations.get(&account)
+                if let Err(failure) = &result
+                    && let Some(generation) = self.plan.authorization(account)
                 {
-                    // A denial belongs to this material only. Never invalidate a
-                    // successor written during the exchange.
-                    let _ = self
-                        .app
-                        .store
-                        .recheck_authorization(account.get(), *generation)
-                        .await;
+                    let pause = match failure {
+                        Failure::Forbidden => Some(Pause::Permission),
+                        Failure::RateLimited(seconds) => {
+                            Some(Pause::Limited(seconds.unwrap_or(30)))
+                        }
+                        Failure::Unavailable | Failure::Timeout => Some(Pause::Unavailable),
+                        Failure::Rejected => {
+                            let _ = self
+                                .app
+                                .store
+                                .recheck_authorization(account.get(), generation)
+                                .await;
+                            None
+                        }
+                        _ => None,
+                    };
+                    if let Some(pause) = pause {
+                        let _ = self
+                            .app
+                            .store
+                            .pause_model(account.get(), generation, &self.plan.route().model, pause)
+                            .await;
+                    }
                 }
                 result.map_err(Into::into)
             }
@@ -149,7 +172,13 @@ impl Call {
             (crate::Deployment::Fixtures { models, .. }, Target::Fixture(format)) => {
                 *sent = true;
                 models
-                    .open(account, call, &self.plan.platform, &self.input, *format)
+                    .open(
+                        account,
+                        call,
+                        self.plan.route().platform.as_str(),
+                        &self.input,
+                        *format,
+                    )
                     .await
                     .map_err(|p| Interrupted::new(p, "open", ErrorCode::Upstream))
             }
@@ -232,7 +261,7 @@ impl Call {
                         .map_err(|_| Interrupted::unknown("continuation"))?;
                 }
                 Part::Final { body, units } => {
-                    if self.app.integrations().is_some() && units.total > self.plan.bound {
+                    if self.app.integrations().is_some() && units.total > self.plan.bound() {
                         return Err(Interrupted::unknown("meter_over_limit"));
                     }
                     if let Some(t) = &self.timing {

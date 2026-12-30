@@ -42,18 +42,33 @@ pub async fn enforce(
     {
         return Err(ErrorCode::Forbidden);
     }
-    if path.starts_with("/v1/") && headers.contains_key("anthropic-beta") {
+    let inference = path.starts_with("/v1/")
+        || path.starts_with("/ws/")
+        || path.starts_with("/backend-api/codex/")
+        || path.starts_with("/models/")
+        || matches!(path, "/models" | "/chat/completions" | "/responses");
+    if inference && headers.contains_key("anthropic-beta") {
         return Err(ErrorCode::Unsatisfied);
     }
-    let (category, limit) = if path == "/api/v2/sessions" || path.starts_with("/api/v2/oauth/") {
+    let (category, limit) = if path == "/api/v2/sessions"
+        || path.starts_with("/api/v2/sessions/")
+        || path.starts_with("/api/v2/oauth/")
+    {
         ("login", 60)
     } else if path.starts_with("/api/v2/public/") {
         ("public", 600)
+    } else if path.starts_with("/api/v2/admin/accounts/")
+        && (path.ends_with("/refresh") || path.ends_with("/health"))
+    {
+        ("probe", 120)
     } else if path.starts_with("/api/v2/") {
         ("control", 2400)
-    } else if path == "/v1/messages/count_tokens" {
+    } else if matches!(
+        path,
+        "/v1/messages/count_tokens" | "/v1/responses/input_tokens"
+    ) {
         ("count", 120)
-    } else if path.starts_with("/v1/") || path.starts_with("/ws/") {
+    } else if inference {
         ("inference", 6000)
     } else {
         return Ok(next.run(request).await);

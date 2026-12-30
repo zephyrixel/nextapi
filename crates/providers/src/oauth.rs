@@ -83,7 +83,7 @@ impl Provider {
             || config
                 .models
                 .iter()
-                .any(|(alias, model)| !model.valid(alias))
+                .any(|(alias, model)| !model.valid(alias, config.platform))
             || (!config.models.is_empty()
                 && !matches!(
                     config.platform,

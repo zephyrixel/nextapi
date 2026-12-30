@@ -75,7 +75,14 @@ pub async fn capabilities(
     };
     let models = app
         .store
-        .models(&groups, if images { "images" } else { "total_tokens" })
+        .models(
+            &groups,
+            if images {
+                ledger::Dimension::ImageCount
+            } else {
+                ledger::Dimension::TotalTokens
+            },
+        )
         .await?;
     let strings = |values: &[&str]| values.iter().map(|s| (*s).to_owned()).collect();
     let mut entries = Vec::new();

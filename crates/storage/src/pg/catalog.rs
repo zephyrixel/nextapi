@@ -1,6 +1,7 @@
 use super::*;
+use ::ledger::Dimension;
 use core_types::{AccountId, Amount};
-use gateway::chat::{ServiceTier, Usage};
+use gateway::chat::{Invocation, Plan, Route, ServiceTier, Usage};
 use pool::selection::{OptionState, Selection, select};
 
 #[derive(sqlx::FromRow)]
@@ -167,12 +168,18 @@ pub struct Model {
     pub providers: Vec<String>,
 }
 
+pub(super) fn price_dimension(dimension: &Dimension) -> Result<&'static str> {
+    match dimension {
+        Dimension::TotalTokens => Ok("total_tokens"),
+        Dimension::ImageCount => Ok("images"),
+        _ => Err(Error::Invalid),
+    }
+}
+
 pub struct Catalog {
+    group: i64,
     authorizations: std::collections::BTreeMap<AccountId, (String, i64)>,
-    pub platform: String,
-    pub revision: i64,
-    pub route: i64,
-    pub price: i64,
+    pub route: Route,
     pub rate: Rate,
     pub selection: Selection,
 }
@@ -180,39 +187,27 @@ pub struct Catalog {
 impl Catalog {
     pub fn into_plan(
         self,
-        invocation: gateway::chat::Invocation,
-        model: String,
+        invocation: Invocation,
         stream: bool,
         bound: u32,
-        dimension: &'static str,
-    ) -> Result<gateway::chat::Plan> {
-        if self.selection.candidates.is_empty() {
+        turn_digest: Option<Vec<u8>>,
+    ) -> Result<Plan> {
+        if invocation.group.get() != self.group {
             return Err(Error::Denied);
         }
-        Ok(gateway::chat::Plan {
-            authorizations: self
-                .authorizations
+        Plan::new(
+            invocation,
+            self.route,
+            stream,
+            bound,
+            turn_digest,
+            self.selection,
+            self.authorizations
                 .into_iter()
                 .map(|(a, (_, generation))| (a, generation))
                 .collect(),
-            platform: self.platform,
-            turn_digest: None,
-            invocation,
-            model,
-            stream,
-            price: self.price,
-            route: self.route,
-            revision: self.revision,
-            candidates: self.selection.candidates,
-            excluded: self
-                .selection
-                .excluded
-                .into_iter()
-                .map(AccountId::get)
-                .collect(),
-            bound,
-            dimension,
-        })
+        )
+        .ok_or(Error::Denied)
     }
 
     pub fn require_provider(&mut self, provider: &str) {
@@ -369,25 +364,26 @@ impl PgStore {
         }
         w.commit().await
     }
-    pub async fn models(&self, groups: &[i64], dimension: &str) -> Result<Vec<Model>> {
+    pub async fn models(&self, groups: &[i64], dimension: Dimension) -> Result<Vec<Model>> {
         Ok(sqlx::query_as("SELECT g.revision,r.model,ch.platform,
             EXISTS(SELECT FROM prices p WHERE p.group_id=g.id AND p.model=r.model
                 AND p.dimension=$2 AND now()>=starts_at AND now()<ends_at) billable,
-            ARRAY(SELECT DISTINCT coalesce(a.provider,'') FROM inference_accounts a
-                  WHERE a.group_id=g.id) providers
+            ARRAY(SELECT DISTINCT coalesce(a.provider,'') FROM inference_routes a
+                  WHERE a.group_id=g.id AND a.model=r.model) providers
             FROM routes r JOIN channels ch ON ch.group_id=r.group_id JOIN groups g ON g.id=r.group_id
             WHERE g.id=ANY($1) ORDER BY g.id,r.model")
-            .bind(groups).bind(dimension).fetch_all(&self.ordinary).await?)
+            .bind(groups).bind(price_dimension(&dimension)?).fetch_all(&self.ordinary).await?)
     }
     pub async fn catalog(&self, group: i64, model: &str, at: Option<Time>) -> Result<Catalog> {
-        self.catalog_for(group, model, at, "total_tokens").await
+        self.catalog_for(group, model, at, Dimension::TotalTokens)
+            .await
     }
     pub async fn catalog_for(
         &self,
         group: i64,
         model: &str,
         at: Option<Time>,
-        dimension: &str,
+        dimension: Dimension,
     ) -> Result<Catalog> {
         #[derive(sqlx::FromRow)]
         struct Row {
@@ -411,8 +407,8 @@ impl PgStore {
                  AND starts_at<=coalesce($3,now()) AND ends_at>coalesce($3,now()) ORDER BY priority,id DESC LIMIT 1) p ON true
             JOIN account_groups ag ON ag.group_id=g.id JOIN accounts a ON a.id=ag.account_id
             JOIN capacity c ON c.kind='account' AND c.resource_id=a.id
-            LEFT JOIN inference_accounts ia ON ia.id=a.id AND ia.group_id=g.id
-            WHERE g.id=$1 AND r.model=$2").bind(group).bind(model).bind(at).bind(dimension).fetch_all(&self.ordinary).await?;
+            LEFT JOIN inference_routes ia ON ia.id=a.id AND ia.group_id=g.id AND ia.model=r.model
+            WHERE g.id=$1 AND r.model=$2").bind(group).bind(model).bind(at).bind(price_dimension(&dimension)?).fetch_all(&self.ordinary).await?;
         let info = rows.first().ok_or(Error::Denied)?;
         let mut authorizations = std::collections::BTreeMap::new();
         let mut options = rows
@@ -432,10 +428,15 @@ impl PgStore {
             .collect::<Result<Vec<_>>>()?;
         Ok(Catalog {
             authorizations,
-            platform: info.platform.clone(),
-            revision: info.revision,
-            route: info.route,
-            price: info.price,
+            group,
+            route: Route {
+                platform: info.platform.parse().map_err(|_| Error::Denied)?,
+                model: model.to_owned(),
+                revision: info.revision,
+                route_id: info.route.try_into()?,
+                price_id: info.price.try_into()?,
+                dimension,
+            },
             rate: info.rate.clone(),
             selection: select(&mut options, None),
         })

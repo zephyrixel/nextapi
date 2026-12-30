@@ -8,12 +8,18 @@ use std::collections::BTreeMap;
 #[serde(untagged)]
 pub(super) enum Item {
     Text(TextMessage),
-    Function(FunctionItem),
+    Typed(ResponseItem),
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum FunctionItem {
+pub(super) enum ResponseItem {
+    Message {
+        id: Option<String>,
+        status: Option<String>,
+        role: Role,
+        content: Content,
+    },
     FunctionCall {
         id: Option<String>,
         status: Option<String>,
@@ -44,6 +50,11 @@ pub(super) enum Content {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Block {
+    OutputText {
+        text: String,
+        #[serde(default)]
+        annotations: [(); 0],
+    },
     InputText {
         text: String,
     },
@@ -82,7 +93,8 @@ impl TextMessage {
         let content = self.content.text(format)?;
         Some(match self.role {
             Role::System if format == Format::Responses => Message::System { content },
-            Role::System => return None,
+            Role::Developer if format == Format::Responses => Message::Developer { content },
+            Role::System | Role::Developer => return None,
             Role::User => Message::User { content },
             Role::Assistant => Message::Assistant {
                 content: Some(content),
@@ -98,7 +110,38 @@ pub(super) fn responses(items: Vec<Item>) -> Option<Vec<Message>> {
     for item in items {
         match item {
             Item::Text(text) => messages.push(text.message(Format::Responses)?),
-            Item::Function(FunctionItem::FunctionCall {
+            Item::Typed(ResponseItem::Message {
+                id,
+                status,
+                role,
+                content,
+            }) => {
+                if status.as_deref().is_some_and(|s| s != "completed")
+                    || id.is_some_and(|id| id.is_empty() || id.len() > 128)
+                {
+                    return None;
+                }
+                let content = match (role == Role::Assistant, content) {
+                    (true, Content::Blocks(blocks)) => Content::Plain(
+                        blocks
+                            .into_iter()
+                            .map(|block| {
+                                let Block::OutputText {
+                                    text,
+                                    annotations: [],
+                                } = block
+                                else {
+                                    return None;
+                                };
+                                Some(text)
+                            })
+                            .collect::<Option<String>>()?,
+                    ),
+                    (_, other) => other,
+                };
+                messages.push(TextMessage { role, content }.message(Format::Responses)?);
+            }
+            Item::Typed(ResponseItem::FunctionCall {
                 id,
                 status,
                 call_id,
@@ -129,7 +172,7 @@ pub(super) fn responses(items: Vec<Item>) -> Option<Vec<Message>> {
                     });
                 }
             }
-            Item::Function(FunctionItem::FunctionCallOutput { call_id, output }) => {
+            Item::Typed(ResponseItem::FunctionCallOutput { call_id, output }) => {
                 messages.push(Message::Tool {
                     tool_call_id: call_id,
                     content: output,

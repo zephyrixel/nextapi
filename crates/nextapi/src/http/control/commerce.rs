@@ -30,8 +30,8 @@ pub async fn create_order(
         .integrations()
         .map(|c| {
             c.rails
-                .get(method)
-                .filter(|r| r.instance.accepts_new)
+                .iter()
+                .find(|r| r.method == method && r.instance.accepts_new)
                 .ok_or(ErrorCode::Unsatisfied)
         })
         .transpose()?;
