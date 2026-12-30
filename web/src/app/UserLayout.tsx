@@ -1,5 +1,6 @@
-import { Outlet } from 'react-router'
+import { WorkspaceLayout } from './WorkspaceLayout'
+export { loadMember as loader } from './session'
 
 export function Component() {
-  return <Outlet />
+  return <WorkspaceLayout area="user" />
 }

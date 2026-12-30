@@ -3,6 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      // Set the canvas before the stylesheet or deferred entry can paint.
+      (() => {
+        const root = document.documentElement
+        let theme
+        try { theme = localStorage.getItem('nextapi.theme') } catch {}
+        const system = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+        root.dataset.appearance = theme === 'light' || theme === 'dark' ? theme : 'system'
+        root.dataset.theme = root.dataset.appearance === 'system' ? system : theme
+        root.style.colorScheme = root.dataset.theme
+      })()
+    </script>
     <title>NextAPI</title>
   </head>
   <body>

@@ -1,44 +1,140 @@
 @import "tailwindcss";
+@import "tw-animate-css";
 @import "./tokens.css";
 
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+/* Radix states used by the generated components, retained after shadcn eject. */
+@custom-variant data-open (&:where([data-state="open"]));
+@custom-variant data-closed (&:where([data-state="closed"]));
+@custom-variant data-checked (&:where([data-state="checked"]));
+@custom-variant data-unchecked (&:where([data-state="unchecked"]));
+@custom-variant data-disabled (&:where([data-disabled]:not([data-disabled="false"])));
+@custom-variant data-horizontal (&:where([data-orientation="horizontal"]));
+@custom-variant data-vertical (&:where([data-orientation="vertical"]));
+
 @theme inline {
-  --color-canvas: var(--surface-canvas);
-  --color-panel: var(--surface-panel);
-  --color-primary: var(--text-primary);
-  --color-secondary: var(--text-secondary);
-  --color-action: var(--action-primary);
-  --color-on-action: var(--text-on-action);
-  --color-success: var(--status-success);
-  --color-warning: var(--status-warning);
-  --color-danger: var(--status-danger);
-  --color-info: var(--status-info);
-  --color-subtle: var(--border-subtle);
-  --color-control: var(--border-control);
-  --color-focus: var(--focus-ring);
+  --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-info: var(--info);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
   --spacing-row: var(--row-height);
   --spacing-touch: var(--touch-size);
   --radius-control: var(--control-radius);
   --radius-panel: var(--panel-radius);
   --radius-overlay: var(--overlay-radius);
+  --text-lg--line-height: 1.625rem;
+  --text-xs--line-height: 1.125rem;
+
+  /* Compatibility for existing domain pages. New code uses the roles above. */
+  --color-canvas: var(--background);
+  --color-panel: var(--card);
+  --color-action: var(--primary);
+  --color-on-action: var(--primary-foreground);
+  --color-danger: var(--destructive);
+  --color-subtle: var(--border);
+  --color-control: var(--input);
+  --color-focus: var(--ring);
 }
 
 @layer base {
-  body { @apply bg-canvas text-primary; }
-  :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  * { border-color: var(--border); }
+  body { @apply bg-background font-sans text-base text-foreground; overflow-wrap: anywhere; }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  button:not(:disabled), input[type="radio"], input[type="checkbox"] { cursor: pointer; }
+  input[type="radio"], input[type="checkbox"] { @apply size-6 align-middle; accent-color: var(--primary); }
+  main a:not([role="button"]) { text-decoration: underline; text-underline-offset: 0.2em; }
+  h1:focus, main:focus { outline: none; }
+  input::placeholder, textarea::placeholder { color: var(--muted-foreground); }
+  :where(input, select, textarea) { min-width: 0; max-width: 100%; }
 }
 
 @layer components {
-  .panel { @apply rounded-panel border border-subtle bg-panel p-4 sm:p-7; }
-  .control { @apply min-h-touch w-full min-w-0 rounded-control border border-control bg-panel px-3 py-2 text-primary; }
-  .control[aria-invalid="true"] { @apply border-danger; }
+  .panel { @apply rounded-panel border border-border bg-card p-4 text-card-foreground md:p-6; }
+  .control { @apply min-h-touch w-full min-w-0 rounded-control border border-input bg-card px-3 py-2 text-foreground; }
+  .control[aria-invalid="true"] { @apply border-destructive; }
   .page-title { @apply text-2xl font-semibold tracking-tight; }
 }
 
-@layer base {
-  button:not(:disabled), input[type="radio"], input[type="checkbox"] { cursor: pointer; }
-  button:hover:not(:disabled) { filter: brightness(0.93); }
-  input[type="radio"], input[type="checkbox"] { accent-color: var(--action-primary); }
-  @media (pointer: coarse) {
-    input[type="checkbox"] { width: var(--touch-size); height: var(--touch-size); }
+@layer utilities {
+  .text-primary { color: var(--foreground); }
+  .text-secondary { color: var(--muted-foreground); }
+}
+
+@media (pointer: coarse) {
+  :where(button:not([role="switch"]), a, input[type="checkbox"], input[type="radio"], [role="menuitem"], [role="menuitemradio"]) {
+    min-height: var(--touch-size);
+    min-width: var(--touch-size);
+  }
+  @layer base { a { display: inline-flex; align-items: center; } }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (forced-colors: active) {
+  [aria-current="page"], [aria-checked="true"] { outline: 2px solid Highlight; }
+}
+
+@layer components {
+  .skip-link {
+    @apply sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:h-auto focus:w-auto focus:overflow-visible focus:rounded-control focus:bg-primary focus:px-4 focus:py-2 focus:text-primary-foreground;
+    &:focus { clip-path: none; }
+  }
+  .tool-button {
+    @apply relative inline-flex size-touch shrink-0 items-center justify-center rounded-control text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:bg-accent aria-pressed:text-foreground;
+    svg { @apply size-5; }
+    &[aria-pressed="true"]::after { @apply absolute mt-7 size-1 rounded-full bg-primary content-['']; }
+  }
+  .app-header { @apply border-b bg-card; }
+  .workspace-header { @apply xl:sticky xl:top-0 xl:z-20; }
+  .workspace-sidebar {
+    @apply sticky top-14 hidden h-[calc(100dvh-3.5rem)] overflow-y-auto overscroll-contain border-r bg-card px-3 py-6 xl:block;
+  }
+  :root:has(.workspace-header) { @apply xl:scroll-pt-16; }
+  .header-inner {
+    @apply mx-auto flex min-h-[calc(3.5rem-1px)] max-w-[90rem] flex-wrap items-center justify-between gap-x-2 px-4 md:px-5 xl:px-6;
+  }
+  .page-grid {
+    @apply mx-auto grid w-full min-w-0 max-w-[90rem] grid-cols-4 content-start gap-y-4 p-4 md:grid-cols-8 md:p-5 xl:grid-cols-12 xl:gap-y-6 xl:p-6;
+    > * { grid-column: 1 / -1; min-width: 0; }
+    > .mx-auto { width: 100%; }
+  }
+  .nav-link {
+    @apply relative flex min-h-row items-center gap-3 rounded-control px-3 py-1 text-sm font-medium text-muted-foreground hover:bg-accent hover:text-foreground;
+    &[aria-current], &[data-active] {
+      @apply bg-muted text-foreground;
+      &::before { @apply absolute inset-y-2 left-0 w-0.5 rounded-full bg-primary content-['']; }
+    }
+  }
+  .primary-link {
+    @apply inline-flex min-h-row items-center justify-center rounded-control bg-primary px-3 font-medium text-primary-foreground hover:bg-primary-hover;
   }
 }

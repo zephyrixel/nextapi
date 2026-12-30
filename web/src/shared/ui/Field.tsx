@@ -31,7 +31,7 @@ export function Field({ label, hint, error, required, control }: FieldProps) {
         'aria-describedby': description || undefined,
         'aria-invalid': error ? true : control.props['aria-invalid'],
       })}
-      {hint && <p id={`${id}-hint`} className="text-sm text-secondary">{hint}</p>}
+      {hint && <p id={`${id}-hint`} className="text-sm text-muted-foreground">{hint}</p>}
       {error && <p id={`${id}-error`} className="text-sm text-danger">{error}</p>}
     </div>
   )

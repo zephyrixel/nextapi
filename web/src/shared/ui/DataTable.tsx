@@ -4,6 +4,7 @@ import {
 } from '@tanstack/react-table'
 import { useTranslation } from 'react-i18next'
 import type { Selection, TableState } from '../tables'
+import { Table, TableBody, TableHeader, TableRow } from './primitives/table'
 
 type SelectionProps<T> =
   | { selection?: never }
@@ -83,76 +84,74 @@ export function DataTable<T>(props: DataTableProps<T>) {
     <div>
       {state === 'refreshing' && <p role="status">{t('refreshing')}</p>}
       {state === 'stale' && <p role="alert">{t('stale')}</p>}
-      <div role="region" aria-label={caption} tabIndex={0} className="overflow-auto">
-        <table aria-busy={busy} className="w-full text-left">
-          <caption className="py-2 text-left font-semibold">{caption}</caption>
-          <thead>
-            {headers.map((group, index) => (
-              <tr key={group.id} className="border-b border-subtle">
-                {selection && index === 0 && (
-                  <th rowSpan={headers.length} scope="col" className="px-2">
-                    <input
-                      type="checkbox"
-                      aria-label={t('selectPage')}
-                      checked={selected > 0 && selected === selectable.length}
-                      ref={node => { if (node) node.indeterminate = selected > 0 && selected < selectable.length }}
-                      disabled={state !== 'ready' || !selectable.length}
-                      onChange={event => toggle(selectable, event.target.checked)}
-                    />
+      <Table regionLabel={caption} aria-busy={busy} className="text-left">
+        <caption className="py-2 text-left font-semibold">{caption}</caption>
+        <TableHeader>
+          {headers.map((group, index) => (
+            <TableRow key={group.id}>
+              {selection && index === 0 && (
+                <th rowSpan={headers.length} scope="col" className="px-2">
+                  <input
+                    type="checkbox"
+                    aria-label={t('selectPage')}
+                    checked={selected > 0 && selected === selectable.length}
+                    ref={node => { if (node) node.indeterminate = selected > 0 && selected < selectable.length }}
+                    disabled={state !== 'ready' || !selectable.length}
+                    onChange={event => toggle(selectable, event.target.checked)}
+                  />
+                </th>
+              )}
+              {group.headers.map(header => {
+                const { column } = header
+                const order = column.getIsSorted()
+                const title = header.isPlaceholder ? null : flexRender(column.columnDef.header, header.getContext())
+                return (
+                  <th
+                    key={header.id}
+                    scope={header.colSpan > 1 ? 'colgroup' : 'col'}
+                    colSpan={header.colSpan}
+                    aria-sort={order === 'asc' ? 'ascending' : order === 'desc' ? 'descending' : undefined}
+                    className="h-row px-2"
+                  >
+                    {!header.isPlaceholder && column.getCanSort() ? (
+                      <button type="button" className="min-h-row" onClick={column.getToggleSortingHandler()}>
+                        {title} <span aria-hidden="true">{order === 'asc' ? '↑' : order === 'desc' ? '↓' : '↕'}</span>
+                      </button>
+                    ) : title}
                   </th>
-                )}
-                {group.headers.map(header => {
-                  const { column } = header
-                  const order = column.getIsSorted()
-                  const title = header.isPlaceholder ? null : flexRender(column.columnDef.header, header.getContext())
-                  return (
-                    <th
-                      key={header.id}
-                      scope={header.colSpan > 1 ? 'colgroup' : 'col'}
-                      colSpan={header.colSpan}
-                      aria-sort={order === 'asc' ? 'ascending' : order === 'desc' ? 'descending' : undefined}
-                      className="h-row px-2"
-                    >
-                      {!header.isPlaceholder && column.getCanSort() ? (
-                        <button type="button" className="min-h-touch" onClick={column.getToggleSortingHandler()}>
-                          {title} <span aria-hidden="true">{order === 'asc' ? '↑' : order === 'desc' ? '↓' : '↕'}</span>
-                        </button>
-                      ) : title}
-                    </th>
-                  )
-                })}
-              </tr>
-            ))}
-          </thead>
-          <tbody>
-            {page.map(row => (
-              <tr key={row.id} className="h-row border-b border-subtle">
-                {selection && (
-                  <td className="px-2">
-                    <input
-                      type="checkbox"
-                      aria-label={t('selectRow', { id: row.id })}
-                      checked={checked(row)}
-                      disabled={state !== 'ready' || !eligible(row)}
-                      onChange={event => toggle([row], event.target.checked)}
-                    />
-                  </td>
-                )}
-                {row.getVisibleCells().map(cell => (
-                  <td key={cell.id} className="px-2">{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>
-                ))}
-              </tr>
-            ))}
-            {!page.length && (
-              <tr>
-                <td colSpan={table.getVisibleLeafColumns().length + (selection ? 1 : 0)} className="p-4 text-center">
-                  <span role={state === 'error' ? 'alert' : 'status'}>{empty}</span>
+                )
+              })}
+            </TableRow>
+          ))}
+        </TableHeader>
+        <TableBody>
+          {page.map(row => (
+            <TableRow key={row.id} data-state={selection && checked(row) ? 'selected' : undefined}>
+              {selection && (
+                <td className="px-2">
+                  <input
+                    type="checkbox"
+                    aria-label={t('selectRow', { id: row.id })}
+                    checked={checked(row)}
+                    disabled={state !== 'ready' || !eligible(row)}
+                    onChange={event => toggle([row], event.target.checked)}
+                  />
                 </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+              )}
+              {row.getVisibleCells().map(cell => (
+                <td key={cell.id} className="px-2">{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>
+              ))}
+            </TableRow>
+          ))}
+          {!page.length && (
+            <TableRow>
+              <td colSpan={table.getVisibleLeafColumns().length + (selection ? 1 : 0)} className="p-4 text-center">
+                <span role={state === 'error' ? 'alert' : 'status'}>{empty}</span>
+              </td>
+            </TableRow>
+          )}
+        </TableBody>
+      </Table>
     </div>
   )
 }

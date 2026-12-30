@@ -7,9 +7,9 @@ export interface ButtonProps extends Omit<ComponentProps<'button'>, 'children'> 
 }
 
 const styles = {
-  primary: 'bg-action text-on-action',
-  secondary: 'border border-control bg-panel text-primary',
-  danger: 'bg-danger text-on-action',
+  primary: 'bg-primary text-primary-foreground enabled:hover:bg-primary-hover',
+  secondary: 'border border-transparent bg-muted text-foreground enabled:hover:border-input',
+  danger: 'bg-destructive text-destructive-foreground enabled:hover:underline',
 }
 
 export function Button({ label, intent, busy, disabled, type = 'button', className = '', ...props }: ButtonProps) {

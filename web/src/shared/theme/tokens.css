@@ -1,44 +1,65 @@
 :root {
   color-scheme: light;
-  --surface-canvas: #f5f6f8;
-  --surface-panel: #ffffff;
-  --text-primary: #1b1b1b;
-  --text-secondary: #515357;
-  --action-primary: #1455a0;
-  --text-on-action: #ffffff;
-  --status-success: #106435;
-  --status-warning: #804600;
-  --status-danger: #aa1826;
-  --status-info: #15599c;
-  --border-subtle: #d9dce0;
-  --border-control: #777b80;
-  --focus-ring: #004b92;
+  --background: #ffffff;
+  --card: #ffffff;
+  --muted: #f4f4f5;
+  --foreground: #18181b;
+  --muted-foreground: #52525b;
+  --border: #e4e4e7;
+  --input: #71717a;
+  --primary: #18181b;
+  --primary-foreground: #ffffff;
+  --primary-hover: #27272a;
+  --ring: #1d4ed8;
+  --success: #166534;
+  --warning: #92400e;
+  --destructive: #b91c1c;
+  --destructive-foreground: #ffffff;
+  --chart-2: #6d28d9;
+
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
+  --accent: var(--muted);
+  --accent-foreground: var(--foreground);
+  --info: var(--ring);
+  --chart-1: var(--info);
+
   --row-height: 2.5rem;
   --touch-size: 2.75rem;
-  --control-radius: 0.25rem;
-  --panel-radius: 0.5rem;
+  --control-radius: 0.5rem;
+  --panel-radius: 0.625rem;
   --overlay-radius: 0.75rem;
 }
 
-[data-theme="dark"] {
+:root[data-theme="dark"] {
   color-scheme: dark;
-  --surface-canvas: #161719;
-  --surface-panel: #232528;
-  --text-primary: #fafafa;
-  --text-secondary: #c0c5ca;
-  --action-primary: #91caff;
-  --text-on-action: #101920;
-  --status-success: #78de99;
-  --status-warning: #ffca80;
-  --status-danger: #ff9ca6;
-  --status-info: #96ccff;
-  --border-subtle: #404449;
-  --border-control: #9299a1;
-  --focus-ring: #ade0ff;
+  --background: #09090b;
+  --card: #18181b;
+  --muted: #27272a;
+  --foreground: #fafafa;
+  --muted-foreground: #a1a1aa;
+  --border: #3f3f46;
+  --input: #8b8b94;
+  --primary: #fafafa;
+  --primary-foreground: #18181b;
+  --primary-hover: #e4e4e7;
+  --ring: #93c5fd;
+  --success: #86efac;
+  --warning: #fcd34d;
+  --destructive: #fca5a5;
+  --destructive-foreground: #18181b;
+  --chart-2: #c4b5fd;
 }
 
-[data-density="compact"] { --row-height: 2rem; }
+:root[data-density="compact"] { --row-height: 2rem; }
+
+@media (pointer: coarse) {
+  :root, :root[data-density] { --row-height: var(--touch-size); }
+}
 
 @media (forced-colors: active) {
-  :root { --focus-ring: Highlight; }
+  :root[data-theme] { --ring: Highlight; }
 }

@@ -13,11 +13,12 @@ export default defineConfig(({ mode }) => {
         : []
   return {
     plugins: [react(), tailwindcss()],
-    resolve: { alias },
+    resolve: { alias: [...alias, { find: '@', replacement: new URL('./src', import.meta.url).pathname }] },
     build: {
       target: 'es2020',
       manifest: true,
-      minify: 'esbuild',
+      minify: 'terser',
+      terserOptions: { compress: { passes: 2 } },
     },
   }
 })

@@ -18,7 +18,7 @@ export function StatusText({ kind, label, detail }: StatusTextProps) {
   return (
     <span className={`inline-flex items-baseline gap-2 ${color}`}>
       <span aria-hidden="true" className="font-bold">{symbol}</span>
-      <span>{label}{detail && <span className="block text-sm text-secondary">{detail}</span>}</span>
+      <span>{label}{detail && <span className="block text-sm text-muted-foreground">{detail}</span>}</span>
     </span>
   )
 }

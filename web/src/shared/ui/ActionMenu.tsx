@@ -1,7 +1,9 @@
-import * as Menu from '@radix-ui/react-dropdown-menu'
-import type { ReactElement } from 'react'
+import type { ComponentProps, ReactElement } from 'react'
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+} from './primitives/dropdown-menu'
 
-export interface MenuItem extends Pick<Menu.DropdownMenuItemProps, 'disabled' | 'onSelect'> {
+export interface MenuItem extends Pick<ComponentProps<typeof DropdownMenuItem>, 'disabled' | 'onSelect'> {
   id: string
   label: string
   unavailableReason?: string
@@ -14,28 +16,22 @@ export interface ActionMenuProps {
 
 export function ActionMenu({ trigger, items }: ActionMenuProps) {
   return (
-    <Menu.Root>
-      <Menu.Trigger asChild>{trigger}</Menu.Trigger>
-      <Menu.Portal>
-        <Menu.Content
-          align="end"
-          sideOffset={4}
-          className="z-50 max-h-(--radix-dropdown-menu-content-available-height) max-w-[min(24rem,95vw)] overflow-auto rounded-panel border border-subtle bg-panel p-1 shadow-lg"
-        >
-          {items.map(({ id, label, unavailableReason, disabled, onSelect }) => (
-            <Menu.Item
-              key={id}
-              textValue={label}
-              disabled={disabled || Boolean(unavailableReason)}
-              onSelect={onSelect}
-              className="grid min-h-touch content-center rounded-control px-3 py-1 wrap-anywhere data-[highlighted]:bg-action data-[highlighted]:text-on-action data-[disabled]:text-secondary"
-            >
-              {label}
-              {unavailableReason && <span className="text-sm">{unavailableReason}</span>}
-            </Menu.Item>
-          ))}
-        </Menu.Content>
-      </Menu.Portal>
-    </Menu.Root>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-max max-w-[min(24rem,95vw)]">
+        {items.map(({ id, label, unavailableReason, disabled, onSelect }) => (
+          <DropdownMenuItem
+            key={id}
+            textValue={label}
+            disabled={disabled || Boolean(unavailableReason)}
+            onSelect={onSelect}
+            className="grid min-h-touch content-center gap-0 px-3 wrap-anywhere"
+          >
+            {label}
+            {unavailableReason && <span className="text-sm">{unavailableReason}</span>}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }

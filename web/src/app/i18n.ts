@@ -1,14 +1,10 @@
 import { createInstance, type BackendModule } from 'i18next'
 import { initReactI18next } from 'react-i18next'
-import en from '../locales/en/app.json'
-import zh from '../locales/zh/app.json'
+import { initialPreferences } from '@/shared/theme/preferences'
 
-const resources = import.meta.glob<Record<string, string>>(
-  ['../locales/*/*.json', '!../locales/*/app.json'],
-  { import: 'default' },
-)
+const resources = import.meta.glob<Record<string, unknown>>('../locales/*/*.json', { import: 'default' })
 
-const featureLocales: BackendModule = {
+const locales: BackendModule = {
   type: 'backend',
   init() {},
   read(language, namespace, done) {
@@ -22,12 +18,11 @@ const featureLocales: BackendModule = {
 }
 
 export const i18n = createInstance()
-export const ready = i18n.use(featureLocales).use(initReactI18next).init({
-  lng: new URLSearchParams(location.search).get("lang") === "en" ? "en" : "zh",
-  fallbackLng: 'en',
+export const ready = i18n.use(locales).use(initReactI18next).init({
+  lng: initialPreferences.language,
+  // Both catalogs have the same keys. Fetch only the selected locale on entry.
+  fallbackLng: false,
   supportedLngs: ['zh', 'en'],
-  partialBundledLanguages: true,
   ns: ['app'],
   defaultNS: 'app',
-  resources: { en: { app: en }, zh: { app: zh } },
 })
