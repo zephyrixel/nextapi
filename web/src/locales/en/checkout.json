@@ -1,9 +1,71 @@
 {
   "title": "Review order",
+  "wallet": "Back to wallet",
+  "missing": "A valid order number is required to resume payment. Open the original order or contact support.",
+  "unavailable": "Could not verify the original order. Check your sign-in and try again before paying.",
   "due": "Total due",
-  "unavailable": "Order unverified. Return to your orders.",
+  "total": "Order total",
+  "number": "Order number",
+  "product": "Product ID",
+  "expires": "Payment deadline",
+  "remaining": "Time left",
+  "state": "Payment status",
+  "benefits": "Fulfillment",
+  "status": {
+    "pending": "Awaiting payment",
+    "paid": "Paid",
+    "cancelled": "Cancelled",
+    "expired": "Expired",
+    "late": "Late payment",
+    "review": "Under review"
+  },
+  "fulfillment": {
+    "pending": "Pending",
+    "paused": "Paused",
+    "granted": "Granted",
+    "failed": "Failed",
+    "review": "Under review"
+  },
+  "delivery": {
+    "pending": "Payment received. Check back for your benefits. No further payment is needed.",
+    "paused": "Fulfillment is paused. Contact support with your order number.",
+    "granted": "Your benefits are available. Check your wallet or subscriptions.",
+    "failed": "Payment received, but fulfillment failed. Contact support with your order number.",
+    "review": "Payment received. Your benefits are under review. Check back later."
+  },
+  "detail": {
+    "cancelled": "This order was cancelled. If you were charged, refresh the status or contact support.",
+    "expired": "The payment window closed. If you were charged, check the original order again.",
+    "late": "Payment arrived after cancellation or expiry. Contact support with your order number. Do not pay again.",
+    "review": "The order is under review. Check back later and do not pay again.",
+    "paid": "Payment received. Fulfillment has yet to be verified."
+  },
+  "preparing": "Waiting for an update from the payment provider. You can check payment at any time.",
+  "elapsed": "The payment window has ended. Refresh to verify the latest order status.",
+  "unknown": "Status unverified. Refresh the order and do not pay again.",
   "query": "Check payment",
-  "pay": "Continue to payment",
+  "refresh": "Refresh order status",
   "scan": "Scan to pay",
-  "state": "Order status"
+  "scanHelp": "Scan with your selected payment app. Then choose Check payment.",
+  "actions": {
+    "redirect": "Continue to payment",
+    "component": "Open payment page",
+    "wechat_authorization": "Authorize WeChat Pay",
+    "wechat_bridge": "Open WeChat Pay"
+  },
+  "failure": {
+    "pay": "The payment provider's result is unclear. Refresh the order to check for a charge.",
+    "confirm": "Unable to check payment. Refresh the order and try again.",
+    "cancel": "Cancellation is unverified. Refresh the order to check."
+  },
+  "cancel": {
+    "hint": "No longer paying for this order?",
+    "open": "Cancel order",
+    "title": "Cancel order #{{id}}?",
+    "description": "Cancelling closes this payment. If you already paid, go back and check payment first.",
+    "keep": "Keep order",
+    "confirm": "Confirm cancellation"
+  },
+  "subscriptions": "View subscriptions",
+  "refund": "Request a refund"
 }
