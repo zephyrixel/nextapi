@@ -183,6 +183,13 @@ pub(super) fn price_dimension(dimension: &Dimension) -> Result<&'static str> {
     match dimension {
         Dimension::TotalTokens => Ok("total_tokens"),
         Dimension::ImageCount => Ok("images"),
+        Dimension::Video { height: 480 } => Ok("video_480p"),
+        Dimension::Video { height: 720 } => Ok("video_720p"),
+        Dimension::Video { height: 1080 } => Ok("video_1080p"),
+        Dimension::VideoTokens => Ok("video_tokens"),
+        Dimension::Speech => Ok("speech"),
+        Dimension::Audio => Ok("audio"),
+        Dimension::Realtime => Ok("realtime"),
         _ => Err(Error::Invalid),
     }
 }
@@ -389,7 +396,7 @@ impl PgStore {
             ARRAY(SELECT DISTINCT coalesce(a.provider,'') FROM inference_routes a
                   JOIN accounts owner ON owner.id=a.id
                   WHERE a.group_id=g.id AND a.model=r.model
-                    AND owner.cost_multiplier*10000<=coalesce(m.price_factor,1)*(10000-g.min_margin_bps-g.buffer_bps)) providers
+                    AND owner.cost_multiplier*10000<=coalesce(m.price_factor,1)*(SELECT factor FROM tariff_at(g.id,now()))*(10000-g.min_margin_bps-g.buffer_bps)) providers
             FROM routes r JOIN channels ch ON ch.group_id=r.group_id JOIN groups g ON g.id=r.group_id
             JOIN memberships m ON m.group_id=g.id AND m.user_id=$3
             LEFT JOIN LATERAL (SELECT id,basis_name FROM prices

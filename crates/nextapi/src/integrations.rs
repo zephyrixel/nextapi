@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, fs};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
+    #[serde(default)] detectors:BTreeMap<String,crate::http::moderation::DetectorConfig>,
     #[serde(default)]
     publication: crate::http::control::publication::Publication,
     origin: String,
@@ -52,6 +53,7 @@ impl Proxy {
 }
 
 pub struct Integrations {
+    pub detectors:BTreeMap<String,crate::http::moderation::Detector>,
     pub publication: crate::http::control::publication::Publication,
     pub proxies: BTreeMap<String, Proxy>,
     pub origin: String,
@@ -170,6 +172,7 @@ impl Integrations {
         }
         Ok(Self {
             publication: file.publication,
+            detectors:file.detectors.into_iter().map(|(name,c)|Ok((name,crate::http::moderation::Detector::new(c,local)?))).collect::<Result<_,&str>>()?,
             email: file
                 .email
                 .map(|c| crate::mail::Mailer::new(c, local))

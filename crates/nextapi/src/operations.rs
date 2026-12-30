@@ -1,0 +1,41 @@
+use crate::Services;
+use std::sync::OnceLock;
+use std::sync::RwLock;
+use std::time::{Duration,Instant};
+use storage::pg::operations::LogLevel;
+
+static LEVEL:OnceLock<RwLock<(Instant,u8)>>=OnceLock::new();
+
+pub fn update(config:&LogLevel) {
+    let level=match config.level.as_str(){"error"=>0,"info"=>2,"debug"=>3,_=>1};
+    if let Ok(mut slot)=LEVEL.get_or_init(||RwLock::new((Instant::now(),1))).write(){
+        *slot=(Instant::now()+Duration::from_secs(config.seconds.max(0) as u64),level);
+    }
+}
+
+// Only numeric metadata is allowed, even in debug mode. Never log URLs,
+// headers, request bodies or diagnostics from external services.
+pub fn record(id:u64,status:u16,start:Instant) {
+    let level=LEVEL.get().and_then(|v|v.read().ok()).filter(|v|v.0>Instant::now()).map_or(1,|v|v.1);
+    if status>=500 || (level>=1 && status>=400) || level>=2 {
+        if level==3{ eprintln!("request={id} status={status} duration_us={}",start.elapsed().as_micros()) }
+        else{eprintln!("request={id} status={status}")}
+    }
+}
+
+pub async fn maintain(app:Services){
+    let mut tick=tokio::time::interval(Duration::from_secs(10));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop{
+        tokio::select!{_=app.shutdown.cancelled()=>break,_=tick.tick()=>{}}
+        if let Ok(policy)=app.store.log_level().await{update(&policy)}
+        if app.store.prune_media().await.is_err(){eprintln!("media retention failed")}
+        if app.store.expire_moderation().await.is_err(){eprintln!("moderation expiry failed")}
+        if app.store.maintain_minutes().await.is_err(){eprintln!("minute aggregation failed")}
+        if let Some(mailer)=app.integrations().and_then(|i|i.email.as_ref()){
+            if app.store.schedule_reports().await.is_err() || mailer.deliver_notices(&app).await.is_err(){
+                eprintln!("report processing failed")
+            }
+        }
+    }
+}

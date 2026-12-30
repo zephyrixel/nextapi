@@ -196,7 +196,7 @@ impl PgStore {
             .bind(session).bind(account).bind(platform).fetch_optional(&mut *tx).await?.ok_or(Error::Forbidden)?;
         sqlx::query("INSERT INTO account_authorizations(account_id,provider,sealed,expires_at) VALUES($1,$2,$3,$4)
             ON CONFLICT(account_id) DO UPDATE SET provider=$2,sealed=$3,expires_at=$4,
-            generation=nextval('entity_id'),leased_until=NULL,checked_at=NULL,health='unknown',next_check=now(),proposed_models=NULL,sampled_models_at=NULL")
+            binding_id=excluded.binding_id,generation=nextval('entity_id'),leased_until=NULL,checked_at=NULL,health='unknown',next_check=now(),proposed_models=NULL,sampled_models_at=NULL")
             .bind(account).bind(provider).bind(sealed).bind(expires).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM probe_samples WHERE account_id=$1")
             .bind(account)

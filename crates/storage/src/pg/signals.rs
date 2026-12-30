@@ -205,8 +205,6 @@ impl PgStore {
             "DELETE FROM login_factors WHERE expires_at<=now()",
             "DELETE FROM authenticators WHERE pending_until<=now()",
             "DELETE FROM conversation_history WHERE call_id IN (SELECT call_id FROM conversation_history WHERE expires_at<=now() LIMIT 2000)",
-            "DELETE FROM gateway_errors WHERE call_id IN (SELECT call_id FROM gateway_errors WHERE observed_at<now()-interval '30 days' LIMIT 2000)",
-            "DELETE FROM probe_samples WHERE id IN (SELECT id FROM probe_samples WHERE sampled_at<now()-interval '30 days' LIMIT 2000)",
         ] {
             let count = sqlx::query(sql).execute(&mut *tx).await?.rows_affected();
             if count > 0 {

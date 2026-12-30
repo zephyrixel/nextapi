@@ -21,6 +21,8 @@ pub(crate) enum Decoder {
 }
 
 pub struct Exchange {
+    guard:crate::safeguard::Guardrail,
+    refused:bool,
     response: reqwest::Response,
     #[cfg(feature = "fixtures")]
     pull: Option<(AccountId, CallId)>,
@@ -53,6 +55,7 @@ fn check_response(response: &reqwest::Response, stream: bool) -> Result<(), Proo
 }
 
 impl Exchange {
+    pub fn refused(&self)->bool{self.refused}
     pub async fn next(&mut self, input: &Input) -> Result<Part, Proof> {
         loop {
             if let Some(part) = self.pending.pop_front() {
@@ -60,6 +63,7 @@ impl Exchange {
             }
             match self.response.chunk().await.map_err(|_| Proof::Unknown)? {
                 Some(chunk) => {
+                    if self.guard.push(&chunk){self.refused=true;return Err(Proof::Rejected)}
                     let parts = match self.decoder.as_mut().ok_or(Proof::Unknown)? {
                         Decoder::Embeddings(decoder) => decoder.push(&chunk),
                         Decoder::Generate(decoder) => {
@@ -78,6 +82,7 @@ impl Exchange {
                     self.pending.extend(parts.map_err(|_| Proof::Unknown)?);
                 }
                 None => {
+                    if self.guard.finish(){self.refused=true;return Err(Proof::Rejected)}
                     #[cfg(feature = "fixtures")]
                     if let Some(value) = self.response.headers().get("x-simulation-next-bound") {
                         let Some(Decoder::Chat(decoder)) = &mut self.decoder else {
@@ -123,6 +128,7 @@ impl Exchange {
         check_response(&response, stream)?;
         Ok(Self {
             response,
+            guard:Default::default(),refused:false,
             decoder: Some(decoder),
             pending: VecDeque::new(),
             #[cfg(feature = "fixtures")]

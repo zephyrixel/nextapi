@@ -25,6 +25,7 @@ tokio::task_local! {static REQUEST_ID:String;}
 
 pub async fn context(State(app): State<Services>, req: Request, next: Next) -> Response {
     let id = rand::random::<u64>();
+    let started=std::time::Instant::now();
     let request_id = id.to_string();
     REQUEST_ID
         .scope(request_id.clone(), async move {
@@ -82,6 +83,7 @@ pub async fn context(State(app): State<Services>, req: Request, next: Next) -> R
                 res.headers_mut().insert("content-type",axum::http::HeaderValue::from_static("application/json"));
                 *res.body_mut() = axum::body::Body::from(body.to_string());
             }
+            crate::operations::record(id,res.status().as_u16(),started);
             let headers = res.headers_mut();
             headers.insert("x-request-id", id.into());
             for (name, value) in [

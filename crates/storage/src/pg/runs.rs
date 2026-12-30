@@ -21,6 +21,7 @@ pub struct AdmissionTiming {
 
 #[derive(sqlx::FromRow)]
 struct Checked {
+    usage_only:bool, enforce_grant_window:bool, tariff_revision:Option<i64>,
     membership: i64,
     price_factor: String,
     window_id: Option<i64>,
@@ -52,13 +53,13 @@ async fn revalidate(
           AND u.enabled AND ($9 OR g.revision=$5)
         FOR SHARE OF k,u,m,g,cfg
     )
-    SELECT auth.window_id,auth.membership,auth.group_rpm,factor::text price_factor,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,
+    SELECT tar.usage_only,tar.enforce_grant_window,tar.revision tariff_revision,CASE WHEN tar.enforce_grant_window THEN auth.window_id END window_id,auth.membership,auth.group_rpm,factor::text price_factor,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,
         least(auth.expires_at,CASE WHEN NOT $9 THEN least(p.ends_at,
           (SELECT min(starts_at) FROM prices future WHERE future.group_id=$3
             AND future.model=p.model AND future.dimension=p.dimension
             AND (future.priority,-future.id)<(p.priority,-p.id) AND starts_at>now())) END) valid_until
-    FROM authorized auth CROSS JOIN prices p
-    CROSS JOIN LATERAL (SELECT CASE WHEN $9 THEN (SELECT price_factor FROM quotes WHERE id=$13) ELSE auth.price_factor END factor) frozen
+    FROM authorized auth CROSS JOIN prices p CROSS JOIN tariff_at($3,now()) tar
+    CROSS JOIN LATERAL (SELECT CASE WHEN $9 THEN (SELECT price_factor FROM quotes WHERE id=$13) ELSE (auth.price_factor*tar.factor)::ledger_amount END factor) frozen
     WHERE p.id=$7 AND p.group_id=$3 AND p.model=$8 AND p.dimension=$10
       AND EXISTS(SELECT FROM inference_routes a
         JOIN accounts owner ON owner.id=a.id
@@ -110,10 +111,10 @@ async fn reserve(
         .bind(account.get())
         .bind(&checked.price_factor)
         .bind(i.revision)
-        .bind(plan.affinity())
-        .execute(&mut **tx)
+        .bind(plan.affinity()).bind(checked.usage_only).bind(checked.tariff_revision).bind(checked.enforce_grant_window)
+        .fetch_optional(&mut **tx)
         .await?;
-    if lines.rows_affected() == 0 {
+    if lines.is_none() {
         return Err(Error::Denied);
     }
     Ok(())

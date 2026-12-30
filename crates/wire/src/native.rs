@@ -134,6 +134,10 @@ struct Text {
 }
 
 impl Generate {
+    pub fn prompt_text(&self,recent:usize)->String{
+        let start=if recent==0{0}else{self.contents.len().saturating_sub(recent)};
+        self.contents[start..].iter().flat_map(|c|c.parts.iter().map(|p|p.text.as_str())).collect::<Vec<_>>().join("\n")
+    }
     pub fn max_output(&self) -> Option<u32> {
         self.generation_config.as_ref().map(|c| c.max_output_tokens)
     }

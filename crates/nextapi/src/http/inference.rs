@@ -192,6 +192,7 @@ pub async fn infer(
 pub enum ResponseInput {
     Conversation(ResponsesRequest),
     Image(super::images::api::ImageTool),
+    Video(super::av::video::Read),
 }
 
 pub async fn responses(
@@ -201,6 +202,7 @@ pub async fn responses(
     Json(input): Json<ResponseInput>,
 ) -> Result<Response> {
     let input = match input {
+        ResponseInput::Video(input)=>return super::av::video::read(&app,&headers,material,input).await,
         ResponseInput::Image(tool) => {
             return super::images::api::tool(app, headers, material, tool).await;
         }
@@ -378,6 +380,9 @@ async fn invoke(
 impl Runtime for Call {
     type Error = DeliveryError;
     async fn start(&self, previous: Option<Lease>) -> Result<Permit, DeliveryError> {
+        let account=self.plan.candidate(previous).ok_or(ErrorCode::Unsatisfied)?;
+        super::moderation::inspect(&self.app,self.plan.invocation(),self.plan.affinity(),Some(account.get()),
+            super::moderation::Material::Prompt(&self.input)).await.map_err(|code|DeliveryError{code,cause:Some("content"),retry_after:None})?;
         let permit = self.acquire(previous).await?;
         if let Some(t) = &self.timing {
             t.admitted.get_or_init(Instant::now);
@@ -394,12 +399,15 @@ impl Runtime for Call {
             error,
         } = &mut result
         {
+            if *cause=="content"{
+                let _=super::moderation::provider_refusal(&self.app,self.plan.invocation(),self.plan.affinity()).await;
+            }
             error.cause = Some(match *cause {
                 "model_permission" | "authorization" | "upstream_limit" | "deadline"
-                | "unavailable" | "connect" | "open" => *cause,
+                | "unavailable" | "connect" | "open" | "content" => *cause,
                 _ => "delivery",
             });
-            if chat::retry(
+            if *cause!="content" && chat::retry(
                 *proof,
                 *bound,
                 lease.generation,

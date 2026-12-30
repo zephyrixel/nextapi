@@ -36,6 +36,7 @@ async fn submit(
     {
         return Err(ErrorCode::InvalidInput);
     }
+    super::moderation::inspect(app,&inv,None,None,super::moderation::Material::Media(&body.prompt,body.source.as_deref())).await?;
     let mut cmd = command(
         inv.user.get(),
         headers,
@@ -50,10 +51,10 @@ async fn submit(
         }
         return Ok(app.store.enqueue_image(cmd, inv, alias).await?);
     };
-    let (provider, model) = config
+    let (provider, protocol, model) = config
         .oauth
         .iter()
-        .find_map(|(name, p)| p.route(&alias, "images").map(|(_, m)| (name, m)))
+        .find_map(|(name, p)| ["images","gemini_batch","vertex_batch"].into_iter().find_map(|op|p.route(&alias,op).map(|(_,m)|(name,op,m))))
         .ok_or(ErrorCode::Unsatisfied)?;
     let batch = inv.id.get();
     cmd.target = Some(batch);
@@ -72,7 +73,7 @@ async fn submit(
             cmd,
             inv,
             Batch {
-                provider,
+                provider,protocol,
                 alias: &alias,
                 upstream: &model.upstream,
                 count,
@@ -105,7 +106,7 @@ async fn download(app: &Services, inv: &Invocation, id: i64, batch: bool) -> Res
         ("application/zip", bytes)
     } else {
         let task = app.store.image(inv, id, ImageAction::Content).await?;
-        let mime = if task.platform == "openai" {
+        let mime = if matches!(task.platform.as_str(),"openai"|"gemini") {
             "image/png"
         } else {
             "image/svg+xml"
@@ -130,7 +131,7 @@ fn zip_batch(items: Vec<Image>) -> zip::result::ZipResult<Vec<u8>> {
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     for item in items {
         if let Some(bytes) = item.output {
-            let extension = if item.platform == "openai" {
+            let extension = if matches!(item.platform.as_str(),"openai"|"gemini") {
                 "png"
             } else {
                 "svg"

@@ -6,6 +6,7 @@ use runs::Admission;
 pub struct Batch<'a> {
     pub alias: &'a str,
     pub provider: &'a str,
+    pub protocol:&'a str,
     pub upstream: &'a str,
     pub count: u8,
     pub sealed: Vec<u8>,
@@ -19,6 +20,7 @@ pub struct Pending {
     pub alias: String,
     pub upstream: String,
     pub sealed: Vec<u8>,
+    pub protocol:String,
 }
 
 impl PgStore {
@@ -69,13 +71,13 @@ impl PgStore {
             };
             let result=sqlx::query("WITH expiry AS (
                 UPDATE calls SET expires_at=clock_timestamp()+interval '10 minutes' WHERE id=$1 RETURNING expires_at
-            ) INSERT INTO image_jobs(call_id,batch_id,owner_id,grant_id,group_id,account_id,platform,expires_at,retain_until,provider,upstream,authorization_generation,sealed,storage_profile)
-              SELECT $1,$2,$3,$4,$5,$6,'openai',e.expires_at,now()+make_interval(hours=>s.retention_hours),$7,$8,$9,$10,s.id
+            ) INSERT INTO image_jobs(call_id,batch_id,owner_id,grant_id,group_id,account_id,platform,expires_at,retain_until,provider,upstream,authorization_generation,sealed,storage_profile,binding_id,protocol)
+              SELECT $1,$2,$3,$4,$5,$6,$11,e.expires_at,now()+make_interval(hours=>s.retention_hours),$7,$8,$9,$10,s.id,(SELECT binding_id FROM account_authorizations WHERE account_id=$6 AND generation=$9),$12
               FROM expiry e CROSS JOIN image_stores s WHERE s.active
               AND (SELECT count(*) FROM image_jobs WHERE owner_id=$3 AND state IN ('queued','sending'))<16
               AND (SELECT count(*) FROM image_jobs WHERE account_id=$6 AND state IN ('queued','sending'))<64")
               .bind(inv.id.get()).bind(w.id).bind(inv.user.get()).bind(inv.grant.get()).bind(inv.group.get()).bind(lease.account.get())
-              .bind(batch.provider).bind(batch.upstream).bind(plan.authorization(lease.account)).bind(&batch.sealed).execute(&mut *w.tx).await?;
+              .bind(batch.provider).bind(batch.upstream).bind(plan.authorization(lease.account)).bind(&batch.sealed).bind(plan.route().platform.as_str()).bind(batch.protocol).execute(&mut *w.tx).await?;
             if result.rows_affected() != 1 {
                 return Err(Error::Rate);
             }
@@ -86,7 +88,7 @@ impl PgStore {
 
     pub async fn claim_image(&self) -> Result<Option<Pending>> {
         let mut tx = self.ordinary.begin().await?;
-        let Some(job)=sqlx::query_as::<_,Pending>("SELECT j.call_id id,j.batch_id,j.account_id account,j.provider,c.model alias,j.upstream,j.sealed
+        let Some(job)=sqlx::query_as::<_,Pending>("SELECT j.call_id id,j.batch_id,j.account_id account,j.provider,c.model alias,j.upstream,j.sealed,coalesce(j.protocol,'images') protocol
             FROM image_jobs j JOIN calls c ON c.id=j.call_id
             WHERE j.provider IS NOT NULL AND j.state='queued' AND c.state='running' AND j.expires_at>clock_timestamp()
             AND NOT EXISTS(SELECT FROM image_jobs s WHERE s.account_id=j.account_id AND s.state='sending')
@@ -115,7 +117,7 @@ impl PgStore {
             JOIN groups g ON g.id=j.group_id AND g.revision=q.revision
             JOIN accounts owner ON owner.id=j.account_id
             JOIN inference_routes r ON r.id=j.account_id AND r.group_id=j.group_id AND r.model=c.model
-            JOIN account_authorizations h ON h.account_id=r.id AND h.generation=j.authorization_generation AND h.provider=j.provider
+            JOIN account_authorizations h ON h.account_id=r.id AND h.binding_id=j.binding_id AND h.provider=j.provider
             JOIN operator_settings cfg ON cfg.section='gateway' AND cfg.enabled
             WHERE j.call_id=$1 AND j.state='sending' AND j.expires_at>clock_timestamp()+interval '120 seconds'
                 AND k.active AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp()) AND c.state='running'
@@ -150,7 +152,7 @@ impl PgStore {
             }
             _ => return Err(Error::Invalid),
         };
-        sqlx::query("UPDATE image_jobs SET state=$2,output=$3 WHERE call_id=$1 AND state='sending' AND expires_at>clock_timestamp() RETURNING call_id")
+        sqlx::query("UPDATE image_jobs SET state=$2,output=$3,expires_at=now(),retain_until=CASE WHEN platform='gemini' THEN now()+make_interval(hours=>(SELECT retention_hours FROM image_stores WHERE id=storage_profile)) ELSE retain_until END WHERE call_id=$1 AND state='sending' AND expires_at>clock_timestamp() RETURNING call_id")
             .bind(id).bind(state).bind(output).fetch_optional(&mut *tx).await?.ok_or(Error::Stale)?;
         finish::apply(
             &mut tx,

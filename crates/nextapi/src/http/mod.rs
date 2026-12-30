@@ -7,6 +7,9 @@ pub mod federation;
 mod health;
 pub(crate) use health::Rejections;
 mod images;
+mod av;
+pub(crate) use av::video::worker as media_worker;
+pub(crate) mod moderation;
 mod inference;
 pub(crate) use inference::AdmissionLanes;
 pub mod mcp;
@@ -47,6 +50,9 @@ pub fn routes(app: Services) -> Router {
     use axum::routing::put;
     use control::{community, overview, promotions};
     let control = Router::new()
+        .merge(control::growth::routes())
+        .merge(control::moderation::routes())
+        .merge(control::operations::routes())
         .route(
             "/admin/promotions",
             get(promotions::list).post(promotions::create),
@@ -318,6 +324,7 @@ pub fn routes(app: Services) -> Router {
     let control = control.route("/orders/{id}/notice", post(commerce::simulate_notice));
     let control = control.route_layer(middleware::from_fn_with_state(app.clone(), common::origin));
     let routes = Router::new()
+        .merge(av::routes())
         .route(
             "/v1/images/edits",
             post(images::api::edit).layer(DefaultBodyLimit::max(8 * 1024 * 1024 + 16384)),

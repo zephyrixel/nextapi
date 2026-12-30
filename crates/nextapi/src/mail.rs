@@ -279,3 +279,18 @@ impl Submission {
         Ok(())
     }
 }
+
+impl Mailer {
+    pub async fn deliver_notices(&self,app:&Services)->Result<(),storage::StorageError>{
+        for _ in 0..10 {
+            let Some(job)=app.store.next_notice().await? else{break};
+            let ok=self.client.post(&self.config.endpoint).bearer_auth(&self.config.api_key)
+                .header("Idempotency-Key",format!("notice/{}",job.id))
+                .json(&serde_json::json!({"from":self.config.sender,"to":[job.recipient],
+                    "subject":format!("NextAPI · {}",job.kind),"text":job.detail}))
+                .send().await.is_ok_and(|reply|reply.status().is_success());
+            app.store.sent_notice(&job,ok).await?;
+        }
+        Ok(())
+    }
+}

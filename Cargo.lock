@@ -1431,6 +1431,7 @@ dependencies = [
  "commerce",
  "core-types",
  "flate2",
+ "futures-util",
  "gateway",
  "hex",
  "inference",
@@ -1451,6 +1452,7 @@ dependencies = [
  "storage",
  "tokio",
  "tokio-stream",
+ "tokio-tungstenite",
  "tokio-util",
  "totp-rs",
  "tower",
@@ -2546,9 +2548,12 @@ dependencies = [
  "ledger",
  "pool",
  "redis",
+ "serde",
+ "serde_json",
  "sqlx",
  "thiserror",
  "tokio",
+ "utoipa",
 ]
 
 [[package]]

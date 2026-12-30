@@ -94,7 +94,7 @@ impl PgStore {
                    (EXISTS(SELECT FROM account_groups WHERE account_id=a.id) AND NOT EXISTS(
                       SELECT FROM account_groups WHERE account_id=a.id AND group_id<>ALL($4))))
                 ORDER BY a.id FOR UPDATE OF a)
-                UPDATE accounts SET revision=revision+1,proxy_name=$3,probe_seconds=$5,paused_until=$6 WHERE id IN (SELECT id FROM selected)")
+                UPDATE accounts SET probe_template=NULL,probe_revision=NULL,revision=revision+1,proxy_name=$3,probe_seconds=$5,paused_until=$6 WHERE id IN (SELECT id FROM selected)")
                 .bind(policy.accounts).bind(policy.revisions).bind(policy.proxy).bind(policy.allowed).bind(policy.seconds).bind(policy.paused_until)
                 .execute(&mut *w.tx).await?;
             if updated.rows_affected() != policy.accounts.len() as u64 {

@@ -28,6 +28,7 @@ impl Interrupted {
 impl From<Failure> for Interrupted {
     fn from(error: Failure) -> Self {
         match error {
+            Failure::Content => Self::new(Proof::Rejected,"content",ErrorCode::Forbidden),
             Failure::NotSent => Self::new(Proof::NotSent, "connect", ErrorCode::Unavailable),
             Failure::Forbidden => {
                 Self::new(Proof::Rejected, "model_permission", ErrorCode::Upstream)
@@ -212,7 +213,9 @@ impl Call {
             let part = exchange
                 .next(&self.input)
                 .await
-                .map_err(|_| Interrupted::unknown("incomplete"))?;
+                .map_err(|_| if exchange.refused(){
+                    Interrupted::new(if *bound {Proof::Unknown}else{Proof::Rejected},"content",ErrorCode::Forbidden)
+                }else{Interrupted::unknown("incomplete")})?;
             if let Some(t) = &self.timing {
                 t.upstream_frame.get_or_init(Instant::now);
             }
