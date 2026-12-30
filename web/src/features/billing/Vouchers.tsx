@@ -1,73 +1,75 @@
-import { Promotions } from './Promotions'
-import { useState } from 'react'
-import { useMutation } from '@tanstack/react-query'
+import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { api, type Schema } from '../../api/http'
-import { useRead } from '../../api/useRead'
-import { Button } from '../../shared/ui/Button'
-import { Field } from '../../shared/ui/Field'
-import { RequestStatus } from '../../shared/ui/RequestStatus'
+import type { Schema } from '@/api/http'
+import { Choices, Clock, Command, LoadMore, Metric, PageHeader, ReadState, Records, useResource } from '@/features/ops/admin'
+import { Button } from '@/shared/ui/Button'
+import { Dialog } from '@/shared/ui/Dialog'
+import { Field } from '@/shared/ui/Field'
+import { Input } from '@/shared/ui/primitives/input'
+import { Delivery, Issue } from './Issue'
 
-function Issue({ refresh }: { refresh: () => void }) {
-  const { t } = useTranslation('billing')
-  const [registration, setRegistration] = useState(false)
-  const [intent, setIntent] = useState(() => crypto.randomUUID())
-  const issue = useMutation({
-    gcTime: 0,
-    mutationFn: (body: Schema['VoucherIssue']) => api('issueVoucher', {
-      header: { 'Idempotency-Key': intent }, body,
-    }),
-    onSuccess: refresh,
-  })
-  if (issue.data) return <div className="panel grid min-w-0 gap-3">
-    <p role="status">#{issue.data.id} · {t(issue.data.delivery ? 'copyNow' : 'alreadyIssued')}</p>
-    <code className="select-all break-all">{issue.data.delivery}</code>
-    <Button label={t('done')} intent="secondary" onClick={() => { issue.reset(); setIntent(crypto.randomUUID()) }} />
-  </div>
-  return <form className="panel grid gap-4" onChange={() => setIntent(crypto.randomUUID())} onSubmit={e => {
-    e.preventDefault()
-    const fields = new FormData(e.currentTarget)
-    const beneficiary = String(fields.get('owner') ?? '')
-    if (!beneficiary && !registration && !confirm(t('anyone'))) return
-    issue.mutate({
-      registration_only: registration, beneficiary: beneficiary || null, expires_at: new Date(String(fields.get('expires'))).toISOString(),
-      amount: { currency: 'USD', amount: String(fields.get('amount')) },
-    })
-  }}>
-    <fieldset className="grid min-w-0 gap-3 sm:grid-cols-3" disabled={issue.isPending}>
-      <Field label={t('value')} control={<input className="control" name="amount" required inputMode="decimal" pattern="[0-9]+([.][0-9]+)?" />} />
-      <Field label={t('owner')} control={<input className="control" disabled={registration} name="owner" inputMode="numeric" pattern="[0-9]+" />} />
-      <Field label={t('expires')} control={<input className="control" name="expires" required type="datetime-local" />} />
-      <label><input type="checkbox" checked={registration} onChange={e => setRegistration(e.target.checked)} /> {t('registration')}</label>
-    </fieldset>
-    <Button label={t('issue')} busy={issue.isPending} type="submit" intent="primary" />
-    <RequestStatus state={issue} />
-  </form>
-}
+const Promotions = lazy(() => import('./Promotions'))
 
 export function Vouchers() {
-  const { t, i18n } = useTranslation('billing')
-  const [cursor, setCursor] = useState<string>()
-  const list = useRead('listVouchers', { query: cursor ? { cursor } : {} })
-  const refresh = () => cursor ? setCursor(undefined) : void list.refetch()
-  const revoke = useMutation({
-    mutationFn: (id: string) => api('revokeVoucher', { path: { id }, header: { 'Idempotency-Key': crypto.randomUUID() } }),
-    onSettled: () => list.refetch(),
-  })
-  return <section className="grid min-w-0 gap-4">
-    <h1 className="page-title">{t('vouchers')}</h1>
-    <Issue refresh={refresh} />
-    <RequestStatus state={list} />
-    <RequestStatus state={revoke} />
-    {list.data?.items.map(row => <article className="panel flex flex-wrap items-center justify-between gap-2 break-all" key={row.id}>
-      <span>#{row.id} {row.registration_only && t('registration')} · {row.amount} USD · {t('voucher.' + row.state)}</span>
-      <span>{t(row.redeemed_at ? 'redeemedBy' : 'owner')} · {row.redeemed_by ?? row.beneficiary ?? '—'}</span>
-      <time>{new Date(row.redeemed_at ?? row.expires_at).toLocaleString(i18n.language)}</time>
-      {row.state === 'active' && <Button intent="danger" label={t('revoke')} disabled={revoke.isPending}
-        onClick={() => { if (confirm(t('confirmRevoke'))) revoke.mutate(row.id) }} />}
-    </article>)}
-    {list.data?.next_cursor && <Button label={t('next')} intent="secondary" onClick={() => setCursor(list.data?.next_cursor ?? undefined)} />}
-    {cursor && <Button label={t('first')} intent="secondary" onClick={() => setCursor(undefined)} />}
-    <Promotions />
-  </section>
+  const { t } = useTranslation('billing')
+  const [tab, setTab] = useState('vouchers')
+  const [issuing, setIssuing] = useState(false)
+  const [delivery, setDelivery] = useState<Schema['Voucher']>()
+  return <>
+    <PageHeader action={tab === 'vouchers' && <Dialog title={t('issue')} description={t('issueHint')} open={issuing}
+      onOpenChange={setIssuing} trigger={<Button label={t('issue')} intent="primary" />}>
+      {issuing && <Issue done={value => { setIssuing(false); setDelivery(value) }} />}
+    </Dialog>} />
+    {delivery && <Delivery value={delivery} close={() => setDelivery(undefined)} />}
+    <Choices value={tab} onChange={setTab} label={t('vouchers')} options={[['vouchers', t('vouchers')], ['promotions', t('promotions')]]} />
+    {tab === 'vouchers' ? <Directory /> : <Suspense fallback={t('app:loading')}><Promotions /></Suspense>}
+  </>
+}
+
+function Directory() {
+  const { t } = useTranslation('billing')
+  const [cursor, setCursor] = useState('')
+  const [selected, setSelected] = useState<string[]>([])
+  const [expire, setExpire] = useState(false)
+  const counts = useResource('voucherCounts', {})
+  const list = useResource('listVouchers', { query: cursor ? { cursor } : {} })
+  const active = list.data?.items.filter(v => v.state === 'active' && selected.includes(v.id)) ?? []
+  const page = (key: string) => { setCursor(key); setSelected([]) }
+  return <>
+    <ReadState query={counts} />
+    {counts.data && <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+      {(['total','used','expired','revoked'] as const).map(k => <Metric key={k} label={t(k)}>{counts.data?.[k]}</Metric>)}
+    </div>}
+    <ReadState query={list} />
+    {list.data && <>
+      {active.length > 0 && <Command key={active.map(v => v.id).join()} op="editVouchers" action="edit_vouchers" label={t('batch')} danger
+        invalidate={['listVouchers', 'voucherCounts']} confirm={data => t(expire ? 'expire' : 'revoke') + ' · ' + active.map(v => v.id).join(', ') + ' ' + (data.get('expires_at') ?? '')}
+        params={(data, header) => {
+          const ids = active.map(v => v.id)
+          const body: Schema['VoucherBatch'] = expire
+            ? { action: 'expire', ids, expires_at: new Date(String(data.get('expires_at'))).toISOString() }
+            : { action: 'revoke', ids }
+          return { header, body }
+        }} onDone={() => setSelected([])}>
+        <Field label={t('batch')} control={<select className="control" value={expire ? 'expire' : 'revoke'} onChange={e => setExpire(e.target.value === 'expire')}>
+          <option value="revoke">{t('revoke')}</option><option value="expire">{t('expire')}</option>
+        </select>} />
+        {expire && <Field label={t('expires')} control={<Input type="datetime-local" required name="expires_at" />} />}
+      </Command>}
+      <Records rows={list.data.items} caption={t('vouchers')} getRowId={v => v.id} columns={[
+        { header: 'ID', cell: ({ row: { original: v } }) => <label className="flex min-h-touch items-center gap-2">
+          {v.state === 'active' && <input type="checkbox" checked={selected.includes(v.id)} aria-label={t('app:selectRow', { id: v.id })}
+            onChange={e => setSelected(e.target.checked ? [...selected, v.id] : selected.filter(id => id !== v.id))} />}#{v.id}</label> },
+        { header: t('status'), accessorFn: v => t('voucher.' + v.state, { defaultValue: v.state }) },
+        { header: t('value'), accessorFn: v => v.concurrency ? t('concurrency') + ' ' + v.concurrency : v.amount },
+        { header: t('benefit'), accessorFn: v => v.days ? '#' + v.group_id + ' · ' + v.days + ' ' + t('days') : v.registration_only ? t('registration') : v.beneficiary ?? '—' },
+        { header: t('redeemedBy'), accessorFn: v => v.redeemed_by ?? '—' },
+        { header: t('expires'), cell: ({ row }) => <Clock value={row.original.expires_at} /> },
+        { header: t('action'), cell: ({ row: { original: v } }) => v.state === 'active' && <Command op="revokeVoucher" action="revoke_voucher"
+          danger label={t('revoke')} confirm={t('confirmRevoke') + ' #' + v.id} params={(_, header) => ({ header, path: { id: v.id } })}
+          invalidate={['listVouchers','voucherCounts']} /> },
+      ]} />
+      <LoadMore cursor={list.data.next_cursor} next={page} back={cursor ? () => page('') : undefined} />
+    </>}
+  </>
 }

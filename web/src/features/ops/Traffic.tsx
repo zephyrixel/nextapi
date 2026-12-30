@@ -1,89 +1,74 @@
-import { Resolution } from '../billing/Reviews'
-import { useState } from 'react'
-import { useMutation } from '@tanstack/react-query'
-import { Link, useParams } from 'react-router'
+import { lazy, Suspense, useState } from 'react'
+import { Link, useLocation, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { api, type Params } from '../../api/http'
-import { useRead } from '../../api/useRead'
-import { Button } from '../../shared/ui/Button'
-import { Field } from '../../shared/ui/Field'
-import { RequestStatus } from '../../shared/ui/RequestStatus'
+import { Button } from '@/shared/ui/Button'
+import { Field } from '@/shared/ui/Field'
+import { Input } from '@/shared/ui/primitives/input'
+import { Choices, Clock, Command, Filters, PageHeader, ReadState, Records, Section, useResource } from './admin'
+import { scalarParams } from './scalar'
+import { Hourly } from './Hourly'
+
+const Minutes = lazy(() => import('./Minutes'))
+const keys = ['group_id','user_id','grant_id'] as const
 
 export function UsageExplorer() {
-  const { t, i18n } = useTranslation('ops')
-  const [query, setQuery] = useState<Params<'traffic'>['query']>({})
-  const traffic = useRead('traffic', { query: query ?? {} })
-  const data = traffic.data
-  const resolve = useMutation({
-    mutationFn: (id: string) => api('acknowledgeAlert', {
-      path: { id }, body: 'resolve_error', header: { 'Idempotency-Key': crypto.randomUUID() },
-    }), onSettled: () => traffic.refetch(),
-  })
-  return <div className="grid min-w-0 gap-4">
-    <h1 className="page-title">{t('traffic')}</h1>
-    <form className="panel grid min-w-0 gap-3 sm:grid-cols-4 sm:items-end" onSubmit={event => {
-      event.preventDefault()
-      const fields = new FormData(event.currentTarget)
-      setQuery(Object.fromEntries([...fields].filter(([,value]) => !!value)))
-    }}>
-      {(['group_id','user_id','grant_id'] as const).map(key => <Field key={key} label={t(key)} control={
-        <input className="control" name={key} inputMode="numeric" pattern="[0-9]+" />
-      } />)}
-      <Button type="submit" intent="primary" label={t('filter')} busy={traffic.isFetching} />
-    </form>
-    <RequestStatus state={traffic} />
-    {data && <>
-      <section className="panel grid gap-2">
-        <h2 className="text-lg font-semibold">{t('requests')} · {data.total} · {data.charged} USD</h2>
-        <p className="text-sm text-secondary">{t('latencies')}</p>
-        <ul className="grid gap-2">
-          {data.hours.map(h => <li className="flex flex-wrap justify-between gap-2 border-t border-subtle pt-2 tabular-nums" key={h.hour}>
-            <time>{new Date(h.hour).toLocaleString(i18n.language)}</time>
-            <span>{h.requests} · {t('failed')} {h.failed}</span>
-            <span>{h.p50_ms ?? '—'} / {h.p95_ms ?? '—'} / {h.p99_ms ?? '—'} ms</span>
-          </li>)}
-        </ul>
-      </section>
-      <div className="grid items-start gap-4 lg:grid-cols-2">
-        <section className="panel grid min-w-0 gap-3">
-          <h2 className="text-lg font-semibold">{t('errors')}</h2>
-          <RequestStatus state={resolve} />
-          {!data.errors.length && <p>{t('empty', { ns: 'app' })}</p>}
-          {data.errors.map(e => <article key={e.call_id} className="grid gap-1 border-t border-subtle pt-2">
-            <strong>#{e.call_id} · {e.cause} · {e.duration_ms} ms</strong>
-            <p className="text-sm text-secondary">{new Date(e.at).toLocaleString(i18n.language)} · {t('user_id')} {e.user_id} · {t('grant_id')} {e.grant_id}</p>
-            {e.resolved ? <p>{t('resolved')}</p> : <Button disabled={resolve.isPending} intent="secondary" label={t('resolve')} onClick={() => resolve.mutate(e.call_id)} />}
-          </article>)}
-        </section>
-        <section className="panel grid min-w-0 gap-3">
-          <h2 className="text-lg font-semibold">{t('recent')}</h2>
-          {data.calls.map(c => <Link key={c.call_id} to={'/admin/calls/' + c.call_id} className="grid gap-1 break-all border-t border-subtle pt-2">
-            <span className="text-action underline">#{c.call_id} · {c.model}</span>
-            <span className="text-sm">{c.state} · {c.amount ?? '—'} USD · {t('attempts')} {c.attempts}</span>
-          </Link>)}
-        </section>
-      </div>
-    </>}
-  </div>
-}
-
-export function CallTimeline() {
   const { t } = useTranslation('ops')
-  const { id = '' } = useParams()
-  const request = useRead('diagnoseCall', { path: { id } })
-  const data = request.data
-  return <div className="mx-auto grid max-w-2xl gap-4">
-    <h1 className="page-title">{t('timeline')} · #{id}</h1>
-    <RequestStatus state={request} />
-    {data && <section className="panel grid min-w-0 gap-4 break-words">
-      <h2 className="font-semibold">{data.call.model} · {data.call.billing_status} · {data.call.amount ?? '—'} USD</h2>
-      <Resolution data={data} refresh={() => void request.refetch()} />
-      {data.attempts.map(a => <article key={a.id} className="grid gap-2 border-t border-subtle pt-2">
-        <h3>#{a.sequence} · {t('account')} {a.account_id} · {a.acceptance}</h3>
-        <p>{a.cause} · {a.cost?.amount ?? '—'} USD</p>
-        <p>{t('first')} {a.first_output_ms ?? '—'} ms · {t('duration')} {data.stages.find(s => s.name === 'attempt_' + a.sequence)?.duration_ms ?? '—'} ms</p>
-      </article>)}
-    </section>}
-    <Link className="text-action underline" to="/admin/usage">{t('traffic')}</Link>
-  </div>
+  const { state } = useLocation()
+  const [params, setParams] = useSearchParams()
+  const [tab, setTab] = useState('hours')
+  const group_id = params.get('group_id')
+  const user_id = params.get('user_id')
+  const grant_id = params.get('grant_id')
+  const query = { ...group_id && { group_id }, ...user_id && { user_id }, ...grant_id && { grant_id } }
+  const traffic = useResource('traffic', { query })
+  const data = traffic.data
+  const clean = new URLSearchParams()
+  for (const key of keys) {
+    const value = params.get(key)
+    if (value && /^[1-9]\d*$/.test(value)) clean.set(key, value)
+  }
+  const origin = '/admin/usage' + (clean.size ? '?' + clean.toString() : '')
+  return <>
+    <PageHeader title={t('traffic')} description={data && <Clock value={data.as_of} />} />
+    <Filters label={t('traffic')}><form className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto]" key={params.toString()} onSubmit={e => {
+      e.preventDefault()
+      const form = new FormData(e.currentTarget)
+      const next = new URLSearchParams()
+      for (const key of keys) if (form.get(key)) next.set(key, String(form.get(key)))
+      setParams(next)
+    }}>
+      {keys.map(key => <Field key={key} label={t(key)} control={<Input name={key} defaultValue={params.get(key) ?? ''} inputMode="numeric" pattern="[1-9][0-9]*" />} />)}
+      <Button type="submit" label={t('filter')} intent="primary" busy={traffic.isFetching} />
+    </form></Filters>
+    <ReadState query={traffic} />
+    <Choices label={t('traffic')} value={tab} onChange={setTab} options={[['hours', t('byHour')], ['minutes', t('drill')], ['visibility', t('visibility')]]} />
+    {tab === 'hours' && data && <Hourly data={data} />}
+    {tab === 'minutes' && <Suspense fallback={t('app:loading')}><Minutes key={origin} scope={query} /></Suspense>}
+    {tab === 'visibility' && <Section title={t('visibility')}>
+      <Command op="showFailures" label={t('save')} action="error_visibility" confirm={f => t('visibility') + ' · ' + t(f.get('show') === 'yes' ? 'yes' : 'no')}
+        params={(f, header) => scalarParams('showFailures', { header, body: f.get('show') === 'yes' })}>
+        <Field label={t('publicErrors')} control={<select className="control" name="show" defaultValue="" required>
+          <option value="">—</option><option value="yes">{t('yes')}</option><option value="no">{t('no')}</option>
+        </select>} />
+      </Command>
+      <p>{t('rebuildUnavailable')}</p>
+    </Section>}
+    {data && <>
+      <Records focusId={typeof state?.focus === 'string' ? state.focus : undefined} caption={t('recentHint')} rows={data.calls} getRowId={c => c.call_id} pageSize={20} columns={[
+        { header: t('timeline'), cell: ({ row }) => <Link data-focus-id={row.id} className="inline-flex min-h-touch items-center font-mono" state={{ origin, focus: row.id }}
+          to={`/admin/calls/${encodeURIComponent(row.id)}`}>#{row.id}</Link> },
+        { header: t('time'), cell: ({ row }) => <Clock value={row.original.created_at} /> },
+        { header: t('user_id'), accessorKey: 'user_id' }, { header: t('model'), accessorKey: 'model' },
+        { header: t('state'), accessorKey: 'state' }, { header: t('attempts'), accessorKey: 'attempts' },
+        { header: t('charge'), accessorFn: c => c.amount == null ? '—' : c.amount + ' USD' },
+      ]} />
+      <Records caption={t('errors')} rows={data.errors} getRowId={e => e.call_id} pageSize={10} columns={[
+        { header: t('time'), cell: ({ row }) => <Clock value={row.original.at} /> }, { header: t('timeline'), accessorKey: 'call_id' },
+        { header: t('cause'), accessorKey: 'cause' }, { header: t('duration') + ' (ms)', accessorKey: 'duration_ms' },
+        { header: t('action'), cell: ({ row }) => row.original.resolved ? t('resolved') : <Command op="acknowledgeAlert"
+          action="resolve_error" label={t('resolve')} invalidate={['traffic']}
+          params={(_, header) => ({ header, path: { id: row.id }, body: 'resolve_error' as const })} /> },
+      ]} />
+    </>}
+  </>
 }

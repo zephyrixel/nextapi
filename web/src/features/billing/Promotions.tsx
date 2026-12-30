@@ -1,95 +1,94 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useMutation } from '@tanstack/react-query'
-import { api, type Schema } from '../../api/http'
-import { useRead } from '../../api/useRead'
-import { Button } from '../../shared/ui/Button'
-import { Field } from '../../shared/ui/Field'
-import { RequestStatus } from '../../shared/ui/RequestStatus'
+import type { Schema } from '@/api/http'
+import { ListDetail, Clock, Command, LoadMore, ReadState, Records, Section, useResource } from '@/features/ops/admin'
+import { Button } from '@/shared/ui/Button'
+import { Field } from '@/shared/ui/Field'
+import { Input } from '@/shared/ui/primitives/input'
+import { Delivery } from './Issue'
 
-type Campaign = Schema['Promotion']
-
-function Editor({ row, close }: { row: Campaign | undefined; close: () => void }) {
+export default function Promotions() {
   const { t } = useTranslation('billing')
-  const [intent, setIntent] = useState(() => crypto.randomUUID())
-  const save = useMutation({
-    gcTime: 0,
-    mutationFn: async (body: Schema['PromotionInput']) => {
-      const header = { 'Idempotency-Key': intent }
-      if (!row) return api('createPromotion', { header, body })
-      await api('editPromotion', { header: { ...header, 'If-Match': '"' + row.revision + '"' }, path: { id: row.id }, body })
-      return null
-    },
-    onSuccess: data => { if (!data) close() },
-  })
-  if (save.data) return <div className="panel grid gap-3">
-    <p role="status">#{save.data.id} · {t(save.data.delivery ? 'copyNow' : 'alreadyIssued')}</p>
-    <code className="select-all break-all">{save.data.delivery}</code>
-    <Button label={t('done')} onClick={close} intent="secondary" />
-  </div>
-  return <form className="panel grid gap-3" onChange={() => setIntent(crypto.randomUUID())} onSubmit={e => {
-    e.preventDefault()
-    const fields = new FormData(e.currentTarget)
-    const value = (name: string) => String(fields.get(name) ?? '').trim()
-    save.mutate({ label: value('label'), domain: value('domain') || null,
-      reward: { amount: value('reward'), currency: 'USD' }, use_limit: Number(value('limit')),
-      starts_at: value('start') + 'Z', ends_at: value('end') + 'Z' })
-  }}>
-    <fieldset className="grid min-w-0 gap-3 sm:grid-cols-2" disabled={save.isPending}>
-      <Field label={t('campaign')} control={<input className="control" name="label" required defaultValue={row?.label} />} />
-      <Field label={t('domain')} control={<input className="control" name="domain" defaultValue={row?.domain ?? ''} />} />
-      <Field label={t('value')} control={<input className="control" name="reward" required inputMode="decimal" defaultValue={row?.reward} />} />
-      <Field label={t('limit')} control={<input className="control" type="number" min={row?.used || 1} name="limit" required defaultValue={row?.use_limit} />} />
-      {(['start','end'] as const).map(name => <Field key={name} label={t(name === 'start' ? 'starts' : 'expires') + ' (UTC)'}
-        control={<input className="control" type="datetime-local" step="1" name={name} required
-          defaultValue={row && new Date(name === 'start' ? row.starts_at : row.ends_at).toISOString().slice(0, 19)} />} />)}
-    </fieldset>
-    <RequestStatus state={save} />
-    <Button label={t(row ? 'saveCampaign' : 'createCampaign')} type="submit" busy={save.isPending} intent="primary" />
-    <Button label={t('done')} disabled={save.isPending} onClick={close} intent="secondary" />
-  </form>
+  const [cursor, setCursor] = useState('')
+  const [selected, setSelected] = useState('')
+  const [delivery, setDelivery] = useState<Schema['Voucher']>()
+  const list = useResource('listPromotions', { query: cursor ? { cursor } : {} })
+  const changePage = (next: string) => { setCursor(next); setSelected('') }
+  return <>
+    <Button className="justify-self-start" intent="primary" label={t('createCampaign')} onClick={() => setSelected('new')} />
+    {delivery && <Delivery value={delivery} close={() => setDelivery(undefined)} />}
+    <ReadState query={list} />
+    <ListDetail title={t('promotions')} onClose={() => setSelected('')} list={<>
+      {list.data && <>
+        <Records rows={list.data.items} caption={t('promotions')} getRowId={p => p.id} columns={[
+          { header: t('campaign'), cell: ({ row }) => <button type="button" className="min-h-row underline" onClick={() => setSelected(row.id)}>{row.original.label}</button> },
+          { header: t('status'), accessorFn: p => t('campaignState.' + p.state, { defaultValue: p.state }) },
+          { header: t('value'), accessorKey: 'reward' }, { header: t('limit'), accessorFn: p => p.used + ' / ' + p.use_limit },
+          { header: t('starts'), cell: ({ row }) => <Clock value={row.original.starts_at} /> },
+          { header: t('expires'), cell: ({ row }) => <Clock value={row.original.ends_at} /> },
+        ]} />
+        <LoadMore cursor={list.data.next_cursor} next={changePage} back={cursor ? () => changePage('') : undefined} />
+      </>}
+    </>}>
+      {selected === 'new' ? <Section title={t('createCampaign')}>
+        <Command op="createPromotion" action="create_promotion" label={t('createCampaign')} invalidate={['listPromotions']}
+          params={(data, header) => ({ header, body: offer(data) })} onDone={value => { setDelivery(value); changePage('') }}>
+          <OfferFields />
+        </Command>
+      </Section> : selected && <Campaign key={selected} id={selected} />}
+    </ListDetail>
+  </>
 }
 
-function Uses({ id }: { id: string }) {
-  const { t, i18n } = useTranslation('billing')
-  const [cursor, setCursor] = useState<string>()
-  const uses = useRead('promotionUses', { path: { id }, query: cursor ? { cursor } : {} })
-  return <div className="grid gap-2">
-    <RequestStatus state={uses} />
-    {uses.data?.items.map(u => <p key={u.id}>{t('redeemedBy')} #{u.user_id} · {u.reward} USD · v{u.revision} · #{u.settlement_id} · {new Date(u.used_at).toLocaleString(i18n.language)}</p>)}
-    {uses.data?.next_cursor && <Button label={t('next')} intent="secondary" onClick={() => setCursor(uses.data?.next_cursor ?? undefined)} />}
-    {cursor && <Button label={t('first')} intent="secondary" onClick={() => setCursor(undefined)} />}
-  </div>
+function Campaign({ id }: { id: string }) {
+  const { t } = useTranslation('billing')
+  const [cursor, setCursor] = useState('')
+  const path = { id }
+  const query = useResource('getPromotion', { path })
+  const uses = useResource('promotionUses', { path, query: cursor ? { cursor } : {} }, !!query.data?.used)
+  const current = query.data
+  if (!current) return <ReadState query={query} />
+  const version = { 'If-Match': query.etag ?? `"${current.revision}"` }
+  return <Section title={current.label} key={current.revision}>
+    <p>{current.domain ?? '—'} · {current.used} / {current.use_limit}</p>
+    {['active','scheduled','expired','exhausted'].includes(current.state) && <>
+      <Command op="editPromotion" action="edit_promotion" label={t('saveCampaign')} invalidate={['getPromotion', 'listPromotions']}
+        confirm={t('editCampaign') + ' · ' + current.label} params={(data, header) => ({ header: { ...header, ...version }, path, body: offer(data) })}>
+        <OfferFields current={current} />
+      </Command>
+      <Command op="retirePromotion" action="retire_promotion" label={t('revoke')} danger confirm={t('confirmRevoke') + ' · ' + current.label}
+        invalidate={['getPromotion', 'listPromotions']} params={(_, header) => ({ header: { ...header, ...version }, path })} />
+    </>}
+    {current.used > 0 && <>
+      <ReadState query={uses} />
+      {uses.data && <Records caption={t('uses')} rows={uses.data.items} getRowId={u => u.id} columns={[
+        { header: t('user'), accessorKey: 'user_id' }, { header: t('value'), accessorKey: 'reward' },
+        { header: t('settlement'), accessorKey: 'settlement_id' }, { header: t('redeemedAt'), cell: ({ row }) => <Clock value={row.original.used_at} /> },
+      ]} />}
+      <LoadMore cursor={uses.data?.next_cursor} next={setCursor} back={cursor ? () => setCursor('') : undefined} />
+    </>}
+  </Section>
 }
 
-export function Promotions() {
-  const { t, i18n } = useTranslation('billing')
-  const [cursor, setCursor] = useState<string>()
-  const [editing, edit] = useState<Campaign | null>()
-  const list = useRead('listPromotions', { query: cursor ? { cursor } : {} })
-  const refresh = () => { edit(undefined); if (cursor) setCursor(undefined); else void list.refetch() }
-  const retire = useMutation({
-    mutationFn: (row: Campaign) => api('retirePromotion', { path: { id: row.id },
-      header: { 'If-Match': '"' + row.revision + '"', 'Idempotency-Key': crypto.randomUUID() } }),
-    onSettled: refresh,
-  })
-  return <section className="grid min-w-0 gap-3">
-    <h2 className="page-title">{t('promotions')}</h2>
-    {editing !== undefined ? <Editor row={editing ?? undefined} close={refresh} /> :
-      <Button label={t('createCampaign')} onClick={() => edit(null)} intent="secondary" />}
-    <RequestStatus state={list} />
-    <RequestStatus state={retire} />
-    {list.data?.items.map(row => <article key={row.id} className="panel grid gap-2 break-words">
-      <p>#{row.id} {row.label} · {row.domain ?? '∗'} · {row.reward} USD · {row.used}/{row.use_limit} · {t('campaignState.' + row.state)}</p>
-      <p>{new Date(row.starts_at).toLocaleString(i18n.language)} – {new Date(row.ends_at).toLocaleString(i18n.language)}</p>
-      {row.used > 0 && <details><summary>{t('uses')}</summary><Uses id={row.id} /></details>}
-      {row.state !== 'retired' && editing === undefined && <div className="flex gap-2">
-        <Button label={t('editCampaign')} intent="secondary" onClick={() => edit(row)} />
-        <Button label={t('revoke')} intent="danger" disabled={retire.isPending}
-          onClick={() => { if (confirm(t('confirmRevoke'))) retire.mutate(row) }} />
-      </div>}
-    </article>)}
-    {list.data?.next_cursor && <Button label={t('next')} intent="secondary" onClick={() => setCursor(list.data?.next_cursor ?? undefined)} />}
-    {cursor && <Button label={t('first')} intent="secondary" onClick={() => setCursor(undefined)} />}
-  </section>
+function offer(data: FormData): Schema['PromotionInput'] {
+  return { label: String(data.get('label')).trim(), reward: { amount: String(data.get('reward')), currency: 'USD' },
+    domain: String(data.get('domain')).trim() || null, use_limit: Number(data.get('use_limit')),
+    starts_at: new Date(String(data.get('starts_at'))).toISOString(), ends_at: new Date(String(data.get('ends_at'))).toISOString() }
+}
+
+function OfferFields({ current }: { current?: Schema['Promotion'] }) {
+  const { t } = useTranslation('billing')
+  const local = (value?: string) => {
+    if (!value) return ''
+    const date = new Date(value)
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+  }
+  return <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+    <Field label={t('campaign')} control={<Input name="label" required defaultValue={current?.label} />} />
+    <Field label={t('domain')} control={<Input name="domain" defaultValue={current?.domain ?? ''} />} />
+    <Field label={t('value')} control={<Input name="reward" inputMode="decimal" required pattern="[0-9]+([.][0-9]+)?" defaultValue={current?.reward} />} />
+    <Field label={t('limit')} control={<Input name="use_limit" type="number" required min={Math.max(1, current?.used ?? 0)} defaultValue={current?.use_limit} />} />
+    <Field label={t('starts')} control={<Input name="starts_at" type="datetime-local" required defaultValue={local(current?.starts_at)} />} />
+    <Field label={t('expires')} control={<Input name="ends_at" type="datetime-local" required defaultValue={local(current?.ends_at)} />} />
+  </div>
 }

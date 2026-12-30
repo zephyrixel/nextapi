@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { request } from '../../api/http'
-import { Button } from '../../shared/ui/Button'
-import { Notice } from '../../shared/ui/Notice'
+import { request } from '@/api/http'
+import { Button } from '@/shared/ui/Button'
+import { Notice } from '@/shared/ui/Notice'
 
 export function ComplianceNotice() {
   const cache = useQueryClient()
@@ -18,20 +18,21 @@ export function ComplianceNotice() {
     gcTime: 0,
   })
   const confirm = useMutation({
+    gcTime: 0,
     mutationFn: (revision: string) => request('confirmCompliance', { body: { revision } }),
     onSuccess: async result => {
-      if (result.kind === 'success') void cache.invalidateQueries({ queryKey: ['listAudit'] })
+      if (result.kind === 'success') void cache.invalidateQueries({ queryKey: ['admin', 'listAudit'] })
       await policy.refetch()
     },
   })
-  if (policy.isPending) return <p role="status">{t('loading', { ns: 'app' })}</p>
+  if (policy.isPending) return <p role="status">{t('app:loading')}</p>
   if (policy.isError) return <Notice kind="danger" title={t('unavailable', { ns: 'app' })} />
   if (!policy.data) return null
   const { notice, revision, confirmed_at } = policy.data
   const result = confirm.data
   return (
     <section className="panel grid min-w-0 content-start gap-4">
-      <h2 className="text-lg font-semibold">{t('notice')}</h2>
+      <h2 className="text-lg font-semibold">{t('notice')} · {t('revision')} {revision}</h2>
       <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{notice}</p>
       {confirmed_at
         ? <p role="status">{t('accepted', { time: new Date(confirmed_at).toLocaleString() })}</p>

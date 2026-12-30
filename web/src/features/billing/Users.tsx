@@ -1,72 +1,73 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { api, type Schema } from '../../api/http'
-import { Button } from '../../shared/ui/Button'
-import { Field } from '../../shared/ui/Field'
-import { Notice } from '../../shared/ui/Notice'
+import { ListDetail, Clock, Command, Filters, LoadMore, PageHeader, ReadState, Records, Section, useResource } from '@/features/ops/admin'
+import { Button } from '@/shared/ui/Button'
+import { Dialog } from '@/shared/ui/Dialog'
+import { Field } from '@/shared/ui/Field'
+import { Input } from '@/shared/ui/primitives/input'
+import { ChangeMembers } from './ChangeMembers'
 
-function Limit({ id, group }: { id: string; group: string }) {
-  const { t } = useTranslation('billing')
-  const rate = useMutation({
-    mutationFn: (body: Schema['RateChange']) => api('setGroupRpm', {
-      path: { id, group }, header: { 'Idempotency-Key': crypto.randomUUID() }, body,
-    }),
-  })
-  return <form className="flex flex-wrap items-end gap-2" onSubmit={e => {
-    e.preventDefault()
-    rate.mutate({ kind: 'set', rpm: Number(new FormData(e.currentTarget).get('rpm')) })
-  }}>
-    <Field label={t('rpm', { group })} required control={
-      <input className="control" type="number" min={0} max={1000000} name="rpm" onInput={() => rate.reset()} />
-    } />
-    <Button intent="secondary" type="submit" label={t('set')} busy={rate.isPending} />
-    <Button intent="secondary" label={t('default')} disabled={rate.isPending} onClick={() => rate.mutate({ kind: 'clear' })} />
-    {rate.isSuccess && <p role="status">{t('saved')}</p>}
-    {rate.isError && <p role="alert">{t('unavailable', { ns: 'app' })}</p>}
-  </form>
-}
+const UserDetails = lazy(() => import('./UserDetails'))
 
 export function UserManagement() {
   const { t } = useTranslation('billing')
-  const [name, setName] = useState('')
-  const [before, setBefore] = useState<string>()
-  const users = useQuery({
-    queryKey: ['searchUsers', name, before],
-    queryFn: ({ signal }) => api('searchUsers', { query: { ...(name && { name }), ...(before && { before }) } }, signal),
-    gcTime: 0,
-  })
-  const status = useMutation({
-    mutationFn: (user: Schema['UserRow']) => api('setUserStatus', {
-      path: { id: user.id }, body: { enabled: !user.enabled },
-      header: { 'Idempotency-Key': crypto.randomUUID(), 'If-Match': JSON.stringify(user.revision) },
-    }),
-    onSettled: () => { void users.refetch() },
-  })
-  return <section className="panel mx-auto grid max-w-4xl gap-5">
-    <h1 className="page-title">{t('users')}</h1>
-    <form className="flex flex-wrap items-end gap-3" onSubmit={e => {
-      e.preventDefault()
-      setName(String(new FormData(e.currentTarget).get('name')).trim())
-      setBefore(undefined)
+  const [filters, setFilters] = useState({ name: '', group: '' })
+  const [before, setBefore] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [selected, setSelected] = useState<ReadonlyMap<string, string>>(new Map())
+  const [detail, setDetail] = useState('')
+  const { name, group } = filters
+  const users = useResource('searchUsers', { query: {
+    ...name && { name }, ...group && { group_id: group }, ...before && { before },
+  } })
+  const current = users.data?.items.find(u => u.id === detail)
+  function changePage(cursor: string) {
+    setBefore(cursor)
+    setDetail('')
+    setSelected(new Map())
+  }
+  return <>
+    <PageHeader description={users.data && <Clock value={users.data.as_of} />} action={
+      <Dialog open={creating} onOpenChange={setCreating} title={t('createUser')} description={t('accountHint')}
+        trigger={<Button intent="primary" label={t('createUser')} />}>
+        {creating && <Command op="createMember" action="create_member" label={t('createUser')} invalidate={['searchUsers']}
+          params={(data, header) => ({ header, body: { name: String(data.get('name')).trim(), password: String(data.get('password')) } })}
+          onDone={() => { setCreating(false); changePage('') }}>
+          <Field label={t('name')} control={<Input name="name" required maxLength={96} pattern="[a-zA-Z0-9._\-]+" autoComplete="off" />} />
+          <Field label={t('initial')} control={<Input name="password" type="password" autoComplete="new-password" required minLength={12} maxLength={256} />} />
+        </Command>}
+      </Dialog>} />
+    <Filters label={t('users')}><form className="grid items-end gap-3 md:grid-cols-[1fr_1fr_auto]" onSubmit={event => {
+      event.preventDefault()
+      const data = new FormData(event.currentTarget)
+      setFilters({ name: String(data.get('name')).trim(), group: String(data.get('group')) })
+      changePage('')
     }}>
-      <Field label={t('search')} control={<input className="control" type="search" name="name" maxLength={128} />} />
-      <Button type="submit" intent="primary" label={t('apply')} busy={users.isFetching} />
-    </form>
-    {(users.isError || status.isError) && <Notice kind="danger" title={t('unavailable', { ns: 'app' })} />}
-    {users.data?.items.length === 0 && <p>{t('empty', { ns: 'app' })}</p>}
-    {users.data?.items.map(user => <article key={user.id} className="grid min-w-0 gap-3 border-t border-subtle pt-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="font-semibold break-all">{user.display_name} · #{user.id}</h2>
-        <Button intent={user.enabled ? 'danger' : 'secondary'} label={t(user.enabled ? 'disabled' : 'enabled')}
-          disabled={status.isPending} onClick={() => {
-            if (!user.enabled || window.confirm(t('warning'))) status.mutate(user)
-          }} />
-      </div>
-      <p className="text-sm text-secondary">{t('capacity', { count: user.capacity, rpm: user.rpm })}</p>
-      {user.groups.map(group => <Limit key={group} group={group} id={user.id} />)}
-    </article>)}
-    {users.data?.next_cursor && <Button intent="secondary" label={t('more')}
-      onClick={() => setBefore(users.data.next_cursor ?? undefined)} />}
-  </section>
+      <Field label={t('search')} control={<Input type="search" name="name" defaultValue={name} />} />
+      <Field label={t('group')} control={<Input name="group" defaultValue={group} inputMode="numeric" pattern="[1-9][0-9]*" />} />
+      <Button intent="secondary" label={t('apply')} type="submit" />
+    </form></Filters>
+    <ReadState query={users} />
+    {users.data && <>
+      {selected.size > 0 && <Section title={t('batchCount', { count: selected.size })}>
+        <ChangeMembers key={JSON.stringify([...selected])} members={users.data.items.filter(u => selected.has(u.id))}
+          stale={users.data.items.some(u => selected.has(u.id) && selected.get(u.id) !== u.revision)
+            || selected.size !== users.data.items.filter(u => selected.has(u.id)).length}
+          done={() => setSelected(new Map())} />
+      </Section>}
+      <ListDetail title={current?.display_name ?? t('users')} onClose={() => setDetail('')} list={<>
+        <Records caption={t('users')} rows={users.data.items} getRowId={u => u.id} revision={u => u.revision}
+          selection={{ kind: 'explicit', revisions: selected }} onSelect={setSelected} columns={[
+            { header: t('name'), cell: ({ row: { original: u } }) => <button className="min-h-row text-left underline" type="button"
+              aria-expanded={u.id === detail} onClick={() => setDetail(u.id === detail ? '' : u.id)}>{u.display_name} · #{u.id}</button> },
+            { header: t('status'), accessorFn: u => t(u.enabled ? 'enabled' : 'disabled') },
+            { header: t('groups'), accessorFn: u => u.groups.join(', ') || '—' },
+            { header: t('concurrency'), accessorKey: 'capacity' }, { header: 'RPM', accessorKey: 'rpm' },
+          ]} />
+        <LoadMore cursor={users.data.next_cursor} next={changePage} back={before ? () => changePage('') : undefined} />
+      </>}>
+        {current && <Suspense fallback={t('app:loading')}><UserDetails key={current.id + ':' + current.revision} user={current} /></Suspense>}
+      </ListDetail>
+    </>}
+  </>
 }

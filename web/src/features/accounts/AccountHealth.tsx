@@ -1,26 +1,31 @@
 import { useTranslation } from 'react-i18next'
-import type { Schema } from '../../api/http'
+import type { Schema } from '@/api/http'
+import { Command, scalarParams } from '@/features/ops/admin'
 
-export function AccountHealth({ status }: { status: Schema['AuthorizationStatus'] }) {
+export function AccountHealth({ status, id }: { id: string; status: Schema['AuthorizationStatus'] }) {
   const { t } = useTranslation('accounts')
   const { health, pauses } = status
   return (
-    <div className="grid gap-2 border-t border-subtle pt-3" role="status">
-      <p className="font-medium">{health.status}</p>
+    <div className="grid gap-2 border-t pt-3">
+      <p role="status" className="font-medium">{health.status}</p>
       <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
         {health.checked_at && <div>
-          <dt className="text-secondary">{t('checked')}</dt>
+          <dt className="text-muted-foreground">{t('checked')}</dt>
           <dd><time dateTime={health.checked_at}>{new Date(health.checked_at).toLocaleString()}</time></dd>
         </div>}
         <div>
-          <dt className="text-secondary">{t('expires')}</dt>
+          <dt className="text-muted-foreground">{t('expires')}</dt>
           <dd><time dateTime={health.expires_at}>{new Date(health.expires_at).toLocaleString()}</time></dd>
         </div>
       </dl>
       {pauses.map(pause => (
-        <p key={pause.model}>{pause.model} · {pause.reason} · {pause.retry_at
+        <div className="grid gap-2" key={pause.model}><p>{pause.model} · {pause.reason} · {pause.retry_at
           ? t('retryAt', { time: new Date(pause.retry_at).toLocaleString() })
           : t('reconnect')}</p>
+          <Command op="clearModelLimit" action="clear_limit" label={t('clearLimit')} confirm={t('clearLimit') + ' · ' + pause.model}
+            invalidate={['authorizationStatus', 'accountMonitor']}
+            params={(_, header) => scalarParams('clearModelLimit', { header, path: { id }, body: pause.model })} />
+        </div>
       ))}
     </div>
   )
