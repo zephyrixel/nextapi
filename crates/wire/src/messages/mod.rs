@@ -41,19 +41,17 @@ struct Meter {
 
 impl Meter {
     fn usage(&self) -> Result<Usage, Error> {
-        // A cache write has its own tariff. Do not silently price it as a read.
-        if self.cache_creation_input_tokens.unwrap_or_default() != 0 {
-            return Err(Error::Malformed);
-        }
         let input = self
             .input_tokens
             .checked_add(self.cache_read_input_tokens.unwrap_or_default())
+            .and_then(|v| v.checked_add(self.cache_creation_input_tokens.unwrap_or_default()))
             .ok_or(Error::Malformed)?;
         let total = input
             .checked_add(self.output_tokens)
             .filter(|n| *n > 0)
             .ok_or(Error::Malformed)?;
         Ok(Usage {
+            cache_written: self.cache_creation_input_tokens,
             cached_input: self.cache_read_input_tokens,
             tier: None,
             total,
@@ -65,6 +63,10 @@ impl Meter {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Block {
+    Thinking {
+        thinking: String,
+        signature: String,
+    },
     Text {
         text: String,
     },
@@ -125,8 +127,14 @@ struct Terminal {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Delta {
-    TextDelta { text: String },
-    InputJsonDelta { partial_json: String },
+    #[serde(rename = "thinking_delta")]
+    Thinking { thinking: String },
+    #[serde(rename = "signature_delta")]
+    Signature { signature: String },
+    #[serde(rename = "text_delta")]
+    Text { text: String },
+    #[serde(rename = "input_json_delta")]
+    InputJson { partial_json: String },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -146,6 +154,8 @@ enum State {
     #[default]
     Start,
     Block(usize),
+    Thinking(usize),
+    Signed(usize),
     Text(usize),
     Tool(usize),
     Stop,
@@ -210,6 +220,12 @@ impl Parser {
                     },
                 ) if *next == *index => {
                     self.state = match content_block {
+                        Block::Thinking {
+                            thinking,
+                            signature,
+                        } if *index == 0 && thinking.is_empty() && signature.is_empty() => {
+                            State::Thinking(*index)
+                        }
                         Block::Text { text } if text.is_empty() => {
                             // Only the last text stop belongs to the withheld terminal.
                             if self.calls.items.is_empty() && !self.pending.is_empty() {
@@ -226,17 +242,34 @@ impl Parser {
                     "content_block_start"
                 }
                 (
+                    State::Thinking(active),
+                    Event::ContentBlockDelta {
+                        index,
+                        delta: Delta::Thinking { .. },
+                    },
+                ) if *active == *index => "content_block_delta",
+                (
+                    State::Thinking(active),
+                    Event::ContentBlockDelta {
+                        index,
+                        delta: Delta::Signature { signature },
+                    },
+                ) if *active == *index && !signature.is_empty() => {
+                    self.state = State::Signed(*index);
+                    "content_block_delta"
+                }
+                (
                     State::Text(active),
                     Event::ContentBlockDelta {
                         index,
-                        delta: Delta::TextDelta { .. },
+                        delta: Delta::Text { .. },
                     },
                 ) if *active == *index => "content_block_delta",
                 (
                     State::Tool(active),
                     Event::ContentBlockDelta {
                         index,
-                        delta: Delta::InputJsonDelta { partial_json },
+                        delta: Delta::InputJson { partial_json },
                     },
                 ) if *active == *index => {
                     // Content indices also count intervening text. A Messages
@@ -245,9 +278,10 @@ impl Parser {
                         .append(self.calls.items.len() - 1, partial_json)?;
                     "content_block_delta"
                 }
-                (State::Text(active) | State::Tool(active), Event::ContentBlockStop { index })
-                    if *active == *index =>
-                {
+                (
+                    State::Signed(active) | State::Text(active) | State::Tool(active),
+                    Event::ContentBlockStop { index },
+                ) if *active == *index => {
                     self.state = State::Block(*index + 1);
                     "content_block_stop"
                 }
@@ -261,7 +295,9 @@ impl Parser {
                         || usage.cache_read_input_tokens.is_some_and(|cached| {
                             cached != meter.cache_read_input_tokens.unwrap_or_default()
                         })
-                        || usage.cache_creation_input_tokens.unwrap_or_default() != 0
+                        || usage.cache_creation_input_tokens.is_some_and(|v| {
+                            v != meter.cache_creation_input_tokens.unwrap_or_default()
+                        })
                     {
                         return Err(Error::Malformed);
                     }
@@ -315,8 +351,20 @@ impl Parser {
         if reply.content.is_empty() {
             return Err(Error::Malformed);
         }
-        for block in &reply.content {
+        for (position, block) in reply.content.iter().enumerate() {
             match block {
+                Block::Thinking {
+                    thinking,
+                    signature,
+                } => {
+                    if position != 0
+                        || thinking.is_empty()
+                        || signature.is_empty()
+                        || signature.len() > 65536
+                    {
+                        return Err(Error::Malformed);
+                    }
+                }
                 Block::Text { .. } => {}
                 Block::ToolUse { id, name, input } => {
                     let index = self.calls.items.len();
@@ -452,6 +500,7 @@ mod tests {
                     result,
                     Ok(Part::Final {
                         units: Usage {
+                            cache_written: None,
                             cached_input: None,
                             tier: None,
                             total: 10,

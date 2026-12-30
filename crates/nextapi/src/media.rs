@@ -21,15 +21,20 @@ async fn produce(app: &Services, mut job: Pending) -> Result<Vec<u8>, Proof> {
     let prompt = config
         .open(context.as_bytes(), &mut job.sealed)
         .map_err(|_| Proof::NotSent)?;
+    let (prompt, source) = match prompt.iter().position(|&b| b == 0) {
+        Some(end) => (&prompt[..end], Some(prompt[end + 1..].to_vec())),
+        None => (prompt, None),
+    };
     let prompt = std::str::from_utf8(prompt).map_err(|_| Proof::NotSent)?;
     let (client, _) = config
-        .routed(provider, &policy)
+        .routed(&app.store, provider, &policy)
+        .await
         .map_err(|_| Proof::NotSent)?;
     let tokens = config
         .tokens(job.account, &client, sealed)
         .map_err(|_| Proof::NotSent)?;
     let bytes = client
-        .generate_png(&tokens, &model.upstream, prompt)
+        .generate_png(&tokens, &model.upstream, prompt, source)
         .await
         .map_err(|err| match err {
             ImageFailure::NotSent => Proof::NotSent,

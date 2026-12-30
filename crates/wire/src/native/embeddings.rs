@@ -76,6 +76,7 @@ impl Parser {
             units: Usage {
                 total,
                 input: Some(total),
+                cache_written: None,
                 cached_input: None,
                 tier: None,
             },

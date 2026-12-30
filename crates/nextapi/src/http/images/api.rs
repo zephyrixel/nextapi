@@ -23,6 +23,16 @@ pub(in crate::http) async fn sync(
     material: Credential,
     Json(body): Json<Generation>,
 ) -> Result<Response> {
+    generate(app, headers, material, body, false).await
+}
+
+async fn generate(
+    app: Services,
+    headers: HeaderMap,
+    material: Credential,
+    body: Generation,
+    tool: bool,
+) -> Result<Response> {
     if body.n.unwrap_or(1) != 1 || app.integrations().is_none() {
         return Err(ErrorCode::Unsatisfied);
     }
@@ -46,6 +56,10 @@ pub(in crate::http) async fn sync(
                     .map_err(|_| ErrorCode::Capacity)?;
                 let image = app.store.image(&inv, batch, ImageAction::Content).await?;
                 let data = STANDARD.encode(image.output.ok_or(ErrorCode::NotFound)?);
+                if tool {
+                    return Ok(Json(json!({"id":batch.to_string(),"object":"response","status":"completed","created_at":chrono::Utc::now().timestamp(),
+                        "output":[{"type":"image_generation_call","id":format!("{batch}.0"),"status":"completed","result":data}]})).into_response());
+                }
                 return Ok(Json(json!({"id":batch.to_string(),"created":chrono::Utc::now().timestamp(),"data":[{"b64_json":data}]})).into_response());
             }
             _ => return Err(ErrorCode::Upstream),
@@ -106,4 +120,109 @@ pub(in crate::http) async fn archive(
 ) -> Result<Response> {
     let inv = material.authenticate(&app, "images", 120).await?;
     download(&app, &inv, id, true).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::http) struct ImageTool {
+    model: String,
+    input: String,
+    tools: [Tool; 1],
+}
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Tool {
+    ImageGeneration { size: Option<String> },
+}
+
+pub(in crate::http) async fn tool(
+    app: Services,
+    headers: HeaderMap,
+    material: Credential,
+    tool: ImageTool,
+) -> Result<Response> {
+    let [Tool::ImageGeneration { size }] = tool.tools;
+    generate(
+        app,
+        headers,
+        material,
+        Generation {
+            model: tool.model,
+            prompt: tool.input,
+            n: Some(1),
+            size,
+            source: None,
+        },
+        true,
+    )
+    .await
+}
+
+pub(in crate::http) async fn edit(
+    State(app): State<Services>,
+    headers: HeaderMap,
+    material: Credential,
+    mut multipart: axum::extract::Multipart,
+) -> Result<Response> {
+    let _permit = app
+        .inflating
+        .try_acquire()
+        .map_err(|_| ErrorCode::Capacity)?;
+    let mut source = None;
+    let mut fields = std::collections::BTreeMap::new();
+    let read = async {
+        while let Some(mut field) = multipart
+            .next_field()
+            .await
+            .map_err(|_| ErrorCode::InvalidInput)?
+        {
+            let name = field.name().ok_or(ErrorCode::InvalidInput)?.to_string();
+            let image = name == "image";
+            if image && (source.is_some() || field.content_type() != Some("image/png"))
+                || !image
+                    && (!matches!(name.as_str(), "model" | "prompt" | "size" | "n")
+                        || fields.contains_key(&name))
+            {
+                return Err(ErrorCode::InvalidInput);
+            }
+            let limit = if image { 8 * 1024 * 1024 } else { 4096 };
+            let mut data = Vec::new();
+            while let Some(chunk) = field.chunk().await.map_err(|_| ErrorCode::InvalidInput)? {
+                if data.len() + chunk.len() > limit {
+                    return Err(ErrorCode::InvalidInput);
+                }
+                data.extend_from_slice(&chunk);
+            }
+            if image {
+                source = Some(data)
+            } else {
+                fields.insert(
+                    name,
+                    String::from_utf8(data).map_err(|_| ErrorCode::InvalidInput)?,
+                );
+            }
+        }
+        Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(30), read)
+        .await
+        .map_err(|_| ErrorCode::Timeout)??;
+    let image = source.ok_or(ErrorCode::InvalidInput)?;
+    let image = tokio::task::spawn_blocking(move || providers::images::clean_png(image))
+        .await
+        .map_err(|_| ErrorCode::Unavailable)?
+        .ok_or(ErrorCode::InvalidInput)?;
+    drop(_permit);
+    let body = Generation {
+        model: fields.remove("model").ok_or(ErrorCode::InvalidInput)?,
+        prompt: fields.remove("prompt").ok_or(ErrorCode::InvalidInput)?,
+        size: fields.remove("size"),
+        n: fields
+            .remove("n")
+            .map(|n| n.parse())
+            .transpose()
+            .map_err(|_| ErrorCode::InvalidInput)?,
+        source: Some(image),
+    };
+    generate(app, headers, material, body, false).await
 }

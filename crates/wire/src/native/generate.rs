@@ -56,6 +56,7 @@ impl Meter {
         Ok(Usage {
             tier: None,
             input: Some(input),
+            cache_written: None,
             cached_input: self.cached_content_token_count,
             total: self.total_token_count,
         })

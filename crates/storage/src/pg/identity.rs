@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(sqlx::FromRow)]
 pub struct Actor {
+    pub avatar: Option<String>,
     pub id: i64,
     pub name: String,
     pub display_name: Option<String>,
@@ -141,7 +142,7 @@ impl PgStore {
     }
 
     pub async fn session(&self, digest: &[u8]) -> Result<Actor> {
-        sqlx::query_as("SELECT u.id,u.name,u.display_name,u.password_generation,u.revision,u.admin,u.scopes,
+        sqlx::query_as("SELECT u.id,u.name,u.avatar,u.display_name,u.password_generation,u.revision,u.admin,u.scopes,
             ARRAY(SELECT group_id FROM batch_groups WHERE subject=u.id AND revision=u.revision ORDER BY group_id) AS batch_groups,
             ARRAY(SELECT group_id FROM review_groups WHERE subject=u.id AND revision=u.revision ORDER BY group_id) AS review_groups,
             ARRAY(SELECT instance_id FROM order_instances WHERE subject=u.id AND revision=u.revision ORDER BY instance_id) AS order_instances,

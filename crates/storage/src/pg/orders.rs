@@ -47,6 +47,18 @@ impl PgStore {
                 .await?
                 .ok_or(Error::Invalid)?;
         let selected = if let Some(options) = offers {
+            let requested = options.first().ok_or(Error::Denied)?.0.product_id.as_str();
+            let version: Option<(bool, String)> = sqlx::query_as(
+                "SELECT enabled,revision::text||':'||base_revision
+                FROM product_publications WHERE method=$1 AND product=$2",
+            )
+            .bind(method)
+            .bind(requested)
+            .fetch_optional(&mut *w.tx)
+            .await?;
+            if version.is_some_and(|(active, v)| !active || v != options[0].0.product_revision) {
+                return Err(Error::Denied);
+            }
             let loads: Vec<(i64, i64)> = sqlx::query_as(
                 "SELECT revision,sum(minor)::bigint FROM external_checkouts
                  WHERE instance_id=$1 AND issued_on=(now() AT TIME ZONE 'UTC')::date

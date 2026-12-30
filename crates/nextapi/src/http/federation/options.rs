@@ -46,12 +46,16 @@ pub async fn list(State(app): State<Services>) -> Result<Json<IntegrationOptions
     let mut methods = Vec::new();
     if let Some(config) = app.integrations() {
         for (name, provider) in &config.oauth {
+            if config.publication.admin_only && provider.upstream().is_none() {
+                continue;
+            }
             providers.push(LoginOption {
                 name: name.clone(),
                 platform: provider.upstream().map(String::from),
                 registration: provider.registration(),
             })
         }
+        let publications = app.store.publications().await?;
         let mut published = std::collections::BTreeSet::new();
         let enabled = !config.rails.is_empty() && app.store.billing_enabled().await?;
         for rail in config
@@ -59,13 +63,15 @@ pub async fn list(State(app): State<Services>) -> Result<Json<IntegrationOptions
             .iter()
             .filter(|r| enabled && r.instance.accepts_new)
         {
-            let p = &rail.product;
-            if !published.insert((rail.method, &p.id)) {
+            let Some(p) = crate::http::control::products::offer(rail, &publications) else {
+                continue;
+            };
+            if !published.insert((rail.method, &rail.product.id)) {
                 continue;
             }
             methods.push(PaymentOption {
-                product_id: p.id.clone(),
-                product_revision: rail.product_revision.clone(),
+                product_id: p.product_id,
+                product_revision: p.product_revision,
                 title: p.title.clone(),
                 credit: dto::Tender {
                     currency: "USD".into(),
@@ -87,6 +93,7 @@ pub async fn list(State(app): State<Services>) -> Result<Json<IntegrationOptions
     }
     let mailer = app
         .integrations()
+        .filter(|i| !i.publication.admin_only)
         .and_then(|i| i.email.as_ref())
         .filter(|m| m.config.registration_open);
     Ok(Json(IntegrationOptions {

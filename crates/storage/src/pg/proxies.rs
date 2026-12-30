@@ -1,0 +1,86 @@
+use super::*;
+
+#[derive(sqlx::FromRow)]
+pub struct Route {
+    pub id: i64,
+    pub revision: i64,
+    pub name: String,
+    pub transport: String,
+    pub fallback: Option<String>,
+    pub expires_at: Option<Time>,
+}
+#[derive(sqlx::FromRow)]
+pub struct Quality {
+    pub name: String,
+    pub samples: i64,
+    pub succeeded: i64,
+    pub p95: Option<i32>,
+    pub linked: Vec<i64>,
+}
+
+impl PgStore {
+    pub async fn proxy_route(&self, name: &str) -> Result<Route> {
+        Ok(sqlx::query_as("SELECT * FROM proxy_routes WHERE name=$1")
+            .bind(name)
+            .fetch_one(&self.ordinary)
+            .await?)
+    }
+    pub async fn proxy_routes(&self) -> Result<Vec<Route>> {
+        Ok(sqlx::query_as("SELECT * FROM proxy_routes ORDER BY id")
+            .fetch_all(&self.ordinary)
+            .await?)
+    }
+    pub async fn proxy_quality(&self, names: &[String]) -> Result<Vec<Quality>> {
+        Ok(sqlx::query_as("SELECT p.name,count(s.id) samples,count(s.id) FILTER(WHERE s.status='healthy') succeeded,
+            percentile_disc(0.95) WITHIN GROUP(ORDER BY duration_ms) p95,
+            ARRAY(SELECT id FROM accounts WHERE proxy_name=p.name ORDER BY id) linked
+            FROM unnest($1::text[]) p(name) LEFT JOIN probe_samples s ON s.proxy_name=p.name AND s.sampled_at>now()-interval '24 hours'
+            GROUP BY p.name ORDER BY p.name").bind(names).fetch_all(&self.ordinary).await?)
+    }
+
+    pub async fn save_proxy(
+        &self,
+        cmd: Command,
+        actor: i64,
+        route: Route,
+        allowed: &[i64],
+    ) -> Result<()> {
+        let mut w = self.begin_admin(cmd, actor).await?;
+        if w.fresh {
+            sqlx::query("LOCK TABLE proxy_routes IN SHARE ROW EXCLUSIVE MODE")
+                .execute(&mut *w.tx)
+                .await?;
+            if w.command.target.is_none() {
+                sqlx::query("INSERT INTO proxy_routes(id,name,transport,fallback,expires_at) VALUES($1,$2,$3,$4,$5)")
+                 .bind(w.id).bind(route.name).bind(route.transport).bind(route.fallback).bind(route.expires_at).execute(&mut *w.tx).await?;
+            } else {
+                sqlx::query("UPDATE proxy_routes SET transport=$3,fallback=$4,expires_at=$5,revision=revision+1
+                    WHERE id=$1 AND name=$2 AND revision=$6 AND NOT EXISTS(
+                    SELECT FROM accounts a JOIN account_groups g ON g.account_id=a.id WHERE a.proxy_name=$2 AND g.group_id<>ALL($7)) RETURNING id")
+                    .bind(w.id).bind(route.name).bind(route.transport).bind(route.fallback).bind(route.expires_at).bind(route.revision)
+                    .bind(allowed).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+            }
+        }
+        w.commit().await?;
+        Ok(())
+    }
+    pub async fn delete_proxy(&self, cmd: Command, actor: i64, rev: i64) -> Result<()> {
+        let mut w = self.begin_admin(cmd, actor).await?;
+        if w.fresh {
+            sqlx::query("DELETE FROM proxy_routes p WHERE id=$1 AND revision=$2 AND NOT EXISTS(SELECT FROM accounts WHERE proxy_name=p.name) RETURNING id")
+             .bind(w.id).bind(rev).fetch_optional(&mut *w.tx).await?.ok_or(Error::Conflict)?;
+        }
+        w.commit().await?;
+        Ok(())
+    }
+
+    pub async fn clear_limit(&self, cmd: Command, actor: i64, model: String) -> Result<()> {
+        let mut w = self.begin_admin(cmd, actor).await?;
+        if w.fresh {
+            sqlx::query("DELETE FROM model_pauses WHERE account_id=$1 AND model=$2 AND reason='limited' RETURNING account_id")
+                .bind(w.id).bind(model).fetch_optional(&mut *w.tx).await?.ok_or(Error::Denied)?;
+        }
+        w.commit().await?;
+        Ok(())
+    }
+}

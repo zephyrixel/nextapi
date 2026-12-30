@@ -55,6 +55,11 @@ impl Rate {
         use ::ledger::charge::{scaled, usd, weighted};
         let units = usage.total;
         if usage.input.is_some_and(|n| n > units)
+            || usage.cache_written.is_some_and(|n| {
+                usage
+                    .input
+                    .is_none_or(|input| n > input.saturating_sub(usage.cached_input.unwrap_or(0)))
+            })
             || usage
                 .cached_input
                 .is_some_and(|n| usage.input.is_none_or(|input| n > input))
@@ -112,6 +117,7 @@ impl Rate {
         // The prompt size is unknown at admission. For a linear split rate
         // the maximum over all decompositions lies at one of the two ends.
         let mut highest = self.charge(Usage {
+            cache_written: None,
             cached_input: None,
             tier: None,
             total: bound,
@@ -119,6 +125,7 @@ impl Rate {
         })?;
         if self.output_unit.is_some() {
             let output = self.charge(Usage {
+                cache_written: None,
                 cached_input: None,
                 tier: None,
                 total: bound,
@@ -137,6 +144,7 @@ impl Rate {
                 .checked_sub(1)
                 .ok_or(Error::Invalid)?;
             let charge = self.charge(Usage {
+                cache_written: None,
                 cached_input: None,
                 tier: None,
                 total: end,

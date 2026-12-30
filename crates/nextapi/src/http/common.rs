@@ -211,6 +211,9 @@ impl FromRequestParts<Services> for User {
     type Rejection = ErrorCode;
     async fn from_request_parts(parts: &mut Parts, app: &Services) -> Result<Self> {
         let actor = app.store.session(&session_digest(&parts.headers)?).await?;
+        if !actor.admin && app.integrations().is_some_and(|c| c.publication.admin_only) {
+            return Err(ErrorCode::Forbidden);
+        }
         if !actor.admin
             || !app
                 .integrations()
@@ -301,6 +304,17 @@ pub fn money(amount: String) -> Money {
         currency: "USD".into(),
     }
 }
+pub fn cursor_page<T>(
+    mut rows: impl Iterator<Item = T>,
+    key: impl Fn(&T) -> &String,
+) -> Json<Page<T>> {
+    let mut result = page(rows.by_ref().take(50));
+    if rows.next().is_some() {
+        result.next_cursor = result.items.last().map(key).cloned();
+    }
+    result
+}
+
 pub fn page<T>(items: impl IntoIterator<Item = T>) -> Json<Page<T>> {
     Json(Page {
         items: items.into_iter().collect(),

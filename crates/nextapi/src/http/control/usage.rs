@@ -205,6 +205,7 @@ pub async fn resolve_review(
         ("not_accepted", None) if body.input_units.is_none() => Proof::Rejected,
         ("complete", Some(total)) if body.input_units.is_none_or(|input| input <= total) => {
             Proof::Complete(Usage {
+                cache_written: None,
                 cached_input: None,
                 tier: None,
                 total,

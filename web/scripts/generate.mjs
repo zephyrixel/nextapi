@@ -26,7 +26,18 @@ ${entries.sort().join('\n')}
 } as const satisfies Record<keyof operations, { method: string; path: string }>
 `
 
-for (const [name, source] of Object.entries({ schema, endpoints })) {
+const supported = new Set(['model','messages','input','max_tokens','contents','prompt','setup.model','requestId',
+  'clientContent','event_id','type','response'])
+const operations = spec['x-input-profiles']
+if (!operations || Object.keys(operations).length !== 7) throw new Error('Incomplete input profiles')
+for (const [name, entries] of Object.entries(operations)) {
+  if (!entries.length || entries.some(entry => !entry.transports.length ||
+      !entry.required.length || entry.required.some(field => !supported.has(field)))) {
+    throw new Error('Unsupported required field for ' + name)
+  }
+}
+const profiles = '// Generated from the server input profiles.\nexport const profiles = ' + JSON.stringify(operations, null, 2) + ' as const\n'
+for (const [name, source] of Object.entries({ schema, endpoints, profiles })) {
   const file = Bun.file(`src/api/generated/${name}.ts`)
   if (process.argv.includes('--check')) {
     if (await file.text() !== source) throw new Error(`Outdated ${name}.ts`)

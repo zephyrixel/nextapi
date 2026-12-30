@@ -9,6 +9,8 @@ use std::{collections::BTreeMap, fs};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
+    #[serde(default)]
+    publication: crate::http::control::publication::Publication,
     origin: String,
     compliance_notice: Option<String>,
     trusted_proxy: Option<std::net::IpAddr>,
@@ -50,6 +52,7 @@ impl Proxy {
 }
 
 pub struct Integrations {
+    pub publication: crate::http::control::publication::Publication,
     pub proxies: BTreeMap<String, Proxy>,
     pub origin: String,
     pub compliance_notice: Option<String>,
@@ -74,6 +77,9 @@ impl Integrations {
             .is_some_and(|n| n.trim().is_empty() || n.len() > 16384)
         {
             return Err("invalid compliance notice");
+        }
+        if !file.publication.valid() {
+            return Err("invalid public content");
         }
         let local = file.origin.starts_with("http://");
         let origin = oauth::endpoint(&file.origin, local).map_err(|_| "invalid public origin")?;
@@ -163,6 +169,7 @@ impl Integrations {
             rails.push(rail);
         }
         Ok(Self {
+            publication: file.publication,
             email: file
                 .email
                 .map(|c| crate::mail::Mailer::new(c, local))
@@ -198,15 +205,46 @@ impl Integrations {
             .ok_or(oauth::Error::Unavailable)?;
         Ok((fallback, backup))
     }
-    pub fn routed(
+    pub fn resolve_route<'a>(
+        &'a self,
+        r: &'a storage::pg::proxies::Route,
+        groups: &[i64],
+    ) -> Result<(&'a str, &'a Proxy), oauth::Error> {
+        let primary = self
+            .proxies
+            .get(&r.transport)
+            .filter(|p| p.allows(groups))
+            .ok_or(oauth::Error::Denied)?;
+        if primary.active() && r.expires_at.is_none_or(|v| v > chrono::Utc::now()) {
+            return Ok((&r.transport, primary));
+        }
+        let other = r.fallback.as_deref().ok_or(oauth::Error::Unavailable)?;
+        let proxy = self
+            .proxies
+            .get(other)
+            .filter(|p| p.active() && p.allows(groups))
+            .ok_or(oauth::Error::Unavailable)?;
+        Ok((other, proxy))
+    }
+    pub async fn routed(
         &self,
+        store: &storage::PgStore,
         provider: &Provider,
         egress: &storage::pg::monitor::Egress,
     ) -> Result<(Provider, Option<String>), oauth::Error> {
         let Some(name) = egress.proxy.as_deref() else {
             return Ok((provider.clone(), None));
         };
-        let (active, proxy) = self.proxy(name, &egress.groups)?;
+        let route;
+        let (active, proxy) = if name.starts_with('@') {
+            route = store
+                .proxy_route(name)
+                .await
+                .map_err(|_| oauth::Error::Unavailable)?;
+            self.resolve_route(&route, &egress.groups)?
+        } else {
+            self.proxy(name, &egress.groups)?
+        };
         Ok((
             provider.with_client(proxy.client.clone()),
             Some(active.into()),
@@ -229,7 +267,7 @@ impl Integrations {
         if tokens.expires_at.is_none_or(|at| at <= chrono::Utc::now()) {
             return Err(oauth::Error::Denied);
         }
-        Ok((self.routed(client, &egress)?.0, tokens))
+        Ok((self.routed(store, client, &egress).await?.0, tokens))
     }
 
     pub fn tokens(

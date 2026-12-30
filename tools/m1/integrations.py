@@ -423,7 +423,7 @@ async def payments(mock, admin, buyer, db):
     assert db.execute("SELECT sum(booked),sum(held) FROM wallets").fetchone() == (599, 0)
 
 
-async def tiers(buyer, db):
+async def tiers(admin,buyer, db):
     offers = (await buyer.api("public/integrations"))["methods"]
     tier, = (o for o in offers if o["product_id"] == "plus")
     assert tier["credit"]["minor_units"] == "11000" and tier["timeout_minutes"] == 45
@@ -434,6 +434,20 @@ async def tiers(buyer, db):
     assert db.execute("""SELECT revision,minor_units,minor,extract(epoch FROM expires_at-created_at)
         FROM orders o JOIN external_checkouts e ON e.order_id=o.id WHERE product='plus' ORDER BY revision""").fetchall() == [
             (3,11000,10000,2700), (4,11000,10000,2700)]
+    path="admin/products"
+    await buyer.api(path,status=403)
+    product,=(p for p in await admin.api(path) if p["product_id"]=="plus")
+    updated=dict(product,title="Updated",bonus_minor="250")
+    await admin.api(path,updated,method="PUT",status=204)
+    await admin.api(path,updated,method="PUT",status=412)
+    current,=(p for p in await admin.api(path) if p["product_id"]=="plus")
+    assert current["title"]=="Updated" and current["revision"]
+    published,=(p for p in (await buyer.api("public/integrations"))["methods"] if p["product_id"]=="plus")
+    assert published["credit"]["minor_units"]=="10250"
+    await buyer.api("orders",request,status=422)
+    await admin.api(path,dict(current,enabled=False),method="PUT",status=204)
+    assert not any(p["product_id"]=="plus" for p in (await buyer.api("public/integrations"))["methods"])
+    await buyer.api("orders",dict(request,product_revision=published["product_revision"]),status=422)
     for order in first, second:
         assert (await buyer.api("orders/"+order["id"]+"/confirm", {}))["status"] == "paid"
     assert db.execute("SELECT sum(booked) FROM wallets").fetchone() == (819,)
@@ -513,6 +527,24 @@ async def accounts(mock, client, origin, db):
     await local.api("sessions",account,status=401)
     assert db.execute("SELECT count(*) FROM email_challenges WHERE sealed IS NOT NULL").fetchone() == (0,)
 
+    # Changing a verified mailbox moves the login name and invalidates the old sessions.
+    account["password"] = reset["password"]
+    step = await local.api("sessions", account, status=201)
+    await local.api("sessions/verify", dict(flow_id=step["flow_id"], code=await code()), status=201)
+    binding = dict(action="request", address=second["address"], password=account["password"])
+    await local.api("me/email", dict(binding, address=random()+"@blocked.invalid"), status=403)
+    await local.api("me/email", binding, status=204)
+    confirm = dict(action="confirm", address=binding["address"], code=await code())
+    await local.api("me/email", confirm, status=204)
+    await local.api("me", status=401)
+    await local.api("sessions", account, status=401)
+    step = await local.api("sessions", dict(account, name=binding["address"]), status=201)
+    await local.api("sessions/verify", dict(flow_id=step["flow_id"], code=await code()), status=201)
+    await local.api("me/email", confirm, status=401)
+    assert (await local.api("me"))["display_name"] == "Member"
+    assert db.execute("SELECT count(*) FROM audit WHERE action='bind_email'").fetchone() == (1,)
+    assert (await local.api("me"))["groups"] == [str(mock.email_policy["default_group_id"])]
+
 
 async def community(admin, buyer, db):
     owner = (await buyer.api("me"))["id"]
@@ -565,6 +597,23 @@ async def community(admin, buyer, db):
         assert entry["id"] == voucher["id"] and entry["state"] == "redeemed"
         assert voucher["delivery"] not in str(entry)
     await admin.api("admin/vouchers/"+voucher["id"],method="DELETE",status=409)
+    for extra in (dict(concurrency=2),dict(group_id=group,days=2)):
+        item=await admin.api("admin/vouchers",dict(issue,amount=dict(amount="2",currency="USD"),**extra),status=201)
+        code=dict(code=item["delivery"])
+        assert sorted(await asyncio.gather(spend(),spend()))==[200,422]
+    assert db.execute("SELECT ceiling FROM capacity WHERE kind='user' AND resource_id=%s",(owner,)).fetchone()==(user["capacity"]+2,)
+    assert db.execute("SELECT count(*) FROM subscriptions WHERE user_id=%s AND group_id=%s",(owner,group)).fetchone()==(1,)
+    assert db.execute("SELECT count(*) FROM settlements WHERE business_kind='voucher'").fetchone()==(1,)
+    ids=[(await admin.api("admin/vouchers",issue,status=201))["id"] for _ in range(2)]
+    batch="admin/vouchers/batch"
+    await buyer.api(batch,dict(action="revoke",ids=ids),method="PUT",status=403)
+    await admin.api(batch,dict(action="expire",ids=ids,expires_at="2098-01-01T00:00:00Z"),method="PUT",status=204)
+    await admin.api(batch,dict(action="revoke",ids=ids+[voucher["id"]]),method="PUT",status=409)
+    assert (await admin.api("admin/vouchers/stats"))["revoked"]==0
+    await admin.api(batch,dict(action="revoke",ids=ids),method="PUT",status=204)
+    assert await admin.api("admin/vouchers/stats")==dict(total=5,used=3,revoked=2,expired=0)
+    await buyer.api("admin/promotions",status=403)
+    await buyer.api("admin/email-domains/example.org",status=403)
     status = "admin/users/"+owner+"/status"
     await admin.api(status,dict(enabled=False),method="PUT",rev=user["revision"],status=204)
     await buyer.api("sessions/refresh",{},status=401)
@@ -621,7 +670,26 @@ async def invited(mock, admin, db):
         assert Decimal((await local.api(check, coupon))["amount"]) == 7
     assert not db.execute("SELECT 1 FROM settlements WHERE business_kind='voucher'").fetchone()
 
-    request = dict(address=random()[:16]+"@example.org", purpose="register", invitation=coupon["code"])
+    path = "admin/promotions"
+    offer_data = dict(label="Welcome", domain="example.org", reward=dict(amount="3", currency="USD"),
+                      starts_at="2024-01-01T00:00:00Z", ends_at=offer["expires_at"], use_limit=1)
+    operation = random()
+    result = await admin.api(path, offer_data, status=201, operation=operation)
+    assert "delivery" not in await admin.api(path, offer_data, status=201, operation=operation)
+    target = path+"/"+result["id"]
+    assert result["delivery"] not in str(await admin.api(path))
+    assert (await admin.api(target))["state"]=="active"
+    await admin.api(target, dict(offer_data, label="New"), method="PUT", rev="1", status=204)
+    await admin.api(target, offer_data, method="PUT", rev="1", status=412)
+    request = dict(address=random()[:16]+"@example.org", purpose="register", invitation=coupon["code"],
+                   promotion=result["delivery"])
+    preview = dict(address=request["address"], code=result["delivery"])
+    for _ in range(2):
+        assert Decimal((await local.api("email/promotions/check",preview))["amount"])==3
+    assert not (await admin.api(target+"/uses"))["items"]
+    assert (await admin.api(target))["used"]==0
+    await local.api("email/promotions/check",dict(preview,code=coupon["code"]),status=422)
+    await local.api(check,dict(code=result["delivery"]),status=422)
     await local.api("email/requests", request, status=403)
     for action, host, status in (("login", HOST, 403), ("register", "other.invalid", 403), ("register", HOST, 202)):
         assert not db.execute("SELECT 1 FROM email_challenges").fetchone()
@@ -640,12 +708,28 @@ async def invited(mock, admin, db):
     await local.api(check, dict(code=expired["delivery"]), status=422)
     await local.api("email/confirm", dict(data, invitation=expired["delivery"]), status=422)
     assert not db.execute("SELECT 1 FROM users WHERE verified_email IS NOT NULL").fetchone()
+    old = await admin.api(path,offer_data,status=201)
+    db.execute("UPDATE promotions SET ends_at=now() WHERE id=%s",(old["id"],))
+    await local.api("email/promotions/check",dict(preview,code=old["delivery"]),status=422)
+    await local.api("email/confirm",dict(data,promotion=old["delivery"]),status=422)
+    assert (await admin.api(path+"/"+old["id"]))["state"]=="expired"
+    assert (await admin.api("admin/email-domains/example.org"))["users"]==0
+    assert not db.execute("SELECT 1 FROM settlements WHERE business_kind IN ('voucher','promotion')").fetchone()
     await local.api("email/confirm", data, status=204)
     await local.api(check, coupon, status=422)
+    await local.api("email/promotions/check",preview,status=422)
+    assert (await admin.api(target))["state"]=="exhausted"
+    assert (await admin.api("admin/email-domains/Example.org"))==dict(users=1,limit=1,allowed=True)
+    use, = (await admin.api(target+"/uses"))["items"]
+    assert use["revision"]=="2" and Decimal(use["reward"])==3
+    await admin.api(target,method="DELETE",rev="2",status=204)
+    assert (await admin.api(target))["state"]=="retired"
+    assert (await admin.api(target+"/uses"))["items"]==[use]
+    await admin.api(target,offer_data,method="PUT",rev="3",status=412)
     assert db.execute("""SELECT w.booked,c.revision FROM registration_consents c
         JOIN wallets w ON w.owner_id=c.user_id JOIN credit_vouchers v ON v.redeemed_by=c.user_id
         JOIN settlements s ON s.id=v.settlement_id WHERE s.business_kind='voucher' AND v.id=%s""",
-        (issued["id"],)).fetchall() == [(7, revision)]
+        (issued["id"],)).fetchall() == [(10, revision)]
 
 
 async def exercise():
@@ -668,7 +752,7 @@ async def exercise():
                 await buyer.login(users[1])
                 await identities(mock, admin, buyer, db)
                 await payments(mock, admin, buyer, db)
-                await tiers(buyer,db)
+                await tiers(admin,buyer,db)
                 overview = await admin.api("admin/overview")
                 flows = {r["currency"]:r for r in overview["cashflow"]}
                 assert flows["USD"]["refunded_minor"]=="100" and flows["CNY"]["paid"]==3
@@ -688,8 +772,9 @@ async def exercise():
                         assert callback.status == 401
                 await buyer.api("me/identities", status=401)
         # Registration, recovery and replay use a separate source rate window.
-        mock.email_policy = {}
+        mock.email_policy = dict(default_group_id=10001)
         with instance(mock) as (origin, users, db, _):
+            db.execute("INSERT INTO groups(id,name) VALUES(%s,'signup')", (mock.email_policy["default_group_id"],))
             async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as client:
                 await accounts(mock,client,origin,db)
                 admin, buyer = Console(client, origin), Console(client, origin)

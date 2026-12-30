@@ -20,6 +20,10 @@ use wire::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Model {
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    retired: bool,
     pub upstream: String,
     /// An explicit allowlist narrows the platform defaults, e.g. for a
     /// Responses-only deployment. Unknown or empty sets fail at startup.
@@ -91,7 +95,7 @@ impl Protocol {
         };
         Some(Request {
             protocol: self,
-            body,
+            body: body.into(),
             upstream: model.upstream.clone(),
         })
     }
@@ -111,7 +115,12 @@ impl Protocol {
                 if format == Format::Chat
                     || (matches!(self, Self::GeminiChat) && format == Format::Responses) =>
             {
-                if matches!(self, Self::GeminiChat) && input.service_tier.is_some() {
+                if matches!(self, Self::GeminiChat)
+                    && (input.service_tier.is_some()
+                        || input.native.reasoning.is_some()
+                        || input.native.previous.is_some()
+                        || input.native.retain)
+                {
                     return None;
                 }
                 if input.messages.iter().any(|m| {
@@ -148,9 +157,23 @@ impl Protocol {
     }
 }
 
+impl Request {
+    pub fn upstream(&self) -> &str {
+        &self.upstream
+    }
+    pub fn history(&self) -> Option<Vec<Value>> {
+        let key = match self.protocol {
+            Protocol::Messages => "messages",
+            Protocol::Responses => "input",
+            _ => return None,
+        };
+        let mut body: Value = serde_json::from_slice(&self.body).ok()?;
+        serde_json::from_value(body.get_mut(key)?.take()).ok()
+    }
+}
 pub struct Request {
     protocol: Protocol,
-    body: Vec<u8>,
+    body: bytes::Bytes,
     upstream: String,
 }
 
@@ -201,10 +224,12 @@ impl Provider {
 
     pub fn route(&self, alias: &str, operation: &str) -> Option<(Protocol, &Model)> {
         let model = self.models().get(alias)?;
-        if model.operations.as_ref().map_or(
-            matches!(operation, "embeddings" | "generateContent" | "images"),
-            |ops| !ops.contains(operation),
-        ) {
+        if model.retired
+            || model.operations.as_ref().map_or(
+                matches!(operation, "embeddings" | "generateContent" | "images"),
+                |ops| !ops.contains(operation),
+            )
+        {
             return None;
         }
         Some((Protocol::resolve(self.config.platform, operation)?, model))
@@ -293,6 +318,7 @@ impl Provider {
                 gemini = format!("/v1beta/models/{}:{action}", request.upstream);
                 &gemini
             }
+            Protocol::Responses if input.compact() => "/v1/responses/compact",
             Protocol::Responses => "/v1/responses",
             Protocol::Chat => "/v1/chat/completions",
             Protocol::Messages => "/v1/messages",
@@ -333,7 +359,9 @@ impl Provider {
                 Decoder::Generate(native::generate::Parser::new(&request.upstream))
             }
             (Protocol::Responses, _) => Decoder::Responses(
-                responses::Parser::new(call.get(), input.tools()).upstream(&request.upstream),
+                responses::Parser::new(call.get(), input.tools())
+                    .upstream(&request.upstream)
+                    .compact(input.compact()),
             ),
             (Protocol::Messages, _) => Decoder::Messages(
                 messages::Parser::new(call.get(), input.tools()).upstream(&request.upstream),

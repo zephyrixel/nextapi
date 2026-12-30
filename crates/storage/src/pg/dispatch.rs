@@ -101,6 +101,14 @@ impl PgStore {
         w.commit().await?;
         Ok(())
     }
+    pub async fn conversation(&self, i: &Invocation, call: i64, model: &str) -> Result<Vec<u8>> {
+        sqlx::query_scalar("SELECT h.sealed FROM conversation_history h JOIN calls c ON c.id=h.call_id
+          JOIN quotes q ON q.id=c.id WHERE c.id=$1 AND c.user_id=$2 AND c.grant_id=$3 AND c.group_id=$4
+            AND c.model=$5 AND q.grant_revision=$6 AND c.state='settled' AND h.expires_at>clock_timestamp()")
+            .bind(call).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(model).bind(i.revision)
+            .fetch_optional(&self.ordinary).await?.ok_or(Error::Denied)
+    }
+
     pub async fn personalize(
         &self,
         c: &mut catalog::Catalog,

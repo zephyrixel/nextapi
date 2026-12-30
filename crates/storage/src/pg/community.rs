@@ -87,15 +87,15 @@ impl PgStore {
         let mut w = self.begin_admin(cmd, admin_revision).await?;
         if w.fresh {
             sqlx::query(
-                "INSERT INTO credit_vouchers(id,digest,beneficiary,value,expires_at,registration_only)
-                SELECT $1,$2,$3,$4,$5,$6 WHERE $5>now() RETURNING id",
+                "INSERT INTO credit_vouchers(id,digest,beneficiary,value,expires_at,registration_only,concurrency,group_id,days)
+                SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 WHERE $5>now() AND $4>0 RETURNING id",
             )
             .bind(w.id)
             .bind(offer.digest)
             .bind(offer.beneficiary)
             .bind(numeric(&offer.amount))
             .bind(offer.expires)
-            .bind(offer.registration_only)
+            .bind(offer.registration_only).bind(offer.concurrency).bind(offer.group_id).bind(offer.days)
             .fetch_optional(&mut *w.tx)
             .await?
             .ok_or(Error::Invalid)?;
@@ -147,8 +147,8 @@ impl PgStore {
         digest: &[u8],
         registration: bool,
     ) -> Result<()> {
-        let (id, value): (i64, String) = sqlx::query_as(
-                "SELECT v.id,v.value::text FROM credit_vouchers v
+        let (id,value,concurrency,group,days):(i64,String,Option<i32>,Option<i64>,Option<i32>)=sqlx::query_as(
+                "SELECT v.id,v.value::text,v.concurrency,v.group_id,v.days FROM credit_vouchers v
                 JOIN users u ON u.id=$2 AND u.enabled
                 WHERE v.digest=$1 AND v.registration_only=$3 AND (beneficiary IS NULL OR beneficiary=u.id)
                 AND expires_at>clock_timestamp() AND revoked_at IS NULL AND redeemed_by IS NULL
@@ -160,10 +160,45 @@ impl PgStore {
             .await?
             .ok_or(Error::Denied)?;
         let amount = ::ledger::charge::usd(&value).map_err(|_| Error::Invalid)?;
-        let settlement = ledger::post(tx, owner, "voucher", id, "credit", &amount).await?;
-        sqlx::query("UPDATE credit_vouchers SET redeemed_by=$2,settlement_id=$3,redeemed_at=clock_timestamp()
+        let mut settlement = None;
+        let mut subscription = None;
+        match (concurrency, group, days) {
+            (Some(delta), None, None) => {
+                sqlx::query("UPDATE capacity SET ceiling=ceiling+$2 WHERE kind='user' AND resource_id=$1 AND ceiling+$2<=10000 RETURNING resource_id")
+                    .bind(owner).bind(delta).fetch_optional(&mut **tx).await?.ok_or(Error::Denied)?;
+            }
+            (None, Some(group), Some(days)) => {
+                sqlx::query("SELECT 1 FROM memberships WHERE user_id=$1 AND group_id=$2 FOR SHARE")
+                    .bind(owner)
+                    .bind(group)
+                    .fetch_optional(&mut **tx)
+                    .await?
+                    .ok_or(Error::Denied)?;
+                subscription = Some(
+                    Self::grant_subscription(
+                        tx,
+                        id,
+                        entitlements::SubscriptionGrant {
+                            user: owner,
+                            group,
+                            days,
+                            timezone: "UTC".into(),
+                            daily: amount,
+                            weekly: None,
+                            monthly: None,
+                        },
+                    )
+                    .await?,
+                );
+            }
+            (None, None, None) => {
+                settlement = Some(ledger::post(tx, owner, "voucher", id, "credit", &amount).await?)
+            }
+            _ => return Err(Error::Invalid),
+        }
+        sqlx::query("UPDATE credit_vouchers SET redeemed_by=$2,settlement_id=$3,subscription_id=$4,redeemed_at=clock_timestamp()
                 WHERE id=$1 AND expires_at>clock_timestamp() RETURNING id")
-                .bind(id).bind(owner).bind(settlement).fetch_optional(&mut **tx).await?.ok_or(Error::Denied)?;
+                .bind(id).bind(owner).bind(settlement).bind(subscription).fetch_optional(&mut **tx).await?.ok_or(Error::Denied)?;
         Ok(())
     }
 }
@@ -174,11 +209,17 @@ pub struct VoucherOffer<'a> {
     pub amount: core_types::Amount,
     pub expires: Time,
     pub registration_only: bool,
+    pub concurrency: Option<i32>,
+    pub group_id: Option<i64>,
+    pub days: Option<i32>,
 }
 
 #[derive(sqlx::FromRow)]
 pub struct VoucherRecord {
     pub registration_only: bool,
+    pub concurrency: Option<i32>,
+    pub group_id: Option<i64>,
+    pub days: Option<i32>,
     pub id: i64,
     pub value: String,
     pub beneficiary: Option<i64>,
@@ -195,7 +236,7 @@ impl PgStore {
         before: Option<i64>,
     ) -> Result<Vec<VoucherRecord>> {
         Ok(sqlx::query_as(
-            "SELECT id,registration_only,value::text,beneficiary,redeemed_by,redeemed_at,expires_at,
+            "SELECT id,registration_only,concurrency,group_id,days,value::text,beneficiary,redeemed_by,redeemed_at,expires_at,
                 CASE WHEN redeemed_at IS NOT NULL THEN 'redeemed'
                      WHEN revoked_at IS NOT NULL THEN 'revoked'
                      WHEN expires_at<=now() THEN 'expired' ELSE 'active' END state
@@ -206,5 +247,38 @@ impl PgStore {
         .bind(before)
         .fetch_all(&self.ordinary)
         .await?)
+    }
+}
+
+impl PgStore {
+    pub async fn edit_vouchers(
+        &self,
+        cmd: Command,
+        admin: i64,
+        keys: Vec<i64>,
+        expires: Option<Time>,
+    ) -> Result<()> {
+        let mut w = self.begin_admin(cmd, admin).await?;
+        if w.fresh {
+            let n=sqlx::query("WITH selected AS (
+                SELECT id FROM credit_vouchers WHERE id=ANY($1) AND redeemed_by IS NULL AND revoked_at IS NULL
+                  AND ($2::timestamptz IS NULL OR $2>clock_timestamp()) ORDER BY id FOR UPDATE
+              ) UPDATE credit_vouchers SET expires_at=coalesce($2,expires_at),
+               revoked_at=CASE WHEN $2 IS NULL THEN now() END WHERE id IN (SELECT id FROM selected)")
+                .bind(&keys).bind(expires).execute(&mut *w.tx).await?.rows_affected();
+            if n != keys.len() as u64 {
+                return Err(Error::Conflict);
+            }
+            sqlx::query("INSERT INTO audit(actor,action,subject) SELECT $1,'edit_vouchers',unnest($2::bigint[])")
+                .bind(w.command.actor).bind(&keys).execute(&mut *w.tx).await?;
+        }
+        w.commit().await?;
+        Ok(())
+    }
+
+    pub async fn voucher_counts(&self) -> Result<(i64, i64, i64, i64)> {
+        Ok(sqlx::query_as("SELECT count(*),count(redeemed_by),count(revoked_at),
+            count(*) FILTER(WHERE revoked_at IS NULL AND redeemed_by IS NULL AND expires_at<=now()) FROM credit_vouchers")
+            .fetch_one(&self.ordinary).await?)
     }
 }

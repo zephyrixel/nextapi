@@ -69,6 +69,16 @@ try {
   await page.getByText(/^(已读|Read)$/).waitFor()
   await fits()
   await page.locator('a[href="/keys"]').click()
+  const download = page.locator('a[download]')
+  await download.waitFor()
+  assert.equal(await download.getAttribute('download'), 'endpoint.sh')
+  assert.equal(decodeURIComponent((await download.getAttribute('href')).split(',')[1]),
+    `export OPENAI_BASE_URL="${origin}/v1"\n`)
+  await page.locator('select[aria-label="OS"]').selectOption('windows')
+  await page.locator('select').filter({ has: page.locator('option[value="/backend-api/codex"]') }).selectOption('/backend-api/codex')
+  assert.equal(await download.getAttribute('download'), 'endpoint.ps1')
+  assert.equal(decodeURIComponent((await download.getAttribute('href')).split(',')[1]),
+    `$env:OPENAI_BASE_URL = "${origin}/backend-api/codex"\n`)
   await page.locator('[name=label]').fill('Notebook')
   await page.locator('[name=addresses]').fill('127.0.0.0/8')
   await page.locator('button[type=submit]').click()

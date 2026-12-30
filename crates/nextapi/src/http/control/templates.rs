@@ -224,3 +224,28 @@ mod tests {
         }
     }
 }
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailProbe {
+    deliver: bool,
+}
+
+#[utoipa::path(post,path="/api/v2/admin/mail/probe",operation_id="testSubmission",request_body=MailProbe,
+ responses((status=204),(status="default",body=ErrorEnvelope)))]
+pub async fn probe(
+    State(app): State<Services>,
+    Admin(actor): Admin,
+    Json(body): Json<MailProbe>,
+) -> Result<StatusCode> {
+    app.waiting
+        .throttle_subject("smtp_probe", actor.id, 3)
+        .await?;
+    let smtp = app
+        .integrations()
+        .and_then(|cfg| cfg.email.as_ref())
+        .and_then(|mailer| mailer.config.smtp.as_ref())
+        .ok_or(ErrorCode::Unsatisfied)?;
+    smtp.probe(body.deliver).await?;
+    Ok(StatusCode::NO_CONTENT)
+}

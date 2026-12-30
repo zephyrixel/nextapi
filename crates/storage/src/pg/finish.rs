@@ -66,8 +66,8 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
             };
             // FOR UPDATE can return the winner's updated call while a
             // subquery in that statement still sees pre-commit evidence.
-            let (input,tier,cached): (Option<i64>,Option<String>,Option<i64>) = sqlx::query_as(
-                "SELECT input_units,service_tier,cached_input FROM observations WHERE attempt_id=$1 AND evidence_no=1 AND dimension=$2",
+            let (input,tier,cached,written): (Option<i64>,Option<String>,Option<i64>,Option<i64>) = sqlx::query_as(
+                "SELECT input_units,service_tier,cached_input,cache_written FROM observations WHERE attempt_id=$1 AND evidence_no=1 AND dimension=$2",
             )
             .bind(root.attempt)
             .bind(if root.dimension == "images" { "images" } else { "tokens" })
@@ -75,6 +75,7 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
             if Some(i64::from(usage.total)) != root.units
                 || usage.input.map(i64::from) != input
                 || usage.cached_input.map(i64::from) != cached
+                || usage.cache_written.map(i64::from) != written
                 || usage.tier.map(ServiceTier::as_str) != tier.as_deref()
             {
                 return Err(Error::Conflict);
@@ -103,6 +104,7 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
     let mut input = None;
     let mut tier = None;
     let mut cached_input = None;
+    let mut written = None;
 
     let (state, acceptance) = match cmd.proof {
         Proof::Complete(n) => {
@@ -124,6 +126,7 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
             units = Some(i64::from(n.total));
             input = n.input.map(i64::from);
             cached_input = n.cached_input.map(i64::from);
+            written = n.cache_written.map(i64::from);
             tier = n.tier.map(ServiceTier::as_str);
             ("settled", "accepted")
         }
@@ -156,7 +159,7 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
                 OR cached_input IS DISTINCT FROM $16::bigint OR (input_units IS NOT NULL AND input_units IS DISTINCT FROM $13::bigint))
         )) RETURNING id,call_id
     ), evidence AS (
-        INSERT INTO observations(attempt_id,dimension,evidence_no,units,source,input_units,service_tier,cached_input) SELECT id,$10,1,$5,$6,$13,$15,$16 FROM attempt WHERE $5::bigint IS NOT NULL
+        INSERT INTO observations(attempt_id,dimension,evidence_no,units,source,input_units,service_tier,cached_input,cache_written) SELECT id,$10,1,$5,$6,$13,$15,$16,$17 FROM attempt WHERE $5::bigint IS NOT NULL
     ), done AS (
         UPDATE calls c SET state=$7,units=$5,amount=$8,
             output_attempt=CASE WHEN $5 IS NOT NULL AND NOT $9 AND $10='tokens' THEN a.id ELSE c.output_attempt END
@@ -171,7 +174,7 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
     ) INSERT INTO outbox(source,kind) SELECT id,$7 FROM done RETURNING id")
         .bind(root.attempt).bind(acceptance).bind(spent).bind(cmd.cause).bind(units)
         .bind(if review { "review" } else { "provider" }).bind(state).bind(billed).bind(review).bind(if root.dimension=="images" {"images"}else{"tokens"})
-        .bind(root.account_id).bind(root.subscription_id.is_some()).bind(input).bind(root.bound).bind(tier).bind(cached_input)
+        .bind(root.account_id).bind(root.subscription_id.is_some()).bind(input).bind(root.bound).bind(tier).bind(cached_input).bind(written)
         .fetch_optional(&mut **tx).await?.ok_or(Error::Conflict)?;
     Ok(())
 }
@@ -300,9 +303,23 @@ impl PgStore {
     }
 
     pub async fn finish(&self, cmd: Finish) -> Result<()> {
+        self.finish_history(cmd, None).await
+    }
+
+    pub async fn finish_history(&self, cmd: Finish, history: Option<&[u8]>) -> Result<()> {
         let mut tx = self.settlement.begin().await?;
         let root = Root::lock(&mut tx, cmd.lease.call.get()).await?;
         apply(&mut tx, &root, cmd, false).await?;
+        if let Some(sealed) = history
+            && root.state == "running"
+            && matches!(cmd.proof, Proof::Complete(_))
+        {
+            sqlx::query("INSERT INTO conversation_history(call_id,sealed) VALUES($1,$2)")
+                .bind(cmd.lease.call.get())
+                .bind(sealed)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await.map_err(|_| Error::CommitUnknown)
     }
 

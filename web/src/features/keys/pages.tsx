@@ -1,4 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
+import { ConnectionGuide } from './ConnectionGuide'
 import { useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
@@ -85,8 +86,7 @@ export function KeyList() {
     <section className="panel grid min-w-0 gap-4">
       <h2 className="text-lg font-semibold">{t('create')}</h2>
       <KeyForm />
-      <p className="text-secondary">{t('endpoint')}</p>
-      <code className="select-all break-all">{location.origin}/v1</code>
+      <ConnectionGuide />
     </section>
   </div>
 }

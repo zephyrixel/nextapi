@@ -37,7 +37,20 @@ pub fn count_request(input: &Chat, model: &str) -> Result<Value, Error> {
                 .collect(),
         );
     }
-    let mut messages = Vec::new();
+    if let Some(config) = &input.native.thinking {
+        body["thinking"] = json!(config);
+    }
+    if let Some(cache) = &input.native.cache {
+        body["cache_control"] = json!(cache);
+    }
+    for (index, cache) in &input.native.tool_cache {
+        let tool = body
+            .get_mut("tools")
+            .and_then(|t| t.get_mut(*index))
+            .ok_or(Error::Malformed)?;
+        tool["cache_control"] = json!(cache);
+    }
+    let mut messages = input.native.prefix.clone();
     while let Some(message) = history.next() {
         match message {
             Message::User { .. } => messages.push(json!(message)),

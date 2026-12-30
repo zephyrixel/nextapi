@@ -17,10 +17,11 @@ pub async fn public_site(State(app): State<Services>) -> Result<Response> {
         &rev,
         Site {
             title: row.title.ok_or(ErrorCode::Unavailable)?,
-            registration_open: app
-                .integrations()
-                .and_then(|i| i.email.as_ref())
-                .is_some_and(|m| m.config.registration_open),
+            registration_open: !app.integrations().is_some_and(|c| c.publication.admin_only)
+                && app
+                    .integrations()
+                    .and_then(|i| i.email.as_ref())
+                    .is_some_and(|m| m.config.registration_open),
             supported_locales: vec!["zh".into(), "en".into()],
             revision: rev.clone(),
         },
@@ -51,6 +52,9 @@ pub async fn create_session(
     headers: HeaderMap,
     Json(input): Json<SessionRequest>,
 ) -> Result<Response> {
+    if let Some(cfg) = app.integrations() {
+        cfg.publication.check(input.terms_revision.as_deref())?
+    }
     if input.name.trim().is_empty()
         || input.name.len() > 96
         || !(12..=256).contains(&input.password.len())
@@ -83,6 +87,14 @@ pub async fn create_session(
     .map_err(|_| ErrorCode::Unavailable)?
     {
         return Err(ErrorCode::Unauthenticated);
+    }
+    if let Some(revision) = input.terms_revision.as_deref() {
+        app.store.login_consent(login.id, revision).await?;
+    }
+    if let Some(response) =
+        super::factors::challenge(&app, login.id, login.password_generation).await?
+    {
+        return Ok(response);
     }
     if mailer.is_some_and(|m| m.config.confirm_login)
         && let Some(address) = login.verified_email
@@ -315,6 +327,7 @@ pub async fn revoke_key(
 
 fn me(actor: Actor) -> Me {
     Me {
+        avatar: actor.avatar,
         id: actor.id.to_string(),
         display_name: actor.display_name.unwrap_or(actor.name),
         groups: actor.groups.iter().map(i64::to_string).collect(),
@@ -350,6 +363,11 @@ pub(crate) async fn issue(
     old: Option<Vec<u8>>,
     generation: Option<i64>,
 ) -> Result<Response> {
+    if app.integrations().is_some_and(|c| c.publication.admin_only)
+        && !app.store.is_admin(user).await?
+    {
+        return Err(ErrorCode::Forbidden);
+    }
     let value = random_value();
     let actor = app
         .store

@@ -17,6 +17,8 @@ pub struct Generation {
     prompt: String,
     n: Option<u8>,
     size: Option<String>,
+    #[serde(skip)]
+    source: Option<Vec<u8>>,
 }
 
 async fn submit(
@@ -39,7 +41,7 @@ async fn submit(
         headers,
         "generate_image",
         None,
-        &(inv.grant.get(), &body),
+        &(inv.grant.get(), &body, body.source.as_ref().map(digest)),
     )?;
     let alias = text(body.model)?;
     let Some(config) = app.integrations() else {
@@ -55,10 +57,15 @@ async fn submit(
         .ok_or(ErrorCode::Unsatisfied)?;
     let batch = inv.id.get();
     cmd.target = Some(batch);
-    let sealed = config.seal(
-        format!("image/{batch}/{provider}").as_bytes(),
-        body.prompt.into_bytes(),
-    )?;
+    let sealed = config.seal(format!("image/{batch}/{provider}").as_bytes(), {
+        // The prompt cannot contain NUL. Retain the existing text-only encoding.
+        let mut input = body.prompt.into_bytes();
+        if let Some(image) = body.source {
+            input.push(0);
+            input.extend(image);
+        }
+        input
+    })?;
     Ok(app
         .store
         .enqueue_batch(

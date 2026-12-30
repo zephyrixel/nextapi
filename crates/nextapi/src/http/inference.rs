@@ -1,3 +1,4 @@
+pub(super) mod history;
 pub(super) mod models;
 mod relay;
 mod routing;
@@ -101,6 +102,7 @@ impl IntoResponse for DeliveryError {
 type Delivery = Result<Vec<u8>, DeliveryError>;
 
 struct Call {
+    history: OnceLock<Vec<u8>>,
     app: Services,
     plan: Plan,
     input: Input,
@@ -185,12 +187,25 @@ pub async fn infer(
     .await
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub enum ResponseInput {
+    Conversation(ResponsesRequest),
+    Image(super::images::api::ImageTool),
+}
+
 pub async fn responses(
     State(app): State<Services>,
     headers: HeaderMap,
     material: Credential,
-    Json(input): Json<ResponsesRequest>,
+    Json(input): Json<ResponseInput>,
 ) -> Result<Response> {
+    let input = match input {
+        ResponseInput::Image(tool) => {
+            return super::images::api::tool(app, headers, material, tool).await;
+        }
+        ResponseInput::Conversation(chat) => chat,
+    };
     run(
         app,
         headers,
@@ -261,7 +276,7 @@ async fn run(
 async fn invoke(
     app: &Services,
     material: &Credential,
-    input: Input,
+    mut input: Input,
     diagnostics: bool,
     turn: Option<Vec<u8>>,
 ) -> Result<(i64, mpsc::Receiver<Delivery>)> {
@@ -300,6 +315,9 @@ async fn invoke(
                 .ok_or(ErrorCode::Unsatisfied)?;
             route.select(&mut catalog);
             planning = false;
+            let upstream = route.model(input.model()).to_owned();
+            let previous =
+                history::restore(&services, &invocation, &mut input, &upstream, previous).await?;
             let (target, bound) = route.prepare(catalog.route.platform.as_str(), &input)?;
             services
                 .store
@@ -316,6 +334,7 @@ async fn invoke(
                 t.planned.get_or_init(Instant::now);
             }
             let call = Call {
+                history: OnceLock::new(),
                 app: services.clone(),
                 plan,
                 input,
@@ -392,10 +411,17 @@ impl Runtime for Call {
         result
     }
     async fn finish(&self, cmd: Finish) -> Result<(), DeliveryError> {
-        let result = self.app.store.finish(cmd).await;
+        let result = self
+            .app
+            .store
+            .finish_history(cmd, self.history.get().map(Vec::as_slice))
+            .await;
         if matches!(result, Err(storage::StorageError::CommitUnknown)) {
             // The locked root returns the exact previous result or performs C.
-            self.app.store.finish(cmd).await?;
+            self.app
+                .store
+                .finish_history(cmd, self.history.get().map(Vec::as_slice))
+                .await?;
         } else {
             result?
         }
@@ -469,6 +495,18 @@ pub async fn usage(
     app.waiting
         .throttle_subject("discovery", usage.grant_id, 300)
         .await?;
+    let rates: Vec<_> = usage
+        .rates
+        .into_iter()
+        .map(
+            |(model, dimension, unit, denominator, output, cached, basis)| {
+                json!({
+                    "model":model,"dimension":dimension,"unit_price":unit,"denominator":denominator,
+                    "output_unit_price":output,"cached_input_unit_price":cached,"basis":basis
+                })
+            },
+        )
+        .collect();
     let limits: Vec<_> = usage
         .limits
         .into_iter()
@@ -482,6 +520,6 @@ pub async fn usage(
     Ok(Json(json!({
         "as_of": usage.as_of, "since": usage.since, "currency": "USD",
         "settled_calls": usage.calls, "amount": usage.amount, "limits": limits,
-        "price_factor": usage.price_factor, "group_rpm": usage.rpm, "timezone": "UTC"
+        "rates":rates,"price_factor": usage.price_factor, "group_rpm": usage.rpm, "timezone": "UTC"
     })))
 }

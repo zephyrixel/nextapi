@@ -1,0 +1,166 @@
+use super::*;
+
+pub struct MemberChange {
+    pub users: Vec<i64>,
+    pub revisions: Vec<i64>,
+    pub capacity: Option<i32>,
+    pub rpm: Option<i32>,
+    pub groups: Option<Vec<i64>>,
+}
+impl PgStore {
+    pub async fn create_member(
+        &self,
+        cmd: Command,
+        admin: i64,
+        name: String,
+        verifier: String,
+    ) -> Result<i64> {
+        let mut w = self.begin_admin(cmd, admin).await?;
+        if w.fresh {
+            sqlx::query("INSERT INTO users(id,name,verifier) VALUES($1,$2,$3)")
+                .bind(w.id)
+                .bind(name)
+                .bind(verifier)
+                .execute(&mut *w.tx)
+                .await?;
+            Self::provision_user(&mut w.tx, w.id).await?;
+        }
+        w.commit().await
+    }
+
+    pub async fn change_members(
+        &self,
+        cmd: Command,
+        admin: i64,
+        change: MemberChange,
+    ) -> Result<()> {
+        let mut w = self.begin_admin(cmd, admin).await?;
+        if w.fresh {
+            let users = change.users;
+            let count=sqlx::query("WITH targets AS MATERIALIZED (
+                SELECT u.id FROM users u JOIN unnest($1::bigint[],$2::bigint[]) t(id,revision) USING(id,revision)
+                WHERE NOT u.admin AND u.enabled ORDER BY u.id FOR UPDATE OF u)
+                UPDATE users SET revision=revision+1 WHERE id IN(SELECT id FROM targets)")
+                .bind(&users).bind(change.revisions).execute(&mut *w.tx).await?.rows_affected();
+            if count != users.len() as u64 {
+                return Err(Error::Stale);
+            }
+            if let Some(groups) = change.groups {
+                let allowed: i64 =
+                    sqlx::query_scalar("SELECT count(*) FROM groups WHERE id=ANY($1)")
+                        .bind(&groups)
+                        .fetch_one(&mut *w.tx)
+                        .await?;
+                if allowed != groups.len() as i64 {
+                    return Err(Error::Denied);
+                }
+                sqlx::query(
+                    "SELECT id FROM memberships WHERE user_id=ANY($1) ORDER BY id FOR UPDATE",
+                )
+                .bind(&users)
+                .execute(&mut *w.tx)
+                .await?;
+                sqlx::query(
+                    "UPDATE grants SET active=false,revoked=true,revision=revision+1
+                    WHERE user_id=ANY($1) AND group_id<>ALL($2) AND NOT revoked",
+                )
+                .bind(&users)
+                .bind(&groups)
+                .execute(&mut *w.tx)
+                .await?;
+                sqlx::query(
+                    "UPDATE subscriptions SET revoked_at=now(),revision=revision+1
+                    WHERE user_id=ANY($1) AND group_id<>ALL($2) AND revoked_at IS NULL",
+                )
+                .bind(&users)
+                .bind(&groups)
+                .execute(&mut *w.tx)
+                .await?;
+                sqlx::query("DELETE FROM memberships WHERE user_id=ANY($1) AND group_id<>ALL($2)")
+                    .bind(&users)
+                    .bind(&groups)
+                    .execute(&mut *w.tx)
+                    .await?;
+                sqlx::query("INSERT INTO memberships(user_id,group_id) SELECT u,g FROM unnest($1::bigint[]) u CROSS JOIN unnest($2::bigint[]) g ON CONFLICT DO NOTHING")
+                    .bind(&users).bind(&groups).execute(&mut *w.tx).await?;
+            }
+            sqlx::query("UPDATE capacity SET ceiling=coalesce($2,ceiling),rpm=coalesce($3,rpm) WHERE kind='user' AND resource_id=ANY($1)")
+                .bind(&users).bind(change.capacity).bind(change.rpm).execute(&mut *w.tx).await?;
+            sqlx::query("INSERT INTO audit(actor,action,subject) SELECT $1,'change_members',unnest($2::bigint[])")
+                .bind(w.command.actor).bind(&users).execute(&mut *w.tx).await?;
+        }
+        w.commit().await?;
+        Ok(())
+    }
+
+    pub async fn maintain_member(
+        &self,
+        cmd: Command,
+        admin: i64,
+        expected: i64,
+        name: Option<String>,
+    ) -> Result<()> {
+        let mut w = self.begin_admin(cmd, admin).await?;
+        if w.fresh {
+            let delete = name.is_none();
+            sqlx::query(
+                "UPDATE users SET display_name=coalesce($3,display_name),revision=revision+1,
+                enabled=enabled AND NOT $4,deleted_at=CASE WHEN $4 THEN clock_timestamp() END
+                WHERE id=$1 AND revision=$2 AND NOT admin AND deleted_at IS NULL RETURNING id",
+            )
+            .bind(w.id)
+            .bind(expected)
+            .bind(name)
+            .bind(delete)
+            .fetch_optional(&mut *w.tx)
+            .await?
+            .ok_or(Error::Stale)?;
+            if delete {
+                sqlx::query("DELETE FROM sessions WHERE user_id=$1")
+                    .bind(w.id)
+                    .execute(&mut *w.tx)
+                    .await?;
+                sqlx::query("UPDATE grants SET active=false,revoked=true,revision=revision+1 WHERE user_id=$1 AND NOT revoked").bind(w.id).execute(&mut *w.tx).await?;
+            }
+        }
+        w.commit().await?;
+        Ok(())
+    }
+}
+
+#[derive(sqlx::FromRow)]
+pub struct PublicPrice {
+    pub platform: String,
+    pub model: String,
+    pub dimension: String,
+    pub price: String,
+    pub denominator: String,
+    pub output: Option<String>,
+    pub cached: Option<String>,
+}
+impl PgStore {
+    pub async fn public_prices(&self, groups: &[i64]) -> Result<Vec<PublicPrice>> {
+        Ok(sqlx::query_as("SELECT DISTINCT c.platform,p.model,p.dimension,p.unit_price::text price,p.denominator::text denominator,
+            p.output_unit_price::text output,p.cached_input_unit_price::text cached FROM prices p JOIN channels c ON c.group_id=p.group_id
+            WHERE p.group_id=ANY($1) AND p.starts_at<=now() AND p.ends_at>now() ORDER BY c.platform,p.model,p.dimension LIMIT 500")
+            .bind(groups).fetch_all(&self.ordinary).await?)
+    }
+    pub async fn login_consent(&self, user: i64, revision: &str) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO login_consents(user_id,revision) VALUES($1,$2) ON CONFLICT DO NOTHING",
+        )
+        .bind(user)
+        .bind(revision)
+        .execute(&self.ordinary)
+        .await?;
+        Ok(())
+    }
+    pub async fn is_admin(&self, user: i64) -> Result<bool> {
+        Ok(
+            sqlx::query_scalar("SELECT admin AND enabled FROM users WHERE id=$1")
+                .bind(user)
+                .fetch_one(&self.ordinary)
+                .await?,
+        )
+    }
+}

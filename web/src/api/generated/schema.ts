@@ -116,6 +116,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/admin/accounts/{id}/clear-limit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["clearModelLimit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/admin/accounts/{id}/health": {
         parameters: {
             query?: never;
@@ -222,7 +238,7 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["acknowledgeAlert"];
-        delete?: never;
+        delete: operations["removeAlertRule"];
         options?: never;
         head?: never;
         patch?: never;
@@ -334,6 +350,38 @@ export interface paths {
         get: operations["getCompliance"];
         put?: never;
         post: operations["confirmCompliance"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/email-domains/{domain}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["emailDomain"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/error-visibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["showFailures"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -452,6 +500,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/admin/mail/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["testSubmission"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["operatingMetrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/admin/operations/archive": {
         parameters: {
             query?: never;
@@ -543,6 +623,102 @@ export interface paths {
         put?: never;
         post: operations["previewPrice"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/products": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listProducts"];
+        put: operations["publishProduct"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/promotions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listPromotions"];
+        put?: never;
+        post: operations["createPromotion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/promotions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getPromotion"];
+        put: operations["editPromotion"];
+        post?: never;
+        delete: operations["retirePromotion"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/promotions/{id}/uses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["promotionUses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/proxies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["proxyDirectory"];
+        put: operations["saveProxy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/proxies/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["removeProxy"];
         options?: never;
         head?: never;
         patch?: never;
@@ -692,6 +868,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/admin/system-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["systemEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/admin/templates": {
         parameters: {
             query?: never;
@@ -781,11 +973,43 @@ export interface paths {
         };
         get: operations["searchUsers"];
         put?: never;
+        post: operations["createMember"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/users/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["changeMembers"];
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/users/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["deleteMember"];
+        options?: never;
+        head?: never;
+        patch: operations["renameMember"];
         trace?: never;
     };
     "/api/v2/admin/users/{id}/groups/{group}/rpm": {
@@ -797,6 +1021,22 @@ export interface paths {
         };
         get?: never;
         put: operations["setGroupRpm"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/users/{id}/identities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["memberIdentities"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -846,6 +1086,38 @@ export interface paths {
         get: operations["listVouchers"];
         put?: never;
         post: operations["issueVoucher"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/vouchers/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["editVouchers"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/vouchers/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["voucherCounts"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1012,6 +1284,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/email/promotions/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["checkPromotion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/email/requests": {
         parameters: {
             query?: never;
@@ -1140,6 +1428,38 @@ export interface paths {
         patch: operations["updateProfile"];
         trace?: never;
     };
+    "/api/v2/me/authenticator": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["authenticator"];
+        put?: never;
+        post: operations["configureAuthenticator"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/me/email": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["bindEmail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/me/errors": {
         parameters: {
             query?: never;
@@ -1148,6 +1468,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["userFailures"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/me/errors/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["myFailure"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1374,6 +1710,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["authorizePayment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/public/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["publicContent"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1722,6 +2074,17 @@ export interface components {
         };
         /** @enum {string} */
         BillingStatus: "unreserved" | "held" | "settled" | "released" | "review" | "handed_off" | "unknown";
+        BindEmail: {
+            /** @enum {string} */
+            action: "request";
+            address: string;
+            password: string;
+        } | {
+            /** @enum {string} */
+            action: "confirm";
+            address: string;
+            code: string;
+        };
         Bucket: {
             /** Format: int64 */
             calls: number;
@@ -1866,11 +2229,47 @@ export interface components {
             revision: string;
             rules: components["schemas"]["ErrorRule"][];
         };
+        Distribution: {
+            /** Format: int64 */
+            at_least_2000_ms: number;
+            /** Format: int64 */
+            cache_written?: number | null;
+            cost?: string | null;
+            /** Format: int64 */
+            failed: number;
+            /** Format: int64 */
+            from_100_to_500_ms: number;
+            /** Format: int64 */
+            from_500_to_2000_ms: number;
+            model: string;
+            /** Format: int64 */
+            pending: number;
+            platform: string;
+            /** Format: int64 */
+            requests: number;
+            /** Format: int64 */
+            tokens?: number | null;
+            /** Format: int64 */
+            under_100_ms: number;
+        };
+        Document: {
+            body: string;
+            published: boolean;
+            title: string;
+        };
+        DomainStatus: {
+            allowed: boolean;
+            /** Format: int32 */
+            limit?: number | null;
+            /** Format: int64 */
+            users: number;
+        };
         EmailConfirmation: {
             address: string;
             code: string;
             invitation?: string | null;
             password: string;
+            promotion?: string | null;
             purpose: components["schemas"]["Purpose"];
             terms_revision?: string | null;
         };
@@ -1878,7 +2277,12 @@ export interface components {
             address: string;
             challenge?: string | null;
             invitation?: string | null;
+            promotion?: string | null;
             purpose: components["schemas"]["Purpose"];
+        };
+        Enrollment: {
+            enabled: boolean;
+            setup?: string | null;
         };
         /** @enum {string} */
         ErrorCode: "invalid_input" | "unauthenticated" | "forbidden" | "not_found" | "conflict" | "revision_mismatch" | "unsatisfied" | "precondition_required" | "rate_limited" | "capacity" | "upstream" | "unavailable" | "timeout";
@@ -1895,6 +2299,19 @@ export interface components {
         Exclusion: {
             account_id: string;
             reason: string;
+        };
+        FactorAction: {
+            /** @enum {string} */
+            action: "enroll";
+            password: string;
+        } | {
+            /** @enum {string} */
+            action: "enable";
+            code: string;
+        } | {
+            /** @enum {string} */
+            action: "disable";
+            code: string;
         };
         Fault: {
             at: string;
@@ -1947,6 +2364,17 @@ export interface components {
             checked_at?: string | null;
             expires_at: string;
             status: string;
+        };
+        History: {
+            /** Format: int64 */
+            accounts: number;
+            /** Format: int64 */
+            active: number;
+            at: string;
+            /** Format: int64 */
+            capacity: number;
+            /** Format: int64 */
+            healthy: number;
         };
         Hourly: {
             /** Format: int64 */
@@ -2048,6 +2476,9 @@ export interface components {
             platform?: string | null;
             registration: boolean;
         };
+        MailProbe: {
+            deliver: boolean;
+        };
         MailTemplate: {
             body: string;
             event: string;
@@ -2058,6 +2489,7 @@ export interface components {
         Me: {
             actions: components["schemas"]["Action"][];
             authority_revision: string;
+            avatar?: string | null;
             batch_group_ids?: string[];
             delegated_actions?: string[];
             display_name: string;
@@ -2071,6 +2503,14 @@ export interface components {
             review_group_ids?: string[];
             /** @description Delegated settings access requires explicit site, billing or gateway sections. */
             setting_sections?: string[];
+        };
+        MemberBatch: {
+            /** Format: int32 */
+            capacity?: number | null;
+            groups?: string[] | null;
+            members: components["schemas"]["Reference"][];
+            /** Format: int32 */
+            rpm?: number | null;
         };
         MemberFactors: {
             factor: string | null;
@@ -2090,6 +2530,11 @@ export interface components {
             dimension: string;
             unit: string;
             value: string;
+        };
+        Metrics: {
+            current: components["schemas"]["Snapshot"];
+            history: components["schemas"]["History"][];
+            models: components["schemas"]["Distribution"][];
         };
         /** @enum {string} */
         ModelBasis: "requested" | "display" | "channel" | "upstream" | "response";
@@ -2121,6 +2566,10 @@ export interface components {
             /** Format: int32 */
             seconds?: number | null;
             snapshot_revision?: string | null;
+        };
+        NewMember: {
+            name: string;
+            password: string;
         };
         Notice: {
             call_id: string;
@@ -2318,6 +2767,36 @@ export interface components {
             }[];
             next_cursor: string | null;
         };
+        Page_Promotion: {
+            as_of: string;
+            items: {
+                domain?: string | null;
+                ends_at: string;
+                id: string;
+                label: string;
+                revision: string;
+                reward: string;
+                starts_at: string;
+                state: string;
+                /** Format: int32 */
+                use_limit: number;
+                /** Format: int32 */
+                used: number;
+            }[];
+            next_cursor: string | null;
+        };
+        Page_PromotionUse: {
+            as_of: string;
+            items: {
+                id: string;
+                revision: string;
+                reward: string;
+                settlement_id: string;
+                used_at: string;
+                user_id: string;
+            }[];
+            next_cursor: string | null;
+        };
         Page_Review: {
             as_of: string;
             items: {
@@ -2371,7 +2850,12 @@ export interface components {
             items: {
                 amount: string;
                 beneficiary?: string | null;
+                /** Format: int32 */
+                concurrency?: number | null;
+                /** Format: int32 */
+                days?: number | null;
                 expires_at: string;
+                group_id?: string | null;
                 id: string;
                 redeemed_at?: string | null;
                 redeemed_by?: string | null;
@@ -2483,13 +2967,87 @@ export interface components {
             resets_at?: string | null;
             status: string;
         };
+        ProductChange: {
+            bonus_minor: string;
+            enabled: boolean;
+            method: string;
+            product_id: string;
+            revision?: string | null;
+            title: string;
+        };
         Profile: {
+            avatar?: string | null;
             display_name: string;
+        };
+        Promotion: {
+            domain?: string | null;
+            ends_at: string;
+            id: string;
+            label: string;
+            revision: string;
+            reward: string;
+            starts_at: string;
+            state: string;
+            /** Format: int32 */
+            use_limit: number;
+            /** Format: int32 */
+            used: number;
+        };
+        PromotionCheck: {
+            address: string;
+            code: string;
+        };
+        PromotionInput: {
+            domain?: string | null;
+            ends_at: string;
+            label: string;
+            reward: components["schemas"]["Money"];
+            starts_at: string;
+            /** Format: int32 */
+            use_limit: number;
+        };
+        PromotionUse: {
+            id: string;
+            revision: string;
+            reward: string;
+            settlement_id: string;
+            used_at: string;
+            user_id: string;
+        };
+        ProxyDirectory: {
+            routes: components["schemas"]["ProxyRoute"][];
+            transports: components["schemas"]["Transport"][];
         };
         ProxyOption: {
             active: string;
             expires_at?: string | null;
             name: string;
+        };
+        ProxyRoute: {
+            expires_at?: string | null;
+            fallback?: string | null;
+            id?: string | null;
+            name: string;
+            revision?: string | null;
+            transport: string;
+        };
+        PublicContent: {
+            admin_only: boolean;
+            contact?: string | null;
+            documents: components["schemas"]["Document"][];
+            icon?: string | null;
+            login_revision?: string | null;
+            login_terms?: string | null;
+            prices: components["schemas"]["PublicPrice"][];
+        };
+        PublicPrice: {
+            cached?: string | null;
+            denominator: string;
+            dimension: string;
+            model: string;
+            output?: string | null;
+            platform: string;
+            price: string;
         };
         Publish: {
             body: string;
@@ -2595,6 +3153,7 @@ export interface components {
         SessionRequest: {
             name: string;
             password: string;
+            terms_revision?: string | null;
         };
         SessionResult: {
             flow_id: string;
@@ -2647,6 +3206,23 @@ export interface components {
             supported_locales: string[];
             title: string;
         };
+        Snapshot: {
+            /** Format: int64 */
+            accounts: number;
+            /** Format: int64 */
+            active: number;
+            at: string;
+            /** Format: int64 */
+            capacity: number;
+            /** Format: int64 */
+            health_percent?: number | null;
+            /** Format: int64 */
+            healthy: number;
+            /** Format: double */
+            qps: number;
+            /** Format: int64 */
+            users: number;
+        };
         Stage: {
             /** Format: int32 */
             duration_ms: number;
@@ -2655,9 +3231,11 @@ export interface components {
         Start: {
             /** @enum {string} */
             purpose: "login";
+            terms_revision?: string | null;
         } | {
             /** @enum {string} */
             purpose: "register";
+            terms_revision?: string | null;
         } | {
             /** @enum {string} */
             purpose: "bind";
@@ -2679,6 +3257,10 @@ export interface components {
         } | {
             /** @enum {string} */
             action: "activate";
+            id: string;
+        } | {
+            /** @enum {string} */
+            action: "delete";
             id: string;
         };
         Subscription: {
@@ -2709,6 +3291,17 @@ export interface components {
             to: string;
             used: components["schemas"]["Money"];
         };
+        SystemEvent: {
+            at: string;
+            event: string;
+            resource: string;
+            source: string;
+        };
+        SystemEvents: {
+            items: components["schemas"]["SystemEvent"][];
+            last_sample?: string | null;
+            writer_fresh?: boolean | null;
+        };
         TemplateView: {
             defaults: components["schemas"]["MailTemplate"];
             preview: string;
@@ -2728,6 +3321,16 @@ export interface components {
             hours: components["schemas"]["Hourly"][];
             /** Format: int64 */
             total: number;
+        };
+        Transport: {
+            accounts: string[];
+            name: string;
+            /** Format: int32 */
+            p95_ms?: number | null;
+            /** Format: int64 */
+            samples: number;
+            /** Format: int64 */
+            succeeded: number;
         };
         UserFailure: {
             at: string;
@@ -2758,16 +3361,46 @@ export interface components {
             delivery?: string | null;
             id: string;
         };
+        VoucherBatch: {
+            /** @enum {string} */
+            action: "revoke";
+            ids: string[];
+        } | {
+            /** @enum {string} */
+            action: "expire";
+            expires_at: string;
+            ids: string[];
+        };
+        VoucherCounts: {
+            /** Format: int64 */
+            expired: number;
+            /** Format: int64 */
+            revoked: number;
+            /** Format: int64 */
+            total: number;
+            /** Format: int64 */
+            used: number;
+        };
         VoucherIssue: {
             amount: components["schemas"]["Money"];
             beneficiary?: string | null;
+            /** Format: int32 */
+            concurrency?: number | null;
+            /** Format: int32 */
+            days?: number | null;
             expires_at: string;
+            group_id?: string | null;
             registration_only?: boolean;
         };
         VoucherRecord: {
             amount: string;
             beneficiary?: string | null;
+            /** Format: int32 */
+            concurrency?: number | null;
+            /** Format: int32 */
+            days?: number | null;
             expires_at: string;
+            group_id?: string | null;
             id: string;
             redeemed_at?: string | null;
             redeemed_by?: string | null;
@@ -3160,6 +3793,39 @@ export interface operations {
             };
         };
     };
+    clearModelLimit: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "text/plain": string;
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     checkAccount: {
         parameters: {
             query?: never;
@@ -3395,6 +4061,36 @@ export interface operations {
                 "application/json": components["schemas"]["AlertAction"];
             };
         };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    removeAlertRule: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             204: {
                 headers: {
@@ -3690,6 +4386,66 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["Confirmation"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    emailDomain: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                domain: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DomainStatus"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    showFailures: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "text/plain": boolean;
             };
         };
         responses: {
@@ -4023,6 +4779,64 @@ export interface operations {
             };
         };
     };
+    testSubmission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MailProbe"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    operatingMetrics: {
+        parameters: {
+            query?: {
+                group_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Metrics"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     archiveOperations: {
         parameters: {
             query: {
@@ -4216,6 +5030,338 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Preview"];
                 };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    listProducts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductChange"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    publishProduct: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProductChange"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    listPromotions: {
+        parameters: {
+            query?: {
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Promotion"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    createPromotion: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromotionInput"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Voucher"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getPromotion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Promotion"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    editPromotion: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromotionInput"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    retirePromotion: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    promotionUses: {
+        parameters: {
+            query?: {
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_PromotionUse"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    proxyDirectory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyDirectory"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    saveProxy: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProxyRoute"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    removeProxy: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+                "If-Match": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             default: {
                 headers: {
@@ -4619,6 +5765,36 @@ export interface operations {
             };
         };
     };
+    systemEvents: {
+        parameters: {
+            query?: {
+                source?: string;
+                before?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemEvents"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     saveTemplate: {
         parameters: {
             query?: never;
@@ -4807,6 +5983,134 @@ export interface operations {
             };
         };
     };
+    createMember: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewMember"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reference"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    changeMembers: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemberBatch"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    deleteMember: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    renameMember: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "text/plain": string;
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     setGroupRpm: {
         parameters: {
             query?: never;
@@ -4830,6 +6134,35 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    memberIdentities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string[];
+                };
             };
             default: {
                 headers: {
@@ -4961,6 +6294,64 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Voucher"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    editVouchers: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VoucherBatch"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    voucherCounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoucherCounts"];
                 };
             };
             default: {
@@ -5247,6 +6638,37 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["Invitation"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Money"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    checkPromotion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromotionCheck"];
             };
         };
         responses: {
@@ -5730,6 +7152,95 @@ export interface operations {
             };
         };
     };
+    authenticator: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Enrollment"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    configureAuthenticator: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FactorAction"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Enrollment"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    bindEmail: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Authenticator-Code"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BindEmail"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     userFailures: {
         parameters: {
             query?: never;
@@ -5745,6 +7256,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserFailure"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    myFailure: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserFailure"];
                 };
             };
             default: {
@@ -5789,6 +7329,7 @@ export interface operations {
             query?: never;
             header: {
                 "Idempotency-Key": string;
+                "X-Authenticator-Code"?: string | null;
             };
             path: {
                 provider: string;
@@ -5843,7 +7384,9 @@ export interface operations {
     changePassword: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Authenticator-Code"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -6189,6 +7732,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AuthorizationLink"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    publicContent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicContent"];
                 };
             };
             default: {

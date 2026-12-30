@@ -16,6 +16,7 @@ pub enum Purpose {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EmailRequest {
+    promotion: Option<String>,
     challenge: Option<String>,
     invitation: Option<String>,
     address: String,
@@ -25,6 +26,7 @@ pub struct EmailRequest {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EmailConfirmation {
+    promotion: Option<String>,
     invitation: Option<String>,
     terms_revision: Option<String>,
     address: String,
@@ -50,6 +52,7 @@ pub struct PasswordChange {
 #[derive(Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
+    avatar: Option<String>,
     display_name: String,
 }
 
@@ -64,7 +67,17 @@ pub(super) async fn queue(
     let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
     let mailer = config.email.as_ref().ok_or(ErrorCode::Unsatisfied)?;
     let code = random_value();
-    let (title, message) = super::templates::render(app, purpose, locale, &code).await?;
+    let (title, message) = super::templates::render(
+        app,
+        if purpose == "bind" {
+            "register"
+        } else {
+            purpose
+        },
+        locale,
+        &code,
+    )
+    .await?;
     let digest = digest(format!("{flow}/{code}"));
     let body = serde_json::json!({
         "from":mailer.config.sender,"to":[address],"subject":title,
@@ -76,6 +89,11 @@ pub(super) async fn queue(
     )?;
     app.store
         .challenge(Challenge {
+            user: if purpose == "bind" {
+                Some(id(flow)?)
+            } else {
+                None
+            },
             purpose,
             address,
             generation,
@@ -96,7 +114,10 @@ fn mailbox<'a>(
         .and_then(|i| i.email.as_ref())
         .ok_or(ErrorCode::Unsatisfied)?;
     let address = mailer.address(address).ok_or(ErrorCode::InvalidInput)?;
-    if matches!(purpose, Purpose::Register) && !mailer.allowed(&address) {
+    if matches!(purpose, Purpose::Register)
+        && (!mailer.allowed(&address)
+            || app.integrations().is_some_and(|c| c.publication.admin_only))
+    {
         return Err(ErrorCode::Forbidden);
     }
     Ok((mailer, address))
@@ -118,6 +139,9 @@ pub async fn request_email(
         {
             return Err(ErrorCode::Forbidden);
         }
+        if let Some(value) = body.promotion {
+            preview(&app, &address, value).await?;
+        }
         if let Some(code) = invitation(mailer, body.invitation)? {
             app.store.invitation(&code).await?;
         }
@@ -138,7 +162,7 @@ pub async fn request_email(
     Ok(StatusCode::ACCEPTED)
 }
 
-async fn password_hash(
+pub(super) async fn password_hash(
     app: &Services,
     password: String,
     previous: Option<(String, String)>,
@@ -184,6 +208,7 @@ pub async fn confirm_email(
                 return Err(ErrorCode::InvalidInput);
             }
             let code = invitation(mailer, body.invitation)?;
+            let promotion = body.promotion.map(promotion_digest).transpose()?;
             app.store
                 .register_email(storage::pg::accounts::Registration {
                     digest: &digest,
@@ -191,12 +216,16 @@ pub async fn confirm_email(
                     verifier: &verifier,
                     limit: mailer.config.domain_limit,
                     group: mailer.config.default_group_id,
+                    promotion: promotion.as_deref(),
                     invitation: code.as_deref(),
                     terms: terms.as_deref(),
                 })
                 .await?
         }
         Purpose::Reset => {
+            if body.promotion.is_some() {
+                return Err(ErrorCode::InvalidInput);
+            }
             app.store
                 .reset_password(&digest, &address, &verifier)
                 .await?
@@ -211,6 +240,9 @@ pub async fn verify_session(
     State(app): State<Services>,
     Json(body): Json<VerifyLogin>,
 ) -> Result<Response> {
+    if body.flow_id.len() == 64 && body.code.len() == 6 {
+        return super::factors::verify(&app, body.flow_id, body.code).await;
+    }
     if body.flow_id.len() != 64 || body.code.len() != 64 {
         return Err(ErrorCode::Unauthenticated);
     }
@@ -219,13 +251,15 @@ pub async fn verify_session(
     super::identity::issue(&app, user, revision, None, Some(generation)).await
 }
 
-#[utoipa::path(post,path="/api/v2/me/password",operation_id="changePassword",request_body=PasswordChange,
+#[utoipa::path(post,path="/api/v2/me/password",operation_id="changePassword",request_body=PasswordChange,params(("X-Authenticator-Code"=Option<String>,Header)),
     responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn change_password(
     State(app): State<Services>,
     User(actor): User,
+    h: HeaderMap,
     Json(body): Json<PasswordChange>,
 ) -> Result<StatusCode> {
+    super::factors::sensitive(&app, actor.id, &h).await?;
     let login = app.store.login(&actor.name).await?;
     app.waiting.throttle_subject("login", actor.id, 20).await?;
     let verifier = password_hash(
@@ -258,17 +292,21 @@ pub async fn update_profile(
     Json(body): Json<Profile>,
 ) -> Result<StatusCode> {
     let cmd = command(actor.id, &headers, "rename", Some(actor.id), &body)?;
-    if body.display_name.chars().any(char::is_control) {
+    if body.avatar.as_deref().is_some_and(|s| {
+        !s.is_empty()
+            && (s.len() > 512 || !s.starts_with("https://") || reqwest::Url::parse(s).is_err())
+    }) || body.display_name.chars().any(char::is_control)
+    {
         return Err(ErrorCode::InvalidInput);
     }
     app.store
-        .rename(cmd, text(body.display_name.trim().to_owned())?)
+        .rename(cmd, text(body.display_name.trim().to_owned())?, body.avatar)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(delete,path="/api/v2/me/identities/{provider}",operation_id="unlinkIdentity",
-    params(("provider"=String,Path),("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
+    params(("provider"=String,Path),("Idempotency-Key"=String,Header),("X-Authenticator-Code"=Option<String>,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn unlink(
     State(app): State<Services>,
     User(actor): User,
@@ -281,6 +319,7 @@ pub async fn unlink(
         .get(&provider)
         .filter(|p| p.upstream().is_none())
         .ok_or(ErrorCode::NotFound)?;
+    super::factors::sensitive(&app, actor.id, &headers).await?;
     let issuer = client.namespace();
     let cmd = command(actor.id, &headers, "unlink", Some(actor.id), &issuer)?;
     let available: Vec<_> = config
@@ -320,4 +359,118 @@ pub async fn check_invitation(
         .ok_or(ErrorCode::Forbidden)?;
     let key = invitation(mailer, Some(body.code))?.ok_or(ErrorCode::InvalidInput)?;
     Ok(Json(money(app.store.invitation(&key).await?)))
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PromotionCheck {
+    address: String,
+    code: String,
+}
+
+fn promotion_digest(code: String) -> Result<Vec<u8>> {
+    if code.len() != 64 {
+        return Err(ErrorCode::InvalidInput);
+    }
+    Ok(digest(code))
+}
+async fn preview(app: &Services, address: &str, code: String) -> Result<crate::http::dto::Money> {
+    let (_, domain) = address.split_once('@').ok_or(ErrorCode::InvalidInput)?;
+    Ok(money(
+        app.store
+            .promotion_reward(domain, &promotion_digest(code)?)
+            .await?,
+    ))
+}
+
+#[utoipa::path(post,path="/api/v2/email/promotions/check",operation_id="checkPromotion",
+ request_body=PromotionCheck,responses((status=200,body=crate::http::dto::Money),(status="default",body=ErrorEnvelope)))]
+pub async fn check_promotion(
+    State(app): State<Services>,
+    Json(body): Json<PromotionCheck>,
+) -> Result<Json<crate::http::dto::Money>> {
+    let (_, address) = mailbox(&app, &body.address, &Purpose::Register)?;
+    Ok(Json(preview(&app, &address, body.code).await?))
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct DomainStatus {
+    users: i64,
+    limit: Option<u32>,
+    allowed: bool,
+}
+
+#[utoipa::path(get,path="/api/v2/admin/email-domains/{domain}",operation_id="emailDomain",
+ params(("domain"=String,Path)),responses((status=200,body=DomainStatus),(status="default",body=ErrorEnvelope)))]
+pub async fn domain(
+    State(app): State<Services>,
+    Admin(_): Admin,
+    Path(raw): Path<String>,
+) -> Result<Json<DomainStatus>> {
+    let mailer = app
+        .integrations()
+        .and_then(|i| i.email.as_ref())
+        .ok_or(ErrorCode::Unsatisfied)?;
+    let domain = raw.to_ascii_lowercase();
+    if !crate::mail::domain_ok(&domain) {
+        return Err(ErrorCode::InvalidInput);
+    }
+    Ok(Json(DomainStatus {
+        users: app.store.domain_users(&domain).await?,
+        limit: mailer.config.domain_limit,
+        allowed: mailer.allowed(&format!("@{domain}")),
+    }))
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, tag = "action", rename_all = "snake_case")]
+pub enum BindEmail {
+    Request { address: String, password: String },
+    Confirm { address: String, code: String },
+}
+#[utoipa::path(post,path="/api/v2/me/email",operation_id="bindEmail",request_body=BindEmail,
+ params(("X-Authenticator-Code"=Option<String>,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
+pub async fn bind(
+    State(app): State<Services>,
+    User(actor): User,
+    h: HeaderMap,
+    Json(body): Json<BindEmail>,
+) -> Result<StatusCode> {
+    let raw = match &body {
+        BindEmail::Request { address, .. } | BindEmail::Confirm { address, .. } => address,
+    };
+    let (mailer, address) = mailbox(&app, raw, &Purpose::Reset)?;
+    if !mailer.accepts_domain(&address) {
+        return Err(ErrorCode::Forbidden);
+    }
+    let flow = actor.id.to_string();
+    match body {
+        BindEmail::Request { password, .. } => {
+            super::factors::reauthenticate(&app, &actor, password).await?;
+            super::factors::sensitive(&app, actor.id, &h).await?;
+            queue(
+                &app,
+                "bind",
+                &address,
+                Some(actor.password_generation),
+                &flow,
+                super::templates::language(&h),
+            )
+            .await?;
+        }
+        BindEmail::Confirm { code, .. } => {
+            if code.len() != 64 {
+                return Err(ErrorCode::InvalidInput);
+            }
+            app.store
+                .confirm_binding(
+                    actor.id,
+                    &address,
+                    &digest(format!("{flow}/{code}")),
+                    mailer.config.domain_limit,
+                )
+                .await?;
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
 }

@@ -14,8 +14,8 @@ use utoipa::ToSchema;
 #[derive(Deserialize, ToSchema)]
 #[serde(tag = "purpose", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Start {
-    Login,
-    Register,
+    Login { terms_revision: Option<String> },
+    Register { terms_revision: Option<String> },
     Bind,
     Account { account_id: String },
 }
@@ -92,9 +92,13 @@ pub async fn start(
     {
         return Err(ErrorCode::InvalidInput);
     }
-    let register = matches!(input, Start::Register);
+    let register = matches!(input, Start::Register { .. });
     let (session, account) = match (input, provider.upstream()) {
-        (Start::Login | Start::Register, None) => {
+        (Start::Login { terms_revision } | Start::Register { terms_revision }, None) => {
+            if config.publication.admin_only {
+                return Err(ErrorCode::Forbidden);
+            }
+            config.publication.check(terms_revision.as_deref())?;
             if register && !provider.registration() {
                 return Err(ErrorCode::Forbidden);
             }
@@ -132,7 +136,11 @@ pub async fn start(
             &digest(&state),
             &digest(&browser),
             Flow {
-                provider: format!("{name}/{}", provider.namespace()),
+                provider: format!(
+                    "{name}/{}/{}",
+                    provider.namespace(),
+                    config.publication.revision().unwrap_or_default()
+                ),
                 verifier: config.seal(state.as_bytes(), verifier.into_bytes())?,
                 session_digest: session,
                 account_id: account,
@@ -174,7 +182,10 @@ pub async fn callback(
         .take_flow(
             &digest(&query.state),
             &digest(browser),
-            &format!("{name}/{namespace}"),
+            &format!(
+                "{name}/{namespace}/{}",
+                config.publication.revision().unwrap_or_default()
+            ),
         )
         .await?;
     if let Some(session) = &flow.session_digest {
@@ -203,7 +214,8 @@ pub async fn callback(
     let routed;
     let provider = if let Some(account) = flow.account_id {
         routed = config
-            .routed(provider, &app.store.egress(account).await?)?
+            .routed(&app.store, provider, &app.store.egress(account).await?)
+            .await?
             .0;
         &routed
     } else {
@@ -230,10 +242,15 @@ pub async fn callback(
             .await?;
         StatusCode::NO_CONTENT.into_response()
     } else {
-        let subject = provider.subject(&tokens).await?;
+        let (subject, display) = provider.subject(&tokens).await?;
         if let Some(session) = flow.session_digest {
             app.store
-                .bind_identity(&session, &namespace, &subject)
+                .bind_identity(
+                    &session,
+                    &namespace,
+                    &subject,
+                    config.publication.first_binding_group,
+                )
                 .await?;
             StatusCode::NO_CONTENT.into_response()
         } else {
@@ -242,8 +259,20 @@ pub async fn callback(
             }
             let (user, revision) = app
                 .store
-                .external_login(&namespace, &subject, flow.register)
+                .external_login(
+                    &namespace,
+                    &subject,
+                    flow.register,
+                    display,
+                    config.publication.external_group,
+                )
                 .await?;
+            if let Some(rev) = config.publication.revision() {
+                app.store.login_consent(user, &rev).await?;
+            }
+            if app.store.factor(Some(user), None, false).await?.is_some() {
+                return Err(ErrorCode::Forbidden);
+            }
             identity::issue(&app, user, revision, None, None).await?
         }
     };

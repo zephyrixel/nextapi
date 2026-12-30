@@ -182,6 +182,7 @@ pub(super) async fn complete(tx: &mut Tx<'_>, root: &finish::Root, id: i64) -> R
             Finish {
                 lease: root.lease(id)?,
                 proof: Proof::Complete(gateway::chat::Usage {
+                    cache_written: None,
                     cached_input: None,
                     tier: None,
                     total: 1,

@@ -17,14 +17,39 @@ impl Provider {
         tokens: &Tokens,
         model: &str,
         prompt: &str,
+        source: Option<Vec<u8>>,
     ) -> Result<Vec<u8>, ImageFailure> {
+        let path = if source.is_some() {
+            "/v1/images/edits"
+        } else {
+            "/v1/images/generations"
+        };
         let url = self
             .resource
-            .join("/v1/images/generations")
+            .join(path)
             .map_err(|_| ImageFailure::NotSent)?;
-        let request=self.headers(self.client.post(url))
-            .bearer_auth(&tokens.access_token).timeout(Duration::from_secs(120))
-            .json(&serde_json::json!({"model":model,"prompt":prompt,"n":1,"size":"1024x1024","output_format":"png"}));
+        let base = self
+            .headers(self.client.post(url))
+            .bearer_auth(&tokens.access_token)
+            .timeout(Duration::from_secs(120));
+        let request = if let Some(image) = source {
+            use reqwest::multipart::{Form, Part};
+            let part = Part::bytes(image)
+                .file_name("source.png")
+                .mime_str("image/png")
+                .map_err(|_| ImageFailure::NotSent)?;
+            base.multipart(
+                Form::new()
+                    .part("image", part)
+                    .text("model", model.to_owned())
+                    .text("prompt", prompt.to_owned())
+                    .text("n", "1")
+                    .text("size", "1024x1024")
+                    .text("output_format", "png"),
+            )
+        } else {
+            base.json(&serde_json::json!({"model":model,"prompt":prompt,"n":1,"size":"1024x1024","output_format":"png"}))
+        };
         let mut response = request.send().await.map_err(|e| {
             if e.is_connect() || e.is_builder() {
                 ImageFailure::NotSent

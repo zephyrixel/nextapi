@@ -45,13 +45,31 @@ def exercise():
         run("delete",saved,ok=False)
         run("archive",saved)
         run("export",saved,work/"export")
+        removable=run("create")
+        run("delete",removable)
+        assert not (root/removable).exists()
+        # Age two real, validated archives across distinct schedule slots.
+        for slot in ("2024-01-01","2024-01-02"):
+            item=run("create")
+            manifest=root/item/"manifest.json"
+            meta=json.loads(manifest.read_text())
+            meta["slot"]=slot
+            manifest.write_text(json.dumps(meta))
+        run("plan","--at","00:00","--zone","UTC","--keep","1")
+        # Simulate the next local calendar day by moving only the archived slot.
+        manifest=root/saved/"manifest.json"
+        meta=json.loads(manifest.read_text())
+        meta["slot"]="2023-12-31"
+        manifest.write_text(json.dumps(meta))
+        run("due")
+        assert len(run("list").splitlines())==2 and (root/saved).is_dir()
         bad = run("create")
         with (root/bad/"database.dump").open("ab") as archive:
             archive.write(b"corrupt")
         run("verify",bad,ok=False)
         db.execute("UPDATE wallets SET booked=booked+1")
         run("create",ok=False)
-        assert json.loads(run("status"))["phase"]=="failed" and len(run("list").splitlines())==2
+        assert json.loads(run("status"))["phase"]=="failed" and len(run("list").splitlines())==3
         run("verify",saved)
         assert db.execute("SELECT count(*) FROM wallet_reconciliation WHERE booked<>expected_booked").fetchone()[0]>0
         print("scheduled backup, checksum, isolated recovery, and failed publication passed")

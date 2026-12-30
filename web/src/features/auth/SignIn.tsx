@@ -4,12 +4,13 @@ import { Button } from '../../shared/ui/Button'
 import { Field } from '../../shared/ui/Field'
 import { api } from '../../api/http'
 import { useMutation } from '@tanstack/react-query'
+import { Legal } from './Legal'
 import { External } from './External'
 import { VerifySignIn } from './Email'
 
 export function SignIn() {
   const login = useMutation({
-    mutationFn: (body: { name: string; password: string }) => api('createSession', { body }),
+    mutationFn: (body: { name: string; password: string; terms_revision?: string }) => api('createSession', { body }),
     onSuccess: result => {
       if (result.step === 'authenticated') location.assign('/auth/callback')
     },
@@ -17,7 +18,7 @@ export function SignIn() {
   })
   const { t } = useTranslation('auth')
   const [invalid, setInvalid] = useState<string[]>([])
-  if (login.data?.step === 'verify') return <VerifySignIn flow={login.data.flow_id} back={login.reset} />
+  if (login.data?.step === 'verify' || login.data?.step === 'challenge') return <VerifySignIn otp={login.data.step === 'challenge'} flow={login.data.flow_id} back={login.reset} />
   return (
     <section className="panel mx-auto grid max-w-md gap-6 sm:mt-12">
       <form
@@ -31,7 +32,7 @@ export function SignIn() {
           if (errors.length) errors[0]?.focus()
           else {
             const form = new FormData(event.currentTarget)
-            login.mutate({ name: String(form.get('name')), password: String(form.get('password')) })
+            login.mutate({ ...(form.get('terms_revision') ? { terms_revision: String(form.get('terms_revision')) } : {}), name: String(form.get('name')), password: String(form.get('password')) })
           }
         }}
         onInput={(event) => {
@@ -56,6 +57,7 @@ export function SignIn() {
           error={invalid.includes('password') ? t('passwordError') : ''}
           control={<input className="control" type="password" name="password" maxLength={256} autoComplete="current-password" />}
         />
+        <Legal />
         {login.isError && <p role="alert">{t('failed')}</p>}
         <Button busy={login.isPending} type="submit" intent="primary" label={t('continue')} />
       </form>

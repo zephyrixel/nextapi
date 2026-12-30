@@ -102,33 +102,30 @@ impl PgStore {
         Ok(())
     }
 
-    pub async fn subscribe(
-        &self,
-        cmd: Command,
-        admin_revision: i64,
+    pub(super) async fn grant_subscription(
+        tx: &mut Tx<'_>,
+        id: i64,
         grant: SubscriptionGrant,
-    ) -> Result<(i64, i64)> {
-        let mut w = self.begin_admin(cmd, admin_revision).await?;
-        if w.fresh {
-            if !(1..=366).contains(&grant.days)
-                || [
-                    Some(&grant.daily),
-                    grant.weekly.as_ref(),
-                    grant.monthly.as_ref(),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|amount| amount.atoms() <= 0)
-            {
-                return Err(Error::Invalid);
-            }
-            sqlx::query("SELECT owner_id FROM wallets WHERE owner_id=$1 FOR UPDATE")
-                .bind(grant.user)
-                .fetch_one(&mut *w.tx)
-                .await?;
-            // Resolve each local midnight using the database time zone catalog.
-            // Adjacent short days and long days need not last 24 hours.
-            let (root,generation,starts,ends):(i64,i64,Time,Time)=sqlx::query_as(
+    ) -> Result<i64> {
+        if !(1..=366).contains(&grant.days)
+            || [
+                Some(&grant.daily),
+                grant.weekly.as_ref(),
+                grant.monthly.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|amount| amount.atoms() <= 0)
+        {
+            return Err(Error::Invalid);
+        }
+        sqlx::query("SELECT owner_id FROM wallets WHERE owner_id=$1 FOR UPDATE")
+            .bind(grant.user)
+            .fetch_one(&mut **tx)
+            .await?;
+        // Resolve each local midnight using the database time zone catalog.
+        // Adjacent short days and long days need not last 24 hours.
+        let (root,generation,starts,ends):(i64,i64,Time,Time)=sqlx::query_as(
                 "INSERT INTO subscriptions(id,user_id,group_id,timezone,anchor,valid_until)
                 SELECT $1,$2,$3,$4,now(),((now() AT TIME ZONE $4)+make_interval(days=>$5)) AT TIME ZONE $4
                 FROM pg_timezone_names WHERE name=$4
@@ -137,19 +134,19 @@ impl PgStore {
                     valid_until=(((greatest(subscriptions.valid_until,now()) AT TIME ZONE $4)+make_interval(days=>$5)) AT TIME ZONE $4),
                     generation=subscriptions.generation+1,revision=subscriptions.revision+1,revoked_at=NULL
                 WHERE subscriptions.timezone=$4 AND (subscriptions.revoked_at IS NULL OR subscriptions.valid_until<=now()) RETURNING id,generation,anchor,valid_until")
-                .bind(w.id).bind(grant.user).bind(grant.group).bind(&grant.timezone).bind(grant.days)
-                .fetch_optional(&mut *w.tx).await?.ok_or(Error::Invalid)?;
-            sqlx::query("INSERT INTO subscription_periods VALUES($1,$2,$3,$4)")
-                .bind(root)
-                .bind(generation)
-                .bind(starts)
-                .bind(ends)
-                .execute(&mut *w.tx)
-                .await?;
-            // A one-day entitlement has a single allowance. Longer daily
-            // periods turn at midnight. Week and month are anchored at the
-            // original local time, including across a DST change.
-            sqlx::query("WITH limits(dimension,days,amount) AS (
+                .bind(id).bind(grant.user).bind(grant.group).bind(&grant.timezone).bind(grant.days)
+                .fetch_optional(&mut **tx).await?.ok_or(Error::Invalid)?;
+        sqlx::query("INSERT INTO subscription_periods VALUES($1,$2,$3,$4)")
+            .bind(root)
+            .bind(generation)
+            .bind(starts)
+            .bind(ends)
+            .execute(&mut **tx)
+            .await?;
+        // A one-day entitlement has a single allowance. Longer daily
+        // periods turn at midnight. Week and month are anchored at the
+        // original local time, including across a DST change.
+        sqlx::query("WITH limits(dimension,days,amount) AS (
                 VALUES ('daily',1,$7::numeric), ('weekly',7,$8), ('monthly',30,$9)
             ), bounds AS (
                 SELECT dimension,amount,$3::timestamptz t FROM limits WHERE amount IS NOT NULL
@@ -167,7 +164,18 @@ impl PgStore {
             WHERE until IS NOT NULL AND t>=$3 AND until<=$4")
                 .bind(root).bind(generation).bind(starts).bind(ends).bind(grant.timezone).bind(grant.days)
                 .bind(numeric(&grant.daily)).bind(grant.weekly.as_ref().map(numeric))
-                .bind(grant.monthly.as_ref().map(numeric)).execute(&mut *w.tx).await?;
+                .bind(grant.monthly.as_ref().map(numeric)).execute(&mut **tx).await?;
+        Ok(root)
+    }
+    pub async fn subscribe(
+        &self,
+        cmd: Command,
+        admin_revision: i64,
+        grant: SubscriptionGrant,
+    ) -> Result<(i64, i64)> {
+        let mut w = self.begin_admin(cmd, admin_revision).await?;
+        if w.fresh {
+            let root = Self::grant_subscription(&mut w.tx, w.id, grant).await?;
             sqlx::query("UPDATE operations SET result_id=$4 WHERE principal_id=$1 AND operation=$2 AND operation_id=$3")
                 .bind(w.command.actor).bind(w.command.action).bind(&w.command.operation).bind(root).execute(&mut *w.tx).await?;
             w.id = root;

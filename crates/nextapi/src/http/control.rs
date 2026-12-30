@@ -5,11 +5,18 @@ pub mod catalog;
 pub mod commerce;
 pub mod community;
 pub mod dispatch;
+pub mod factors;
 pub mod finance;
 pub mod identity;
+pub mod members;
+pub mod metrics;
 pub mod monitor;
 pub mod overview;
 pub mod pricing;
+pub mod products;
+pub mod promotions;
+pub mod proxies;
+pub mod publication;
 pub mod settings;
 pub mod signals;
 pub mod stores;
@@ -34,6 +41,15 @@ use utoipa::OpenApi;
     dispatch::factors,
     dispatch::rebuild,
     signals::inbox,
+    signals::failure,
+    members::create,
+    members::change,
+    members::rename,
+    members::delete,
+    members::identities,
+    metrics::metrics,
+    metrics::visibility,
+    metrics::disable,
     signals::failures,
     signals::availability,
     signals::traffic,
@@ -48,9 +64,29 @@ use utoipa::OpenApi;
     stores::set_store,
     stores::test_store,
     templates::get,
+    proxies::list,
+    proxies::save,
+    proxies::remove,
+    proxies::clear,
+    templates::probe,
     templates::save,
     templates::preview,
     templates::restore,
+    products::publish,
+    products::list,
+    publication::content,
+    promotions::list,
+    promotions::get,
+    promotions::uses,
+    promotions::create,
+    promotions::edit,
+    promotions::retire,
+    accounts::domain,
+    accounts::check_promotion,
+    accounts::bind,
+    metrics::events,
+    factors::status,
+    factors::configure,
     accounts::check_invitation,
     accounts::request_email,
     accounts::confirm_email,
@@ -70,6 +106,8 @@ use utoipa::OpenApi;
     community::edit,
     community::withdraw,
     community::read,
+    community::batch,
+    community::stats,
     community::issue,
     community::vouchers,
     community::redemptions,

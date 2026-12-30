@@ -44,7 +44,10 @@ export async function request<Op extends Operation>(
     if (value !== undefined) url.searchParams.set(key, String(value))
   }
   if (signal?.aborted) return { kind: 'cancelled', outcome: 'not_sent' }
-  const headers = new Headers(params.header)
+  const headers = new Headers()
+  for (const [key, value] of Object.entries(params.header ?? {})) {
+    if (value != null) headers.set(key, value)
+  }
   headers.set('Accept-Language', document.documentElement.lang || navigator.language)
   const init: RequestInit = { method: endpoint.method, headers, signal: signal ?? null }
   if (params.body !== undefined) {

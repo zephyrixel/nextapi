@@ -232,6 +232,7 @@ impl LiveSession {
         Ok(Some((
             id,
             Chat {
+                native: Default::default(),
                 service_tier: None,
                 model: self.model.clone().ok_or(Error::Malformed)?,
                 messages,

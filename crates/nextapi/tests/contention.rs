@@ -54,6 +54,35 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     assert_eq!(platform().await?, first);
     assert_eq!(sequence().await?, before);
 
+    // Freeze a candidate, then change its economics on a separate connection.
+    // Rechecking the row under lock must leave no call, slot or hold behind.
+    sqlx::query("UPDATE groups SET min_margin_bps=1000 WHERE id=10")
+        .execute(&db)
+        .await?;
+    let identity = store
+        .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into())
+        .await?;
+    let stale = store.plan(identity, "chat".into(), false, 30).await?;
+    let mut writer = db.begin().await?;
+    sqlx::query("UPDATE accounts SET cost_multiplier=1 WHERE id=13")
+        .execute(&mut *writer)
+        .await?;
+    let (admission, commit) = tokio::join!(store.admit(&stale, None, None), writer.commit());
+    commit?;
+    assert!(!matches!(admission, Ok(Start::Granted(_))));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM slot")
+            .fetch_one(&db)
+            .await?,
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM calls")
+            .fetch_one(&db)
+            .await?,
+        0
+    );
+    sqlx::raw_sql("UPDATE accounts SET cost_multiplier=0.5 WHERE id=13;UPDATE groups SET min_margin_bps=0 WHERE id=10").execute(&db).await?;
     let mut starts = JoinSet::new();
     for _ in 0..16 {
         let store = store.clone();
@@ -115,6 +144,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     store.bind_output(lease).await?;
     // Even with no additional money, a bound source has one cumulative meter.
     let prefix = Usage {
+        cache_written: None,
         cached_input: Some(4),
         tier: None,
         total: 14,
@@ -129,6 +159,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
                     lease,
                     bound,
                     Some(Usage {
+                        cache_written: None,
                         cached_input: Some(4),
                         tier: None,
                         total,
@@ -145,10 +176,12 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
             ..prefix
         },
         Usage {
+            cache_written: None,
             cached_input: Some(3),
             ..prefix
         },
         Usage {
+            cache_written: None,
             cached_input: None,
             ..prefix
         },
@@ -161,6 +194,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     let cmd = Finish {
         lease: leases[0],
         proof: Proof::Complete(Usage {
+            cache_written: None,
             cached_input: Some(4),
             tier: None,
             total: 18,
@@ -181,6 +215,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
                 total,
                 input,
                 tier,
+                cache_written: None,
                 cached_input,
             }),
             ..cmd
@@ -220,6 +255,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
             store
                 .finish(Finish {
                     proof: Proof::Complete(Usage {
+                        cache_written: None,
                         cached_input,
                         tier,
                         total: 18,
@@ -325,6 +361,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         .finish(Finish {
             lease: second.lease(),
             proof: Proof::Complete(Usage {
+                cache_written: None,
                 cached_input: None,
                 tier: None,
                 total: 12,
@@ -333,6 +370,24 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
             cause: "metered",
         })
         .await?;
+    let owner = store.login("owner").await?;
+    let actor = store
+        .issue(
+            owner.id,
+            owner.revision,
+            &rand::random::<[u8; 32]>(),
+            None,
+            Some(owner.password_generation),
+        )
+        .await?;
+    let report = store.diagnostic(&actor, first.lease().call.get()).await?;
+    assert_eq!(report.attempts.len(), 2);
+    for (attempt, lease) in report.attempts.iter().zip([first.lease(), second.lease()]) {
+        assert_eq!(attempt.account_id, lease.account.get());
+        assert_eq!(attempt.ordinal, lease.generation);
+        assert!(attempt.duration_ms.is_some());
+    }
+    assert_eq!(report.attempts[1].cause.as_deref(), Some("metered"));
     assert_eq!(limits().await?, (4, 0, 90));
     assert_eq!(facts().await?, (70, 0, 2, 0));
     let increases: Vec<(i32, i32)> = sqlx::query_as(

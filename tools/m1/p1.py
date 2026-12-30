@@ -19,6 +19,10 @@ from lab import HOST
 from verify import Console
 
 
+# These groups exist before identity grants and proxy policies refer to them.
+PUBLIC_GROUP, PRIVATE_GROUP = 10001, 10002
+
+
 def b64(data):
     return base64.urlsafe_b64encode(data).decode().rstrip("=")
 
@@ -41,7 +45,7 @@ class Provider(Upstream):
     def config(self, origin):
         cfg = super().config(origin)
         self.issuer = self.base + "/oidc"
-        cfg["oauth"]["oidc"] = dict(platform="oidc", issuer=self.issuer, scope="openid",
+        cfg["oauth"]["oidc"] = dict(platform="oidc", issuer=self.issuer, scope="openid", allow_registration=True,display_name_field="nickname",
             client_id=self.app, client_secret=self.secret, authorize_url=self.issuer + "/authorize",
             token_url=self.issuer + "/exchange", resource_url=self.issuer + "/profile")
         upstream = cfg["oauth"]["openai"]
@@ -50,7 +54,10 @@ class Provider(Upstream):
         upstream["models"]["picture"] = dict(upstream="raster", context_tokens=1, operations=["images"])
         self.started = asyncio.Event()
         self.send_image = asyncio.Event()
-        cfg["proxies"] = {"restricted": dict(url=self.base, groups=[1])}
+        cfg["publication"] = dict(public_groups=[PUBLIC_GROUP], first_binding_group=PUBLIC_GROUP,
+                                  external_group=PRIVATE_GROUP)
+        cfg["proxies"] = {name: dict(url=self.base, groups=[group]) for name, group in
+                          (("restricted", PRIVATE_GROUP), ("primary", PUBLIC_GROUP), ("backup", PUBLIC_GROUP))}
         return cfg
 
     async def answer(self, request):
@@ -60,6 +67,8 @@ class Provider(Upstream):
                 authorization_endpoint=self.issuer + "/authorize", token_endpoint=self.issuer + "/exchange",
                 userinfo_endpoint=self.issuer + "/profile", jwks_uri=self.issuer + "/keys",
                 id_token_signing_alg_values_supported=["RS256"]))
+        if path == "/oidc/profile":
+            return web.json_response(dict(sub=self.subject,nickname="Mapped profile"))
         if path == "/oidc/keys":
             key = self.signer.public_key().public_numbers()
             return web.json_response(dict(keys=[dict(kid=self.app, kty="RSA", alg="RS256", use="sig",
@@ -82,10 +91,17 @@ class Provider(Upstream):
             return web.json_response(dict(data=[dict(id="internal"),dict(id="raster"),dict(id="unlisted")]),
                                      status=200 if self.directory else 503)
         if path == "/usage":
+            if self.problem == "timeout":
+                await asyncio.sleep(12)
             assert request.headers["chatgpt-account-id"] == self.subject
             return web.json_response(dict(account_id=self.subject, plan_type=self.plan,
                                      rate_limit=dict(primary_window=dict(used_percent=98))),
                                      status=200 if self.directory else 503)
+        if path == "/v1/images/edits":
+            reader=await request.multipart()
+            fields={part.name:bytes(await part.read()) async for part in reader}
+            assert fields["image"].startswith(b"\x89PNG") and fields["model"]==b"raster"
+            return web.json_response(dict(data=[dict(b64_json=encode(png()))]))
         if path == "/v1/images/generations":
             assert request.headers["Authorization"].split()[-1] == self.access
             assert (await request.json())["model"] == "raster"
@@ -105,6 +121,14 @@ async def oidc(mock, buyer):
     fresh = Console(buyer.client, buyer.origin)
     await authorize(mock, fresh, "oidc", "login", status=201)
     assert (await fresh.api("me"))["id"] == (await buyer.api("me"))["id"]
+    subject=mock.subject
+    mock.subject=random()
+    new=Console(buyer.client,buyer.origin)
+    await authorize(mock,new,"oidc","register",status=201)
+    profile = await new.api("me")
+    assert profile["display_name"] == "Mapped profile" and profile["groups"] == [str(PRIVATE_GROUP)]
+    assert (await buyer.api("me"))["groups"] == [str(PUBLIC_GROUP)]
+    mock.subject=subject
 
 
 async def templates(admin, buyer):
@@ -126,8 +150,7 @@ async def templates(admin, buyer):
 
 
 async def operations(mock, admin, buyer, db, user):
-    group = (await admin.api("admin/groups", dict(name="P1", platform="openai", models=["public", "picture"],
-                             member_ids=[user], mixed=False), status=201))["id"]
+    group = str(PUBLIC_GROUP)
     account = (await admin.api("admin/accounts", dict(name="provider", platform="openai", access_mode="oauth",
                 group_ids=[group], capacity=2, enabled=True, cost_multiplier="0.5"), status=201))["id"]
     mock.plan = "team"
@@ -141,15 +164,58 @@ async def operations(mock, admin, buyer, db, user):
     assert monitor["proposed"] == ["native","picture","public"]
     assert monitor["samples"][0]["remaining_percent"] == 2 and monitor["samples"][0]["fresh"]
     await buyer.api(path+"/monitor", status=403)
+    await buyer.api("admin/proxies",status=403)
+    route=dict(name="@regional",transport="primary",fallback="backup",expires_at="2020-01-01T00:00:00Z")
+    await admin.api("admin/proxies",route,method="PUT",status=204)
+    entry,=(await admin.api("admin/proxies"))["routes"]
+    await buyer.api("admin/mail/probe",dict(deliver=False),status=403)
+    await admin.api("admin/mail/probe",dict(deliver=False),status=422)
+    await admin.api("admin/mail/probe",dict(deliver=True,recipient="anywhere"),status=400)
     assert (await buyer.api("availability"))[0]["healthy"] == 1
     assert not await admin.api("availability")
     update = dict(accounts=[dict(id=account,revision=monitor["revision"])], seconds=120, paused_until=None, proxy=None)
     await admin.api("admin/accounts/policy", dict(update, seconds=59), method="PUT", status=400)
     await admin.api("admin/accounts/policy", dict(update, proxy="restricted"), method="PUT", status=412)
-    await admin.api("admin/accounts/policy", update, method="PUT", status=204)
+    await admin.api("admin/accounts/policy", dict(update, proxy=entry["name"]), method="PUT", status=204)
+    await admin.api("admin/proxies/"+entry["id"], method="DELETE", rev=entry["revision"], status=409)
+    # Expiry selects the allowed backup. Renewing the route restores the primary.
+    for transport in ("backup", "primary"):
+        if transport == "primary":
+            await admin.api("admin/proxies", dict(entry, expires_at=None), method="PUT", status=204)
+            await admin.api("admin/proxies", entry, method="PUT", status=412)
+            await admin.api(path+"/health", {})
+        else:
+            # The policy makes the first check due immediately. Let the worker claim it.
+            async with asyncio.timeout(45):
+                while not db.execute("""SELECT 1 FROM probe_samples WHERE account_id=%s
+                                      AND origin='scheduled' AND proxy_name='backup'""", (account,)).fetchone():
+                    await asyncio.sleep(1)
+        monitor = await admin.api(path+"/monitor")
+        assert monitor["seconds"] == 120 and monitor["next"]
+        assert monitor["samples"][0]["proxy"] == transport and monitor["samples"][0]["status"] == "healthy"
+        directory = await admin.api("admin/proxies")
+        quality = next(t for t in directory["transports"] if t["name"] == transport)
+        assert quality["succeeded"] and quality["p95_ms"] is not None
+    expired = dict(directory["routes"][0], fallback=None, expires_at=entry["expires_at"])
+    await admin.api("admin/proxies", expired, method="PUT", status=204)
+    assert (await admin.api(path+"/health", {}))["status"] == "unavailable"
+    assert (await buyer.api("availability"))[0]["unknown"] == 1
+    directory = await admin.api("admin/proxies")
+    update["accounts"][0]["revision"] = monitor["revision"]
+    await admin.api("admin/accounts/policy", dict(update, seconds=None), method="PUT", status=204)
+    await admin.api("admin/proxies/"+entry["id"], method="DELETE", rev=directory["routes"][0]["revision"], status=204)
+    assert not (await admin.api("admin/proxies"))["routes"]
     await admin.api(path+"/health", {})
     monitor = await admin.api(path+"/monitor")
-    assert monitor["seconds"] == 120 and monitor["next"]
+    assert monitor["seconds"] is None and monitor["proxy"] is None
+    db.execute("UPDATE accounts SET enabled=false WHERE id=%s", (account,))
+    await admin.api(path+"/health", {}, status=409)
+    db.execute("UPDATE accounts SET enabled=true WHERE id=%s", (account,))
+    assert (await admin.api(path+"/monitor"))["samples"] == monitor["samples"]
+    stale = dict(models=monitor["proposed"], sampled=monitor["sampled"])
+    await admin.api(path+"/models", stale, method="PUT", status=412)
+    await admin.api(path+"/health", {})
+    monitor = await admin.api(path+"/monitor")
     sync = dict(models=monitor["proposed"],sampled=monitor["sampled"])
     await admin.api(path+"/models", dict(sync,models=["unlisted"]), method="PUT", status=412)
     await admin.api(path+"/models", sync, method="PUT", status=204)
@@ -162,6 +228,12 @@ async def operations(mock, admin, buyer, db, user):
     assert not latest["samples"][0]["fresh"] and latest["samples"][0].get("remaining_percent") is None
     await admin.api(path+"/models", sync, method="PUT", status=412)
     mock.directory = True
+    mock.problem = "timeout"
+    assert (await admin.api(path+"/health", {}))["status"] == "unavailable"
+    timed_out = (await admin.api(path+"/monitor"))["samples"][0]
+    assert timed_out["duration_ms"] >= 9000 and not timed_out["fresh"]
+    assert timed_out.get("remaining_percent") is None and (await buyer.api("availability"))[0]["unknown"] == 1
+    mock.problem = None
     await admin.api(path+"/health", {})
     await admin.api("admin/candidates/rebuild", {})
     state = await admin.api(path+"/monitor")
@@ -178,6 +250,12 @@ async def operations(mock, admin, buyer, db, user):
         price["from"] = "2020-01-01T00:00:00Z"
         await admin.api("admin/prices", dict(price, model="unmapped"), status=422)
         await admin.api("admin/prices", price, status=201)
+        hidden = dict(price, group_id=str(PRIVATE_GROUP), price=dict(amount="7", currency="USD"))
+        await admin.api("admin/prices", hidden, status=201)
+    anonymous = Console(buyer.client, buyer.origin)
+    prices = (await anonymous.api("public/content"))["prices"]
+    assert {p["model"] for p in prices} == {"public", "picture"}
+    assert all(Decimal(p["price"]) == 1 and "group_id" not in p for p in prices)
     grant = await buyer.key(group)
     base = "admin/groups/"+group
     await admin.api(base+"/factors",dict(user_ids=[user],factor="-1"),method="PUT", status=400)
@@ -193,7 +271,13 @@ async def operations(mock, admin, buyer, db, user):
     await admin.api(base+"/dispatch",dispatch,method="PUT",status=204)
     await admin.api(base+"/dispatch",dispatch,method="PUT",status=412)
     await admin.api("admin/alerts",dict(group_id=group,threshold=1),method="PUT",status=204)
-    assert (await admin.api("admin/alerts"))["rules"]
+    rule, = (await admin.api("admin/alerts"))["rules"]
+    muted=dict(rule,muted_until="2099-01-01T00:00:00Z")
+    await admin.api("admin/alerts",muted,method="PUT",status=204)
+    await admin.api("admin/alerts",muted,method="PUT",status=412)
+    current,=(await admin.api("admin/alerts"))["rules"]
+    assert current["muted_until"] and current["revision"]!=rule["revision"]
+    await admin.api("admin/alerts",dict(current,muted_until=None),method="PUT",status=204)
     await buyer.api("admin/traffic",status=403)
     await admin.api("capabilities?group_id="+group, status=403)
     headers = {"x-api-key":grant["delivery"],"x-nextapi-affinity":random()}
@@ -231,6 +315,48 @@ async def operations(mock, admin, buyer, db, user):
     failure, = await buyer.api("me/errors")
     assert failure["category"]=="unavailable" and failure["call_id"]==traffic["errors"][0]["call_id"]
     assert set(failure)=={"call_id","at","duration_ms","category"} and not await admin.api("me/errors")
+    failure_path="me/errors/"+failure["call_id"]
+    assert await buyer.api(failure_path)==failure
+    await admin.api(failure_path,status=404)
+    await admin.api("admin/error-visibility",False,method="PUT",status=204)
+    assert not await buyer.api("me/errors")
+    await buyer.api(failure_path,status=404)
+    await admin.api("admin/error-visibility",True,method="PUT",status=204)
+    await buyer.api("admin/metrics",status=403)
+    db.execute("INSERT INTO account_groups(account_id,group_id) VALUES(%s,%s)", (account, PRIVATE_GROUP))
+    private = await admin.api("admin/metrics?group_id="+str(PRIVATE_GROUP))
+    assert private["current"]["capacity"] == 2 and not private["models"]
+    metrics=await admin.api("admin/metrics?group_id="+group)
+    assert metrics["current"]["capacity"]==2 and metrics["current"]["accounts"]==1
+    assert metrics["current"]["health_percent"] in (0, 100) and metrics["current"]["qps"] > 0
+    dist,=metrics["models"]
+    assert sum(dist[k] for k in ("under_100_ms","from_100_to_500_ms","from_500_to_2000_ms","at_least_2000_ms","pending"))==3
+    assert dist["platform"]=="openai" and dist["tokens"]==16 and dist["failed"]==1
+    async with buyer.client.ws_connect(admin.origin+"/api/v2/admin/metrics/live",origin=admin.origin,
+            headers={"Cookie":"; ".join(k+"="+v for k,v in admin.session.items())}) as socket:
+        sample=await socket.receive_json(timeout=4)
+        assert sample["capacity"]==2 and sample["accounts"]==1 and sample["active"]==0
+    async with buyer.client.get(buyer.origin+"/v1/usage",headers=headers) as response:
+        assert {r["model"] for r in (await response.json())["rates"]}=={"public","picture"}
+    db.execute("INSERT INTO model_pauses VALUES(%s,'other','permission',NULL) ON CONFLICT DO NOTHING",(account,))
+    await admin.api(path+"/clear-limit","other",status=422)
+    await admin.api(path+"/clear-limit","public",status=204)
+    assert db.execute("SELECT reason FROM model_pauses WHERE account_id=%s AND model='other'",(account,)).fetchone()==("permission",)
+    # A strong previous call must fail before sending, even when error mapping applies.
+    db.execute("UPDATE accounts SET paused_until=now()+interval '1 hour' WHERE id=%s",(account,))
+    before=len(mock.sent)
+    async with buyer.client.post(buyer.origin+"/v1/chat/completions",json=data,headers=headers) as response:
+        assert response.status==422
+    dispatch = await admin.api(base+"/dispatch")
+    dispatch["rules"].append(dict(cause="no_candidate", public_status=429, retry_seconds=13))
+    await admin.api(base+"/dispatch", dispatch, method="PUT", status=204)
+    del headers["x-nextapi-previous-call"]
+    async with buyer.client.post(buyer.origin+"/v1/chat/completions", json=data, headers=headers) as response:
+        assert response.status == 429 and response.headers["retry-after"] == "13"
+        public = await response.text()
+        assert "no_candidate" not in public and mock.subject not in public
+    assert len(mock.sent)==before
+    db.execute("UPDATE accounts SET paused_until=NULL WHERE id=%s",(account,))
     return grant
 
 
@@ -263,7 +389,9 @@ async def images(mock, admin, buyer, db, key):
     await buyer.api("admin/image-stores/check", {}, status=403)
     await admin.api("admin/image-stores/check",{},status=204)
     await admin.api("admin/image-stores",dict(action="create",name="daily",retention_hours=4),method="PUT",status=204)
-    assert len(await admin.api("admin/image-stores")) == 2
+    daily, = (s for s in await admin.api("admin/image-stores") if s["active"])
+    remove=dict(action="delete",id=daily["id"])
+    await admin.api("admin/image-stores",remove,method="PUT",status=409)
     body = dict(grant_id=grant,request=dict(model="picture",prompt=random(),n=3))
     await buyer.api("images", dict(body, request=dict(body["request"], size="512x512")), status=400)
     assert not mock.image_count and Decimal((await buyer.api("wallet"))["held"]) == 0
@@ -286,25 +414,54 @@ async def images(mock, admin, buyer, db, key):
             await asyncio.sleep(0.1)
     assert sorted(r["status"] for r in rows)==["cancelled","cancelled","completed"]
     assert mock.image_count==1 and Decimal((await buyer.api("wallet"))["held"])==0
+    # A worker may claim any unlocked item. Only batch operations use the batch id.
+    completed, = (row for row in rows if row["status"] == "completed")
+    assert completed["batch_id"] == job["id"]
+    item = "images/"+grant+"/"+completed["id"]
     url = buyer.origin+"/api/v2/"+path
     await admin.api(path+"/archive", status=404)
     async with buyer.client.get(url+"/archive",cookies=buyer.session) as res:
         assert res.status==200
         with zipfile.ZipFile(io.BytesIO(await res.read())) as z:
-            assert z.namelist()==[job["id"]+".png"] and z.testzip() is None
+            assert z.namelist() == [completed["id"]+".png"] and z.testzip() is None
+            archived = z.read(z.namelist()[0])
     previous, = (s for s in await admin.api("admin/image-stores") if not s["active"])
     await admin.api("admin/image-stores",dict(action="activate",id=previous["id"]),method="PUT",status=204)
-    async with buyer.client.get(url+"/content",cookies=buyer.session) as res:
-        assert res.status==200 and res.content_type=="image/png" and (await res.read()).startswith(b"\x89PNG")
-    await admin.api(path+"/content",status=404)
-    await buyer.api(path,"delete_output",status=204)
-    await buyer.api(path+"/content",status=404)
+    async with buyer.client.get(buyer.origin+"/api/v2/"+item+"/content",cookies=buyer.session) as res:
+        assert res.status==200 and res.content_type=="image/png" and (await res.read()) == archived
+    await admin.api(item+"/content",status=404)
+    await admin.api("admin/image-stores",remove,method="PUT",status=409)
+    for _ in range(2):
+        await buyer.api(path,"delete_batch",status=204)
+    await admin.api("admin/image-stores",remove,method="PUT",status=204)
+    assert len(await admin.api("admin/image-stores"))==1
+    await buyer.api(item,"delete_output",status=204)
+    await buyer.api(item+"/content",status=404)
     headers = {"x-api-key":key["delivery"],"Idempotency-Key":random()}
     async with buyer.client.post(buyer.origin+"/v1/images/generations",headers=headers,
                                  json=dict(model="picture",prompt=random())) as res:
         assert res.status==200
         result = await res.json()
         assert base64.b64decode(result["data"][0]["b64_json"]).startswith(b"\x89PNG")
+    async def edit(data, status):
+        form=aiohttp.FormData({"model":"picture","prompt":"retry"})
+        form.add_field("image",data,content_type="image/png",filename="input.png")
+        async with buyer.client.post(buyer.origin+"/v1/images/edits",headers={**headers,"Idempotency-Key":random()},data=form) as res:
+            assert res.status==status,(res.status,status)
+            if status==200:
+                return (await res.json())["id"]
+    before=db.execute("SELECT count(*) FROM image_jobs").fetchone()
+    await edit(b"invalid",400)
+    await edit(bytes(8*1024*1024+1),400)
+    assert db.execute("SELECT count(*) FROM image_jobs").fetchone()==before
+    edited=await edit(png(),200)
+    async with buyer.client.post(buyer.origin+"/v1/responses",headers={**headers,"Idempotency-Key":random()},
+            json=dict(model="picture",input="draw",tools=[dict(type="image_generation")])) as res:
+        assert res.status==200,res.status
+        image=await res.json()
+        assert image["output"][0]["type"]=="image_generation_call" and image["output"][0]["result"]
+    for key_id in (image["id"],edited):
+        await buyer.api("images/"+grant+"/"+key_id,"delete_batch",status=204)
     db.execute("""UPDATE image_jobs SET expires_at=now()-interval '2 seconds',retain_until=now()-interval '1 second'
                   WHERE call_id=%s""",(result["id"],))
     await buyer.api("images/"+grant+"/"+result["id"]+"/content",status=404)
@@ -331,10 +488,20 @@ async def notifications(admin, buyer, db, user):
     assert {n["kind"] for n in await buyer.api("inbox")} == {"subscription_ending", "low_balance"}
     assert not db.execute("SELECT 1 FROM inbox GROUP BY owner_id,kind,resource_id,bucket HAVING count(*)>1").fetchone()
     assert Decimal((await buyer.api("wallet"))["booked"]) == balance
-    event, = (await admin.api("admin/alerts"))["events"]
-    assert event["failures"] == 1 and not event["resolved"]
+    event = (await admin.api("admin/alerts"))["events"][0]
+    assert event["failures"] >= 1 and not event["resolved"]
+    assert not db.execute("SELECT 1 FROM alert_events GROUP BY rule_id,bucket HAVING count(*)>1").fetchone()
     await admin.api("admin/alerts/"+event["id"], "resolve_alert", status=204)
-    assert (await admin.api("admin/alerts"))["events"][0]["resolved"]
+    assert any(e["id"] == event["id"] and e["resolved"] for e in (await admin.api("admin/alerts"))["events"])
+    rule,=(await admin.api("admin/alerts"))["rules"]
+    await admin.api("admin/alerts/"+rule["id"],method="DELETE",rev=rule["revision"],status=204)
+    assert not (await admin.api("admin/alerts"))["rules"]
+    assert (await admin.api("admin/metrics"))["history"]
+    await buyer.api("admin/system-events",status=403)
+    for source in ("gateway","probe","maintenance"):
+        log=await admin.api("admin/system-events?source="+source)
+        assert log["writer_fresh"] and log["items"] and all(row["source"]==source for row in log["items"])
+        assert set(log["items"][0])=={"at","source","event","resource"}
 
 
 async def main():
@@ -350,6 +517,10 @@ async def main():
                 admin,buyer = Console(client,origin),Console(client,origin)
                 await admin.login(users[0])
                 user = await buyer.login(users[1])
+                for group, name in ((PUBLIC_GROUP, "published"), (PRIVATE_GROUP, "hidden")):
+                    db.execute("INSERT INTO groups(id,name) VALUES(%s,%s)", (group, name))
+                    db.execute("INSERT INTO channels(group_id,platform) VALUES(%s,'openai')", (group,))
+                    db.execute("INSERT INTO routes(group_id,model) VALUES(%s,'public'),(%s,'picture')", (group,group))
                 await oidc(mock,buyer)
                 await templates(admin,buyer)
                 grant = await operations(mock,admin,buyer,db,user)

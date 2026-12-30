@@ -20,7 +20,7 @@ pub async fn create_price(
 ) -> Result<(StatusCode, Json<Reference>)> {
     if !matches!(
         body.model_basis,
-        ModelBasis::Requested | ModelBasis::Upstream | ModelBasis::Channel
+        ModelBasis::Requested | ModelBasis::Upstream | ModelBasis::Channel | ModelBasis::Response
     ) || !matches!(
         (body.dimension.as_str(), body.unit.as_str()),
         ("total_tokens", "token") | ("images", "image")
@@ -104,7 +104,7 @@ pub async fn create_price(
     // invalidates that quote instead of charging an unrelated model.
     let (basis, basis_name) = match body.model_basis {
         ModelBasis::Requested => ("requested", None),
-        ModelBasis::Channel | ModelBasis::Upstream => {
+        ModelBasis::Channel | ModelBasis::Upstream | ModelBasis::Response => {
             let group = app
                 .store
                 .groups(Some(id(&body.group_id)?))
@@ -121,7 +121,14 @@ pub async fn create_price(
                 })
                 .ok_or(ErrorCode::Unsatisfied)?;
             (
-                if matches!(body.model_basis, ModelBasis::Channel) {
+                if matches!(body.model_basis, ModelBasis::Response) {
+                    if body.dimension != "total_tokens"
+                        || !matches!(group.platform.as_str(), "openai" | "claude")
+                    {
+                        return Err(ErrorCode::Unsatisfied);
+                    }
+                    "response"
+                } else if matches!(body.model_basis, ModelBasis::Channel) {
                     "channel"
                 } else {
                     "upstream"
@@ -277,6 +284,7 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
                 tier,
                 total: count(m)?,
                 input: None,
+                cache_written: None,
                 cached_input: None,
             })
         }
@@ -290,6 +298,7 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
                 tier,
                 total: input.checked_add(output).ok_or(ErrorCode::InvalidInput)?,
                 input: Some(input),
+                cache_written: None,
                 cached_input: body.cached_input_tokens,
             })
         }

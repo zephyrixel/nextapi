@@ -298,15 +298,32 @@ pub async fn failures(
     State(app): State<Services>,
     User(actor): User,
 ) -> Result<Json<Vec<UserFailure>>> {
-    let rows = app.store.user_failures(actor.id).await?;
-    Ok(Json(
-        rows.into_iter()
-            .map(|row| UserFailure {
-                call_id: row.call_id.to_string(),
-                at: row.observed_at.to_rfc3339(),
-                duration_ms: row.duration_ms,
-                category: row.category,
-            })
-            .collect(),
-    ))
+    let rows = app.store.user_failures(actor.id, None).await?;
+    Ok(Json(rows.into_iter().map(UserFailure::from).collect()))
+}
+
+#[utoipa::path(get,path="/api/v2/me/errors/{id}",operation_id="myFailure",params(("id"=String,Path)),
+    responses((status=200,body=UserFailure),(status="default",body=ErrorEnvelope)))]
+pub async fn failure(
+    State(app): State<Services>,
+    User(actor): User,
+    Path(key): Path<i64>,
+) -> Result<Json<UserFailure>> {
+    let row = app
+        .store
+        .user_failures(actor.id, Some(key))
+        .await?
+        .pop()
+        .ok_or(crate::http::dto::ErrorCode::NotFound)?;
+    Ok(Json(row.into()))
+}
+impl From<storage::pg::signals::UserFailure> for UserFailure {
+    fn from(row: storage::pg::signals::UserFailure) -> Self {
+        Self {
+            call_id: row.call_id.to_string(),
+            at: row.observed_at.to_rfc3339(),
+            duration_ms: row.duration_ms,
+            category: row.category,
+        }
+    }
 }

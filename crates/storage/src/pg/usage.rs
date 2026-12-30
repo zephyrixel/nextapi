@@ -113,6 +113,7 @@ impl PgStore {
 
 #[derive(sqlx::FromRow)]
 pub struct GrantUsage {
+    pub rates: Vec<GrantRate>,
     pub price_factor: String,
     pub rpm: i32,
     pub grant_id: i64,
@@ -146,7 +147,11 @@ impl PgStore {
                   ON (w.scope_kind,w.scope_id,w.dimension,w.generation,w.starts_at)=
                      (r.scope_kind,r.scope_id,r.dimension,r.id,date_bin(r.span,now(),r.anchor))
             )
-            SELECT g.id AS grant_id,now() AS as_of,date_trunc('day',now(),'UTC') AS since,
+            SELECT ARRAY(SELECT ROW(p.model,p.dimension,p.unit_price::text,p.denominator::bigint,
+                    p.output_unit_price::text,p.cached_input_unit_price::text,p.basis)
+                  FROM prices p WHERE p.group_id=g.group_id AND p.starts_at<=now() AND p.ends_at>now()
+                  ORDER BY p.model,p.dimension) rates,
+                g.id AS grant_id,now() AS as_of,date_trunc('day',now(),'UTC') AS since,
                 totals.calls,totals.amount,coalesce(m.price_factor,1)::text price_factor,coalesce(m.rpm_override,m.rpm) rpm,
                 ARRAY(SELECT ROW(dimension,ceiling::text,used::text,held::text,
                     greatest(0,ceiling-used-held)::text,ends_at) FROM limits ORDER BY dimension) AS limits
@@ -163,3 +168,13 @@ impl PgStore {
         .ok_or(Error::Authentication)
     }
 }
+
+pub type GrantRate = (
+    String,
+    String,
+    String,
+    i64,
+    Option<String>,
+    Option<String>,
+    String,
+);

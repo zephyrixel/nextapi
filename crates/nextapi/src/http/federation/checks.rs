@@ -212,7 +212,7 @@ async fn inspect(app: &Services, account: i64, mode: Check) -> Result<Health> {
             quota_source = Some("openai_usage")
         }
         let policy = app.store.egress(account).await.map_err(|_| Error::Denied)?;
-        let (client, active) = config.routed(client, &policy)?;
+        let (client, active) = config.routed(&app.store, client, &policy).await?;
         proxy = active;
         let tokens = probe(
             &app.store,

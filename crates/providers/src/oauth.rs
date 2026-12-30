@@ -26,6 +26,7 @@ pub enum Platform {
 pub struct Config {
     pub platform: Platform,
     pub issuer: Option<String>,
+    pub display_name_field: Option<String>,
     pub authorize_url: String,
     pub token_url: String,
     pub models_url: Option<String>,
@@ -127,6 +128,10 @@ impl Provider {
                 config.platform != Platform::Claude
                     || s.parse::<reqwest::header::HeaderValue>().is_err()
             })
+            || config
+                .display_name_field
+                .as_deref()
+                .is_some_and(|s| config.issuer.is_none() || s.is_empty() || s.len() > 64)
             || config.scope.trim().is_empty()
             || config.client_id.trim().is_empty()
             || config
@@ -316,7 +321,7 @@ impl Provider {
             .bearer_auth(&tokens.access_token)
             .header("accept", "application/json")
     }
-    pub async fn subject(&self, tokens: &Tokens) -> Result<String, Error> {
+    pub async fn subject(&self, tokens: &Tokens) -> Result<(String, Option<String>), Error> {
         if self.upstream().is_some() {
             return Err(Error::Denied);
         }
@@ -333,8 +338,22 @@ impl Provider {
         {
             return Err(Error::Denied);
         }
-        id.filter(|s| !s.trim().is_empty() && s.len() <= 255 && !s.contains(char::is_control))
-            .ok_or(Error::Invalid)
+        let subject = id
+            .filter(|s| !s.trim().is_empty() && s.len() <= 255 && !s.contains(char::is_control))
+            .ok_or(Error::Invalid)?;
+        let display = match &self.config.display_name_field {
+            Some(key) => Some(
+                json[key]
+                    .as_str()
+                    .filter(|s| {
+                        !s.trim().is_empty() && s.len() <= 128 && !s.contains(char::is_control)
+                    })
+                    .ok_or(Error::Invalid)?
+                    .to_owned(),
+            ),
+            None => None,
+        };
+        Ok((subject, display))
     }
     pub async fn check(&self, tokens: &Tokens) -> Result<(), Error> {
         if self.upstream().is_none() {

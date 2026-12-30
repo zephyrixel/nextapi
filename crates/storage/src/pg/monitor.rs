@@ -81,6 +81,13 @@ impl PgStore {
     pub async fn set_policy(&self, cmd: Command, revision: i64, policy: Policy<'_>) -> Result<()> {
         let mut w = self.begin_admin(cmd, revision).await?;
         if w.fresh {
+            if let Some(name) = policy.proxy.filter(|n| n.starts_with('@')) {
+                sqlx::query("SELECT id FROM proxy_routes WHERE name=$1 FOR SHARE")
+                    .bind(name)
+                    .fetch_optional(&mut *w.tx)
+                    .await?
+                    .ok_or(Error::Stale)?;
+            }
             let updated=sqlx::query("WITH selected AS MATERIALIZED (
                 SELECT a.id FROM accounts a JOIN unnest($1::bigint[],$2::bigint[]) s(id,revision) USING(id,revision)
                 WHERE a.platform IN ('openai','claude','gemini') AND ($3::text IS NULL OR

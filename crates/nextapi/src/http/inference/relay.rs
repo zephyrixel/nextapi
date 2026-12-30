@@ -260,6 +260,8 @@ impl Call {
                         if let Some(t) = &self.timing {
                             t.upstream_end.get_or_init(Instant::now);
                         }
+                        self.capture(&body)
+                            .map_err(|_| Interrupted::unknown("incomplete"))?;
                         return Ok((body, units));
                     }
                     let crate::Deployment::Fixtures { models, .. } = &self.app.deployment else {
@@ -277,6 +279,8 @@ impl Call {
                     if let Some(t) = &self.timing {
                         t.upstream_end.get_or_init(Instant::now);
                     }
+                    self.capture(&body)
+                        .map_err(|_| Interrupted::unknown("incomplete"))?;
                     return Ok((body, units));
                 }
             }

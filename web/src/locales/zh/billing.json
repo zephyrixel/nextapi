@@ -56,5 +56,21 @@
   "evidence": "证据编号",
   "units": "总用量",
   "input": "输入令牌数",
-  "registration": "仅限新邮箱注册使用"
+  "registration": "仅限新邮箱注册使用",
+  "campaign": "活动名称",
+  "domain": "限定邮箱域名（选填）",
+  "limit": "使用上限",
+  "starts": "开始",
+  "saveCampaign": "保存优惠",
+  "createCampaign": "创建优惠码",
+  "promotions": "注册优惠码",
+  "uses": "使用记录",
+  "editCampaign": "修改优惠",
+  "campaignState": {
+    "active": "生效中",
+    "retired": "已撤销",
+    "expired": "已过期",
+    "exhausted": "已用完",
+    "scheduled": "未开始"
+  }
 }

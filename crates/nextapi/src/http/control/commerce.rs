@@ -24,20 +24,17 @@ pub async fn create_order(
     let method = serde_json::to_value(body.method).map_err(|_| ErrorCode::InvalidInput)?;
     let method = method.as_str().ok_or(ErrorCode::InvalidInput)?;
     let id = if let Some(config) = app.integrations() {
-        let rails: Vec<_> = config
+        let publications = app.store.publications().await?;
+        let (rails, offers): (Vec<_>, Vec<_>) = config
             .rails
             .iter()
-            .filter(|r| {
-                r.instance.accepts_new
-                    && r.method == method
-                    && r.product.id == body.product_id
-                    && r.product_revision == body.product_revision
+            .filter(|r| r.method == method && r.product.id == body.product_id)
+            .filter_map(|r| {
+                super::products::offer(r, &publications)
+                    .filter(|q| q.product_revision == body.product_revision)
+                    .map(|q| (r, (q, r.daily_limit_minor)))
             })
-            .collect();
-        let offers: Vec<_> = rails
-            .iter()
-            .map(|r| (payment::quote(r), r.daily_limit_minor))
-            .collect();
+            .unzip();
         let (id, selected) = app.store.place_order(cmd, method, Some(&offers)).await?;
         if let Some(index) = selected
             && method != "wxpay_jsapi"

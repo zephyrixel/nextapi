@@ -1,3 +1,4 @@
+import { Promotions } from './Promotions'
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -67,5 +68,6 @@ export function Vouchers() {
     </article>)}
     {list.data?.next_cursor && <Button label={t('next')} intent="secondary" onClick={() => setCursor(list.data?.next_cursor ?? undefined)} />}
     {cursor && <Button label={t('first')} intent="secondary" onClick={() => setCursor(undefined)} />}
+    <Promotions />
   </section>
 }

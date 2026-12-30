@@ -8,6 +8,7 @@ use storage::pg::accounts::Mail;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    pub smtp: Option<Submission>,
     pub registration_terms: Option<String>,
     #[serde(default)]
     pub require_invitation: bool,
@@ -42,7 +43,7 @@ pub struct Mailer {
     client: reqwest::Client,
 }
 
-fn domain_ok(s: &str) -> bool {
+pub(crate) fn domain_ok(s: &str) -> bool {
     s.len() <= 253
         && s.contains('.')
         && s.split('.').all(|p| {
@@ -166,12 +167,14 @@ impl Mailer {
     }
 
     pub fn allowed(&self, address: &str) -> bool {
-        self.config.registration_open
-            && address.split_once('@').is_some_and(|(_, d)| {
-                !self.config.blocked_domains.contains(d)
-                    && (self.config.allowed_domains.is_empty()
-                        || self.config.allowed_domains.contains(d))
-            })
+        self.config.registration_open && self.accepts_domain(address)
+    }
+    pub fn accepts_domain(&self, address: &str) -> bool {
+        address.split_once('@').is_some_and(|(_, d)| {
+            !self.config.blocked_domains.contains(d)
+                && (self.config.allowed_domains.is_empty()
+                    || self.config.allowed_domains.contains(d))
+        })
     }
 
     async fn send(&self, app: &Services, mut mail: Mail) {
@@ -219,5 +222,60 @@ pub async fn deliver(app: Services) {
                 }
             }
         }
+    }
+}
+
+/// An administrator may probe only the operator-configured submission host
+/// and mailbox. No user-supplied destination, relay address or message body.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Submission {
+    host: String,
+    username: String,
+    password: String,
+    from: String,
+    recipient: String,
+}
+
+impl Submission {
+    pub async fn probe(&self, deliver: bool) -> Result<(), crate::http::dto::ErrorCode> {
+        use crate::http::dto::ErrorCode;
+        use lettre::{
+            AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
+            transport::smtp::authentication::Credentials,
+        };
+        if !domain_ok(&self.host) || self.username.is_empty() || self.password.is_empty() {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let message = Message::builder()
+            .from(self.from.parse().map_err(|_| ErrorCode::InvalidInput)?)
+            .to(self
+                .recipient
+                .parse()
+                .map_err(|_| ErrorCode::InvalidInput)?)
+            .subject("NextAPI mail delivery check")
+            .body("Mail submission succeeded.".to_owned())
+            .map_err(|_| ErrorCode::InvalidInput)?;
+        let transport = AsyncSmtpTransport::<Tokio1Executor>::relay(&self.host)
+            .map_err(|_| ErrorCode::InvalidInput)?
+            .timeout(Some(Duration::from_secs(8)))
+            .credentials(Credentials::new(
+                self.username.clone(),
+                self.password.clone(),
+            ))
+            .build();
+        if deliver {
+            transport
+                .send(message)
+                .await
+                .map_err(|_| ErrorCode::Upstream)?;
+        } else if !transport
+            .test_connection()
+            .await
+            .map_err(|_| ErrorCode::Upstream)?
+        {
+            return Err(ErrorCode::Upstream);
+        }
+        Ok(())
     }
 }

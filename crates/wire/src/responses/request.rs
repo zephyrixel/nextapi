@@ -2,11 +2,10 @@ use crate::DecodeError as Error;
 use inference::chat::{Chat, Message, ToolCall};
 use serde_json::{Value, json};
 
-/// Only validated, stateless history is sent. Provider IDs cannot address
-/// another account's stored responses, including after an account switch.
+/// Prefix items are restored from an authenticated local continuation.
 pub fn count_request(input: &Chat, model: &str) -> Result<Value, Error> {
     let mut body = json!({"model":model});
-    let mut history = Vec::new();
+    let mut history = input.native.prefix.clone();
     for message in &input.messages {
         match message {
             Message::Instructions { content } => body["instructions"] = json!(content),
@@ -58,6 +57,15 @@ pub fn count_request(input: &Chat, model: &str) -> Result<Value, Error> {
 
 pub fn request(input: &Chat, model: &str) -> Result<Vec<u8>, Error> {
     let mut body = count_request(input, model)?;
+    if input.native.compact {
+        return serde_json::to_vec(&body).map_err(|_| Error::Malformed);
+    }
+    if let Some(r) = &input.native.reasoning {
+        body["reasoning"] = json!(r);
+    }
+    if input.native.retain {
+        body["include"] = json!(["reasoning.encrypted_content"]);
+    }
     body["store"] = json!(false);
     body["stream"] = json!(input.stream);
     if let Some(limit) = input.max_tokens {

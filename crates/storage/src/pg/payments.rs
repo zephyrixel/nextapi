@@ -225,3 +225,41 @@ impl PgStore {
         self.recover_refund(action).await
     }
 }
+
+#[derive(sqlx::FromRow)]
+pub struct Publication {
+    pub method: String,
+    pub product: String,
+    pub base_revision: String,
+    pub revision: i64,
+    pub title: String,
+    pub bonus_minor: i64,
+    pub enabled: bool,
+}
+impl PgStore {
+    pub async fn publications(&self) -> Result<Vec<Publication>> {
+        Ok(sqlx::query_as("SELECT * FROM product_publications")
+            .fetch_all(&self.ordinary)
+            .await?)
+    }
+    pub async fn publish_product(&self, cmd: Command, admin: i64, p: Publication) -> Result<()> {
+        let mut w = self.begin_admin(cmd, admin).await?;
+        if w.fresh {
+            sqlx::query("SELECT 1 FROM simulated_instances WHERE method=$1 FOR UPDATE")
+                .bind(&p.method)
+                .fetch_one(&mut *w.tx)
+                .await?;
+            sqlx::query("WITH replaced AS (
+                UPDATE product_publications SET revision=nextval('entity_id'),title=$4,bonus_minor=$5,enabled=$6,base_revision=$3
+                WHERE method=$1 AND product=$2 AND revision=$7 RETURNING revision
+            ), added AS (
+                INSERT INTO product_publications(method,product,base_revision,title,bonus_minor,enabled)
+                SELECT $1,$2,$3,$4,$5,$6 WHERE $7=0 ON CONFLICT DO NOTHING RETURNING revision
+            ) SELECT * FROM replaced UNION ALL SELECT * FROM added")
+                .bind(p.method).bind(p.product).bind(p.base_revision).bind(p.title).bind(p.bonus_minor).bind(p.enabled).bind(p.revision)
+                .fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+        }
+        w.commit().await?;
+        Ok(())
+    }
+}

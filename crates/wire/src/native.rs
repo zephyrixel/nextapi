@@ -18,6 +18,10 @@ pub enum Input {
 }
 
 impl Input {
+    pub fn compact(&self) -> bool {
+        matches!(self,Self::Conversation(c,_) if c.native.compact)
+    }
+
     pub fn operation(&self) -> &'static str {
         match self {
             Self::Conversation(_, format) => match format {

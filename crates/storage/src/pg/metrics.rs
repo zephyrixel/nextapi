@@ -1,0 +1,114 @@
+use super::*;
+
+#[derive(sqlx::FromRow)]
+pub struct Sample {
+    pub bucket: Time,
+    pub active: i64,
+    pub capacity: i64,
+    pub healthy: i64,
+    pub accounts: i64,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Load {
+    pub active: i64,
+    pub capacity: i64,
+    pub healthy: i64,
+    pub accounts: i64,
+    pub users: i64,
+    pub qps: f64,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Distribution {
+    pub platform: String,
+    pub model: String,
+    pub requests: i64,
+    pub failed: i64,
+    pub under_100: i64,
+    pub under_500: i64,
+    pub under_2000: i64,
+    pub longer: i64,
+    pub pending: i64,
+    pub tokens: Option<i64>,
+    pub cost: Option<String>,
+    pub writes: Option<i64>,
+}
+
+impl PgStore {
+    pub async fn load(&self, group: i64) -> Result<Load> {
+        Ok(sqlx::query_as("SELECT f.*,
+           (SELECT count(DISTINCT user_id) FROM calls WHERE state='running' AND ($1=0 OR group_id=$1)) users,
+           (SELECT count(*)::float8/60 FROM calls WHERE created_at>now()-interval '1 minute' AND ($1=0 OR group_id=$1)) qps
+           FROM fleet_capacity f WHERE f.group_id=$1")
+            .bind(group).fetch_one(&self.ordinary).await?)
+    }
+    pub async fn samples(&self, group: i64) -> Result<Vec<Sample>> {
+        Ok(sqlx::query_as("SELECT * FROM capacity_samples WHERE group_id=$1 AND bucket>=now()-interval '24 hours' ORDER BY bucket DESC LIMIT 288")
+            .bind(group).fetch_all(&self.ordinary).await?)
+    }
+    pub async fn distribution(&self, group: i64) -> Result<Vec<Distribution>> {
+        Ok(sqlx::query_as("WITH points AS (
+            SELECT ch.platform,c.id,c.model,c.state,c.dimension,c.units,
+            extract(epoch FROM a.finished_at-c.created_at)*1000 ms,o.cache_written,
+            (SELECT sum(cost) FROM attempts WHERE call_id=c.id) cost
+            FROM calls c JOIN channels ch ON ch.group_id=c.group_id JOIN attempts a ON a.call_id=c.id AND a.ordinal=c.generation
+            LEFT JOIN observations o ON o.attempt_id=a.id AND o.evidence_no=1 AND o.dimension='tokens'
+            WHERE ($1=0 OR c.group_id=$1) AND c.created_at>=now()-interval '24 hours')
+            SELECT platform,model,count(*) requests,count(*) FILTER(WHERE state IN ('review','released')) failed,
+              count(*) FILTER(WHERE ms<100) under_100,count(*) FILTER(WHERE ms>=100 AND ms<500) under_500,
+              count(*) FILTER(WHERE ms>=500 AND ms<2000) under_2000,count(*) FILTER(WHERE ms>=2000) longer,
+              count(*) FILTER(WHERE ms IS NULL) pending,sum(units) FILTER(WHERE dimension='total_tokens')::bigint tokens,
+              sum(cost)::text cost,sum(cache_written)::bigint writes
+            FROM points GROUP BY platform,model ORDER BY requests DESC,platform,model LIMIT 100")
+           .bind(group).fetch_all(&self.ordinary).await?)
+    }
+
+    pub async fn disable_rule(&self, cmd: Command, actor: i64, expected: i64) -> Result<()> {
+        let mut w = self.begin_admin(cmd, actor).await?;
+        if w.fresh {
+            sqlx::query("UPDATE alert_rules SET enabled=false,revision=revision+1 WHERE enabled AND id=$1 AND revision=$2 RETURNING id")
+                .bind(w.id).bind(expected).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+        }
+        w.commit().await?;
+        Ok(())
+    }
+    pub async fn show_failures(&self, cmd: Command, actor: i64, show: bool) -> Result<()> {
+        let mut w = self.begin_admin(cmd, actor).await?;
+        if w.fresh {
+            sqlx::query("UPDATE installation SET show_failures=$1")
+                .bind(show)
+                .execute(&mut *w.tx)
+                .await?;
+        }
+        w.commit().await?;
+        Ok(())
+    }
+}
+
+#[derive(sqlx::FromRow)]
+pub struct LogEntry {
+    pub at: Time,
+    pub source: String,
+    pub event: String,
+    pub resource: i64,
+}
+
+impl PgStore {
+    pub async fn system_events(
+        &self,
+        source: Option<String>,
+        before: Option<Time>,
+    ) -> Result<(Option<Time>, Vec<LogEntry>)> {
+        let last = sqlx::query_scalar("SELECT max(bucket) FROM capacity_samples")
+            .fetch_one(&self.ordinary)
+            .await?;
+        let rows=sqlx::query_as("SELECT * FROM (
+          SELECT observed_at AS at,'gateway' AS source,cause AS event,call_id AS resource FROM gateway_errors
+          UNION ALL SELECT sampled_at,'probe',status,account_id FROM probe_samples
+          UNION ALL SELECT created_at,'maintenance',action,subject FROM audit WHERE action='telemetry_expired'
+        ) e WHERE ($1::text IS NULL OR source=$1) AND at<coalesce($2,clock_timestamp())
+          ORDER BY at DESC,source,resource DESC LIMIT 100").bind(source).bind(before).fetch_all(&self.ordinary).await?;
+        Ok((last, rows))
+    }
+}

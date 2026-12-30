@@ -97,6 +97,8 @@ impl PgStore {
         issuer: &str,
         subject: &str,
         register: bool,
+        display: Option<String>,
+        group: Option<i64>,
     ) -> Result<(i64, i64)> {
         let mut tx = self.ordinary.begin().await?;
         let row = sqlx::query_as(
@@ -116,11 +118,18 @@ impl PgStore {
         // No matching on name or email. An empty verifier cannot pass Argon2 verification.
         let user: i64 = sqlx::query_scalar(
             "WITH n AS (SELECT nextval('entity_id') id)
-            INSERT INTO users(id,name,verifier) SELECT id,'external-'||id,'' FROM n RETURNING id",
-        )
+            INSERT INTO users(id,name,verifier,display_name) SELECT id,'external-'||id,'',$1 FROM n RETURNING id",
+        ).bind(display)
         .fetch_one(&mut *tx)
         .await?;
         Self::provision_user(&mut tx, user).await?;
+        if let Some(group) = group {
+            sqlx::query("INSERT INTO memberships(user_id,group_id) VALUES($1,$2)")
+                .bind(user)
+                .bind(group)
+                .execute(&mut *tx)
+                .await?;
+        }
         sqlx::query("INSERT INTO external_identities VALUES($1,$2,$3)")
             .bind(issuer)
             .bind(subject)
@@ -144,13 +153,25 @@ impl PgStore {
         )
     }
 
-    pub async fn bind_identity(&self, session: &[u8], issuer: &str, subject: &str) -> Result<()> {
+    pub async fn bind_identity(
+        &self,
+        session: &[u8],
+        issuer: &str,
+        subject: &str,
+        group: Option<i64>,
+    ) -> Result<()> {
         let mut tx = self.ordinary.begin().await?;
         let user:i64=sqlx::query_scalar("INSERT INTO external_identities
             SELECT $2,$3,u.id FROM sessions s JOIN users u ON u.id=s.user_id
             WHERE s.digest=$1 AND s.expires_at>clock_timestamp() AND u.enabled AND u.revision=s.revision
             FOR SHARE OF s,u RETURNING user_id")
             .bind(session).bind(issuer).bind(subject).fetch_optional(&mut *tx).await?.ok_or(Error::Authentication)?;
+        if let Some(group) = group {
+            sqlx::query("WITH benefit AS (
+                INSERT INTO first_identity_grants VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING *
+            ) INSERT INTO memberships(user_id,group_id) SELECT * FROM benefit ON CONFLICT DO NOTHING")
+                .bind(user).bind(group).execute(&mut *tx).await?;
+        }
         sqlx::query("INSERT INTO audit(actor,action,subject) VALUES($1,'external_bind',$1)")
             .bind(user)
             .execute(&mut *tx)

@@ -4,7 +4,7 @@
 
 ## 启动边界
 
-默认构建只接受 `NEXTAPI_MODE=integration`。设置 `NEXTAPI_INTEGRATIONS` 为受限 JSON 配置文件路径。数据库、Redis 和监听地址沿用 `NEXTAPI_DATABASE`、`NEXTAPI_REDIS`、`NEXTAPI_LISTEN`。监听仍限回环。先运行 `nextapi preflight` 只读检查配置、数据库和 Redis，确认空库或安装状态。再运行 `nextapi init` 应用截至 0059 的迁移，已有安装保留原用户，再运行 `nextapi serve`。首次安装按原 CLI 约定从标准输入接收账号。不要为已运行的仿真库接入真实资金。
+默认构建只接受 `NEXTAPI_MODE=integration`。设置 `NEXTAPI_INTEGRATIONS` 为受限 JSON 配置文件路径。数据库、Redis 和监听地址沿用 `NEXTAPI_DATABASE`、`NEXTAPI_REDIS`、`NEXTAPI_LISTEN`。监听仍限回环。先运行 `nextapi preflight` 只读检查配置、数据库和 Redis，确认空库或安装状态。再运行 `nextapi init` 应用截至 0068 的迁移，已有安装保留原用户，再运行 `nextapi serve`。首次安装按原 CLI 约定从标准输入接收账号。不要为已运行的仿真库接入真实资金。
 
 文件仅挂载给服务进程。未知字段会拒绝启动。不要记录配置、授权回调查询串、收银跳转地址、订单组件引用、EasyPay 查单请求或原始报文。密钥由部署环境提供，不写入仓库。变更配置需重启。测试用例的 `Providers.config` 按需生成完整的临时结构。
 
@@ -21,6 +21,8 @@
 
 升级前停止旧副本，备份数据库与受限配置。0045 将数据库授权函数改为强制接收来源 IP，旧二进制不能继续调用。0051 以前的二进制也不能识别新增的支付步骤和后台任务。回退须使用兼容的数据库和进程版本，并核对切换期间的支付、退款和调用状态。
 
+顶层可选 `publication` 配置首页和登录策略。`documents` 只展示已发布条目，`public_groups` 仅列出允许匿名公开价格的组号。后台模式 `admin_only` 关闭注册和公开文档、价格。配置 `login_terms` 后，客户端从 `/api/v2/public/content` 获取正文与版本，使用当前版本确认登录。`external_group` 和 `first_binding_group` 分别用于外部注册和首次绑定，须指向已有组。
+
 ## 授权
 
 每个提供方配置 `platform`、`authorize_url`、`token_url`、`resource_url`、`client_id` 和 `scope`。有需要时注入 `client_secret`。授权 URL 不带查询串，实际回调需注册为站点源加 `/api/v2/oauth/{provider}/callback`。启用 `callback_alias` 则改用 `/api/v2/auth/callback/{provider}`，每个提供方只接受所配置的路径。外部登录 start 查询参数 `return_to` 仅可选 `/auth/callback`、`/profile`、`/dashboard` 或 `/purchase`，账户授权固定回管理页。凭据来源由注册应用及其许可决定，禁止复用第三方 CLI 身份。令牌响应走 JSON，账号授权要求正整数有效秒数。资源端点配置为允许 GET、Bearer 鉴权、返回 JSON 的低成本接口，单次响应上限 512 KiB。
@@ -35,10 +37,12 @@
 
 `email` 使用 Resend 兼容的事务邮件 HTTP API。配置 `endpoint`、`api_key` 和 `sender`，正式环境要求 HTTPS 和已验证发件人。API 应支持按请求幂等键去重，并只在接受投递后返回 2xx。配置和密钥不得出现在前端或访问日志。
 
-- `registration_open`、`confirm_login` 缺省关闭。后者要求有已验证邮箱的本地密码登录再输入邮件码，不改变已有外部登录或未验证本地用户的登录方式。二次确认使用邮件码，未接入 TOTP。
+- `registration_open`、`confirm_login` 缺省关闭。后者对已有验证邮箱的本地密码登录增加邮件确认。已启用动态口令的用户先走 TOTP 挑战，在 `/api/v2/sessions/verify` 完成后才发会话。动态口令配置入口为 `/api/v2/me/authenticator`，启停使原会话失效。
+- 通过 `/api/v2/me/email` 请求和确认新邮箱。请求要求验证当前密码，已启用动态口令时另需再验证。确认后注销旧会话，原登录名为旧邮箱时跟随更新。
 - `allowed_domains`、`blocked_domains`、`plus_domains` 均为小写域名数组。默认允许所有域，拒绝列表优先。只在明确支持加号别名的域中去掉加号后缀。收件地址折叠为 ASCII 小写并投递到规范地址。修改规范化规则前须核对存量账号。
 - 可选正数 `domain_limit` 约束同域注册总人数，含停用账户。可选 `default_group_id` 指向已有分组，仅在邮箱注册事务中发放一次。恢复密码不受新注册域名名单限制。
 - `require_invitation` 默认关闭。管理员在 `/admin/vouchers` 签发注册专用兑换码，不指定受益人。匿名 POST 到 `/api/v2/email/invitations/check` 只返回有效邀请的 USD 金额。申请邮件时校验邀请，确认注册时在同一事务创建用户、核销、记账、记录同意版本及分组。预检不占用名额，期间失效的邀请无法入账。普通余额兑换与注册邀请不能混用。
+- 注册优惠独立于邀请。`/api/v2/admin/promotions` 管理有效期、域名、赠额与次数，`/api/v2/email/promotions/check` 只做预检。确认注册时在同一事务复核、记账并保存使用版本，退役保留历史。交付值仅首次创建返回。
 - `registration_terms` 可配置 1 至 32768 字节的非空白纯文本。`/api/v2/public/integrations` 提供正文及其 UTF-8 SHA-256 摘要 `terms_revision`。用户勾选同意后，确认注册须提交该版本。页面刷新到新版本时取消旧勾选，版本不符需重新阅读确认。所有副本保持内容一致，运营方留存每版正文，数据库只存用户、版本和同意时间。
 - `turnstile` 可选，含 `site_key` 和 `secret`。仅公开站点标识。正式站点固定使用 Cloudflare Siteverify，需允许浏览器加载其验证组件。回环站点须另设仅回环的 `verify_url`。POST 到 `/api/v2/email/requests` 时提交一次性 `challenge`，服务端须收到成功结果、匹配站点主机及 `register` 动作才会排队，成功响应为空的 202。失败后重新完成挑战。恢复密码不要求邀请、协议或注册挑战。
 - 通过 `/register`、`/recovery` 输入邮件码，十分钟有效，同邮箱同用途一分钟内不重发。队列在数据库中仅存校验摘要和加密待发正文，发送确认后移除密文。每两秒最多领取八条，失败退避，最多五次。旧领取者不能清除新任务。未经验证不会建号。改密、重置与退出全部设备会使旧会话、旧密码校验结果和待确认登录失效。
@@ -62,13 +66,19 @@ GET `/api/v2/admin/audit` 按事件编号倒序分页，支持 `before` 和 1–
 
 | 平台 | 客户端入口 | 供应商请求 |
 |---|---|---|
-| openai | Chat Completions、原生 Responses 文本与工具子集、Responses WS、输入计数 | POST `/v1/chat/completions`、`/v1/responses`、`/v1/responses/input_tokens` |
+| openai | Chat Completions、原生 Responses 文本与工具子集、Responses WS、输入计数及原生压缩 | POST `/v1/chat/completions`、`/v1/responses`、`/v1/responses/input_tokens`、`/v1/responses/compact` |
 | gemini | Chat、Responses 经兼容接口转换，不支持 Responses 输入计数 | POST `/v1beta/openai/chat/completions`，另可单独启用原生文本 REST，不含 Live |
 | claude | Messages 文本和工具，输入计数 | POST `/v1/messages` 和 `/v1/messages/count_tokens` |
 
 模型请求以 `resource_url` 的源为准，替换为表内固定路径。只用已登记应用获得的 OAuth 授权。授权方能返回用户资料或模型列表，不能证明授予了生成权限。部署前逐项确认应用资格、作用域、模型名和实际配额。用户提供的 Beta 请求头会被拒绝。Claude Beta 由运营方设置。Claude 计数只接受模型、消息、系统和工具字段，依赖同一组的授权和价格，不创建生成预扣。Chat 的两个输出上限字段只允许选一个。流式 Chat 强制请求计量，完整终帧和 EOF 缺一不可。缓存读取按输入子集计量，非零 Claude 缓存写入尚无独立费率，进入复核。
 
 公开部署使用 HTTPS，服务直连时校验 IP 和实际 DNS 结果。私网、回环、链路本地和非公网地址受限。不跟随重定向，不使用环境代理，不自动重发 HTTP 请求。回环 HTTP 站点只接受回环 IP 作为端点。入口正文最多 256 KiB。推理 POST 允许单一 gzip 编码，压缩前后均限 256 KiB，读取上限 10 秒，同时最多 32 个解压任务。控制面和支付回调仍要求未压缩原文。推理响应累计最多 1 MiB，SSE 事件最多 64 KiB。每来源按分钟限流，登录、邮件与授权流程合计 60 次，公开读取 600 次，控制面 2400 次，输入计数 120 次，其余推理和 WS 握手 6000 次。连续窗口内达到 30 次未认证响应会暂时拒绝该来源，网关的授权、容量和费用约束另算。
+
+### 会话历史与计数
+
+- 同协议、非流式、无工具的 Responses 或 Messages 请求可显式设置 `retain_history`。仅保留经校验的加密历史，时限一小时，密文上限 1 MiB。续接分别使用 `previous_response_id` 或 `previous_message_id`，服务校验原调用归属、模型和可用账号。
+- `POST /v1/responses/compact` 接收模型名与已留存的上一响应编号，压缩按调用结算，结果可继续使用。输入计数不产生生成扣费。Messages 计数默认请求上游，请求头 `X-NextAPI-Count` 取 `local` 时返回带估算标识的本地结果。
+- Messages 可传递带时长的请求和工具缓存标志，缓存读写分别记录在输入用量内。带签名思考内容通过已留存的历史续接。
 
 ### 原生文本与来源控制
 
@@ -104,6 +114,8 @@ GET `/v1/usage` 使用和推理相同的调用凭证，不接受查询参数。�
 
 ### 分档商品与微信支付
 
+管理员通过 `/api/v2/admin/products` 列出和发布已有收款渠道对应的商品，可改标题、赠额和上架状态。发布绑定底层报价版本。下架或改价后旧报价不能再建单，已创建订单沿用原快照。新收款渠道及本金、币种仍通过部署配置管理。
+
 可选 `product` 含 id、title、principal_minor、bonus_minor、rate_ppm、fee_bps、timeout_minutes。USD 到账分为本金加赠额，赠额不超过本金。rate_ppm 是每美元对应渠道货币单位数乘以一百万，USD 必须为一百万。手续费按基点计。先将本金分乘以 rate_ppm 和一万加 fee_bps 的和，再除以一百亿，只在最后向上取整一次。结果必须等于 price_minor。订单本地有效期为 1–1440 分钟，远端会话过期规则由各渠道决定。迟到支付仍按原交易入账并标记 late。退款以实际到账余额为分母按原成交比例折算，非整数最小单位拒绝。
 
 同一支付方式和商品可绑定多个完全相同的有效报价。每个渠道版本的可选 `daily_limit_minor` 按 UTC 当天已下单金额约束，含取消未付订单，防止迟付突破限额。按已分配金额最少、版本号最小依次选择。每个方法的版本对应独立配置，改价、换商户和换实例都须新建版本。不要删除旧版或就地更改其冻结条款。
@@ -116,11 +128,14 @@ GET `/v1/usage` 使用和推理相同的调用凭证，不接受查询参数。�
 
 开放给管理员的 `/api/v2/admin/announcements` 管理纯文本公告，可指定单个分组，修改产生新版本并重新统计已读。`/api/v2/admin/vouchers` 签发或撤销单次 USD 余额兑换，支持限定领取人和到期时间。仅首次响应交付兑换内容。在 `/redeem` 兑换时锁定记录并经账本发放，重复操作不重复入账。管理写接口和幂等键见生成的 OpenAPI。
 
+管理端 `/api/v2/admin/metrics` 提供全站或组内快照、历史和模型延迟分布，`/api/v2/admin/metrics/live` 推送实时快照。全站容量按账号去重。`/api/v2/admin/system-events` 可按网关、探测或维护筛选，并返回容量样本水位。用户错误详情受归属和可见性开关共同约束。
+
 ### 账号探测、图片和备份
 
 - 上游可配置与 `resource_url` 同源的 `models_url` 和 OpenAI `quota_url`。管理员先探测再应用目录，拉取失败保留上次应用结果。额度展示来源和采样时间，样本超过十分钟或超过重置时间按未知处理。可选 `personal_account` 要求匹配个人账户和套餐。账号页可设置 60 至 600 秒探测周期。
 - 顶层 `proxies` 按名称配置 `url`、授权组数组 `groups`、可选的 `expires_at` 与 `fallback`。仅绑定到全部关联组均获准的账号。主代理失效时只用获准且有效的指定备选代理，无可用备选则拒绝该出站。不要将代理交给不受信任的运营者。
 - OpenAI 图片模型须在 `operations` 显式启用 `images` 并发布按张计价的价格。同步 `POST /v1/images/generations` 接受 1 张，超过等待期可返回 202 和任务编号。异步 `POST /v1/images/generations/async` 接受 1 至 4 张。两者均需幂等键，支持 1024×1024 PNG。批次取消只释放排队项，单项和 ZIP 下载沿用原授权。对象与入账在 PostgreSQL 同事务发布。保留期按新任务采用的存储配置计算，默认 24 小时，可设 1 至 720 小时。
+- 图片编辑使用 `POST /v1/images/edits`，PNG 图片字段最多 8 MiB。Responses 的图片工具限单一图片调用。批次取消和归档使用批次编号，单图下载使用实际完成项编号。仍在使用或有对象的存储配置不能退役。
 - 以非特权系统用户执行 `python3 tools/backup.py --directory <私有目录> <操作>`。源库使用 libpq 环境或服务文件，PostgreSQL 工具须在 PATH 内。用 `create` 立即备份，或以 `plan --at HH:MM --zone UTC --keep 7` 写入计划，由部署环境定期执行 `due`。用 `status`、`list` 查看状态和清单，`verify <编号>` 校验并在隔离实例恢复，`archive <编号>` 保护副本，`export <编号> <新目录>` 导出，`delete <编号>` 删除。发布前核对钱包、额度窗口和已完成图片的结算及产物。须另行保管配置和解密材料。
 
 ## 回归
@@ -146,12 +161,12 @@ python3 tools/m0/postgres.py
   bun run measure production
 )
 cargo build --locked -p nextapi --features embed-web
-for suite in integrations inference p1 workspace browser backup; do
+for suite in integrations members p1 continuity inference backup workspace browser; do
   python3 "tools/m1/$suite.py" || exit 1
 done
 ```
 
-生成前端契约会调用 Cargo 默认构建。先完成 Web 检查，再构建嵌入式服务。运行回环期间不要覆盖同一个 `target/debug/nextapi`。`workspace.py` 和 `browser.py` 驱动嵌入页面，回读独立库核对注册、协议与赠额、工作台、调用凭证、分组账号、价格、订阅和兑换。注册挑战的成功与拒绝由 `integrations.py` 对回环 Siteverify 校验，浏览器另验外部组件不可加载时无法发信。
+生成前端契约会调用 Cargo 默认构建。先完成 Web 检查，再构建嵌入式服务。运行回环期间不要覆盖同一个 `target/debug/nextapi`。八套回归与[逐项核验](05-implementation/m5/p1.md)对应。`members.py` 跨动态口令时间步核对失效与重放，`p1.py` 等待实际调度和超时，`continuity.py` 核对历史归属与结算。`workspace.py` 和 `browser.py` 驱动嵌入页面，回读独立库核对注册、协议与赠额、工作台、调用凭证、分组账号、价格、订阅和兑换。注册挑战的成功与拒绝由 `integrations.py` 对回环 Siteverify 校验，浏览器另验外部组件不可加载时无法发信。
 
 历史回环夹具需要显式 `cargo build -p nextapi --features fixtures`，只在独立测试库使用。默认二进制、生产 OpenAPI 与主页均不提供模拟收款或模型服务。
 

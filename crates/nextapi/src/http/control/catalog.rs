@@ -7,13 +7,14 @@ use storage::pg::control::Scheduling;
 
 // Keep the protocol and transport paired. Advertising one combined list
 // would incorrectly promise Messages over WS and Live over HTTP.
-pub(super) struct InputProfile {
+#[derive(serde::Serialize)]
+pub(crate) struct InputProfile {
     pub transports: &'static [&'static str],
     required: &'static [&'static str],
     pub optional: &'static [&'static str],
 }
 
-pub(super) fn profiles(operation: &str) -> Result<&'static [InputProfile]> {
+pub(crate) fn profiles(operation: &str) -> Result<&'static [InputProfile]> {
     const HTTP: &[&str] = &["json", "sse"];
     Ok(match operation {
         "embeddings" => &[InputProfile {
@@ -35,7 +36,15 @@ pub(super) fn profiles(operation: &str) -> Result<&'static [InputProfile]> {
             InputProfile {
                 transports: HTTP,
                 required: &["model", "input"],
-                optional: &["stream", "instructions", "max_output_tokens", "tools"],
+                optional: &[
+                    "stream",
+                    "instructions",
+                    "max_output_tokens",
+                    "tools",
+                    "reasoning",
+                    "previous_response_id",
+                    "retain_history",
+                ],
             },
             InputProfile {
                 transports: &["ws"],
@@ -46,7 +55,15 @@ pub(super) fn profiles(operation: &str) -> Result<&'static [InputProfile]> {
         "messages" => &[InputProfile {
             transports: HTTP,
             required: &["model", "messages", "max_tokens"],
-            optional: &["stream", "system", "tools"],
+            optional: &[
+                "stream",
+                "system",
+                "tools",
+                "thinking",
+                "previous_message_id",
+                "retain_history",
+                "cache_control",
+            ],
         }],
         "live" => &[InputProfile {
             transports: &["ws"],

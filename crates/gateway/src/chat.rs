@@ -165,6 +165,7 @@ mod tests {
         for proof in [
             Proof::Unknown,
             Proof::Complete(Usage {
+                cache_written: None,
                 cached_input: None,
                 tier: None,
                 total: 1,

@@ -16,7 +16,7 @@ function Code() {
   } />
 }
 
-export function VerifySignIn({ flow, back }: { flow: string; back: () => void }) {
+export function VerifySignIn({ flow, back, otp }: { otp: boolean; flow: string; back: () => void }) {
   const { t } = useTranslation('auth')
   const verify = useMutation({
     mutationFn: (code: string) => api('verifySession', { body: { flow_id: flow, code } }),
@@ -28,7 +28,7 @@ export function VerifySignIn({ flow, back }: { flow: string; back: () => void })
     verify.mutate(String(new FormData(event.currentTarget).get('code')).trim())
   }}>
     <h1 className="page-title">{t('confirmLogin')}</h1>
-    <Code />
+    {otp ? <Field label={t('otp')} control={<input className="control" name="code" inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9]{6}" />} /> : <Code />}
     {verify.isError && <Notice kind="danger" title={t('invalidCode')} />}
     <Button type="submit" intent="primary" label={t('continue')} busy={verify.isPending} />
     <Button intent="secondary" label={t('back')} onClick={back} />
@@ -45,8 +45,9 @@ export function EmailForm({ purpose }: { purpose: Schema['Purpose'] }) {
       const invitation = String(form.get('invitation') ?? '').trim() || null
       const terms_revision = String(form.get('terms') ?? '') || null
       const challenge = String(form.get('cf-turnstile-response') ?? '') || null
-      await api('requestEmail', { body: { purpose, address, invitation, challenge } })
-      return { invitation, terms_revision }
+      const promotion = String(form.get('promotion') ?? '').trim() || null
+      await api('requestEmail', { body: { purpose, address, invitation, challenge, promotion } })
+      return { invitation, terms_revision, promotion }
     },
     onError: () => setAttempt(value => value + 1),
     gcTime: 0,
@@ -69,7 +70,7 @@ export function EmailForm({ purpose }: { purpose: Schema['Purpose'] }) {
       onChange={e => setAddress(e.target.value)} />} />
     {!request.isSuccess && purpose === 'register' && options.data &&
       <fieldset disabled={request.isPending} className="grid min-w-0 gap-3">
-        <Signup options={options.data} attempt={attempt} />
+        <Signup address={address} options={options.data} attempt={attempt} />
       </fieldset>}
     {request.isSuccess && <>
       <Code />

@@ -40,8 +40,15 @@ function Challenge({ siteKey }: { siteKey: string }) {
   return failed ? <p role="alert">{t('challengeFailed')}</p> : <div className="min-w-0" ref={root} />
 }
 
-export function Signup({ options, attempt }: { options: Schema['IntegrationOptions']; attempt: number }) {
+export function Signup({ address, options, attempt }: { address: string; options: Schema['IntegrationOptions']; attempt: number }) {
   const { t } = useTranslation('auth')
+  const promotion = useRef<HTMLInputElement>(null)
+  const preview = useMutation({
+    mutationFn: () => api('checkPromotion', { body: { address, code: promotion.current?.value.trim() ?? '' } }),
+    gcTime: 0,
+  })
+  const reset = preview.reset
+  useEffect(() => reset(), [address, reset])
   const invitation = useRef<HTMLInputElement>(null)
   const check = useMutation({
     mutationFn: () => api('checkInvitation', { body: { code: invitation.current?.value.trim() ?? '' } }),
@@ -55,6 +62,11 @@ export function Signup({ options, attempt }: { options: Schema['IntegrationOptio
     <Button label={t('checkInvite')} intent="secondary" busy={check.isPending} onClick={() => check.mutate()} />
     <RequestStatus state={check} />
     {check.data && <p role="status">{t('credit')} · {check.data.amount} {check.data.currency}</p>}
+    <Field label={t('promotion')} control={<input className="control" ref={promotion} type="password"
+      name="promotion" autoComplete="off" minLength={64} maxLength={64} onChange={() => preview.reset()} />} />
+    <Button label={t('checkPromotion')} disabled={!address} intent="secondary" busy={preview.isPending} onClick={() => preview.mutate()} />
+    <RequestStatus state={preview} />
+    {preview.data && <p role="status">{t('credit')} · {preview.data.amount} {preview.data.currency}</p>}
     {options.registration_terms && <>
       <div className="max-h-52 overflow-auto whitespace-pre-wrap break-words text-sm">{options.registration_terms}</div>
       <label key={options.terms_revision}>

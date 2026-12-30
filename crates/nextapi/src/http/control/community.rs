@@ -154,6 +154,9 @@ pub async fn withdraw(
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoucherIssue {
+    concurrency: Option<i32>,
+    group_id: Option<String>,
+    days: Option<i32>,
     #[serde(default)]
     registration_only: bool,
     amount: Money,
@@ -163,9 +166,9 @@ pub struct VoucherIssue {
 
 #[derive(Serialize, ToSchema)]
 pub struct Voucher {
-    id: String,
+    pub(super) id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    delivery: Option<String>,
+    pub(super) delivery: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -186,6 +189,15 @@ pub async fn issue(
     if body.registration_only && body.beneficiary.is_some() {
         return Err(ErrorCode::InvalidInput);
     }
+    if body.group_id.is_some() != body.days.is_some()
+        || body.days.is_some_and(|v| !(1..=366).contains(&v))
+        || (body.registration_only && (body.concurrency.is_some() || body.days.is_some()))
+        || body.concurrency.is_some_and(|v| {
+            body.days.is_some() || !(1..=1000).contains(&v) || v.to_string() != body.amount.amount
+        })
+    {
+        return Err(ErrorCode::InvalidInput);
+    }
     let delivery = random_value();
     let (key, fresh) = app
         .store
@@ -198,6 +210,9 @@ pub async fn issue(
                 amount: amount(body.amount)?,
                 expires: instant(&body.expires_at)?,
                 registration_only: body.registration_only,
+                concurrency: body.concurrency,
+                group_id: body.group_id.as_deref().map(id).transpose()?,
+                days: body.days,
             },
         )
         .await?;
@@ -245,6 +260,9 @@ pub async fn redeem(
 
 #[derive(Serialize, ToSchema)]
 pub struct VoucherRecord {
+    concurrency: Option<i32>,
+    group_id: Option<String>,
+    days: Option<i32>,
     registration_only: bool,
     id: String,
     amount: String,
@@ -284,19 +302,72 @@ async fn records(
         .store
         .vouchers(owner, cursor.as_deref().map(id).transpose()?)
         .await?;
-    let more = rows.len() > 50;
-    let mut result = page(rows.into_iter().take(50).map(|v| VoucherRecord {
-        registration_only: v.registration_only,
-        id: v.id.to_string(),
-        amount: v.value,
-        state: v.state,
-        beneficiary: v.beneficiary.map(|owner| owner.to_string()),
-        redeemed_by: v.redeemed_by.map(|owner| owner.to_string()),
-        redeemed_at: v.redeemed_at.map(|at| at.to_rfc3339()),
-        expires_at: v.expires_at.to_rfc3339(),
-    }));
-    if more {
-        result.next_cursor = result.items.last().map(|v| v.id.clone());
+    Ok(cursor_page(
+        rows.into_iter().map(|v| VoucherRecord {
+            registration_only: v.registration_only,
+            concurrency: v.concurrency,
+            group_id: v.group_id.map(|g| g.to_string()),
+            days: v.days,
+            id: v.id.to_string(),
+            amount: v.value,
+            state: v.state,
+            beneficiary: v.beneficiary.map(|owner| owner.to_string()),
+            redeemed_by: v.redeemed_by.map(|owner| owner.to_string()),
+            redeemed_at: v.redeemed_at.map(|at| at.to_rfc3339()),
+            expires_at: v.expires_at.to_rfc3339(),
+        }),
+        |v| &v.id,
+    ))
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum VoucherBatch {
+    Revoke {
+        ids: Vec<String>,
+    },
+    Expire {
+        ids: Vec<String>,
+        expires_at: String,
+    },
+}
+
+#[utoipa::path(put,path="/api/v2/admin/vouchers/batch",operation_id="editVouchers",request_body=VoucherBatch,
+ params(("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
+pub async fn batch(
+    State(app): State<Services>,
+    Admin(actor): Admin,
+    h: HeaderMap,
+    Json(body): Json<VoucherBatch>,
+) -> Result<StatusCode> {
+    let cmd = command(actor.id, &h, "edit_vouchers", None, &body)?;
+    let (keys, expires) = match body {
+        VoucherBatch::Revoke { ids } => (ids, None),
+        VoucherBatch::Expire { ids, expires_at } => (ids, Some(instant(&expires_at)?)),
+    };
+    if !(1..=100).contains(&keys.len()) {
+        return Err(ErrorCode::InvalidInput);
     }
-    Ok(result)
+    app.store
+        .edit_vouchers(cmd, actor.revision, ids(&keys)?, expires)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct VoucherCounts {
+    total: i64,
+    used: i64,
+    revoked: i64,
+    expired: i64,
+}
+#[utoipa::path(get,path="/api/v2/admin/vouchers/stats",operation_id="voucherCounts",responses((status=200,body=VoucherCounts),(status="default",body=ErrorEnvelope)))]
+pub async fn stats(State(app): State<Services>, Admin(_): Admin) -> Result<Json<VoucherCounts>> {
+    let (total, used, revoked, expired) = app.store.voucher_counts().await?;
+    Ok(Json(VoucherCounts {
+        total,
+        used,
+        revoked,
+        expired,
+    }))
 }

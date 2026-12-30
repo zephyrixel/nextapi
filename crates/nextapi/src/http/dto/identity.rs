@@ -56,6 +56,8 @@ actions! {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct Me {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
     pub id: String,
     pub display_name: String,
     pub groups: Vec<String>,
@@ -82,6 +84,7 @@ pub struct Me {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionRequest {
+    pub terms_revision: Option<String>,
     pub name: String,
     pub password: String,
 }

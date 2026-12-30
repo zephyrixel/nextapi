@@ -53,6 +53,15 @@ pub async fn monitor(
     let (plan, samples) = app.store.monitor(account).await?;
     let mut proxies = Vec::new();
     if let Some(config) = app.integrations() {
+        for r in app.store.proxy_routes().await? {
+            if let Ok((active, _)) = config.resolve_route(&r, &plan.groups) {
+                proxies.push(ProxyOption {
+                    name: r.name.clone(),
+                    active: active.into(),
+                    expires_at: r.expires_at.map(|t| t.to_rfc3339()),
+                });
+            }
+        }
         for (name, proxy) in &config.proxies {
             if let Ok((active, _)) = config.proxy(name, &plan.groups) {
                 proxies.push(ProxyOption {
@@ -128,9 +137,19 @@ pub async fn policy(
     }
     let mut allowed = &[][..];
     if let Some(name) = &body.proxy {
-        let proxy = config.proxies.get(name).ok_or(ErrorCode::InvalidInput)?;
-        config.proxy(name, &proxy.groups)?;
-        allowed = &proxy.groups;
+        if name.starts_with('@') {
+            let route = app.store.proxy_route(name).await?;
+            let primary = config
+                .proxies
+                .get(&route.transport)
+                .ok_or(ErrorCode::InvalidInput)?;
+            config.resolve_route(&route, &primary.groups)?;
+            allowed = &primary.groups;
+        } else {
+            let proxy = config.proxies.get(name).ok_or(ErrorCode::InvalidInput)?;
+            config.proxy(name, &proxy.groups)?;
+            allowed = &proxy.groups;
+        }
     }
     let paused_until = body.paused_until.as_deref().map(instant).transpose()?;
     app.store

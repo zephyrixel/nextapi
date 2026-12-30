@@ -56,5 +56,21 @@
   "evidence": "Evidence reference",
   "units": "Total units",
   "input": "Input tokens",
-  "registration": "New email registrations only"
+  "registration": "New email registrations only",
+  "campaign": "Campaign",
+  "domain": "Email domain (optional)",
+  "limit": "Use limit",
+  "starts": "Starts",
+  "saveCampaign": "Save promotion",
+  "createCampaign": "Create promotion",
+  "promotions": "Registration promotions",
+  "uses": "Uses",
+  "editCampaign": "Edit promotion",
+  "campaignState": {
+    "active": "Active",
+    "retired": "Retired",
+    "expired": "Expired",
+    "exhausted": "Exhausted",
+    "scheduled": "Scheduled"
+  }
 }

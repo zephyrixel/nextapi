@@ -182,6 +182,10 @@ impl PgStore {
         {
             return Ok(());
         }
+        sqlx::query("INSERT INTO capacity_samples SELECT date_bin('5 min',now(),'epoch'),f.* FROM fleet_capacity f ON CONFLICT DO NOTHING").execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM capacity_samples WHERE bucket<now()-interval '7 days'")
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("INSERT INTO alert_events(rule_id,bucket,failures)
             SELECT r.id,date_bin('5 min',e.observed_at,'epoch'),count(*)
             FROM alert_rules r JOIN gateway_errors e ON e.group_id=r.group_id
@@ -198,6 +202,9 @@ impl PgStore {
             WHERE u.admin AND u.enabled AND s.remaining<=10 AND (s.resets_at IS NULL OR s.resets_at>now())
             ON CONFLICT DO NOTHING").execute(&mut *tx).await?;
         for sql in [
+            "DELETE FROM login_factors WHERE expires_at<=now()",
+            "DELETE FROM authenticators WHERE pending_until<=now()",
+            "DELETE FROM conversation_history WHERE call_id IN (SELECT call_id FROM conversation_history WHERE expires_at<=now() LIMIT 2000)",
             "DELETE FROM gateway_errors WHERE call_id IN (SELECT call_id FROM gateway_errors WHERE observed_at<now()-interval '30 days' LIMIT 2000)",
             "DELETE FROM probe_samples WHERE id IN (SELECT id FROM probe_samples WHERE sampled_at<now()-interval '30 days' LIMIT 2000)",
         ] {
@@ -222,15 +229,15 @@ pub struct UserFailure {
 
 impl PgStore {
     /// The user projection never selects account identifiers, policies or provider causes.
-    pub async fn user_failures(&self, owner: i64) -> Result<Vec<UserFailure>> {
+    pub async fn user_failures(&self, owner: i64, call: Option<i64>) -> Result<Vec<UserFailure>> {
         Ok(sqlx::query_as(
             "SELECT call_id,observed_at,duration_ms,
                 CASE cause WHEN 'deadline' THEN 'timeout' WHEN 'delivery' THEN 'interrupted'
                     WHEN 'admission' THEN 'rejected' ELSE 'unavailable' END category
-            FROM gateway_errors WHERE user_id=$1 AND observed_at>=now()-interval '24 hours'
+            FROM gateway_errors WHERE user_id=$1 AND (SELECT show_failures FROM installation) AND ($2::bigint IS NULL OR call_id=$2) AND observed_at>=now()-interval '24 hours'
             ORDER BY observed_at DESC,call_id DESC LIMIT 50",
         )
-        .bind(owner)
+        .bind(owner).bind(call)
         .fetch_all(&self.ordinary)
         .await?)
     }

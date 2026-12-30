@@ -1,13 +1,16 @@
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Link } from 'react-router'
+import { Navigate, Link } from 'react-router'
 import { api } from '../../api/http'
 
 export function SiteHome() {
   const { t } = useTranslation('auth')
   const site = useQuery({ queryKey: ['publicSite'], queryFn: ({ signal }) => api('publicSite', {}, signal) })
+  const content = useQuery({ queryKey: ['publicContent'], queryFn: ({ signal }) => api('publicContent', {}, signal) })
+  if (content.data?.admin_only) return <Navigate to="/login" replace />
   if (!site.data) return <p role="status">{t(site.isPending ? 'loading' : 'unavailable', { ns: 'app' })}</p>
   return <section className="panel mx-auto grid max-w-xl gap-5">
+    {content.data?.icon && <img className="size-14" src={content.data.icon} alt="" referrerPolicy="no-referrer" />}
     <h1 className="page-title break-words">{site.data.title}</h1>
     <p>{t('apiBase')}</p>
     <code className="select-all break-all">{location.origin}/v1</code>
@@ -17,6 +20,10 @@ export function SiteHome() {
       <Link to="/login">{t('signIn')}</Link>
       {site.data.registration_open && <Link to="/register">{t('new')}</Link>}
     </nav>
+    {content.data?.documents.map((doc, index) => <details key={index}>
+      <summary>{doc.title}</summary><p className="whitespace-pre-wrap break-words">{doc.body}</p>
+    </details>)}
+    {content.data?.contact && <address className="break-all">{content.data.contact}</address>}
   </section>
 }
 

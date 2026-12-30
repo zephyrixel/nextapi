@@ -3,7 +3,15 @@
 use inference::chat::{Chat, Function, Message, Parameters, Role, Tool};
 mod history;
 use history::{Content, Item, TextMessage};
+use inference::chat::native::{Cache, Native, Reasoning, Thinking};
 use serde::Deserialize;
+
+fn previous(value: Option<String>) -> Option<Option<i64>> {
+    match value {
+        Some(id) => Some(Some(id.parse().ok().filter(|id| *id > 0)?)),
+        None => Some(None),
+    }
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Format {
@@ -34,6 +42,7 @@ enum ResponseTool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MessageTool {
+    cache_control: Option<Cache>,
     name: String,
     description: Option<String>,
     input_schema: Parameters,
@@ -42,6 +51,10 @@ struct MessageTool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResponsesRequest {
+    reasoning: Option<Reasoning>,
+    previous_response_id: Option<String>,
+    #[serde(default)]
+    retain_history: bool,
     #[serde(default)]
     tools: Vec<ResponseTool>,
     model: String,
@@ -58,6 +71,7 @@ pub struct ResponsesRequest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CountRequest {
+    cache_control: Option<Cache>,
     #[serde(default)]
     tools: Vec<MessageTool>,
     model: String,
@@ -68,6 +82,11 @@ pub struct CountRequest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MessagesRequest {
+    thinking: Option<Thinking>,
+    previous_message_id: Option<String>,
+    #[serde(default)]
+    retain_history: bool,
+    cache_control: Option<Cache>,
     #[serde(default)]
     tools: Vec<MessageTool>,
     model: String,
@@ -98,6 +117,12 @@ impl ResponsesRequest {
             messages.insert(0, Message::Instructions { content });
         }
         Some(Chat {
+            native: Native {
+                reasoning: self.reasoning,
+                previous: previous(self.previous_response_id)?,
+                retain: self.retain_history,
+                ..Native::default()
+            },
             service_tier: self.service_tier,
             model: self.model,
             messages,
@@ -126,13 +151,22 @@ impl ResponsesRequest {
 
 impl MessagesRequest {
     pub fn into_chat(self) -> Option<Chat> {
+        if let Some(Thinking::Enabled { budget_tokens }) = &self.thinking
+            && !(1024..self.max_tokens).contains(budget_tokens)
+        {
+            return None;
+        }
         let mut chat = CountRequest {
+            cache_control: self.cache_control,
             model: self.model,
             messages: self.messages,
             system: self.system,
             tools: self.tools,
         }
         .into_chat()?;
+        chat.native.thinking = self.thinking;
+        chat.native.previous = previous(self.previous_message_id)?;
+        chat.native.retain = self.retain_history;
         chat.stream = self.stream;
         chat.max_tokens = Some(self.max_tokens);
         Some(chat)
@@ -141,16 +175,29 @@ impl MessagesRequest {
 
 impl CountRequest {
     pub fn into_chat(self) -> Option<Chat> {
+        let mut tools = self.tools;
+        let tool_cache: Vec<_> = tools
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(i, t)| t.cache_control.take().map(|c| (i, c)))
+            .collect();
+        if tool_cache.len() + usize::from(self.cache_control.is_some()) > 4 {
+            return None;
+        }
         let system = match self.system {
             Some(value) => Some(value.text(Format::Messages)?),
             None => None,
         };
         Some(Chat {
+            native: Native {
+                cache: self.cache_control,
+                tool_cache,
+                ..Native::default()
+            },
             service_tier: None,
             model: self.model,
             messages: with_system(system, history::messages(self.messages)?),
-            tools: self
-                .tools
+            tools: tools
                 .into_iter()
                 .map(|t| Tool::Function {
                     function: Function {

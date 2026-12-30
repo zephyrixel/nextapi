@@ -52,7 +52,19 @@ pub fn quote(rail: &Rail) -> Quote {
 
 fn original<'a>(app: &'a Services, q: &Quote) -> Result<&'a Rail> {
     app.integrations()
-        .and_then(|i| i.rails.iter().find(|r| quote(r) == *q))
+        .and_then(|i| {
+            i.rails.iter().find(|r| {
+                let mut frozen = quote(r);
+                if let Some((_, base)) = q.product_revision.split_once(':')
+                    && base == frozen.product_revision
+                {
+                    frozen.product_revision.clone_from(&q.product_revision);
+                    frozen.title.clone_from(&q.title);
+                    frozen.bonus_minor = q.bonus_minor;
+                }
+                frozen == *q
+            })
+        })
         .ok_or(ErrorCode::Unsatisfied)
 }
 

@@ -22,13 +22,44 @@ use control::{accounts, audit, catalog, commerce, identity, pricing, usage};
 use utoipa::{OpenApi, openapi};
 
 pub fn contract() -> openapi::OpenApi {
-    control::ControlApi::openapi()
+    let mut api = control::ControlApi::openapi();
+    let mut operations = std::collections::BTreeMap::new();
+    for op in [
+        "chat",
+        "responses",
+        "messages",
+        "embeddings",
+        "generateContent",
+        "images",
+        "live",
+    ] {
+        if let Ok(profiles) = catalog::profiles(op) {
+            operations.insert(op, profiles);
+        }
+    }
+    api.extensions
+        .get_or_insert_with(Default::default)
+        .insert("x-input-profiles".into(), serde_json::json!(operations));
+    api
 }
 
 pub fn routes(app: Services) -> Router {
     use axum::routing::put;
-    use control::{community, overview};
+    use control::{community, overview, promotions};
     let control = Router::new()
+        .route(
+            "/admin/promotions",
+            get(promotions::list).post(promotions::create),
+        )
+        .route(
+            "/admin/promotions/{id}",
+            get(promotions::get)
+                .put(promotions::edit)
+                .delete(promotions::retire),
+        )
+        .route("/admin/promotions/{id}/uses", get(promotions::uses))
+        .route("/admin/email-domains/{domain}", get(accounts::domain))
+        .route("/email/promotions/check", post(accounts::check_promotion))
         .route("/announcements", get(community::list))
         .route("/announcements/{id}/read", put(community::read))
         .route(
@@ -44,12 +75,50 @@ pub fn routes(app: Services) -> Router {
             get(community::vouchers).post(community::issue),
         )
         .route("/me/redemptions", get(community::redemptions))
+        .route("/me/errors/{id}", get(control::signals::failure))
+        .route("/admin/metrics", get(control::metrics::metrics))
+        .route("/admin/metrics/live", get(control::metrics::live))
+        .route("/admin/error-visibility", put(control::metrics::visibility))
+        .route(
+            "/me/authenticator",
+            get(control::factors::status).post(control::factors::configure),
+        )
+        .route("/me/email", post(accounts::bind))
+        .route("/admin/system-events", get(control::metrics::events))
         .route("/me/errors", get(control::signals::failures))
+        .route("/admin/vouchers/batch", put(community::batch))
+        .route("/admin/vouchers/stats", get(community::stats))
         .route("/admin/vouchers/{id}", delete(community::revoke))
         .route("/vouchers/redeem", post(community::redeem))
         .route("/me/overview", get(overview::workspace))
+        .route(
+            "/admin/products",
+            get(control::products::list).put(control::products::publish),
+        )
+        .route("/admin/mail/probe", post(control::templates::probe))
+        .route(
+            "/admin/proxies",
+            get(control::proxies::list).put(control::proxies::save),
+        )
+        .route("/admin/proxies/{id}", delete(control::proxies::remove))
+        .route(
+            "/admin/accounts/{id}/clear-limit",
+            post(control::proxies::clear),
+        )
         .route("/admin/overview", get(overview::operations))
-        .route("/admin/users", get(overview::users))
+        .route(
+            "/admin/users",
+            get(overview::users).post(control::members::create),
+        )
+        .route("/admin/users/batch", put(control::members::change))
+        .route(
+            "/admin/users/{id}",
+            delete(control::members::delete).patch(control::members::rename),
+        )
+        .route(
+            "/admin/users/{id}/identities",
+            get(control::members::identities),
+        )
         .route("/admin/users/{id}/status", put(overview::set_status))
         .route(
             "/admin/users/{id}/groups/{group}/rpm",
@@ -125,7 +194,10 @@ pub fn routes(app: Services) -> Router {
             "/admin/alerts",
             get(control::signals::alerts).put(control::signals::set),
         )
-        .route("/admin/alerts/{id}", post(control::signals::acknowledge))
+        .route(
+            "/admin/alerts/{id}",
+            post(control::signals::acknowledge).delete(control::metrics::disable),
+        )
         .route(
             "/admin/accounts/refresh",
             post(federation::checks::refresh_batch),
@@ -138,6 +210,7 @@ pub fn routes(app: Services) -> Router {
             "/admin/accounts/{id}/authorization",
             get(federation::checks::status).delete(federation::checks::disconnect),
         )
+        .route("/public/content", get(control::publication::content))
         .route("/public/site", get(identity::public_site))
         .route(
             "/me",
@@ -245,6 +318,10 @@ pub fn routes(app: Services) -> Router {
     let control = control.route("/orders/{id}/notice", post(commerce::simulate_notice));
     let control = control.route_layer(middleware::from_fn_with_state(app.clone(), common::origin));
     let routes = Router::new()
+        .route(
+            "/v1/images/edits",
+            post(images::api::edit).layer(DefaultBodyLimit::max(8 * 1024 * 1024 + 16384)),
+        )
         .route("/v1/images/generations", post(images::api::sync))
         .route("/v1/images/generations/async", post(images::api::create))
         .route(
@@ -265,6 +342,7 @@ pub fn routes(app: Services) -> Router {
         post(payment::receive).layer(DefaultBodyLimit::max(2048)),
     );
     let responses = Router::new()
+        .route("/responses/compact", post(inference::history::compact))
         .route("/models", get(inference::models::list))
         .route("/models/{model}", get(inference::models::get))
         .route(

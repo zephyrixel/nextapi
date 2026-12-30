@@ -65,7 +65,10 @@ pub async fn enforce(
         || path.starts_with("/ws/")
         || path.starts_with("/backend-api/codex/")
         || path.starts_with("/models/")
-        || matches!(path, "/models" | "/chat/completions" | "/responses");
+        || matches!(
+            path,
+            "/models" | "/chat/completions" | "/responses" | "/responses/compact"
+        );
     if inference
         && (headers.contains_key("anthropic-beta")
             || headers.contains_key("openai-beta")

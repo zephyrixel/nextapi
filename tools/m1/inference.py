@@ -23,7 +23,7 @@ class Upstream(Providers):
         for platform in self.paths:
             config["oauth"][platform]["models"] = {"public": dict(upstream="internal", context_tokens=64)}
         config["oauth"]["openai"]["models"]["native"] = dict(
-            upstream="internal", context_tokens=64, operations=["responses"])
+            upstream="internal", context_tokens=64, operations=["responses"], pinned=True)
         config["oauth"]["openai"]["models"]["public"]["operations"] = ["chat","responses","embeddings"]
         config["oauth"]["gemini"]["models"]["public"]["operations"] = ["chat","responses","generateContent"]
         self.sent = []
@@ -228,6 +228,12 @@ async def check(upstream, admin, buyer, db, platform):
         assert response.status == 422
     if platform == "claude":
         count = db.execute("SELECT count(*) FROM calls").fetchone()
+        before_count=len(upstream.sent)
+        async with client.post(endpoint+"/count_tokens",headers={**headers,"x-nextapi-count":"local"},
+                               json=dict(model="public",messages=body["messages"])) as response:
+            estimate=await response.json()
+            assert estimate["estimated"] and estimate["input_tokens"]>0
+        assert len(upstream.sent)==before_count
         async with client.post(endpoint+"/count_tokens", headers=headers,
                                json=dict(model="public", messages=body["messages"])) as response:
             assert response.status == 200 and await response.json() == {"input_tokens": 6}, response.status
@@ -307,7 +313,11 @@ async def check(upstream, admin, buyer, db, platform):
         async with client.get(buyer.origin+"/models/public", headers=headers) as response:
             assert response.status == 404
         async with client.get(buyer.origin+"/backend-api/codex/models", headers=headers) as response:
-            assert [item["id"] for item in (await response.json())["data"]] == ["native"]
+            catalog=await response.json()
+            assert [item["id"] for item in catalog["data"]] == catalog["pinned"] == ["native"]
+            assert catalog["version"]==1
+        async with client.get(buyer.origin+"/backend-api/codex/models", headers={**headers,"x-codex-catalog-version":"unknown"}) as response:
+            assert response.status==400
         async with client.post(endpoint, headers=headers, json=body) as response:
             assert response.status == 422
         assert len(upstream.sent) == before + 6
@@ -358,7 +368,7 @@ async def check(upstream, admin, buyer, db, platform):
     return account, headers
 
 
-async def shutdown(upstream, admin, db, pid, credentials):
+async def shutdown(upstream, admin, buyer, db, pid, credentials):
     client, origin = admin.client, admin.origin
     pending = []
     for (platform, (account, headers)), prompt in zip(credentials.items(), upstream.finish, strict=True):
@@ -375,6 +385,14 @@ async def shutdown(upstream, admin, db, pid, credentials):
         assert data["settled_calls"] == 3 and Decimal(data["amount"]) == 18
         assert [Decimal(limit[field]) for field in ("used", "held", "remaining")] == [18, 64, 418]
     async with client.ws_connect(origin+"/v1/responses", headers=headers) as socket:
+        # Revocation stops new calls. Both the delivered call and the interrupted call keep their ledger.
+        active = db.execute("""SELECT c.id,g.id,g.revision FROM calls c JOIN grants g ON g.id=c.grant_id
+                             WHERE c.state='running'""").fetchall()
+        assert len(active) == 2
+        for _, grant, revision in active:
+            await buyer.api("keys/"+str(grant), method="DELETE", rev=str(revision), status=204)
+        async with client.get(origin+"/v1/usage", headers=headers) as response:
+            assert response.status == 401
         for _ in range(31):
             async with client.get(origin+"/v1/models", headers={"x-real-ip": random()}) as response:
                 if response.status == 429:
@@ -397,6 +415,9 @@ async def shutdown(upstream, admin, db, pid, credentials):
             async with await asyncio.wait_for(pending[1], 20) as stalled:
                 assert stalled.status == 502
             assert db.execute("SELECT count(*),sum(amount) FROM calls WHERE state='settled'").fetchone() == (11,78)
+            assert db.execute("""SELECT c.state,g.revoked FROM calls c JOIN grants g ON g.id=c.grant_id
+                                WHERE c.id=ANY(%s) ORDER BY c.state""", ([x[0] for x in active],)).fetchall() == [
+                                    ("review", True), ("settled", True)]
             assert db.execute("SELECT count(*) FROM calls c JOIN attempts a ON a.call_id=c.id "
                               "WHERE c.state='review' AND a.cause='shutdown'").fetchone() == (1,)
         finally:
@@ -430,7 +451,7 @@ async def exercise():
                     assert total["settled"]==expected
                 stats = await admin.api("admin/overview")
                 assert sum(int(row["tokens"]) for row in stats["accounts"])==70
-                await shutdown(upstream, admin, db, pid, credentials)
+                await shutdown(upstream, admin, buyer, db, pid, credentials)
     finally:
         await runner.cleanup()
 

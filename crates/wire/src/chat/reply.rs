@@ -239,6 +239,7 @@ impl ResponseDecoder {
             self.usage = Some(inference::chat::Usage {
                 total: u.total_tokens,
                 input: Some(u.prompt_tokens),
+                cache_written: None,
                 cached_input,
                 tier: self.tier,
             });
@@ -348,6 +349,7 @@ mod tests {
                     result,
                     Ok(Part::Final {
                         units: inference::chat::Usage {
+                            cache_written: None,
                             cached_input: None,
                             tier: None,
                             total: 18,
@@ -394,6 +396,7 @@ mod tests {
                 decoder.checkpoint(36, 30),
                 Ok(Part::Checkpoint {
                     units: inference::chat::Usage {
+                        cache_written: None,
                         cached_input: Some(4),
                         tier: Some(ServiceTier::Flex),
                         total: 18,

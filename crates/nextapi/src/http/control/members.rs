@@ -1,0 +1,139 @@
+use crate::http::{
+    common::*,
+    dto::{ErrorCode, ErrorEnvelope, Reference},
+};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewMember {
+    name: String,
+    password: String,
+}
+
+#[utoipa::path(post,path="/api/v2/admin/users",operation_id="createMember",request_body=NewMember,
+ params(("Idempotency-Key"=String,Header)),responses((status=201,body=Reference),(status="default",body=ErrorEnvelope)))]
+pub async fn create(
+    State(app): State<Services>,
+    Admin(actor): Admin,
+    h: HeaderMap,
+    Json(input): Json<NewMember>,
+) -> Result<(StatusCode, Json<Reference>)> {
+    let name = text(input.name)?;
+    if name.len() > 96
+        || name.starts_with("external-")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let cmd = command(actor.id, &h, "create_member", None, &name)?;
+    let verifier = super::accounts::password_hash(&app, input.password, None).await?;
+    let key = app
+        .store
+        .create_member(cmd, actor.revision, name, verifier)
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(Reference {
+            id: key.to_string(),
+            revision: "1".into(),
+        }),
+    ))
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemberBatch {
+    members: Vec<Reference>,
+    groups: Option<Vec<String>>,
+    capacity: Option<i32>,
+    rpm: Option<i32>,
+}
+
+#[utoipa::path(put,path="/api/v2/admin/users/batch",operation_id="changeMembers",request_body=MemberBatch,
+ params(("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
+pub async fn change(
+    State(app): State<Services>,
+    Admin(actor): Admin,
+    h: HeaderMap,
+    Json(input): Json<MemberBatch>,
+) -> Result<StatusCode> {
+    let cmd = command(actor.id, &h, "change_members", None, &input)?;
+    if !(1..=100).contains(&input.members.len())
+        || input.groups.as_ref().is_some_and(|g| g.len() > 100)
+        || input.capacity.is_some_and(|v| !(0..=10000).contains(&v))
+        || input.rpm.is_some_and(|v| v <= 0)
+        || (input.capacity.is_none() && input.rpm.is_none() && input.groups.is_none())
+    {
+        return Err(ErrorCode::InvalidInput);
+    }
+    app.store
+        .change_members(
+            cmd,
+            actor.revision,
+            storage::pg::members::MemberChange {
+                users: input
+                    .members
+                    .iter()
+                    .map(|v| id(&v.id))
+                    .collect::<Result<_>>()?,
+                revisions: input
+                    .members
+                    .iter()
+                    .map(|v| id(&v.revision))
+                    .collect::<Result<_>>()?,
+                groups: input.groups.as_deref().map(ids).transpose()?,
+                rpm: input.rpm,
+                capacity: input.capacity,
+            },
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(patch,path="/api/v2/admin/users/{id}",operation_id="renameMember",request_body=String,
+ params(("id"=String,Path),("If-Match"=String,Header),("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
+pub async fn rename(
+    State(app): State<Services>,
+    Admin(actor): Admin,
+    h: HeaderMap,
+    Path(key): Path<i64>,
+    Json(name): Json<String>,
+) -> Result<StatusCode> {
+    if name.chars().any(char::is_control) {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let cmd = command(actor.id, &h, "rename_member", Some(key), &name)?;
+    app.store
+        .maintain_member(cmd, actor.revision, revision(&h)?, Some(text(name)?))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(delete,path="/api/v2/admin/users/{id}",operation_id="deleteMember",
+ params(("id"=String,Path),("If-Match"=String,Header),("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
+pub async fn delete(
+    State(app): State<Services>,
+    Admin(actor): Admin,
+    h: HeaderMap,
+    Path(key): Path<i64>,
+) -> Result<StatusCode> {
+    let cmd = command(actor.id, &h, "delete_member", Some(key), &())?;
+    app.store
+        .maintain_member(cmd, actor.revision, revision(&h)?, None)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(get,path="/api/v2/admin/users/{id}/identities",operation_id="memberIdentities",
+ params(("id"=String,Path)),responses((status=200,body=[String]),(status="default",body=ErrorEnvelope)))]
+pub async fn identities(
+    State(app): State<Services>,
+    Admin(_): Admin,
+    Path(key): Path<i64>,
+) -> Result<Json<Vec<String>>> {
+    Ok(Json(app.store.identity_issuers(key).await?))
+}

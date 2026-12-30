@@ -15,6 +15,7 @@ pub struct ImageStore {
 pub enum StoreChange {
     Create { name: String, retention_hours: i32 },
     Activate { id: String },
+    Delete { id: String },
 }
 #[utoipa::path(get,path="/api/v2/admin/image-stores",operation_id="listImageStores",
  responses((status=200,body=[ImageStore]),(status="default",body=ErrorEnvelope)))]
@@ -47,6 +48,11 @@ pub async fn set_store(
             name,
             retention_hours,
         } => (None, text(name.clone())?, *retention_hours),
+        StoreChange::Delete { id: value } => {
+            let cmd = command(actor.id, &headers, "retire_store", Some(id(value)?), &body)?;
+            app.store.retire_store(cmd, actor.revision).await?;
+            return Ok(StatusCode::NO_CONTENT);
+        }
         StoreChange::Activate { id: value } => (Some(id(value)?), String::new(), 0),
     };
     let cmd = command(actor.id, &headers, "image_store", target, &body)?;

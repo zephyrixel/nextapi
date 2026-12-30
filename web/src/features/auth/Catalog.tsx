@@ -1,3 +1,4 @@
+import { profiles } from '../../api/generated/profiles'
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { useTranslation } from 'react-i18next'
@@ -9,12 +10,16 @@ export function Catalog() {
   const { t } = useTranslation('auth')
   const [operation, setOperation] = useState('chat')
   const [selected, setSelected] = useState('')
+  const site = useRead('publicContent', {})
   const workspace = useRead('getWorkspace', {})
   const groups = workspace.data?.groups ?? []
   const group = groups.find(g => g.id === selected) ?? groups[0]
   const catalog = useRead('capabilities', { query: { ...(group && { group_id: group.id }), operation } }, !!group)
   return <section className="panel mx-auto grid max-w-3xl gap-4">
     <h1 className="page-title">{t('models')}</h1>
+    {site.data?.prices.map((r, i) => <article className="grid gap-1 break-words" key={i}>
+      <strong>{r.model} · {r.platform}</strong><span>{r.price} USD / {r.denominator} {r.dimension}</span>
+    </article>)}
     {workspace.isError ? <Link className="text-action underline" to="/login">{t('signIn')}</Link> : <RequestStatus state={workspace} />}
     {workspace.isSuccess && !group && <p>{t('empty', { ns: 'app' })}</p>}
     {group && <>
@@ -26,7 +31,7 @@ export function Catalog() {
         } />
         <Field label={t('operation')} control={
           <select className="control" value={operation} onChange={e => setOperation(e.target.value)}>
-            {['chat','responses','messages','embeddings','generateContent','images','live'].map(op => <option key={op}>{op}</option>)}
+            {Object.keys(profiles).map(op => <option key={op}>{op}</option>)}
           </select>
         } />
       </div>

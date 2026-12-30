@@ -82,9 +82,10 @@ enum Output {
         name: String,
         arguments: String,
     },
-    // No summaries or encrypted reasoning are requested or relayed.
     Reasoning {
-        summary: [(); 0],
+        summary: Vec<Summary>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        encrypted_content: Option<String>,
     },
 }
 
@@ -101,6 +102,20 @@ struct Text {
     text: String,
     #[serde(default)]
     annotations: [(); 0],
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Summary {
+    SummaryText { text: String },
+}
+
+#[derive(Deserialize)]
+struct Compaction {
+    object: String,
+    created_at: u64,
+    output: Vec<serde_json::Value>,
+    usage: Meter,
 }
 
 impl Response {
@@ -136,7 +151,13 @@ impl Response {
             match &item.output {
                 Output::Message { role, content } if role == "assistant" && !content.is_empty() => {
                 }
-                Output::Reasoning { .. } => {}
+                Output::Reasoning {
+                    summary,
+                    encrypted_content,
+                } if summary.len() <= 64
+                    && encrypted_content
+                        .as_deref()
+                        .is_none_or(|v| !v.is_empty() && v.len() <= 262144) => {}
                 Output::FunctionCall {
                     call_id,
                     name,
@@ -153,6 +174,12 @@ impl Response {
             calls.complete()?;
         }
         let meter = self.usage.as_ref().ok_or(Error::Truncated)?;
+        meter.units(self.service_tier.as_deref())
+    }
+}
+impl Meter {
+    fn units(&self, tier: Option<&str>) -> Result<Usage, Error> {
+        let meter = self;
         let cached = meter.input_tokens_details.as_ref().map(|d| d.cached_tokens);
         if meter.total_tokens == 0
             || meter.input_tokens.checked_add(meter.output_tokens) != Some(meter.total_tokens)
@@ -165,14 +192,13 @@ impl Response {
             return Err(Error::Malformed);
         }
         Ok(Usage {
-            tier: self
-                .service_tier
-                .as_deref()
+            tier: tier
                 .map(str::parse::<ServiceTier>)
                 .transpose()
                 .map_err(|_| Error::Malformed)?,
             total: meter.total_tokens,
             input: Some(meter.input_tokens),
+            cache_written: None,
             cached_input: cached,
         })
     }
@@ -183,6 +209,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 pub struct Parser {
+    compact: bool,
     call: i64,
     upstream: Option<String>,
     tools: Vec<Tool>,
@@ -196,6 +223,7 @@ impl Parser {
     pub fn new(call: i64, tools: &[Tool]) -> Self {
         Self {
             call,
+            compact: false,
             upstream: None,
             tools: tools.to_vec(),
             document: Vec::new(),
@@ -203,6 +231,55 @@ impl Parser {
             stream: stream::Stream::default(),
             terminal: None,
         }
+    }
+
+    pub fn compact(mut self, enabled: bool) -> Self {
+        self.compact = enabled;
+        self
+    }
+
+    fn compaction(self) -> Result<Part, Error> {
+        use serde_json::json;
+        let c: Compaction = serde_json::from_slice(&self.document).map_err(|_| Error::Malformed)?;
+        if c.object != "response.compaction" || c.output.is_empty() || c.output.len() > 64 {
+            return Err(Error::Malformed);
+        }
+        let mut output = Vec::new();
+        let mut found = false;
+        for item in c.output {
+            match item["type"].as_str() {
+                Some("compaction") if !found => {
+                    let data = item["encrypted_content"]
+                        .as_str()
+                        .filter(|s| !s.is_empty() && s.len() <= 262144)
+                        .ok_or(Error::Malformed)?;
+                    output.push(json!({"type":"compaction","encrypted_content":data}));
+                    found = true;
+                }
+                Some("message") if item["role"] == "user" => {
+                    let parts = item["content"]
+                        .as_array()
+                        .filter(|a| !a.is_empty())
+                        .ok_or(Error::Malformed)?;
+                    let mut content = Vec::new();
+                    for p in parts {
+                        if p["type"] != "input_text" {
+                            return Err(Error::Unsupported);
+                        }
+                        let text = p["text"].as_str().ok_or(Error::Malformed)?;
+                        content.push(json!({"type":"input_text","text":text}));
+                    }
+                    output.push(json!({"type":"message","role":"user","content":content}));
+                }
+                _ => return Err(Error::Unsupported),
+            }
+        }
+        if !found {
+            return Err(Error::Malformed);
+        }
+        let units = c.usage.units(None)?;
+        let body=serde_json::to_vec(&json!({"id":self.call.to_string(),"object":c.object,"created_at":c.created_at,"output":output,"usage":c.usage})).map_err(|_|Error::Malformed)?;
+        Ok(Part::Final { body, units })
     }
 
     pub fn upstream(mut self, name: &str) -> Self {
@@ -238,6 +315,9 @@ impl Parser {
         if stream {
             self.frames.finish()?;
             return self.terminal.ok_or(Error::Truncated);
+        }
+        if self.compact {
+            return self.compaction();
         }
         let mut response: Response =
             serde_json::from_slice(&self.document).map_err(|_| Error::Malformed)?;

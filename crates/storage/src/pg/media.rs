@@ -138,6 +138,7 @@ impl PgStore {
                 Proof::Complete(Usage {
                     total: 1,
                     input: None,
+                    cache_written: None,
                     cached_input: None,
                     tier: None,
                 }),
@@ -264,7 +265,7 @@ impl PgStore {
 
     pub async fn image_stores(&self) -> Result<Vec<Profile>> {
         Ok(sqlx::query_as("SELECT s.*,(SELECT count(*) FROM image_jobs j WHERE j.storage_profile=s.id AND j.state IN ('completed','sending','queued')) objects
-            FROM image_stores s ORDER BY id").fetch_all(&self.ordinary).await?)
+            FROM image_stores s WHERE retired_at IS NULL ORDER BY id").fetch_all(&self.ordinary).await?)
     }
 
     pub async fn activate_store(
@@ -283,7 +284,7 @@ impl PgStore {
                 .execute(&mut *w.tx)
                 .await?;
             if w.command.target.is_some() {
-                sqlx::query("UPDATE image_stores SET active=true WHERE id=$1 RETURNING id")
+                sqlx::query("UPDATE image_stores SET active=true WHERE id=$1 AND retired_at IS NULL RETURNING id")
                     .bind(w.id)
                     .fetch_one(&mut *w.tx)
                     .await?;
@@ -293,6 +294,20 @@ impl PgStore {
             }
         }
         w.commit().await
+    }
+
+    pub async fn retire_store(&self, cmd: Command, revision: i64) -> Result<()> {
+        let mut w = self.begin_admin(cmd, revision).await?;
+        if w.fresh {
+            sqlx::query("LOCK TABLE image_stores IN SHARE ROW EXCLUSIVE MODE")
+                .execute(&mut *w.tx)
+                .await?;
+            sqlx::query("UPDATE image_stores SET retired_at=clock_timestamp() WHERE id=$1 AND NOT active AND retired_at IS NULL
+                AND NOT EXISTS(SELECT FROM image_jobs WHERE storage_profile=$1 AND state IN ('completed','queued','sending','review'))
+                RETURNING id").bind(w.id).fetch_optional(&mut *w.tx).await?.ok_or(Error::Conflict)?;
+        }
+        w.commit().await?;
+        Ok(())
     }
 
     pub async fn test_store(&self) -> Result<()> {

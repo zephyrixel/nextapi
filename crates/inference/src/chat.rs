@@ -1,3 +1,4 @@
+pub mod native;
 mod tools;
 use std::collections::HashSet;
 pub use tools::{Arguments, Function, Parameters, Tool, ToolCall};
@@ -67,6 +68,8 @@ impl Message {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Chat {
+    #[serde(skip)]
+    pub native: native::Native,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<ServiceTier>,
     pub model: String,
@@ -88,8 +91,9 @@ impl Chat {
             && !self.model.trim().is_empty()
             && self.model.len() <= 128
             && Tool::valid_set(&self.tools)
-            && (1..=64).contains(&self.messages.len())
-            && self.valid_history()
+            && (!self.native.retain || !self.stream)
+            && ((self.native.compact && self.native.previous.is_some() && self.messages.is_empty())
+                || (1..=64).contains(&self.messages.len()) && self.valid_history())
             && self
                 .max_tokens
                 .is_none_or(|limit| (1..=4096).contains(&limit))
@@ -190,6 +194,7 @@ pub struct Usage {
     pub input: Option<u32>,
     /// A provider-confirmed subset of input, never additional units.
     pub cached_input: Option<u32>,
+    pub cache_written: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

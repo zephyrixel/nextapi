@@ -23,12 +23,14 @@ pub struct Registration<'a> {
     pub verifier: &'a str,
     pub limit: Option<u32>,
     pub group: Option<i64>,
+    pub promotion: Option<&'a [u8]>,
     pub invitation: Option<&'a [u8]>,
     pub terms: Option<&'a str>,
 }
 
 pub struct Challenge<'a> {
     pub purpose: &'static str,
+    pub user: Option<i64>,
     pub address: &'a str,
     pub generation: Option<i64>,
     pub digest: &'a [u8],
@@ -41,14 +43,15 @@ impl PgStore {
     pub async fn challenge(&self, c: Challenge<'_>) -> Result<()> {
         let result = sqlx::query("INSERT INTO email_challenges(purpose,address,subject,generation,digest,sealed)
             SELECT $1,$2,u.id,u.password_generation,$4,$5
-            FROM (VALUES(1)) seed(n) LEFT JOIN users u ON u.verified_email=$2
+            FROM (VALUES(1)) seed(n) LEFT JOIN users u ON CASE WHEN $1='bind' THEN u.id=$6 ELSE u.verified_email=$2 END
             WHERE ($1='register' AND u.id IS NULL AND NOT EXISTS (SELECT FROM users WHERE lower(name)=$2))
+               OR ($1='bind' AND u.enabled AND u.password_generation=$3 AND NOT EXISTS(SELECT FROM users WHERE verified_email=$2 OR lower(name)=$2))
                OR ($1 IN ('login','reset') AND u.enabled AND ($3::bigint IS NULL OR u.password_generation=$3))
             ON CONFLICT(address,purpose) DO UPDATE SET id=excluded.id,subject=excluded.subject,
                 generation=excluded.generation,digest=excluded.digest,sealed=excluded.sealed,
                 attempts=0,due_at=now(),issued_at=now()
             WHERE email_challenges.issued_at < now()-interval '60 seconds'")
-            .bind(c.purpose).bind(c.address).bind(c.generation).bind(c.digest).bind(c.sealed)
+            .bind(c.purpose).bind(c.address).bind(c.generation).bind(c.digest).bind(c.sealed).bind(c.user)
             .execute(&self.ordinary).await?;
         if c.purpose == "login" && result.rows_affected() == 0 {
             return Err(Error::Rate);
@@ -88,6 +91,7 @@ impl PgStore {
             verifier,
             limit,
             group,
+            promotion,
             invitation,
             terms,
         } = registration;
@@ -125,6 +129,9 @@ impl PgStore {
         Self::provision_user(&mut tx, user).await?;
         if let Some(code) = invitation {
             Self::redeem_credit(&mut tx, user, code, true).await?;
+        }
+        if let Some(code) = promotion {
+            Self::award_promotion(&mut tx, user, domain, code).await?;
         }
         if let Some(revision) = terms {
             sqlx::query("INSERT INTO registration_consents(user_id,revision) VALUES($1,$2)")
@@ -213,12 +220,17 @@ impl PgStore {
         Ok(())
     }
 
-    pub async fn rename(&self, cmd: Command, display_name: String) -> Result<()> {
+    pub async fn rename(
+        &self,
+        cmd: Command,
+        display_name: String,
+        avatar: Option<String>,
+    ) -> Result<()> {
         let mut w = self.begin(cmd).await?;
         if w.fresh {
-            sqlx::query("UPDATE users SET display_name=$2 WHERE id=$1 AND enabled RETURNING id")
+            sqlx::query("UPDATE users SET display_name=$2,avatar=nullif(coalesce($3,avatar),'') WHERE id=$1 AND enabled RETURNING id")
                 .bind(w.command.actor)
-                .bind(display_name)
+                .bind(display_name).bind(avatar)
                 .fetch_one(&mut *w.tx)
                 .await?;
         }
@@ -324,6 +336,52 @@ impl PgStore {
             }
         }
         w.commit().await?;
+        Ok(())
+    }
+}
+
+impl PgStore {
+    pub async fn confirm_binding(
+        &self,
+        user: i64,
+        address: &str,
+        digest: &[u8],
+        limit: Option<u32>,
+    ) -> Result<()> {
+        let mut tx = self.ordinary.begin().await?;
+        let domain = address.split_once('@').ok_or(Error::Invalid)?.1;
+        if let Some(limit) = limit {
+            sqlx::query("SELECT pg_advisory_xact_lock(4701,hashtext($1))")
+                .bind(domain)
+                .execute(&mut *tx)
+                .await?;
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM users WHERE id<>$1 AND split_part(verified_email,'@',2)=$2",
+            )
+            .bind(user)
+            .bind(domain)
+            .fetch_one(&mut *tx)
+            .await?;
+            if count >= i64::from(limit) {
+                return Err(Error::Denied);
+            }
+        }
+        let generation:i64=sqlx::query_scalar("DELETE FROM email_challenges WHERE purpose='bind' AND address=$1
+            AND digest=$2 AND subject=$3 AND issued_at>clock_timestamp()-interval '10 minutes' RETURNING generation")
+           .bind(address).bind(digest).bind(user).fetch_optional(&mut *tx).await?.ok_or(Error::Authentication)?;
+        sqlx::query("UPDATE users SET verified_email=$2,name=CASE WHEN name=verified_email THEN $2 ELSE name END,
+            password_generation=password_generation+1,revision=revision+1 WHERE id=$1 AND enabled AND password_generation=$3
+            AND NOT EXISTS(SELECT FROM users WHERE id<>$1 AND lower(name)=$2) RETURNING id")
+           .bind(user).bind(address).bind(generation).fetch_optional(&mut *tx).await?.ok_or(Error::Stale)?;
+        sqlx::query("DELETE FROM sessions WHERE user_id=$1")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO audit(actor,action,subject) VALUES($1,'bind_email',$1)")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(())
     }
 }

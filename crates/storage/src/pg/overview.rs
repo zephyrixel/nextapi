@@ -136,7 +136,7 @@ impl PgStore {
             ARRAY(SELECT m.group_id FROM memberships m WHERE m.user_id=u.id ORDER BY m.group_id) AS groups,
             c.ceiling capacity,c.rpm
             FROM users u JOIN capacity c ON c.kind='user' AND c.resource_id=u.id
-            WHERE ($1::bigint IS NULL OR EXISTS(SELECT FROM memberships m WHERE m.user_id=u.id AND m.group_id=$1))
+            WHERE u.deleted_at IS NULL AND ($1::bigint IS NULL OR EXISTS(SELECT FROM memberships m WHERE m.user_id=u.id AND m.group_id=$1))
               AND ($2::bigint IS NULL OR u.id<$2)
               AND ($3::text IS NULL OR strpos(lower(coalesce(u.display_name,u.name)),lower($3))>0)
             ORDER BY u.id DESC LIMIT 51").bind(group).bind(before).bind(name).fetch_all(&self.ordinary).await?)
@@ -168,7 +168,7 @@ impl PgStore {
         let mut w = self.begin_admin(cmd, admin_revision).await?;
         if w.fresh {
             sqlx::query("UPDATE users SET enabled=$3,revision=revision+1,password_generation=password_generation+1
-                WHERE id=$1 AND revision=$2 AND NOT admin AND enabled<>$3 RETURNING id")
+                WHERE id=$1 AND revision=$2 AND NOT admin AND deleted_at IS NULL AND enabled<>$3 RETURNING id")
                 .bind(w.id).bind(revision).bind(enabled).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
             if !enabled {
                 sqlx::query("DELETE FROM sessions WHERE user_id=$1")
