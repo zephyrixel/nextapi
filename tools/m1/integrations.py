@@ -57,6 +57,7 @@ class Providers:
         self.release = asyncio.Event()
         self.challenge = None
         self.status = 200
+        self.mail = asyncio.Queue()
 
     def config(self, origin):
         private = self.signer.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
@@ -68,6 +69,7 @@ class Providers:
                             client_id=self.app, client_secret=self.secret, scope="profile",
                             allow_registration=name == "google")
                  for name in ("google", "github", "linuxdo", "openai", "claude", "gemini")}
+        oauth["linuxdo"]["callback_alias"]=True
         channels = [
             dict(kind="stripe", secret=self.secret, webhook_secret=self.secret),
             dict(kind="airwallex", client_id=self.app, api_key=self.secret, webhook_secret=self.secret),
@@ -80,7 +82,15 @@ class Providers:
                       currency="USD" if i < 2 else "CNY", price_minor=10000 if i < 2 else 72000)
                  for i, channel in enumerate(channels)]
         rails.append(dict(rails[0], revision=2, accepts_new=False, merchant=random()))
-        return dict(origin=origin, compliance_notice="Review authorized access", sealing_key=encode(secrets.token_bytes(32)), oauth=oauth, payments=rails)
+        jsapi = dict(authorize_url=self.base+"/wechat/authorize",token_url=self.base+"/wechat/payer",app_secret=self.secret)
+        rails.append(dict(rails[4],channel=dict(rails[4]["channel"],jsapi=jsapi)))
+        tier = dict(id="plus", title="Plus", principal_minor=10000, bonus_minor=1000,
+                    rate_ppm=1000000, timeout_minutes=45)
+        rails.extend(dict(rails[0], product=tier, revision=rev, daily_limit_minor=10000) for rev in (3, 4))
+        email = dict(endpoint=self.base+"/emails", sender="NextAPI", api_key=self.secret,
+                     registration_open=True, confirm_login=True, allowed_domains=["example.org"],
+                     blocked_domains=["blocked.invalid"], plus_domains=["example.org"], domain_limit=1)
+        return dict(origin=origin, email=email, compliance_notice="Review authorized access", sealing_key=encode(secrets.token_bytes(32)), oauth=oauth, payments=rails)
 
     def stripe(self, order):
         return dict(id=self.created[order], payment_intent=self.created[order], status="complete",
@@ -119,6 +129,11 @@ class Providers:
         if path.endswith("/profile"):
             assert request.headers["Authorization"].split()[-1] == self.access
             return web.json_response(dict(sub=self.subject, id=42), status=self.status)
+        if path == "/emails":
+            assert request.headers["Authorization"].split()[-1] == self.secret
+            message = await request.json()
+            await self.mail.put(message["text"].splitlines()[-1])
+            return web.json_response(dict(id=random()))
         if path == "/v1/checkout/sessions":
             data = await request.post()
             order = data["client_reference_id"]
@@ -160,7 +175,10 @@ class Providers:
             business = dict(code="10000", out_trade_no=order, qr_code=self.base)
             return web.Response(body=compact(dict(alipay_trade_precreate_response=business,
                                                    sign=rsa_sign(self.platform, compact(business)))))
-        if path == "/v3/pay/transactions/native":
+        if path == "/wechat/payer":
+            assert request.query["appid"]==self.app and request.query["secret"]==self.secret
+            return web.json_response(dict(openid=self.subject))
+        if path in ("/v3/pay/transactions/native","/v3/pay/transactions/jsapi"):
             auth = request.headers["Authorization"].split(" ", 1)[1]
             fields = dict(pair.split("=", 1) for pair in auth.replace('"', '').split(","))
             body = await request.read()
@@ -168,7 +186,11 @@ class Providers:
             signed = f"POST\n{path}\n{fields['timestamp']}\n{fields['nonce_str']}\n".encode()+body+b"\n"
             self.signer.public_key().verify(base64.b64decode(fields["signature"]), signed, padding.PKCS1v15(), hashes.SHA256())
             self.created[json.loads(body)["out_trade_no"].removeprefix("order_")] = random()
-            data = compact(dict(code_url=self.base))
+            if path.endswith("/jsapi"):
+                assert json.loads(body)["payer"] == dict(openid=self.subject)
+                data = compact(dict(prepay_id=random()))
+            else:
+                data = compact(dict(code_url=self.base))
             return web.Response(body=data, headers=self.wx_headers(data))
         raise web.HTTPNotFound()
 
@@ -183,9 +205,9 @@ class Providers:
             timestamp = str(now * 1000)
             sig = hmac.digest(self.secret.encode(), timestamp.encode()+body, "sha256").hex()
             return body, {"x-timestamp": timestamp, "x-signature": sig}
-        if method == "wxpay_native":
+        if method in ("wxpay_native","wxpay_jsapi"):
             nonce, aad = secrets.token_hex(6), b"transaction"
-            plain = compact(dict(mchid=self.merchant, appid=self.app, trade_state="SUCCESS", trade_type="NATIVE",
+            plain = compact(dict(mchid=self.merchant, appid=self.app, trade_state="SUCCESS", trade_type=method.split("_")[1].upper(),
                                  transaction_id=self.created[order], out_trade_no="order_"+order, amount=dict(total=72000, currency="CNY")))
             encrypted = AESGCM(self.secret.encode()).encrypt(nonce.encode(), plain, aad)
             resource = dict(original_type="transaction", algorithm="AEAD_AES_256_GCM", associated_data=aad.decode(),
@@ -214,9 +236,11 @@ def instance(mock):
                    NEXTAPI_DATABASE=f"postgresql://{HOST}:{pg}/postgres?user=postgres",
                    NEXTAPI_REDIS=f"redis://{HOST}:{cache}")
         users = [dict(name=name, password=random()) for name in ("operator", "member")]
+        assert subprocess.check_output([binary, "preflight"], env=env).strip() == b"empty"
         subprocess.run([binary, "init"], input=compact(users), check=True, env=env, stdout=subprocess.DEVNULL)
         installed = subprocess.run([binary, "init"], stdin=subprocess.DEVNULL, check=True, env=env, stdout=subprocess.PIPE)
         assert installed.stdout.strip() == b"already initialized"
+        assert subprocess.check_output([binary, "preflight"], env=env).strip() == b"initialized"
         with service([binary, "serve"], tmp, b"integration ready", env=env) as pid, \
                 psycopg.connect(host=HOST, port=pg, user="postgres", autocommit=True) as db:
             yield origin, users, db, pid
@@ -233,7 +257,7 @@ async def authorize(mock, console, provider, purpose, *, account=None, status=20
     if provider == "gemini":
         assert args["access_type"] == ["offline"] and args["prompt"] == ["consent"]
     callback = args["redirect_uri"][0]
-    assert callback == console.origin+f"/api/v2/oauth/{provider}/callback"
+    assert callback == console.origin+(f"/api/v2/auth/callback/{provider}" if provider=="linuxdo" else f"/api/v2/oauth/{provider}/callback")
     params = dict(state=mock.state, code=random())
     # A normal top-level cross-site GET does not carry the Strict session.
     browser = {"flow": console.session["flow"]}
@@ -261,6 +285,9 @@ async def identities(mock, admin, buyer, db):
     await authorize(mock, buyer, "linuxdo", "bind", session=buyer.session["session"])
     assert await buyer.api("me/identities") == ["github", "linuxdo"]
     assert await fresh.api("me/identities") == ["google"]
+    await fresh.api("me/identities/google",method="DELETE",status=422)
+    await buyer.api("me/identities/linuxdo",method="DELETE",status=204)
+    assert await buyer.api("me/identities") == ["github"]
     assert await admin.api("me/identities") == []
     for platform in ("openai", "claude", "gemini"):
         group = await admin.api("admin/groups", dict(name=platform, platform=platform, models=["local"],
@@ -382,6 +409,142 @@ async def payments(mock, admin, buyer, db):
     assert db.execute("SELECT sum(booked),sum(held) FROM wallets").fetchone() == (599, 0)
 
 
+async def tiers(buyer, db):
+    offers = (await buyer.api("public/integrations"))["methods"]
+    tier, = (o for o in offers if o["product_id"] == "plus")
+    assert tier["credit"]["minor_units"] == "11000" and tier["timeout_minutes"] == 45
+    request = dict(product_id="plus", product_revision=tier["product_revision"], method="stripe")
+    await buyer.api("orders", dict(request, product_revision="1"), status=422)
+    first, second = await asyncio.gather(*(buyer.api("orders", request, status=201) for _ in range(2)))
+    await buyer.api("orders", request, status=422)
+    assert db.execute("""SELECT revision,minor_units,minor,extract(epoch FROM expires_at-created_at)
+        FROM orders o JOIN external_checkouts e ON e.order_id=o.id WHERE product='plus' ORDER BY revision""").fetchall() == [
+            (3,11000,10000,2700), (4,11000,10000,2700)]
+    for order in first, second:
+        assert (await buyer.api("orders/"+order["id"]+"/confirm", {}))["status"] == "paid"
+    assert db.execute("SELECT sum(booked) FROM wallets").fetchone() == (819,)
+
+
+async def wechat(mock, admin, buyer, db):
+    await buyer.api("oauth/linuxdo/start?return_to=//other.invalid",dict(purpose="login"),status=400)
+    order = await buyer.api("orders",dict(method="wxpay_jsapi",product_id="balance",product_revision="1"),status=201)
+    assert order["next_action"]["kind"]=="wechat_authorization"
+    path = "orders/"+order["id"]
+    await admin.api(path+"/wechat", {},status=404)
+    start = await buyer.api(path+"/wechat", {})
+    args = parse_qs(urlsplit(start["url"]).query)
+    callback = args["redirect_uri"][0]
+    params = dict(state=args["state"][0],code=random())
+    cookies = dict(payment_flow=buyer.session["payment_flow"])
+    previous = db.execute("SELECT count(*) FROM external_identities").fetchone()
+    for who,status in ((dict(flow=cookies["payment_flow"]),401),(cookies,303),(cookies,401)):
+        async with buyer.client.get(callback,params=params,cookies=who,allow_redirects=False) as reply:
+            assert reply.status==status, reply.status
+            if status==303:
+                assert reply.headers["location"]=="/checkout/"+order["id"] and "session" not in reply.cookies
+    assert previous==db.execute("SELECT count(*) FROM external_identities").fetchone()
+    action = (await buyer.api(path))["next_action"]
+    assert action["kind"]=="wechat_bridge" and action["app_id"]==mock.app
+    message = "".join(action[key]+"\n" for key in ("app_id","timestamp","nonce","package")).encode()
+    mock.signer.public_key().verify(base64.b64decode(action["signature"]),message,padding.PKCS1v15(),hashes.SHA256())
+    await buyer.api(path+"/wechat",{},status=422)
+    for kind,status in (("wxpay_native",400),("wxpay_jsapi",204)):
+        body,headers = mock.notification(kind,order["id"])
+        async with buyer.client.post(buyer.origin+"/payments/wxpay_jsapi/1/notify",data=body,headers=headers) as res:
+            assert res.status==status,res.status
+    assert (await buyer.api(path))["status"]=="paid"
+
+
+async def accounts(mock, client, origin, db):
+    local = Console(client, origin)
+    address = random()[:16] + "@example.org"
+    alias = address.replace("@", "+extra@").upper()
+    account = dict(name=alias, password=random())
+    async def request(address, purpose, expected=202):
+        async with client.post(origin+"/api/v2/email/requests", headers={"Origin": origin},
+                               json=dict(purpose=purpose,address=address)) as reply:
+            assert reply.status == expected, reply.status
+
+    async def code():
+        return await asyncio.wait_for(mock.mail.get(), 10)
+
+    await request(random()[:16]+"@blocked.invalid", "register", 403)
+    await request(alias,"register")
+    data = dict(address=alias, password=account["password"], purpose="register", code=await code())
+    await local.api("email/confirm",data,status=204)
+    await local.api("email/confirm",data,status=422)
+    await request(address,"register")
+    assert db.execute("SELECT count(*) FROM email_challenges WHERE purpose='register'").fetchone() == (0,)
+    assert db.execute("SELECT count(*) FROM users WHERE verified_email=%s", (address,)).fetchone() == (1,)
+    step = await local.api("sessions",account,status=201)
+    assert step["step"]=="verify" and "session" not in local.session
+    verify = dict(flow_id=step["flow_id"],code=await code())
+    await local.api("sessions/verify",dict(verify,flow_id=random()),status=401)
+    await local.api("sessions/verify",verify,status=201)
+    await local.api("sessions/verify",verify,status=401)
+    await local.api("me",dict(display_name="Member"),method="PATCH",status=204)
+    assert (await local.api("me"))["display_name"]=="Member"
+    await request(address,"reset")
+    reset = dict(address=address,purpose="reset",password=random(),code=await code())
+    await local.api("email/confirm",reset,status=204)
+    await local.api("email/confirm",reset,status=401)
+    await local.api("sessions/refresh",{},status=401)
+    await local.api("sessions",account,status=401)
+    assert db.execute("SELECT count(*) FROM email_challenges WHERE sealed IS NOT NULL").fetchone() == (0,)
+
+
+async def community(admin, buyer, db):
+    owner = (await buyer.api("me"))["id"]
+    group = (await admin.api("admin/groups",dict(name="members",platform="openai",models=["public"],
+                               member_ids=[owner],mixed=False),status=201))["id"]
+    key = await buyer.key(group)
+    await buyer.api("admin/users",status=403)
+    await buyer.api("admin/overview",status=403)
+    user, = (await admin.api("admin/users?group_id="+group))["items"]
+    assert user["id"] == owner
+    controls = f"admin/users/{owner}/groups/{group}/rpm"
+    await admin.api(controls,dict(kind="set",rpm=7),method="PUT",status=204)
+    member, = (await buyer.api("me/overview"))["groups"]
+    assert member["rpm"]==7
+    await admin.api(controls,dict(kind="clear"),method="PUT",status=204)
+    assert (await buyer.api("me/overview"))["groups"][0]["rpm"]==member["default_rpm"]
+    post = dict(title="Update",body="For members",group_id=group,expires_at="2100-01-01T00:00:00Z")
+    path = "admin/announcements"
+    ref = await admin.api(path,post)
+    read = "announcements/"+ref["id"]+"/read"
+    assert (await admin.api("announcements"))["items"]==[]
+    await admin.api(read,method="PUT",rev="1",status=404)
+    for _ in range(2):
+        await buyer.api(read,method="PUT",rev="1",status=204)
+    assert (await admin.api(path))["items"][0]["readers"]==1
+    path+="/"+ref["id"]
+    await admin.api(path,dict(post,title="Updated"),method="PUT",rev="1")
+    note,=(await buyer.api("announcements"))["items"]
+    assert not note["seen"] and "readers" not in note
+    await buyer.api(read,method="PUT",rev="1",status=404)
+    await admin.api(path,method="DELETE",rev="2",status=204)
+    assert (await buyer.api("announcements"))["items"]==[]
+    issue = dict(beneficiary=owner,amount=dict(amount="3.25",currency="USD"),expires_at=post["expires_at"])
+    operation=random()
+    voucher=await admin.api("admin/vouchers",issue,operation=operation,status=201)
+    assert "delivery" not in await admin.api("admin/vouchers",issue,operation=operation,status=201)
+    code = dict(code=voucher["delivery"])
+    await admin.api("vouchers/redeem",code,status=422)
+    async def spend():
+        async with buyer.client.post(buyer.origin+"/api/v2/vouchers/redeem",json=code,cookies=buyer.session,
+                    headers={"Origin":buyer.origin,"Idempotency-Key":random()}) as res:
+            return res.status
+    assert sorted(await asyncio.gather(spend(),spend()))==[200,422]
+    assert db.execute("SELECT count(*),sum(amount) FROM settlements WHERE business_kind='voucher'").fetchone()==(1,3.25)
+    await admin.api("admin/vouchers/"+voucher["id"],method="DELETE",status=409)
+    status = "admin/users/"+owner+"/status"
+    await admin.api(status,dict(enabled=False),method="PUT",rev=user["revision"],status=204)
+    await buyer.api("sessions/refresh",{},status=401)
+    await admin.api(status,dict(enabled=True),method="PUT",rev=str(int(user["revision"])+1),status=204)
+    async with buyer.client.get(buyer.origin+"/v1/usage",headers={"x-api-key":key["delivery"]}) as res:
+        assert res.status==401
+
+
 async def compliance(admin, buyer, db):
     path = "admin/compliance"
     policy = await admin.api(path)
@@ -427,6 +590,10 @@ async def exercise():
                 await buyer.login(users[1])
                 await identities(mock, admin, buyer, db)
                 await payments(mock, admin, buyer, db)
+                await tiers(buyer,db)
+                overview = await admin.api("admin/overview")
+                flows = {r["currency"]:r for r in overview["cashflow"]}
+                assert flows["USD"]["refunded_minor"]=="100" and flows["CNY"]["paid"]==3
                 await compliance(admin, buyer, db)
                 ingress = await admin.api("admin/ingress")
                 assert ingress["ready"] and ingress["forbidden"] and ingress["unauthorized"]
@@ -442,6 +609,15 @@ async def exercise():
                                           cookies={"flow": buyer.session["flow"]}) as callback:
                         assert callback.status == 401
                 await buyer.api("me/identities", status=401)
+        # Registration, recovery and replay use a separate source rate window.
+        with instance(mock) as (origin, users, db, _):
+            async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as client:
+                await accounts(mock,client,origin,db)
+                admin, buyer = Console(client, origin), Console(client, origin)
+                await admin.login(users[0])
+                await buyer.login(users[1])
+                await wechat(mock,admin,buyer,db)
+                await community(admin,buyer,db)
     finally:
         await runner.cleanup()
 

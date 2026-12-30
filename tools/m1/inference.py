@@ -1,5 +1,6 @@
 """Exercise the production binary, with disposable OAuth applications and upstream HTTP."""
 import asyncio
+import gzip
 import json
 import os
 import signal
@@ -23,12 +24,33 @@ class Upstream(Providers):
             config["oauth"][platform]["models"] = {"public": dict(upstream="internal", context_tokens=64)}
         config["oauth"]["openai"]["models"]["native"] = dict(
             upstream="internal", context_tokens=64, operations=["responses"])
+        config["oauth"]["openai"]["models"]["public"]["operations"] = ["chat","responses","embeddings"]
+        config["oauth"]["gemini"]["models"]["public"]["operations"] = ["chat","responses","generateContent"]
         self.sent = []
         self.inflight = asyncio.Queue()
         self.finish = {name: asyncio.Event() for name in ("drain", "stall")}
         return config
 
     async def answer(self, request):
+        if request.path == "/v1/embeddings":
+            assert request.headers["Authorization"].split()[-1] == self.access
+            assert await request.json() == dict(model="internal",input=["one","two"],encoding_format="float",dimensions=2)
+            rows = [dict(object="embedding", index=i, embedding=[i, 1]) for i in (1,0)]
+            return web.json_response(dict(object="list",model="internal",data=rows,usage=dict(prompt_tokens=4,total_tokens=4)))
+        if request.path.startswith("/v1beta/models/internal:"):
+            assert request.headers["Authorization"].split()[-1] == self.access
+            assert await request.json() == dict(contents=[dict(parts=[dict(text="hello")])])
+            action = request.path.split(":")[-1]
+            if action=="countTokens":
+                return web.json_response(dict(totalTokens=3))
+            candidate = dict(index=0, content=dict(role="model",parts=[dict(text="ok")]))
+            partial = json.dumps(dict(modelVersion="internal",candidates=[candidate]))
+            reply = dict(modelVersion="internal", candidates=[dict(candidate,finishReason="STOP")],
+                         usageMetadata=dict(promptTokenCount=3,candidatesTokenCount=2,totalTokenCount=5))
+            if action=="generateContent":
+                return web.json_response(reply)
+            assert action=="streamGenerateContent" and request.query["alt"]=="sse"
+            return web.Response(text=f"data: {partial}\n\ndata: {json.dumps(reply)}\n\n",content_type="text/event-stream")
         if request.path == "/v1/responses/input_tokens":
             assert request.headers["Authorization"].split()[-1] == self.access
             data = await request.json()
@@ -211,9 +233,31 @@ async def check(upstream, admin, buyer, db, platform):
             assert response.status == 200 and await response.json() == {"input_tokens": 6}, response.status
         assert db.execute("SELECT count(*) FROM calls").fetchone() == count
     if platform == "openai":
+        key = "keys/" + grant["identity"]["id"]
+        await buyer.api(key, dict(address_policy=["127.0.0.1/8"]), rev="1", method="PATCH", status=400)
+        async with client.ws_connect(base+"responses",headers=headers) as socket:
+            locked = await buyer.api(key, dict(address_policy=["192.0.2.0/24"]), rev="1", method="PATCH")
+            await socket.send_json(dict(type="response.create",event_id=random(),response=dict(model="native",input="hello")))
+            assert (await socket.receive_json(timeout=5))["error"]["code"]=="unauthenticated"
+        for suffix in ("models", "usage", "models/public"):
+            async with client.get(base+suffix, headers={**headers, "If-None-Match": etag,
+                                                      "X-Real-IP": "192.0.2.1"}) as res:
+                assert res.status == 401
+        async with client.post(endpoint, headers=headers, json=body) as res:
+            assert res.status == 401
+        opened = await buyer.api(key, dict(address_policy=[HOST, "::1"]), rev=locked["revision"], method="PATCH")
+        assert opened["address_policy"] == [HOST+"/32", "::1/128"]
+        async with client.get(base+"models", headers=headers) as res:
+            assert res.status == 200
+        compressed = {**headers, "Content-Encoding": "gzip", "Content-Type": "application/json"}
+        async with client.post(endpoint, headers=compressed, data=gzip.compress(b" " * 262145)) as res:
+            assert res.status == 413
+        async with client.post(endpoint, headers=compressed, data=gzip.compress(json.dumps(dict(body, model="absent")).encode())) as res:
+            assert res.status == 422
         for extra, modified, expected in [
             ({"Origin": "https://other.invalid"}, body, 403),
-            ({"Content-Encoding": "gzip"}, body, 415),
+            ({"Content-Encoding": "gzip"}, body, 400),
+            ({"Content-Encoding": "br"}, body, 415),
             ({"anthropic-beta": "unknown"}, body, 422),
             ({}, dict(body, max_completion_tokens=16), 400),
             ({}, dict(body, max_tokens=65), 422),
@@ -235,6 +279,12 @@ async def check(upstream, admin, buyer, db, platform):
         async with client.post(endpoint, headers=headers, json=dict(body, stream=True)) as response:
             content = await response.text()
             assert "internal" not in content and content.endswith("data: [DONE]\n\n")
+        async with client.post(base+"embeddings", headers=headers, json=dict(model="public",input=[])) as response:
+            assert response.status==400
+        async with client.post(base+"embeddings",headers=headers,json=dict(model="public",input=["one","two"],dimensions=2)) as response:
+            assert response.status==200, response.status
+            result=await response.json()
+            assert result["model"]=="public" and [r["embedding"][0] for r in result["data"]]==[0,1]
         for prompt, status in [("redirect", 502), ("conflict", 502), ("cut", 200), ("limited", 429)]:
             body["messages"][0]["content"] = prompt
             async with client.post(endpoint, headers=headers, json=dict(body, stream=prompt == "cut")) as response:
@@ -261,6 +311,21 @@ async def check(upstream, admin, buyer, db, platform):
         assert len(upstream.sent) == before + 6
         await native(upstream, client, base, headers, db)
     if platform == "gemini":
+        gemini = buyer.origin+"/v1beta/models"
+        native_headers = {"x-goog-api-key":grant["delivery"]}
+        async with client.get(gemini,headers=native_headers) as r:
+            assert [m["name"] for m in (await r.json())["models"]]==["models/public"]
+        data = dict(contents=[dict(parts=[dict(text="hello")])])
+        for action, expected in [("wrong",404),("countTokens",200),("generateContent",200),("streamGenerateContent?alt=sse",200)]:
+            async with client.post(gemini+"/public:"+action,headers=native_headers,json=data) as r:
+                assert r.status==expected, (action,r.status)
+                if action=="countTokens":
+                    assert await r.json()=={"totalTokens":3}
+                if "GenerateContent" in action:
+                    raw=await r.text()
+                    assert raw.count("data: ")==2 and "internal" not in raw and "STOP" in raw
+                if action=="generateContent":
+                    assert (await r.json())["modelVersion"]=="public"
         other = await buyer.api("keys", dict(label="budget", group_ids=[group], address_policy=[],
                                 quota=dict(amount="50", currency="USD")), status=201)
         other_headers = {"x-api-key": other["delivery"]}
@@ -301,8 +366,8 @@ async def shutdown(upstream, admin, db, pid, credentials):
     async with client.get(origin+"/v1/usage", headers=credentials["gemini"][1]) as response:
         data = await response.json()
         limit, = data["limits"]
-        assert data["settled_calls"] == 1 and Decimal(data["amount"]) == 8
-        assert [Decimal(limit[field]) for field in ("used", "held", "remaining")] == [8, 64, 428]
+        assert data["settled_calls"] == 3 and Decimal(data["amount"]) == 18
+        assert [Decimal(limit[field]) for field in ("used", "held", "remaining")] == [18, 64, 418]
     async with client.ws_connect(origin+"/v1/responses", headers=headers) as socket:
         for _ in range(31):
             async with client.get(origin+"/v1/models", headers={"x-real-ip": random()}) as response:
@@ -325,7 +390,7 @@ async def shutdown(upstream, admin, db, pid, credentials):
                 assert done.status == 200 and (await done.json())["model"] == "public"
             async with await asyncio.wait_for(pending[1], 20) as stalled:
                 assert stalled.status == 502
-            assert db.execute("SELECT count(*),sum(amount) FROM calls WHERE state='settled'").fetchone() == (8,64)
+            assert db.execute("SELECT count(*),sum(amount) FROM calls WHERE state='settled'").fetchone() == (11,78)
             assert db.execute("SELECT count(*) FROM calls c JOIN attempts a ON a.call_id=c.id "
                               "WHERE c.state='review' AND a.cause='shutdown'").fetchone() == (1,)
         finally:
@@ -351,8 +416,14 @@ async def exercise():
                     result = await check(upstream, admin, buyer, db, platform)
                     if platform != "claude":
                         credentials[platform] = result
-                assert db.execute("SELECT count(*),sum(amount) FROM calls WHERE state='settled'").fetchone() == (7,56)
+                assert db.execute("SELECT count(*),sum(amount) FROM calls WHERE state='settled'").fetchone() == (10,70)
                 assert db.execute("SELECT count(*) FROM calls WHERE state='review'").fetchone() == (4,)
+                for console,expected in ((admin,0),(buyer,10)):
+                    data=await console.api("me/overview")
+                    total, = (row for row in data["usage"] if not row.get("day") and not row.get("model"))
+                    assert total["settled"]==expected
+                stats = await admin.api("admin/overview")
+                assert sum(int(row["tokens"]) for row in stats["accounts"])==70
                 await shutdown(upstream, admin, db, pid, credentials)
     finally:
         await runner.cleanup()

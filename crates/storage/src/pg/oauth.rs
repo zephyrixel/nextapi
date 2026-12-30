@@ -27,6 +27,7 @@ pub struct Flow {
     pub session_digest: Option<Vec<u8>>,
     pub account_id: Option<i64>,
     pub register: bool,
+    pub return_path: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -72,10 +73,10 @@ impl PgStore {
     }
 
     pub async fn start_flow(&self, state: &[u8], browser: &[u8], flow: Flow) -> Result<()> {
-        sqlx::query("INSERT INTO authorization_flows(state_digest,browser_digest,provider,verifier,session_digest,account_id,register)
-            VALUES($1,$2,$3,$4,$5,$6,$7)")
+        sqlx::query("INSERT INTO authorization_flows(state_digest,browser_digest,provider,verifier,session_digest,account_id,register,return_path)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
             .bind(state).bind(browser).bind(flow.provider).bind(flow.verifier).bind(flow.session_digest)
-            .bind(flow.account_id).bind(flow.register).execute(&self.ordinary).await?;
+            .bind(flow.account_id).bind(flow.register).bind(flow.return_path).execute(&self.ordinary).await?;
         Ok(())
     }
 
@@ -83,7 +84,7 @@ impl PgStore {
     pub async fn take_flow(&self, state: &[u8], browser: &[u8], provider: &str) -> Result<Flow> {
         sqlx::query_as("DELETE FROM authorization_flows
             WHERE state_digest=$1 AND browser_digest=$2 AND provider=$3 AND expires_at>clock_timestamp()
-            RETURNING provider,verifier,session_digest,account_id,register")
+            RETURNING provider,verifier,session_digest,account_id,register,return_path")
             .bind(state).bind(browser).bind(provider).fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)
     }
 
@@ -115,14 +116,7 @@ impl PgStore {
         )
         .fetch_one(&mut *tx)
         .await?;
-        sqlx::query("INSERT INTO wallets(owner_id) VALUES($1)")
-            .bind(user)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("INSERT INTO capacity VALUES('user',$1,4,120)")
-            .bind(user)
-            .execute(&mut *tx)
-            .await?;
+        Self::provision_user(&mut tx, user).await?;
         sqlx::query("INSERT INTO external_identities VALUES($1,$2,$3)")
             .bind(issuer)
             .bind(subject)

@@ -111,6 +111,7 @@ impl PgStore {
 
 #[derive(sqlx::FromRow)]
 pub struct GrantUsage {
+    pub grant_id: i64,
     pub as_of: Time,
     pub since: Time,
     pub calls: i64,
@@ -124,9 +125,9 @@ pub type GrantLimit = (String, String, String, String, String, Option<Time>);
 impl PgStore {
     /// One snapshot for eligibility, today's settled charges and current
     /// limits. Never include a shared wallet, platform or account balance.
-    pub async fn grant_usage(&self, digest: &[u8]) -> Result<GrantUsage> {
+    pub async fn grant_usage(&self, digest: &[u8], source: std::net::IpAddr) -> Result<GrantUsage> {
         sqlx::query_as(
-            "WITH auth AS (SELECT * FROM active_grant($1)), rules AS (
+            "WITH auth AS (SELECT * FROM active_grant($1,$2::text::inet)), rules AS (
                 SELECT h.*, CASE h.dimension WHEN '5h' THEN interval '5 hours'
                     WHEN 'day' THEN interval '24 hours' ELSE interval '168 hours' END AS span
                 FROM hard_limits h JOIN auth g ON h.scope_kind='invocation' AND h.scope_id=g.id
@@ -141,7 +142,7 @@ impl PgStore {
                   ON (w.scope_kind,w.scope_id,w.dimension,w.generation,w.starts_at)=
                      (r.scope_kind,r.scope_id,r.dimension,r.id,date_bin(r.span,now(),r.anchor))
             )
-            SELECT now() AS as_of,date_trunc('day',now(),'UTC') AS since,
+            SELECT g.id AS grant_id,now() AS as_of,date_trunc('day',now(),'UTC') AS since,
                 totals.calls,totals.amount,
                 ARRAY(SELECT ROW(dimension,ceiling::text,used::text,held::text,
                     greatest(0,ceiling-used-held)::text,ends_at) FROM limits ORDER BY dimension) AS limits
@@ -152,6 +153,7 @@ impl PgStore {
             ) totals",
         )
         .bind(digest)
+        .bind(source.to_canonical().to_string())
         .fetch_optional(&self.ordinary)
         .await?
         .ok_or(Error::Authentication)

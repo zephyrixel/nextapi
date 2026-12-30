@@ -7,6 +7,7 @@ pub mod errors;
 pub mod extensions;
 pub mod gemini;
 pub mod messages;
+pub mod native;
 pub mod responses;
 pub mod sse;
 

@@ -16,10 +16,7 @@ pub async fn initialize(store: &PgStore) -> Result<(), &'static str> {
         {
             return Err("invalid local user");
         }
-        let verifier = Argon2::default()
-            .hash_password(login.password.as_bytes(), &SaltString::generate(&mut OsRng))
-            .map_err(|_| "hashing failed")?
-            .to_string();
+        let verifier = hash(&login.password).ok_or("hashing failed")?;
         users.push((login.name, verifier));
     }
     let installed = store
@@ -35,6 +32,13 @@ pub async fn initialize(store: &PgStore) -> Result<(), &'static str> {
         }
     );
     Ok(())
+}
+
+pub fn hash(input: &str) -> Option<String> {
+    Argon2::default()
+        .hash_password(input.as_bytes(), &SaltString::generate(&mut OsRng))
+        .ok()
+        .map(|v| v.to_string())
 }
 
 pub fn verify(input: &str, stored: &str) -> bool {

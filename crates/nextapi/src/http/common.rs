@@ -29,6 +29,8 @@ pub async fn context(State(app): State<Services>, req: Request, next: Next) -> R
     REQUEST_ID
         .scope(request_id.clone(), async move {
             let payment_callback = req.uri().path().starts_with("/payments/");
+            let gemini = req.uri().path().starts_with("/v1beta/");
+            let messages = req.uri().path().starts_with("/v1/messages");
             let mut res = next.run(req).await;
             if !payment_callback
                 && res.status().is_client_error()
@@ -56,6 +58,29 @@ pub async fn context(State(app): State<Services>, req: Request, next: Next) -> R
                 && !res.headers().contains_key("x-call-id")
             {
                 app.rejections.record(res.status());
+            }
+            if (gemini || messages) && (res.status().is_client_error() || res.status().is_server_error()) {
+                let status = res.status();
+                let (kind, google) = match status.as_u16() {
+                    401 => ("authentication_error", "UNAUTHENTICATED"),
+                    403 => ("permission_error","PERMISSION_DENIED"),
+                    404 => ("not_found_error","NOT_FOUND"),
+                    413 => ("request_too_large","INVALID_ARGUMENT"),
+                    429 => ("rate_limit_error","RESOURCE_EXHAUSTED"),
+                    503 => ("overloaded_error","UNAVAILABLE"),
+                    504 => ("api_error","DEADLINE_EXCEEDED"),
+                    400..500 => ("invalid_request_error","INVALID_ARGUMENT"),
+                    _ => ("api_error","INTERNAL"),
+                };
+                let message = status.canonical_reason().unwrap_or("Request failed");
+                let body = if gemini {
+                    serde_json::json!({"error":{"code":status.as_u16(),"message":message,"status":google}})
+                } else {
+                    serde_json::json!({"type":"error","error":{"type":kind,"message":message},"request_id":request_id})
+                };
+                res.headers_mut().remove("content-length");
+                res.headers_mut().insert("content-type",axum::http::HeaderValue::from_static("application/json"));
+                *res.body_mut() = axum::body::Body::from(body.to_string());
             }
             let headers = res.headers_mut();
             headers.insert("x-request-id", id.into());
@@ -102,7 +127,8 @@ impl From<StorageError> for ErrorCode {
 }
 impl IntoResponse for ErrorCode {
     fn into_response(self) -> Response {
-        self.response(None)
+        let retry = matches!(self, Self::RateLimited).then_some(60);
+        self.response(retry)
     }
 }
 
@@ -184,9 +210,19 @@ pub struct Admin(pub Actor);
 impl FromRequestParts<Services> for User {
     type Rejection = ErrorCode;
     async fn from_request_parts(parts: &mut Parts, app: &Services) -> Result<Self> {
-        Ok(Self(
-            app.store.session(&session_digest(&parts.headers)?).await?,
-        ))
+        let actor = app.store.session(&session_digest(&parts.headers)?).await?;
+        if !actor.admin
+            || !app
+                .integrations()
+                .is_some_and(|cfg| cfg.exempt_admin_control)
+        {
+            let heavy = parts.extensions.get::<super::boundary::Heavy>().is_some();
+            let (category, limit) = if heavy { ("heavy", 60) } else { ("user", 1200) };
+            app.waiting
+                .throttle_subject(category, actor.id, limit)
+                .await?;
+        }
+        Ok(Self(actor))
     }
 }
 impl FromRequestParts<Services> for Admin {

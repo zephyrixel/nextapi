@@ -59,7 +59,7 @@ impl Alipay {
     }
     pub async fn create(&self, rail: &Rail, o: ChargeRequest) -> Result<Checkout, Failure> {
         let id = o.order.get().to_string();
-        let mut business = json!({"out_trade_no":id,"total_amount":decimal(o.amount.minor_units),"subject":"NextAPI","seller_id":rail.instance.merchant});
+        let mut business = json!({"out_trade_no":id,"total_amount":decimal(o.amount.minor_units),"subject":rail.product.title,"seller_id":rail.instance.merchant});
         let method = if self.mobile {
             business["product_code"] = json!("QUICK_WAP_WAY");
             "alipay.trade.wap.pay"

@@ -1,0 +1,266 @@
+use crate::http::{
+    common::*,
+    dto::{ErrorCode, ErrorEnvelope, SessionResult},
+};
+use serde::{Deserialize, Serialize};
+use storage::pg::accounts::Challenge;
+use utoipa::ToSchema;
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    Register,
+    Reset,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmailRequest {
+    address: String,
+    purpose: Purpose,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmailConfirmation {
+    address: String,
+    purpose: Purpose,
+    code: String,
+    password: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyLogin {
+    flow_id: String,
+    code: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordChange {
+    current_password: String,
+    new_password: String,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    display_name: String,
+}
+
+pub(super) async fn queue(
+    app: &Services,
+    purpose: &'static str,
+    address: &str,
+    generation: Option<i64>,
+    flow: &str,
+) -> Result<()> {
+    let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
+    let mailer = config.email.as_ref().ok_or(ErrorCode::Unsatisfied)?;
+    let title = match purpose {
+        "register" => "Verify your email",
+        "reset" => "Reset your password",
+        "login" => "Confirm your sign-in",
+        _ => return Err(ErrorCode::InvalidInput),
+    };
+    let code = random_value();
+    let digest = digest(format!("{flow}/{code}"));
+    let body = serde_json::json!({
+        "from":mailer.config.sender,"to":[address],"subject":title,
+        "text":format!("{title} at {}. This code expires in 10 minutes. If you did not request it, ignore this message.\n\n{code}",app.origin)
+    });
+    let sealed = config.seal(
+        &digest,
+        serde_json::to_vec(&body).map_err(|_| ErrorCode::Unavailable)?,
+    )?;
+    app.store
+        .challenge(Challenge {
+            purpose,
+            address,
+            generation,
+            digest: &digest,
+            sealed: &sealed,
+        })
+        .await?;
+    Ok(())
+}
+
+fn mailbox<'a>(
+    app: &'a Services,
+    address: &str,
+    purpose: &Purpose,
+) -> Result<(&'a crate::mail::Mailer, String)> {
+    let mailer = app
+        .integrations()
+        .and_then(|i| i.email.as_ref())
+        .ok_or(ErrorCode::Unsatisfied)?;
+    let address = mailer.address(address).ok_or(ErrorCode::InvalidInput)?;
+    if matches!(purpose, Purpose::Register) && !mailer.allowed(&address) {
+        return Err(ErrorCode::Forbidden);
+    }
+    Ok((mailer, address))
+}
+
+#[utoipa::path(post,path="/api/v2/email/requests",operation_id="requestEmail",request_body=EmailRequest,
+    responses((status=202),(status="default",body=ErrorEnvelope)))]
+pub async fn request_email(
+    State(app): State<Services>,
+    Json(body): Json<EmailRequest>,
+) -> Result<StatusCode> {
+    let (_, address) = mailbox(&app, &body.address, &body.purpose)?;
+    let purpose = match body.purpose {
+        Purpose::Register => "register",
+        Purpose::Reset => "reset",
+    };
+    queue(&app, purpose, &address, None, "").await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn password_hash(
+    app: &Services,
+    password: String,
+    previous: Option<(String, String)>,
+) -> Result<String> {
+    if !(12..=256).contains(&password.len()) {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let permit = app
+        .login_budget
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ErrorCode::RateLimited)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        if let Some((current, stored)) = previous
+            && (!(12..=256).contains(&current.len())
+                || !crate::bootstrap::verify(&current, &stored))
+        {
+            return Err(ErrorCode::Unauthenticated);
+        }
+        crate::bootstrap::hash(&password).ok_or(ErrorCode::Unavailable)
+    })
+    .await
+    .map_err(|_| ErrorCode::Unavailable)?
+}
+
+#[utoipa::path(post,path="/api/v2/email/confirm",operation_id="confirmEmail",request_body=EmailConfirmation,
+    responses((status=204),(status="default",body=ErrorEnvelope)))]
+pub async fn confirm_email(
+    State(app): State<Services>,
+    Json(body): Json<EmailConfirmation>,
+) -> Result<StatusCode> {
+    let (mailer, address) = mailbox(&app, &body.address, &body.purpose)?;
+    if body.code.len() != 64 {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let digest = digest(format!("/{}", body.code));
+    let verifier = password_hash(&app, body.password, None).await?;
+    match body.purpose {
+        Purpose::Register => {
+            app.store
+                .register_email(
+                    &digest,
+                    &address,
+                    &verifier,
+                    mailer.config.domain_limit,
+                    mailer.config.default_group_id,
+                )
+                .await?
+        }
+        Purpose::Reset => {
+            app.store
+                .reset_password(&digest, &address, &verifier)
+                .await?
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(post,path="/api/v2/sessions/verify",operation_id="verifySession",request_body=VerifyLogin,
+    responses((status=201,body=SessionResult),(status="default",body=ErrorEnvelope)))]
+pub async fn verify_session(
+    State(app): State<Services>,
+    Json(body): Json<VerifyLogin>,
+) -> Result<Response> {
+    if body.flow_id.len() != 64 || body.code.len() != 64 {
+        return Err(ErrorCode::Unauthenticated);
+    }
+    let key = digest(format!("{}/{}", body.flow_id, body.code));
+    let (user, revision, generation) = app.store.verify_login(&key).await?;
+    super::identity::issue(&app, user, revision, None, Some(generation)).await
+}
+
+#[utoipa::path(post,path="/api/v2/me/password",operation_id="changePassword",request_body=PasswordChange,
+    responses((status=204),(status="default",body=ErrorEnvelope)))]
+pub async fn change_password(
+    State(app): State<Services>,
+    User(actor): User,
+    Json(body): Json<PasswordChange>,
+) -> Result<StatusCode> {
+    let login = app.store.login(&actor.name).await?;
+    app.waiting.throttle_subject("login", actor.id, 20).await?;
+    let verifier = password_hash(
+        &app,
+        body.new_password,
+        Some((body.current_password, login.verifier)),
+    )
+    .await?;
+    app.store
+        .change_password(actor.id, actor.password_generation, Some(&verifier))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(delete,path="/api/v2/sessions",operation_id="endAllSessions",
+    responses((status=204),(status="default",body=ErrorEnvelope)))]
+pub async fn end_all(State(app): State<Services>, User(actor): User) -> Result<StatusCode> {
+    app.store
+        .change_password(actor.id, actor.password_generation, None)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(patch,path="/api/v2/me",operation_id="updateProfile",request_body=Profile,
+    params(("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
+pub async fn update_profile(
+    State(app): State<Services>,
+    User(actor): User,
+    headers: HeaderMap,
+    Json(body): Json<Profile>,
+) -> Result<StatusCode> {
+    let cmd = command(actor.id, &headers, "rename", Some(actor.id), &body)?;
+    if body.display_name.chars().any(char::is_control) {
+        return Err(ErrorCode::InvalidInput);
+    }
+    app.store
+        .rename(cmd, text(body.display_name.trim().to_owned())?)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(delete,path="/api/v2/me/identities/{provider}",operation_id="unlinkIdentity",
+    params(("provider"=String,Path),("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
+pub async fn unlink(
+    State(app): State<Services>,
+    User(actor): User,
+    headers: HeaderMap,
+    Path(provider): Path<String>,
+) -> Result<StatusCode> {
+    let config = app.integrations().ok_or(ErrorCode::NotFound)?;
+    let client = config
+        .oauth
+        .get(&provider)
+        .filter(|p| p.upstream().is_none())
+        .ok_or(ErrorCode::NotFound)?;
+    let issuer = client.namespace();
+    let cmd = command(actor.id, &headers, "unlink", Some(actor.id), &issuer)?;
+    let available: Vec<_> = config
+        .oauth
+        .values()
+        .filter(|p| p.upstream().is_none())
+        .map(|p| p.namespace())
+        .collect();
+    app.store.unlink_identity(cmd, &issuer, &available).await?;
+    Ok(StatusCode::NO_CONTENT)
+}

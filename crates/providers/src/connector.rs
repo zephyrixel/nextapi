@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use wire::{
     chat::{Format, ResponseDecoder},
-    messages, responses,
+    messages,
+    native::{self, Input},
+    responses,
 };
 
 #[derive(Deserialize)]
@@ -50,11 +52,15 @@ pub enum Protocol {
     Responses,
     Messages,
     GeminiChat,
+    Embeddings,
+    Generate,
 }
 
 impl Protocol {
     fn resolve(platform: Platform, operation: &str) -> Option<Self> {
         match (platform, operation) {
+            (Platform::Openai, "embeddings") => Some(Self::Embeddings),
+            (Platform::Gemini, "generateContent") => Some(Self::Generate),
             (Platform::Openai, "chat") => Some(Self::Chat),
             (Platform::Openai, "responses") => Some(Self::Responses),
             (Platform::Claude, "messages") => Some(Self::Messages),
@@ -63,7 +69,32 @@ impl Protocol {
         }
     }
 
-    pub fn prepare(self, model: &Model, input: &Chat, format: Format) -> Option<Request> {
+    pub fn prepare(self, model: &Model, input: &Input) -> Option<Request> {
+        let body = match (self, input) {
+            (Self::Embeddings, Input::Embeddings(e)) => {
+                let mut request =
+                    json!({"model":model.upstream,"input":e.texts(),"encoding_format":"float"});
+                if let Some(n) = e.dimensions {
+                    request["dimensions"] = n.into();
+                }
+                serde_json::to_vec(&request).ok()?
+            }
+            (Self::Generate, Input::Generate { body, .. })
+                if body.max_output().is_none_or(|n| n <= model.context_tokens) =>
+            {
+                serde_json::to_vec(body).ok()?
+            }
+            (_, Input::Conversation(chat, format)) => self.conversation(model, chat, *format)?,
+            _ => return None,
+        };
+        Some(Request {
+            protocol: self,
+            body,
+            upstream: model.upstream.clone(),
+        })
+    }
+
+    fn conversation(self, model: &Model, input: &Chat, format: Format) -> Option<Vec<u8>> {
         if input.max_tokens.is_some_and(|n| n > model.context_tokens) {
             return None;
         }
@@ -111,12 +142,7 @@ impl Protocol {
             }
             _ => return None,
         };
-        Some(Request {
-            protocol: self,
-            body,
-            upstream: model.upstream.clone(),
-            format,
-        })
+        Some(body)
     }
 }
 
@@ -124,7 +150,6 @@ pub struct Request {
     protocol: Protocol,
     body: Vec<u8>,
     upstream: String,
-    format: Format,
 }
 
 #[derive(Debug)]
@@ -134,14 +159,14 @@ pub enum Failure {
     Forbidden,
     RateLimited(Option<u32>),
     Timeout,
-    Unavailable,
+    Unavailable(Option<u32>),
     Invalid,
 }
 
 fn status(response: &Response) -> Result<(), Failure> {
     match response.status() {
         StatusCode::OK => Ok(()),
-        StatusCode::TOO_MANY_REQUESTS => {
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
             let seconds = response
                 .headers()
                 .get("retry-after")
@@ -154,12 +179,15 @@ fn status(response: &Response) -> Result<(), Failure> {
                     })
                 })
                 .filter(|n| *n <= 86400);
-            Err(Failure::RateLimited(seconds))
+            if response.status() == StatusCode::SERVICE_UNAVAILABLE {
+                Err(Failure::Unavailable(seconds))
+            } else {
+                Err(Failure::RateLimited(seconds))
+            }
         }
         StatusCode::UNAUTHORIZED => Err(Failure::Rejected),
         StatusCode::FORBIDDEN => Err(Failure::Forbidden),
         StatusCode::GATEWAY_TIMEOUT | StatusCode::REQUEST_TIMEOUT => Err(Failure::Timeout),
-        StatusCode::SERVICE_UNAVAILABLE => Err(Failure::Unavailable),
         _ => Err(Failure::Invalid),
     }
 }
@@ -171,11 +199,10 @@ impl Provider {
 
     pub fn route(&self, alias: &str, operation: &str) -> Option<(Protocol, &Model)> {
         let model = self.models().get(alias)?;
-        if model
-            .operations
-            .as_ref()
-            .is_some_and(|ops| !ops.contains(operation))
-        {
+        if model.operations.as_ref().map_or(
+            matches!(operation, "embeddings" | "generateContent"),
+            |ops| !ops.contains(operation),
+        ) {
             return None;
         }
         Some((Protocol::resolve(self.config.platform, operation)?, model))
@@ -217,14 +244,52 @@ impl Provider {
             .ok_or(Error::Invalid)
     }
 
+    pub async fn count_gemini(
+        &self,
+        tokens: &Tokens,
+        model: &Model,
+        input: &native::Generate,
+    ) -> Result<u32, crate::oauth::Error> {
+        use crate::oauth::{Error, read};
+        if self.config.platform != Platform::Gemini || input.max_output().is_some() {
+            return Err(Error::Invalid);
+        }
+        let url = self
+            .resource
+            .join(&format!("/v1beta/models/{}:countTokens", model.upstream))
+            .map_err(|_| Error::Invalid)?;
+        read(
+            self.client
+                .post(url)
+                .bearer_auth(&tokens.access_token)
+                .json(input),
+        )
+        .await?
+        .get("totalTokens")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or(Error::Invalid)
+    }
+
     pub async fn infer(
         &self,
         tokens: &Tokens,
         request: &Request,
         call: CallId,
-        input: &Chat,
+        input: &Input,
     ) -> Result<Exchange, Failure> {
+        let gemini;
         let path = match request.protocol {
+            Protocol::Embeddings => "/v1/embeddings",
+            Protocol::Generate => {
+                let action = if input.stream() {
+                    "streamGenerateContent?alt=sse"
+                } else {
+                    "generateContent"
+                };
+                gemini = format!("/v1beta/models/{}:{action}", request.upstream);
+                &gemini
+            }
             Protocol::Responses => "/v1/responses",
             Protocol::Chat => "/v1/chat/completions",
             Protocol::Messages => "/v1/messages",
@@ -237,7 +302,7 @@ impl Provider {
             .header("content-type", "application/json")
             .header(
                 "accept",
-                if input.stream {
+                if input.stream() {
                     "text/event-stream"
                 } else {
                     "application/json"
@@ -257,18 +322,27 @@ impl Provider {
                 }
             })?;
         status(&response)?;
-        let decoder = match request.protocol {
-            Protocol::Responses => Decoder::Responses(
-                responses::Parser::new(call.get(), &input.tools).upstream(&request.upstream),
+        let decoder = match (request.protocol, input) {
+            (Protocol::Embeddings, Input::Embeddings(e)) => {
+                Decoder::Embeddings(native::embeddings::Parser::new(&request.upstream, e))
+            }
+            (Protocol::Generate, Input::Generate { .. }) => {
+                Decoder::Generate(native::generate::Parser::new(&request.upstream))
+            }
+            (Protocol::Responses, _) => Decoder::Responses(
+                responses::Parser::new(call.get(), input.tools()).upstream(&request.upstream),
             ),
-            Protocol::Messages => Decoder::Messages(
-                messages::Parser::new(call.get(), &input.tools).upstream(&request.upstream),
+            (Protocol::Messages, _) => Decoder::Messages(
+                messages::Parser::new(call.get(), input.tools()).upstream(&request.upstream),
             ),
-            Protocol::Chat | Protocol::GeminiChat => Decoder::Chat(
-                ResponseDecoder::new(request.format, call.get(), &input.tools)
-                    .upstream(&request.upstream),
-            ),
+            (Protocol::Chat | Protocol::GeminiChat, Input::Conversation(_, format)) => {
+                Decoder::Chat(
+                    ResponseDecoder::new(*format, call.get(), input.tools())
+                        .upstream(&request.upstream),
+                )
+            }
+            _ => return Err(Failure::Invalid),
         };
-        Exchange::start(response, decoder, input.stream).map_err(|_| Failure::Invalid)
+        Exchange::start(response, decoder, input.stream()).map_err(|_| Failure::Invalid)
     }
 }

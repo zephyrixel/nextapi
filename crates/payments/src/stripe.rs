@@ -33,7 +33,10 @@ impl Stripe {
             ("client_reference_id", &id),
             ("metadata[merchant]", &rail.instance.merchant),
             ("line_items[0][quantity]", "1"),
-            ("line_items[0][price_data][product_data][name]", "NextAPI"),
+            (
+                "line_items[0][price_data][product_data][name]",
+                &rail.product.title,
+            ),
             (
                 "line_items[0][price_data][currency]",
                 o.amount.currency.code(),

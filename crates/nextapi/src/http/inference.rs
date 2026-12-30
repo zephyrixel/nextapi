@@ -17,6 +17,7 @@ use tokio::{
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 pub(crate) use wait::AdmissionLanes;
 use wire::chat::{Format, MessagesRequest, ResponsesRequest};
+use wire::native::Input;
 
 // The first occurrence of each event is measured on a single monotonic clock.
 // Only an explicitly instrumented stream formats a timing comment.
@@ -100,31 +101,82 @@ type Delivery = Result<Vec<u8>, DeliveryError>;
 struct Call {
     app: Services,
     plan: Plan,
-    input: Chat,
+    input: Input,
     target: Target,
     output: mpsc::Sender<Delivery>,
     started: Instant,
     timing: Option<Timing>,
 }
 
+/// Carries the verified transport source across upgrades. A socket stores
+/// neither a grant id nor a decision that could outlive a policy change.
+pub(super) struct Credential {
+    digest: Vec<u8>,
+    source: std::net::IpAddr,
+}
+
+impl axum::extract::FromRequestParts<Services> for Credential {
+    type Rejection = ErrorCode;
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &Services,
+    ) -> Result<Self> {
+        let source = parts
+            .extensions
+            .get::<std::net::IpAddr>()
+            .copied()
+            .ok_or(ErrorCode::Forbidden)?;
+        Ok(Self {
+            digest: grant_digest(&parts.headers)?,
+            source,
+        })
+    }
+}
+
+impl Credential {
+    pub(super) async fn authenticate(
+        &self,
+        app: &Services,
+        category: &'static str,
+        limit: i64,
+    ) -> Result<chat::Invocation> {
+        let invocation = app.store.authenticate(&self.digest, self.source).await?;
+        app.waiting
+            .throttle_subject(category, invocation.grant.get(), limit)
+            .await?;
+        Ok(invocation)
+    }
+}
+
 pub async fn infer(
     State(app): State<Services>,
     headers: HeaderMap,
+    material: Credential,
     Json(input): Json<Chat>,
 ) -> Result<Response> {
-    run(app, headers, input, Format::Chat).await
+    run(
+        app,
+        headers,
+        material,
+        Input::Conversation(input, Format::Chat),
+    )
+    .await
 }
 
 pub async fn responses(
     State(app): State<Services>,
     headers: HeaderMap,
+    material: Credential,
     Json(input): Json<ResponsesRequest>,
 ) -> Result<Response> {
     run(
         app,
         headers,
-        input.into_chat().ok_or(ErrorCode::InvalidInput)?,
-        Format::Responses,
+        material,
+        Input::Conversation(
+            input.into_chat().ok_or(ErrorCode::InvalidInput)?,
+            Format::Responses,
+        ),
     )
     .await
 }
@@ -132,25 +184,32 @@ pub async fn responses(
 pub async fn messages(
     State(app): State<Services>,
     headers: HeaderMap,
+    material: Credential,
     Json(input): Json<MessagesRequest>,
 ) -> Result<Response> {
     run(
         app,
         headers,
-        input.into_chat().ok_or(ErrorCode::InvalidInput)?,
-        Format::Messages,
+        material,
+        Input::Conversation(
+            input.into_chat().ok_or(ErrorCode::InvalidInput)?,
+            Format::Messages,
+        ),
     )
     .await
 }
 
-async fn run(app: Services, headers: HeaderMap, input: Chat, format: Format) -> Result<Response> {
-    let material = grant_digest(&headers)?;
-    let stream = input.stream;
+async fn run(
+    app: Services,
+    headers: HeaderMap,
+    material: Credential,
+    input: Input,
+) -> Result<Response> {
+    let stream = input.stream();
     let (id, mut rx) = invoke(
         &app,
         &material,
         input,
-        format,
         headers.contains_key("x-nextapi-timing"),
         None,
     )
@@ -179,9 +238,8 @@ async fn run(app: Services, headers: HeaderMap, input: Chat, format: Format) -> 
 // Authentication precedes the call id, later errors retain that id on HTTP.
 async fn invoke(
     app: &Services,
-    material: &[u8],
-    input: Chat,
-    format: Format,
+    material: &Credential,
+    input: Input,
     diagnostics: bool,
     turn: Option<Vec<u8>>,
 ) -> Result<(i64, mpsc::Receiver<Delivery>)> {
@@ -194,9 +252,9 @@ async fn invoke(
         .clone()
         .try_acquire_owned()
         .map_err(|_| ErrorCode::Capacity)?;
-    let invocation = app.store.authenticate(material).await?;
+    let invocation = material.authenticate(app, "inference", 3000).await?;
     let id = invocation.id.get();
-    let timing = (input.stream && diagnostics).then(Timing::default);
+    let timing = (input.stream() && diagnostics).then(Timing::default);
     if let Some(t) = &timing {
         t.authenticated.get_or_init(Instant::now);
     }
@@ -207,21 +265,16 @@ async fn invoke(
         let result = async {
             let mut catalog = services
                 .store
-                .catalog(invocation.group.get(), &input.model, None)
+                .catalog(invocation.group.get(), input.model(), None)
                 .await?;
-            let operation = match format {
-                Format::Chat => "chat",
-                Format::Messages => "messages",
-                Format::Responses => "responses",
-                Format::Live => "live",
-            };
+            let operation = input.operation();
             let route = services
                 .deployment
-                .route(catalog.route.platform.as_str(), &input.model, operation)
+                .route(catalog.route.platform.as_str(), input.model(), operation)
                 .ok_or(ErrorCode::Unsatisfied)?;
             route.select(&mut catalog);
-            let (target, bound) = route.prepare(catalog.route.platform.as_str(), &input, format)?;
-            let plan = catalog.into_plan(invocation, input.stream, bound, turn)?;
+            let (target, bound) = route.prepare(catalog.route.platform.as_str(), &input)?;
+            let plan = catalog.into_plan(invocation, input.stream(), bound, turn)?;
             if let Some(t) = &timing {
                 t.planned.get_or_init(Instant::now);
             }
@@ -298,7 +351,10 @@ impl Runtime for Call {
 
 pub(super) fn grant_digest(headers: &HeaderMap) -> Result<Vec<u8>> {
     let mut bearer = headers.get_all("authorization").iter();
-    let mut keys = headers.get_all("x-api-key").iter();
+    let mut keys = headers
+        .get_all("x-api-key")
+        .iter()
+        .chain(headers.get_all("x-goog-api-key"));
     let value = match (bearer.next(), keys.next()) {
         (Some(auth), None) if bearer.next().is_none() => auth
             .to_str()
@@ -316,16 +372,21 @@ pub(super) fn grant_digest(headers: &HeaderMap) -> Result<Vec<u8>> {
 
 pub async fn usage(
     State(app): State<Services>,
-    headers: HeaderMap,
+    material: Credential,
     axum::extract::RawQuery(query): axum::extract::RawQuery,
 ) -> Result<Json<serde_json::Value>> {
     use serde_json::json;
 
-    let material = grant_digest(&headers)?;
     if query.is_some() {
         return Err(ErrorCode::InvalidInput);
     }
-    let usage = app.store.grant_usage(&material).await?;
+    let usage = app
+        .store
+        .grant_usage(&material.digest, material.source)
+        .await?;
+    app.waiting
+        .throttle_subject("discovery", usage.grant_id, 300)
+        .await?;
     let limits: Vec<_> = usage
         .limits
         .into_iter()

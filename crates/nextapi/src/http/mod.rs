@@ -19,7 +19,7 @@ use axum::{
     middleware,
     routing::{delete, get, post},
 };
-use control::{audit, catalog, commerce, identity, pricing, usage};
+use control::{accounts, audit, catalog, commerce, identity, pricing, usage};
 use utoipa::{OpenApi, openapi};
 
 pub fn contract() -> openapi::OpenApi {
@@ -27,10 +27,34 @@ pub fn contract() -> openapi::OpenApi {
 }
 
 pub fn routes(app: Services) -> Router {
+    use axum::routing::put;
+    use control::{community, overview};
     let control = Router::new()
+        .route("/announcements", get(community::list))
+        .route("/announcements/{id}/read", put(community::read))
+        .route(
+            "/admin/announcements",
+            get(community::published).post(community::publish),
+        )
+        .route(
+            "/admin/announcements/{id}",
+            put(community::edit).delete(community::withdraw),
+        )
+        .route("/admin/vouchers", post(community::issue))
+        .route("/admin/vouchers/{id}", delete(community::revoke))
+        .route("/vouchers/redeem", post(community::redeem))
+        .route("/me/overview", get(overview::workspace))
+        .route("/admin/overview", get(overview::operations))
+        .route("/admin/users", get(overview::users))
+        .route("/admin/users/{id}/status", put(overview::set_status))
+        .route(
+            "/admin/users/{id}/groups/{group}/rpm",
+            put(overview::set_rpm),
+        )
         .route("/public/integrations", get(federation::options))
         .route("/oauth/{provider}/start", post(federation::start))
         .route("/oauth/{provider}/callback", get(federation::callback))
+        .route("/auth/callback/{provider}", get(federation::callback))
         .route("/admin/ingress", get(health::ingress))
         .route("/admin/audit", get(audit::list))
         .route("/admin/audit/{id}", get(audit::get))
@@ -46,9 +70,20 @@ pub fn routes(app: Services) -> Router {
             get(federation::status).delete(federation::disconnect),
         )
         .route("/public/site", get(identity::public_site))
-        .route("/me", get(identity::current_user))
+        .route(
+            "/me",
+            get(identity::current_user).patch(accounts::update_profile),
+        )
+        .route("/me/password", post(accounts::change_password))
+        .route("/me/identities/{provider}", delete(accounts::unlink))
+        .route("/email/requests", post(accounts::request_email))
+        .route("/email/confirm", post(accounts::confirm_email))
+        .route("/sessions/verify", post(accounts::verify_session))
         .route("/me/identities", get(federation::identities))
-        .route("/sessions", post(identity::create_session))
+        .route(
+            "/sessions",
+            post(identity::create_session).delete(accounts::end_all),
+        )
         .route("/sessions/refresh", post(identity::refresh_session))
         .route("/sessions/current", delete(identity::end_session))
         .route("/keys", get(identity::list_keys).post(identity::create_key))
@@ -105,6 +140,8 @@ pub fn routes(app: Services) -> Router {
         )
         .route("/admin/refunds", post(commerce::approve_refund))
         .route("/orders", post(commerce::create_order))
+        .route("/orders/{id}/wechat", post(payment::wechat_start))
+        .route("/wechat/payment/callback", get(payment::wechat_callback))
         .route("/orders/{id}", get(commerce::get_order))
         .route("/orders/{id}/cancel", post(commerce::cancel_order))
         .route("/orders/{id}/confirm", post(commerce::confirm_order))
@@ -172,6 +209,12 @@ pub fn routes(app: Services) -> Router {
         )
         .route("/v1/messages/count_tokens", post(inference::models::count))
         .route("/v1/messages", post(inference::messages))
+        .route("/v1/embeddings", post(inference::models::embed))
+        .route("/v1beta/models", get(inference::models::list))
+        .route(
+            "/v1beta/models/{model}",
+            get(inference::models::get).post(inference::models::generate),
+        )
         .route("/v1/usage", get(inference::usage))
         .route(
             "/payments/{method}/notify",
@@ -184,7 +227,7 @@ pub fn routes(app: Services) -> Router {
         .route("/health/ready", get(health::ready))
         .route("/health/live", get(|| async { "ok" }))
         .fallback(assets::serve)
-        .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(DefaultBodyLimit::max(boundary::BODY_LIMIT))
         .layer(middleware::from_fn_with_state(
             app.clone(),
             boundary::enforce,

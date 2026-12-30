@@ -42,9 +42,14 @@ impl From<Failure> for Interrupted {
                 },
             },
             Failure::Timeout => Self::new(Proof::Unknown, "deadline", ErrorCode::Timeout),
-            Failure::Unavailable => {
-                Self::new(Proof::Unknown, "unavailable", ErrorCode::Unavailable)
-            }
+            Failure::Unavailable(retry_after) => Self {
+                proof: Proof::Unknown,
+                cause: "unavailable",
+                error: DeliveryError {
+                    code: ErrorCode::Unavailable,
+                    retry_after,
+                },
+            },
             Failure::Invalid => Self::unknown("open"),
         }
     }
@@ -147,7 +152,7 @@ impl Call {
                         Failure::RateLimited(seconds) => {
                             Some(Pause::Limited(seconds.unwrap_or(30)))
                         }
-                        Failure::Unavailable | Failure::Timeout => Some(Pause::Unavailable),
+                        Failure::Unavailable(_) | Failure::Timeout => Some(Pause::Unavailable),
                         Failure::Rejected => {
                             let _ = self
                                 .app
@@ -170,13 +175,16 @@ impl Call {
             }
             #[cfg(feature = "fixtures")]
             (crate::Deployment::Fixtures { models, .. }, Target::Fixture(format)) => {
+                let Input::Conversation(input, _) = &self.input else {
+                    return Err(stale());
+                };
                 *sent = true;
                 models
                     .open(
                         account,
                         call,
                         self.plan.route().platform.as_str(),
-                        &self.input,
+                        input,
                         *format,
                     )
                     .await

@@ -1,8 +1,16 @@
 use super::*;
-use commerce::{Receipt, top_up};
+use commerce::Receipt;
 
 #[derive(sqlx::FromRow, PartialEq, Eq)]
 pub struct Quote {
+    pub product_id: String,
+    pub product_revision: String,
+    pub title: String,
+    pub principal_minor: i64,
+    pub bonus_minor: i64,
+    pub rate_ppm: i64,
+    pub fee_bps: i32,
+    pub timeout_minutes: i32,
     pub instance_id: i64,
     pub merchant: String,
     pub revision: i64,
@@ -17,6 +25,7 @@ pub struct Checkout {
     pub remote: Option<String>,
     pub sealed_action: Option<Vec<u8>>,
     pub transaction_ref: Option<String>,
+    pub prepay_dispatched_at: Option<Time>,
 }
 
 pub struct RefundDispatch {
@@ -27,6 +36,57 @@ pub struct RefundDispatch {
 }
 
 impl PgStore {
+    pub async fn begin_wechat(
+        &self,
+        order: i64,
+        session: &[u8],
+        state: &[u8],
+        browser: &[u8],
+    ) -> Result<()> {
+        sqlx::query("INSERT INTO wechat_order_flows(order_id,state_digest,browser_digest,session_digest,expires_at)
+            SELECT o.id,$3,$4,$2,least(o.expires_at,now()+interval '5 minutes')
+            FROM orders o JOIN external_checkouts e ON e.order_id=o.id JOIN sessions s ON s.user_id=o.owner_id
+            JOIN users u ON u.id=o.owner_id AND u.enabled AND u.revision=s.revision
+            WHERE o.id=$1 AND e.instance_id=5 AND s.digest=$2 AND s.expires_at>now()
+              AND o.expires_at>now() AND o.paid_at IS NULL AND o.cancelled_at IS NULL
+              AND e.prepay_dispatched_at IS NULL AND e.sealed_action IS NULL
+            ON CONFLICT(order_id) DO UPDATE SET state_digest=excluded.state_digest,browser_digest=excluded.browser_digest,
+              session_digest=excluded.session_digest,expires_at=excluded.expires_at RETURNING order_id")
+            .bind(order).bind(session).bind(state).bind(browser).fetch_optional(&self.ordinary).await?.ok_or(Error::Denied)?;
+        Ok(())
+    }
+
+    pub async fn take_wechat(
+        &self,
+        state: &[u8],
+        browser: &[u8],
+        session: Option<&[u8]>,
+    ) -> Result<(i64, Vec<u8>)> {
+        sqlx::query_as("DELETE FROM wechat_order_flows WHERE state_digest=$1 AND browser_digest=$2 AND expires_at>now()
+            AND ($3::bytea IS NULL OR session_digest=$3) RETURNING order_id,session_digest")
+            .bind(state).bind(browser).bind(session).fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)
+    }
+
+    /// Once this update commits, retries can only query the original transaction.
+    pub async fn dispatch_wechat(&self, order: i64, session: &[u8]) -> Result<Time> {
+        sqlx::query_scalar("UPDATE external_checkouts e SET prepay_dispatched_at=clock_timestamp()
+            FROM orders o JOIN sessions s ON s.user_id=o.owner_id
+            JOIN users u ON u.id=s.user_id AND u.enabled AND u.revision=s.revision
+            WHERE o.id=$1 AND s.digest=$2 AND s.expires_at>clock_timestamp()
+              AND o.paid_at IS NULL AND o.cancelled_at IS NULL AND o.expires_at>clock_timestamp()
+              AND e.order_id=o.id AND e.instance_id=5 AND e.prepay_dispatched_at IS NULL AND e.sealed_action IS NULL
+            RETURNING o.expires_at")
+            .bind(order).bind(session).fetch_optional(&self.ordinary).await?.ok_or(Error::Denied)
+    }
+
+    pub async fn billing_enabled(&self) -> Result<bool> {
+        Ok(
+            sqlx::query_scalar("SELECT enabled FROM operator_settings WHERE section='billing'")
+                .fetch_one(&self.ordinary)
+                .await?,
+        )
+    }
+
     pub async fn checkout(&self, order: i64) -> Result<Option<Checkout>> {
         Ok(
             sqlx::query_as("SELECT * FROM external_checkouts WHERE order_id=$1")
@@ -79,9 +139,9 @@ impl PgStore {
             || receipt.amount.currency.code() != q.currency
             || receipt.transaction.trim().is_empty()
             || checkout.remote.is_some() && checkout.remote != receipt.charge.remote
-            || row.minor_units != top_up::PRICE_MINOR
+            || q.principal_minor.checked_add(q.bonus_minor) != Some(row.minor_units)
             || row.currency != "USD"
-            || row.product != top_up::PRODUCT
+            || row.product != q.product_id
         {
             return Err(Error::Conflict);
         }

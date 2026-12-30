@@ -5,6 +5,7 @@ import { Field } from '../../shared/ui/Field'
 import { api } from '../../api/http'
 import { useMutation } from '@tanstack/react-query'
 import { External } from './External'
+import { VerifySignIn } from './Email'
 
 export function SignIn() {
   const login = useMutation({
@@ -16,6 +17,7 @@ export function SignIn() {
   })
   const { t } = useTranslation('auth')
   const [invalid, setInvalid] = useState<string[]>([])
+  if (login.data?.step === 'verify') return <VerifySignIn flow={login.data.flow_id} back={login.reset} />
   return (
     <section className="panel mx-auto grid max-w-md gap-6 sm:mt-12">
       <form

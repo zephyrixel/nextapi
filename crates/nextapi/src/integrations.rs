@@ -12,7 +12,10 @@ struct File {
     origin: String,
     compliance_notice: Option<String>,
     trusted_proxy: Option<std::net::IpAddr>,
+    #[serde(default)]
+    exempt_admin_control: bool,
     sealing_key: String,
+    email: Option<crate::mail::Config>,
     #[serde(default)]
     oauth: BTreeMap<String, oauth::Config>,
     #[serde(default)]
@@ -23,7 +26,9 @@ pub struct Integrations {
     pub origin: String,
     pub compliance_notice: Option<String>,
     pub trusted_proxy: Option<std::net::IpAddr>,
+    pub exempt_admin_control: bool,
     pub oauth: BTreeMap<String, Provider>,
+    pub email: Option<crate::mail::Mailer>,
     pub rails: Vec<payments::Rail>,
     seal: LessSafeKey,
 }
@@ -63,7 +68,11 @@ impl Integrations {
             {
                 return Err("invalid provider name");
             }
-            let callback = format!("{}/api/v2/oauth/{name}/callback", file.origin);
+            let callback = if config.callback_alias {
+                format!("{}/api/v2/auth/callback/{name}", file.origin)
+            } else {
+                format!("{}/api/v2/oauth/{name}/callback", file.origin)
+            };
             let provider = Provider::new(config, callback, local)
                 .map_err(|_| "invalid authorization provider")?;
             for alias in provider.models().keys() {
@@ -75,21 +84,32 @@ impl Integrations {
         }
         let mut rails = Vec::new();
         let mut revisions = std::collections::BTreeSet::new();
-        let mut active = std::collections::BTreeSet::new();
+        let mut active = BTreeMap::new();
         for item in file.payments {
             let rail = payments::Rail::new(item, &file.origin, local)
                 .map_err(|_| "invalid payment configuration")?;
             if !revisions.insert((rail.method, rail.instance.revision))
-                || (rail.instance.accepts_new && !active.insert(rail.method))
+                || (rail.instance.accepts_new
+                    && active
+                        .insert(
+                            (rail.method, rail.product.id.clone()),
+                            rail.product_revision.clone(),
+                        )
+                        .is_some_and(|old| old != rail.product_revision))
             {
                 return Err("ambiguous payment configuration");
             }
             rails.push(rail);
         }
         Ok(Self {
+            email: file
+                .email
+                .map(|c| crate::mail::Mailer::new(c, local))
+                .transpose()?,
             origin: file.origin,
             compliance_notice: file.compliance_notice,
-            trusted_proxy: file.trusted_proxy,
+            trusted_proxy: file.trusted_proxy.map(|ip| ip.to_canonical()),
+            exempt_admin_control: file.exempt_admin_control,
             oauth,
             seal,
             rails,

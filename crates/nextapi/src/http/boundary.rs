@@ -1,9 +1,30 @@
 use super::{common::*, dto::ErrorCode};
+use axum::body::{Body, to_bytes};
 use axum::{
     extract::{ConnectInfo, Request},
     middleware::Next,
 };
-use std::net::{IpAddr, SocketAddr};
+use std::{
+    io::Read,
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
+
+#[derive(Clone, Copy)]
+pub(super) struct Heavy;
+pub(super) const BODY_LIMIT: usize = 256 * 1024;
+
+fn inflate(bytes: &[u8]) -> Result<Body, StatusCode> {
+    let mut output = Vec::new();
+    flate2::read::MultiGzDecoder::new(bytes)
+        .take(BODY_LIMIT as u64 + 1)
+        .read_to_end(&mut output)
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    if output.len() > BODY_LIMIT {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    Ok(Body::from(output))
+}
 
 fn source(peer: IpAddr, trusted: Option<IpAddr>, headers: &HeaderMap) -> Result<IpAddr> {
     if trusted != Some(peer) {
@@ -24,16 +45,13 @@ fn source(peer: IpAddr, trusted: Option<IpAddr>, headers: &HeaderMap) -> Result<
 pub async fn enforce(
     State(app): State<Services>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Result<Response> {
     let path = request.uri().path();
     let headers = request.headers();
     if app.shutdown.is_cancelled() {
         return Err(ErrorCode::Unavailable);
-    }
-    if headers.contains_key("content-encoding") {
-        return Ok(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
     }
     let mut origins = headers.get_all("origin").iter();
     if let Some(origin) = origins.next()
@@ -43,30 +61,57 @@ pub async fn enforce(
         return Err(ErrorCode::Forbidden);
     }
     let inference = path.starts_with("/v1/")
+        || path.starts_with("/v1beta/")
         || path.starts_with("/ws/")
         || path.starts_with("/backend-api/codex/")
         || path.starts_with("/models/")
         || matches!(path, "/models" | "/chat/completions" | "/responses");
-    if inference && headers.contains_key("anthropic-beta") {
+    if inference
+        && (headers.contains_key("anthropic-beta")
+            || headers.contains_key("openai-beta")
+            || headers.get_all("anthropic-version").iter().count() > 1
+            || headers
+                .get("anthropic-version")
+                .is_some_and(|v| v.as_bytes() != b"2023-06-01"))
+    {
         return Err(ErrorCode::Unsatisfied);
     }
+    let compressed = headers.contains_key("content-encoding");
+    if compressed
+        && !(inference
+            && request.method() == axum::http::Method::POST
+            && headers.get_all("content-encoding").iter().count() == 1
+            && headers
+                .get("content-encoding")
+                .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip")))
+    {
+        return Ok(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
+    }
+    let heavy = (path.starts_with("/api/v2/admin/accounts/")
+        && (path.ends_with("/refresh") || path.ends_with("/health")))
+        || path.ends_with("/rebuild")
+        || path.ends_with("/confirm")
+        || path.ends_with("/archive");
     let (category, limit) = if path == "/api/v2/sessions"
         || path.starts_with("/api/v2/sessions/")
         || path.starts_with("/api/v2/oauth/")
+        || path.starts_with("/api/v2/auth/callback/")
+        || path.starts_with("/api/v2/email/")
+        || path.starts_with("/api/v2/wechat/")
+        || path.ends_with("/wechat")
     {
         ("login", 60)
     } else if path.starts_with("/api/v2/public/") {
         ("public", 600)
-    } else if path.starts_with("/api/v2/admin/accounts/")
-        && (path.ends_with("/refresh") || path.ends_with("/health"))
-    {
+    } else if heavy {
         ("probe", 120)
     } else if path.starts_with("/api/v2/") {
         ("control", 2400)
     } else if matches!(
         path,
         "/v1/messages/count_tokens" | "/v1/responses/input_tokens"
-    ) {
+    ) || (path.starts_with("/v1beta/models/") && path.ends_with(":countTokens"))
+    {
         ("count", 120)
     } else if inference {
         ("inference", 6000)
@@ -74,8 +119,32 @@ pub async fn enforce(
         return Ok(next.run(request).await);
     };
     let proxy = app.integrations().and_then(|config| config.trusted_proxy);
-    let ip = source(peer.ip(), proxy, headers)?;
+    let ip = source(peer.ip().to_canonical(), proxy, headers)?;
     app.waiting.throttle(ip, category, limit).await?;
+    request.extensions_mut().insert(ip);
+    if heavy {
+        request.extensions_mut().insert(Heavy);
+    }
+    if compressed {
+        let _slot = app
+            .inflating
+            .try_acquire()
+            .map_err(|_| ErrorCode::Capacity)?;
+        let (mut parts, body) = request.into_parts();
+        let bytes =
+            match tokio::time::timeout(Duration::from_secs(10), to_bytes(body, BODY_LIMIT)).await {
+                Err(_) => return Err(ErrorCode::Timeout),
+                Ok(Err(_)) => return Ok(StatusCode::PAYLOAD_TOO_LARGE.into_response()),
+                Ok(Ok(bytes)) => bytes,
+            };
+        let body = match inflate(&bytes) {
+            Ok(body) => body,
+            Err(status) => return Ok(status.into_response()),
+        };
+        parts.headers.remove("content-encoding");
+        parts.headers.remove("content-length");
+        request = Request::from_parts(parts, body);
+    }
     let response = next.run(request).await;
     if response.status() == StatusCode::UNAUTHORIZED {
         app.waiting.reject_identity(ip).await?;

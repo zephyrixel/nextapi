@@ -16,6 +16,16 @@ pub(super) struct InputProfile {
 pub(super) fn profiles(operation: &str) -> Result<&'static [InputProfile]> {
     const HTTP: &[&str] = &["json", "sse"];
     Ok(match operation {
+        "embeddings" => &[InputProfile {
+            transports: &["json"],
+            required: &["model", "input"],
+            optional: &["encoding_format", "dimensions"],
+        }],
+        "generateContent" => &[InputProfile {
+            transports: HTTP,
+            required: &["contents"],
+            optional: &["generationConfig.maxOutputTokens"],
+        }],
         "chat" => &[InputProfile {
             transports: HTTP,
             required: &["model", "messages"],

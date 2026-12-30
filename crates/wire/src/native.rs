@@ -1,0 +1,149 @@
+//! Metered requests share the supervisor, while retaining each protocol's
+//! own body and terminal semantics.
+use crate::chat::Format;
+use inference::chat::{Chat, Tool};
+use serde::{Deserialize, Serialize};
+
+pub mod embeddings;
+pub mod generate;
+
+pub enum Input {
+    Conversation(Chat, Format),
+    Embeddings(Embeddings),
+    Generate {
+        model: String,
+        body: Generate,
+        stream: bool,
+    },
+}
+
+impl Input {
+    pub fn operation(&self) -> &'static str {
+        match self {
+            Self::Conversation(_, format) => match format {
+                Format::Chat => "chat",
+                Format::Responses => "responses",
+                Format::Messages => "messages",
+                Format::Live => "live",
+            },
+            Self::Embeddings(_) => "embeddings",
+            Self::Generate { .. } => "generateContent",
+        }
+    }
+
+    pub fn model(&self) -> &str {
+        match self {
+            Self::Conversation(c, _) => &c.model,
+            Self::Embeddings(e) => &e.model,
+            Self::Generate { model, .. } => model,
+        }
+    }
+
+    pub fn stream(&self) -> bool {
+        match self {
+            Self::Conversation(c, _) => c.stream,
+            Self::Embeddings(_) => false,
+            Self::Generate { stream, .. } => *stream,
+        }
+    }
+
+    pub fn tools(&self) -> &[Tool] {
+        match self {
+            Self::Conversation(c, _) => &c.tools,
+            _ => &[],
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        (1..=128).contains(&self.model().len())
+            && match self {
+                Self::Conversation(c, _) => c.valid(),
+                Self::Embeddings(e) => {
+                    let texts = e.texts();
+                    (1..=64).contains(&texts.len())
+                        && texts.iter().all(|s| valid_text(s))
+                        && e.encoding_format.as_deref().is_none_or(|v| v == "float")
+                        && e.dimensions.is_none_or(|d| (1..=4096).contains(&d))
+                }
+                Self::Generate { body, .. } => body.valid(),
+            }
+    }
+}
+
+fn valid_text(s: &str) -> bool {
+    !s.trim().is_empty()
+        && s.len() <= 16384
+        && !s.chars().any(|c| c.is_control() && !c.is_whitespace())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Embeddings {
+    model: String,
+    input: Texts,
+    encoding_format: Option<String>,
+    pub dimensions: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Texts {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Embeddings {
+    pub fn texts(&self) -> &[String] {
+        match &self.input {
+            Texts::One(v) => std::slice::from_ref(v),
+            Texts::Many(v) => v,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Generate {
+    contents: Vec<Content>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generation_config: Option<GenerationConfig>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GenerationConfig {
+    max_output_tokens: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Content {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
+    parts: Vec<Text>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Text {
+    text: String,
+}
+
+impl Generate {
+    pub fn max_output(&self) -> Option<u32> {
+        self.generation_config.as_ref().map(|c| c.max_output_tokens)
+    }
+
+    pub fn valid(&self) -> bool {
+        let len = self.contents.len();
+        (1..=64).contains(&len)
+            && len % 2 == 1
+            && self.max_output().is_none_or(|n| n > 0)
+            && self.contents.iter().enumerate().all(|(i, c)| {
+                let expected = if i % 2 == 0 { "user" } else { "model" };
+                (c.role.as_deref() == Some(expected) || len == 1 && c.role.is_none())
+                    && (1..=64).contains(&c.parts.len())
+                    && c.parts.iter().all(|p| valid_text(&p.text))
+            })
+    }
+}

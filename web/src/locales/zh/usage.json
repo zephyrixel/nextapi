@@ -1,3 +1,15 @@
 {
-  "title": "用量"
+  "title": "用量概览",
+  "keys": "调用凭证",
+  "purchase": "充值",
+  "redeem": "兑换",
+  "back": "工作台",
+  "wallet": "可用余额",
+  "held": "冻结",
+  "groups": "可用分组",
+  "history": "调用记录",
+  "more": "更早记录",
+  "announcements": "公告",
+  "seen": "已读",
+  "mark": "标为已读"
 }

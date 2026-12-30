@@ -21,31 +21,90 @@ impl PgStore {
         Ok(self.place_order(cmd, method, None).await?.0)
     }
 
+    /// Serialize capacity selection per method, across all serving replicas.
+    /// Count issued quotes, including cancelled ones that can still be paid.
+    /// A replay is resolved before consulting the currently published offers.
     pub async fn place_order(
         &self,
         cmd: Command,
         method: &str,
-        quote: Option<&payments::Quote>,
-    ) -> Result<(i64, bool)> {
+        offers: Option<&[(payments::Quote, Option<i64>)]>,
+    ) -> Result<(i64, Option<usize>)> {
         let mut w = self.begin(cmd).await?;
-        if w.fresh {
-            sqlx::query(
-                "SELECT 1 FROM operator_settings WHERE section='billing' AND enabled FOR SHARE",
-            )
-            .fetch_optional(&mut *w.tx)
-            .await?
-            .ok_or(Error::Denied)?;
-            sqlx::query("INSERT INTO orders(id,owner_id,instance_id,product,minor_units,currency) SELECT $1,$2,id,$4,$5,'USD' FROM simulated_instances WHERE method=$3 RETURNING id")
-                .bind(w.id).bind(w.command.actor).bind(method).bind(top_up::PRODUCT).bind(top_up::PRICE_MINOR).fetch_optional(&mut *w.tx).await?.ok_or(Error::Invalid)?;
-            if let Some(q) = quote {
-                sqlx::query("INSERT INTO external_checkouts(order_id,instance_id,merchant,revision,currency,minor)
-                    SELECT id,instance_id,$3,$4,$5,$6 FROM orders WHERE id=$1 AND instance_id=$2 RETURNING order_id")
-                    .bind(w.id).bind(q.instance_id).bind(&q.merchant).bind(q.revision).bind(&q.currency).bind(q.minor)
-                    .fetch_one(&mut *w.tx).await?;
-            }
+        if !w.fresh {
+            return Ok((w.commit().await?, None));
         }
-        let fresh = w.fresh;
-        Ok((w.commit().await?, fresh))
+        sqlx::query(
+            "SELECT 1 FROM operator_settings WHERE section='billing' AND enabled FOR SHARE",
+        )
+        .fetch_optional(&mut *w.tx)
+        .await?
+        .ok_or(Error::Denied)?;
+        let instance: i64 =
+            sqlx::query_scalar("SELECT id FROM simulated_instances WHERE method=$1 FOR UPDATE")
+                .bind(method)
+                .fetch_optional(&mut *w.tx)
+                .await?
+                .ok_or(Error::Invalid)?;
+        let selected = if let Some(options) = offers {
+            let loads: Vec<(i64, i64)> = sqlx::query_as(
+                "SELECT revision,sum(minor)::bigint FROM external_checkouts
+                 WHERE instance_id=$1 AND issued_on=(now() AT TIME ZONE 'UTC')::date
+                 GROUP BY revision",
+            )
+            .bind(instance)
+            .fetch_all(&mut *w.tx)
+            .await?;
+            let (index, _) = options
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (q, cap))| {
+                    let used = loads
+                        .iter()
+                        .find(|(rev, _)| *rev == q.revision)
+                        .map_or(0, |(_, n)| *n);
+                    (q.instance_id == instance
+                        && used.checked_add(q.minor)? <= cap.unwrap_or(i64::MAX))
+                    .then_some((index, (used, q.revision)))
+                })
+                .min_by_key(|(_, rank)| *rank)
+                .ok_or(Error::Denied)?;
+            Some((index, &options[index].0))
+        } else {
+            None
+        };
+        let (product, credit, minutes) = match selected {
+            Some((_, q)) => (
+                q.product_id.as_str(),
+                q.principal_minor
+                    .checked_add(q.bonus_minor)
+                    .ok_or(Error::Invalid)?,
+                q.timeout_minutes,
+            ),
+            None => (top_up::PRODUCT, top_up::PRICE_MINOR, 30),
+        };
+        sqlx::query(
+            "INSERT INTO orders(id,owner_id,instance_id,product,minor_units,currency,expires_at)
+            VALUES ($1,$2,$3,$4,$5,'USD',now()+$6::integer * interval '1 minute')",
+        )
+        .bind(w.id)
+        .bind(w.command.actor)
+        .bind(instance)
+        .bind(product)
+        .bind(credit)
+        .bind(minutes)
+        .execute(&mut *w.tx)
+        .await?;
+        if let Some((_, q)) = selected {
+            sqlx::query("INSERT INTO external_checkouts(order_id,instance_id,merchant,revision,currency,minor,
+                product_id,product_revision,title,principal_minor,bonus_minor,rate_ppm,fee_bps,timeout_minutes,issued_on)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,(now() AT TIME ZONE 'UTC')::date)")
+                .bind(w.id).bind(instance).bind(&q.merchant).bind(q.revision).bind(&q.currency).bind(q.minor)
+                .bind(&q.product_id).bind(&q.product_revision).bind(&q.title).bind(q.principal_minor)
+                .bind(q.bonus_minor).bind(q.rate_ppm).bind(q.fee_bps).bind(q.timeout_minutes)
+                .execute(&mut *w.tx).await?;
+        }
+        Ok((w.commit().await?, selected.map(|(index, _)| index)))
     }
 
     pub async fn order(&self, owner: i64, id: i64) -> Result<Order> {

@@ -13,8 +13,10 @@ mod airwallex;
 mod alipay;
 mod crypto;
 mod easypay;
+mod product;
 #[cfg(feature = "fixtures")]
 pub mod simulated;
+pub use product::Product;
 mod stripe;
 mod wxpay;
 
@@ -27,6 +29,8 @@ pub struct Config {
     pub currency: String,
     pub price_minor: i64,
     accepts_new: bool,
+    product: Option<Product>,
+    daily_limit_minor: Option<i64>,
     channel: Channel,
 }
 
@@ -44,6 +48,9 @@ pub struct Rail {
     pub instance: Instance,
     pub price: Tender,
     pub method: &'static str,
+    pub product: Product,
+    pub product_revision: String,
+    pub daily_limit_minor: Option<i64>,
     base: String,
     notify: String,
     origin: String,
@@ -64,7 +71,11 @@ impl Rail {
                     && !c.serial.is_empty()
                     && !c.platform_serial.is_empty() =>
             {
-                (4, "wxpay_native", RailKind::Wxpay)
+                match &c.jsapi {
+                    Some(js) if js.valid(local) => (5, "wxpay_jsapi", RailKind::Wxpay),
+                    None => (4, "wxpay_native", RailKind::Wxpay),
+                    _ => return Err(Failure::Rejected),
+                }
             }
             Channel::Easypay(c) if !c.secret.is_empty() && !c.payment_type.is_empty() => {
                 (2, "easypay", RailKind::Easypay)
@@ -78,7 +89,11 @@ impl Rail {
             }
             _ => return Err(Failure::Rejected),
         };
+        let (product, product_revision) = Product::resolve(&config)?;
         if config.merchant.trim().is_empty()
+            || config
+                .daily_limit_minor
+                .is_some_and(|n| n < config.price_minor)
             || config.revision == 0
             || config.revision > i64::MAX as u64
             || !(1..=999_999_999_999).contains(&config.price_minor)
@@ -110,6 +125,9 @@ impl Rail {
             instance,
             price,
             method,
+            product,
+            product_revision,
+            daily_limit_minor: config.daily_limit_minor,
             base: config.api_base,
             notify: format!("{origin}/payments/{method}/{}/notify", config.revision),
             origin: origin.into(),

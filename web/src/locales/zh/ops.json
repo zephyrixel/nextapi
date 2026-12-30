@@ -17,5 +17,16 @@
   "forbidden": "无权限",
   "throttled": "请求过多",
   "other": "其他客户端错误",
-  "refresh": "刷新"
+  "refresh": "刷新",
+  "users": "用户管理",
+  "providers": "上游账号 · 今日 UTC",
+  "unknown": "结果未知",
+  "checked": "最近检查",
+  "occupancy": "当前占用",
+  "attempts": "尝试",
+  "rejected": "已拒绝",
+  "tokens": "已结算词元",
+  "p95_ms": "P95 延迟（毫秒）",
+  "cashflow": "今日收付 · UTC",
+  "totals": "{{currency}} · 成交 {{count}} 笔 · 收款 {{received}} 分 · 已退 {{returned}} 分"
 }

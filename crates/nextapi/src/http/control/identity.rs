@@ -1,7 +1,7 @@
 use super::ListQuery;
 use crate::http::common::*;
 use crate::http::dto::*;
-use storage::pg::identity::{Actor, Grant, GrantChange, Permissions};
+use storage::pg::identity::{Actor, Grant, GrantChange, NewGrant, Permissions};
 
 #[utoipa::path(
     get, path = "/api/v2/public/site", operation_id = "publicSite",
@@ -17,7 +17,10 @@ pub async fn public_site(State(app): State<Services>) -> Result<Response> {
         &rev,
         Site {
             title: row.title.ok_or(ErrorCode::Unavailable)?,
-            registration_open: false,
+            registration_open: app
+                .integrations()
+                .and_then(|i| i.email.as_ref())
+                .is_some_and(|m| m.config.registration_open),
             supported_locales: vec!["zh".into(), "en".into()],
             revision: rev.clone(),
         },
@@ -53,18 +56,55 @@ pub async fn create_session(
     {
         return Err(ErrorCode::Unauthenticated);
     }
-    let _permit = app
+    let permit = app
         .login_budget
-        .try_acquire()
+        .clone()
+        .try_acquire_owned()
         .map_err(|_| ErrorCode::RateLimited)?;
-    let (user, revision, verifier) = app.store.login(&input.name).await?;
-    if !tokio::task::spawn_blocking(move || crate::bootstrap::verify(&input.password, &verifier))
-        .await
-        .map_err(|_| ErrorCode::Unavailable)?
+    let mailer = app.integrations().and_then(|i| i.email.as_ref());
+    let login = match app.store.login(&input.name).await {
+        Err(storage::StorageError::Authentication)
+            if mailer.is_some() && input.name.contains('@') =>
+        {
+            let canonical = mailer
+                .and_then(|m| m.address(&input.name))
+                .ok_or(ErrorCode::Unauthenticated)?;
+            app.store.login(&canonical).await?
+        }
+        result => result?,
+    };
+    app.waiting.throttle_subject("login", login.id, 20).await?;
+    if !tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        crate::bootstrap::verify(&input.password, &login.verifier)
+    })
+    .await
+    .map_err(|_| ErrorCode::Unavailable)?
     {
         return Err(ErrorCode::Unauthenticated);
     }
-    issue(&app, user, revision, None).await
+    if mailer.is_some_and(|m| m.config.confirm_login)
+        && let Some(address) = login.verified_email
+    {
+        let flow_id = random_value();
+        super::accounts::queue(
+            &app,
+            "login",
+            &address,
+            Some(login.password_generation),
+            &flow_id,
+        )
+        .await?;
+        return Ok((StatusCode::CREATED, Json(SessionResult::Verify { flow_id })).into_response());
+    }
+    issue(
+        &app,
+        login.id,
+        login.revision,
+        None,
+        Some(login.password_generation),
+    )
+    .await
 }
 
 #[utoipa::path(
@@ -84,6 +124,7 @@ pub async fn refresh_session(
         actor.id,
         actor.revision,
         Some(session_digest(&headers)?),
+        Some(actor.password_generation),
     )
     .await
 }
@@ -141,9 +182,6 @@ pub async fn create_key(
     headers: HeaderMap,
     Json(body): Json<KeyCreate>,
 ) -> Result<(StatusCode, Json<KeyCreated>)> {
-    if !body.address_policy.is_empty() {
-        return Err(ErrorCode::Unsatisfied);
-    }
     let cmd = command(actor.id, &headers, "create_key", None, &body)?;
     let group = member(&actor, &body.group_ids)?;
     let expiry = body.expires_at.as_deref().map(instant).transpose()?;
@@ -152,10 +190,13 @@ pub async fn create_key(
         .store
         .create_key(
             cmd,
-            text(body.label)?,
-            group,
-            expiry,
-            body.quota.map(amount).transpose()?,
+            NewGrant {
+                label: text(body.label)?,
+                group,
+                expiry,
+                quota: body.quota.map(amount).transpose()?,
+                address_policy: networks(body.address_policy)?,
+            },
             &digest(&delivery),
         )
         .await?;
@@ -205,9 +246,6 @@ pub async fn update_key(
     headers: HeaderMap,
     Json(body): Json<KeyPatch>,
 ) -> Result<Response> {
-    if body.address_policy.is_some() {
-        return Err(ErrorCode::Unsatisfied);
-    }
     let cmd = command(actor.id, &headers, "update_key", Some(id), &body)?;
     let group = body
         .group_ids
@@ -225,6 +263,7 @@ pub async fn update_key(
         Some(NullableEdit::Set { value }) => Some(Some(amount(value)?)),
     };
     let change = GrantChange {
+        address_policy: body.address_policy.map(networks).transpose()?,
         quota,
         label: body.label.map(text).transpose()?,
         active: body.active,
@@ -258,6 +297,7 @@ pub async fn revoke_key(
 ) -> Result<StatusCode> {
     let cmd = command(actor.id, &headers, "revoke_key", Some(id), &())?;
     let change = GrantChange {
+        address_policy: None,
         label: None,
         active: Some(false),
         group: None,
@@ -274,7 +314,7 @@ pub async fn revoke_key(
 fn me(actor: Actor) -> Me {
     Me {
         id: actor.id.to_string(),
-        display_name: actor.name,
+        display_name: actor.display_name.unwrap_or(actor.name),
         groups: actor.groups.iter().map(i64::to_string).collect(),
         delegated_actions: actor.scopes,
         setting_sections: actor.setting_sections,
@@ -306,11 +346,12 @@ pub(crate) async fn issue(
     user: i64,
     revision: i64,
     old: Option<Vec<u8>>,
+    generation: Option<i64>,
 ) -> Result<Response> {
     let value = random_value();
     let actor = app
         .store
-        .issue(user, revision, &digest(&value), old.as_deref())
+        .issue(user, revision, &digest(&value), old.as_deref(), generation)
         .await?;
     let status = if old.is_some() {
         StatusCode::OK
@@ -336,13 +377,34 @@ fn member(actor: &Actor, groups: &[String]) -> Result<i64> {
     }
     Ok(group)
 }
+fn networks(entries: Vec<String>) -> Result<Vec<String>> {
+    use ipnet::IpNet;
+    if entries.len() > 64 {
+        return Err(ErrorCode::InvalidInput);
+    }
+    entries
+        .into_iter()
+        .map(|raw| {
+            let net = raw
+                .parse::<IpNet>()
+                .or_else(|_| raw.parse::<std::net::IpAddr>().map(IpNet::from))
+                .map_err(|_| ErrorCode::InvalidInput)?;
+            // Never silently broaden a host address to the containing subnet.
+            if net != net.trunc() || net.addr() != net.addr().to_canonical() {
+                return Err(ErrorCode::InvalidInput);
+            }
+            Ok(net.to_string())
+        })
+        .collect()
+}
+
 fn view(key: Grant) -> KeyView {
     KeyView {
         id: key.id.to_string(),
         label: key.label,
         group_ids: vec![key.group_id.to_string()],
         expires_at: key.expires_at.map(|t| t.to_rfc3339()),
-        address_policy: vec![],
+        address_policy: key.address_policy,
         quota: key.quota.map(money),
         active: key.active,
         revision: key.revision.to_string(),

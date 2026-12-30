@@ -1,7 +1,8 @@
 #[cfg(feature = "fixtures")]
 use core_types::{AccountId, CallId};
-use inference::chat::{Chat, Proof};
+use inference::chat::Proof;
 use std::collections::VecDeque;
+use wire::native::{self, Input};
 use wire::{
     chat::{Part, ResponseDecoder},
     messages, responses,
@@ -12,6 +13,8 @@ use wire::{
 pub mod simulated;
 
 pub(crate) enum Decoder {
+    Embeddings(native::embeddings::Parser),
+    Generate(native::generate::Parser),
     Chat(ResponseDecoder),
     Responses(responses::Parser),
     Messages(messages::Parser),
@@ -50,7 +53,7 @@ fn check_response(response: &reqwest::Response, stream: bool) -> Result<(), Proo
 }
 
 impl Exchange {
-    pub async fn next(&mut self, input: &Chat) -> Result<Part, Proof> {
+    pub async fn next(&mut self, input: &Input) -> Result<Part, Proof> {
         loop {
             if let Some(part) = self.pending.pop_front() {
                 return Ok(part);
@@ -58,12 +61,18 @@ impl Exchange {
             match self.response.chunk().await.map_err(|_| Proof::Unknown)? {
                 Some(chunk) => {
                     let parts = match self.decoder.as_mut().ok_or(Proof::Unknown)? {
-                        Decoder::Chat(decoder) => decoder.push(&chunk, &input.model, input.stream),
+                        Decoder::Embeddings(decoder) => decoder.push(&chunk),
+                        Decoder::Generate(decoder) => {
+                            decoder.push(&chunk, input.model(), input.stream())
+                        }
+                        Decoder::Chat(decoder) => {
+                            decoder.push(&chunk, input.model(), input.stream())
+                        }
                         Decoder::Responses(decoder) => {
-                            decoder.push(&chunk, &input.model, input.stream)
+                            decoder.push(&chunk, input.model(), input.stream())
                         }
                         Decoder::Messages(decoder) => {
-                            decoder.push(&chunk, &input.model, input.stream)
+                            decoder.push(&chunk, input.model(), input.stream())
                         }
                     };
                     self.pending.extend(parts.map_err(|_| Proof::Unknown)?);
@@ -82,14 +91,21 @@ impl Exchange {
                             .ok()
                             .and_then(|s| s.parse().ok())
                             .ok_or(Proof::Unknown)?;
+                        let Input::Conversation(input, _) = input else {
+                            return Err(Proof::Unknown);
+                        };
                         return decoder
                             .checkpoint(next, input.max_tokens.unwrap_or(30))
                             .map_err(|_| Proof::Unknown);
                     }
                     return match self.decoder.take().ok_or(Proof::Unknown)? {
-                        Decoder::Chat(decoder) => decoder.finish(&input.model, input.stream),
-                        Decoder::Responses(decoder) => decoder.finish(&input.model, input.stream),
-                        Decoder::Messages(decoder) => decoder.finish(&input.model, input.stream),
+                        Decoder::Embeddings(decoder) => decoder.finish(input.model()),
+                        Decoder::Generate(decoder) => decoder.finish(input.model(), input.stream()),
+                        Decoder::Chat(decoder) => decoder.finish(input.model(), input.stream()),
+                        Decoder::Responses(decoder) => {
+                            decoder.finish(input.model(), input.stream())
+                        }
+                        Decoder::Messages(decoder) => decoder.finish(input.model(), input.stream()),
                     }
                     .map_err(|_| Proof::Unknown);
                 }

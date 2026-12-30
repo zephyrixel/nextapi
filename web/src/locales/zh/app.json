@@ -11,5 +11,15 @@
   "selectRow": "选择第 {{id}} 行",
   "prototype": "本地原型",
   "compact": "紧凑",
-  "dark": "深色"
+  "dark": "深色",
+  "callsCount": "{{count}} 次",
+  "lastSeven": "近七日用量 · UTC",
+  "calls": "调用次数",
+  "settled": "已结算",
+  "released": "已释放",
+  "reviews": "待复核",
+  "tokens": "已结算词元",
+  "charge_usd": "费用（美元）",
+  "byDay": "每日调用",
+  "byModel": "模型分布 · 前 50"
 }
