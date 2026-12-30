@@ -1,0 +1,337 @@
+# 08 · 客户端适配与指纹行为对照
+
+[功能取舍](03-feature-matrix.md) · [协议边界](04-technical-design.md#compat) · [缺口计划](06-gap-plan.md) · [现有集成](07-integrations.md) · [预留接口](#ports) · [回归判据](#checks)
+
+## 1. 结论与证据范围
+
+最容易误判的是「关闭后还剩什么」。同一条请求上，客户端识别、出站标识、对话归属、正文改写和传输各有决策点。按下表分别验收，单看 UA 或最终 JSON 无法判断走了哪条分支。
+
+| 问题 | sub2api | CLIProxyAPI（CPA） | NextAPI 设计结论 |
+|---|---|---|---|
+| 认可入站客户端后会原样转发吗 | Claude 可跳过系统提示重建，仍可能改元数据、日期和头。Codex 准入与出站统一分开 | Claude 原生判定可跳过 cloak，身份、Beta、设备、签名各自决策 | 来自客户端的信号只说明协议需求，不能扩大权限 |
+| 关闭指纹后会保留原标识吗 | Codex 关闭收敛仍有账号隔离，Claude 关闭设备头统一仍可改会话 | Codex 关闭末次覆盖仍可能已有默认 UA。Claude 关设备固定仍有默认头 | 会话归属独立于客户端外观，不允许配置关掉隔离 |
+| 谁改变用户可见语义 | 可能搬移系统指令、替换 instructions、删除孤立工具结果及改写回包工具名 | 可能重建系统块、固定会话日期、补回缺失调用、按规则替换正文 | 只预留可解释的协议映射、能力检查和拒绝原因 |
+| 什么叫签名 | Claude 的 CCH 开关已空转，归因版本后缀仍更新。推理签名另有路径 | 部分 Claude 生成路径仍在最终序列化后签名。推理签名另按来源处理 | 只为公开授权协议和已有推理元数据保留边界 |
+| 使用何种粒度 | 服务配置、动态设置、账号类型与扩展、模型、入口、当前尝试 | 服务配置、授权种类与属性、单条配置、源与目标协议、会话、传输 | 部署限定能力，提供方选择公开协议，模型与操作只能收窄 |
+
+**取证方式。** 2026-12-30 UTC 本地只读快照。下文按该快照的文件与行号定位。连续引用省略重复的仓库或目录前缀。按调用方、最终写入点和配置读取点判断行为。未运行参考网关、未发起上游请求，不推断服务商的检测、接纳、额度或缓存命中效果。
+
+| 前缀 | 仓库与修订 | 相对根目录 |
+|---|---|---|
+| S | sub2api `f535c28b7c0d` | `backend/internal/service/`，`../` 回到 `internal/` |
+| C | CLIProxyAPI `d7cf8b619c3f` | `internal/runtime/executor/`，`helps/` 为其子目录 |
+| C根 | 同一 CPA 修订 | 仓库根目录，含 `internal/`、`sdk/` 和 `config.example.yaml` |
+| N | nextapi `7e9961e81b1c` | `crates/` |
+
+参考仓库根许可分别为 LGPL v3 与 MIT。本文只归纳可观察分支和状态边界，未移植源码、官方客户端提示文本、签名常量、设备样本或握手模板。第 6 节起为独立设计。沿用 03 的 Q21–Q25、Q28–Q29、R14 和 04 §6，Q26、N19、R15 仍按 06 的 D 类关闭。本文不新增可执行入口、配置解析、数据库字段或管理接口。
+
+## 2. OpenAI 兼容入口与 Codex
+
+### 2.1 sub2api 的三次判断
+
+**第一，账号是否接受请求。** `S/openai_gateway_forward.go:62–83` 在转换前调用识别器。`S/openai_client_restriction_detector.go:83–174` 的顺序直接影响结果。
+
+1. 账号未要求 `codex_cli_only` 时跳过。全局 `gateway.force_codex_cli` 可提前放行，在名单判断之前。
+2. 限制生效后先查拒绝名单，再由官方 UA、来源声明、允许名单或 App Server 资格选候选。App Server 资格可来自全局或账号。
+3. 官方候选检查可解析版本及上下界。所选必需引擎信号按与关系匹配，空集不设该门槛，允许名单条目可声明跳过信号检查。版本、名单与请求体信号来自动态设置。此处判断分类，不提供调用者身份证明。
+
+**第二，哪些标识需要隔离。** `S/openai_codex_account_identity.go:23–110,135–188,269` 按本次选中的上游身份解析命名空间，覆盖共享授权来源的本地账号行。会话值再受下游调用身份约束。转发时先保留客户原有会话线索，再处理账号作用域，最后才应用可选收敛。因此换号应重新计算，而同一上游身份的多个本地引用不必天然分裂。见 `S/openai_gateway_forward.go:624–671,1750–1806`。
+
+**第三，是否主动合并不同客户端的可见标识。** 账号 `extra.codex_fingerprint_mode` 只有显式合法选项才生效，缺少系统管理的稳定种子时跳过。创建、修改、局部更新分别保护种子。见 `S/openai_codex_fingerprint.go:66–205,227–355`。
+
+| 模式 | 安装标识 | 上游 session / thread | turn、window 与请求体 |
+|---|---|---|---|
+| 缺省、非法、`off` | 不额外收敛 | 保留前一步的隔离结果 | 不执行本层改写 |
+| `device` | 账号稳定 | 不在此层合并 | 同步安装字段及已有嵌套元数据 |
+| `session` | 同上 | session 账号稳定，thread 随原客户端会话区分，缺失时回到 session | 每轮新 turn 与开始时间，window 跟随 thread |
+| `full` | 同上 | thread 与统一的 session 相同 | 不同会话失去该层 thread 区分，每轮仍有新 turn |
+
+一组标识在同次尝试中计算一次，正文、嵌套轮次元数据和请求头共享。仅当捕获到原正文会话且 `prompt_cache_key` 与其完全相同，后两种模式才联动该缓存键。独立业务缓存键不满足此条件。重新选中关闭收敛的账号要清掉前次暂存。普通 HTTP、透传与 WebSocket 均有接入点，连接池也读取模式。见 `S/openai_codex_fingerprint.go:19–61,357–439,475–586`、`openai_gateway_passthrough.go:196,713–722`、`openai_ws_forwarder_payload.go:147–148`、`openai_ws_pool.go:2396–2402`。
+
+### 2.2 出站头与版本
+
+| 阶段 | sub2api | CPA |
+|---|---|---|
+| 基线 | 普通 Responses 和透传有独立白名单。语言、会话、来源、轮次等按名单取，透传另含 Accept。放行客户端超时头有独立开关 | Codex 执行器逐字段选取，部分字段保留多值。根据流式与否确定 Accept，单独处理上游账号信息 |
+| 组合 | 保护轮次状态归属，构造目标协议的 Beta、来源、隔离会话和 compact 相关字段。按账号 UA、强制 CLI、账号隔离、可选收敛、Codex 身份统一的次序写入 | HTTP 常规路径先选 UA 和来源，再应用授权属性自定义头，最后检查是否强制覆盖 UA 和 Originator。专用 SIWC 分支应用自己的头后提前返回 |
+| 最终统一 | Codex 通道在具备来源字段时才进入统一逻辑。默认将 UA、Originator、Version 一起确定。关闭强制统一仍会配对 UA 与来源，必要时回退并抬高过低版本 | 有配置且未禁用时写一对 UA 和来源。这里未像 S 一样联动重建 Version。关闭只跳过最后一层，前面设置的头仍在 |
+| 例外 | 透传仍有白名单、账号隔离、UA 和会话处理。普通 API 也有账号覆写路径，需先判断目标是否使用 Codex 协议 | WS 额外管握手 Beta、session、多值字段。原生且禁用 cloaking 时另处理来访会话头。API Key 分支不读 OAuth 的 UA 默认值，仍须单独判断最终覆盖 |
+
+证据为 `S/openai_gateway_service.go:75–108`、`openai_gateway_forward.go:1720–1827`、`openai_gateway_passthrough.go:625–735`、`openai_codex_identity.go:205–252`、`C/codex_executor_request.go:707–776,849–879`、`codex_websockets_request.go:120–195,344–348`。
+
+- **S 版本来源。** 动态 `openai_codex_client_version` 优先于同步值，再回退内置版本。`openai_codex_user_agent` 提供外观字段，规范版本独立解析，自定义 UA 解析失败也保留已选版本。账号覆盖还受出口的版本重建约束。`gateway.force_codex_cli`、`gateway.disable_codex_identity_enforcement` 和 `gateway.openai_passthrough_allow_timeout_headers` 默认均为关。前两个方向相反，均独立于账号收敛模式。见 `S/setting_gateway_runtime.go:345–401,508–527`、`S/../config/config.go:1124–1152,2618–2623`。
+- **C 开关优先级。** 可解析的授权属性优先，其次匹配的单条 `disable-codex-cloaking`，最后 `upstream.codex.disable-codex-cloaking`，默认 false。单条显式 false 有别于未设置。`oauth.providers.codex.header-defaults` 提供 OAuth 默认值。进入 API Key 视图时剔除仅限 OAuth 的覆盖。见 `C/codex_executor_request.go:849–879`、`C根/internal/config/config_v8.go:36,98–110`、`oauth_scope.go:9–27`。
+
+### 2.3 正文、提示与工具
+
+**S 的请求侧。** `S/openai_codex_transform.go:190–386,502–562,1350–1540,1786–1956` 区分 compact 与生成。常规 OAuth 转换约束存储和流式标志，清理不支持的参数，转换旧函数定义和选择方式，约束工具名、调用编号与引用。部分分支把 system 放入 developer，另一些提取到 instructions。缺指令才进入一般默认补全，模型和图像能力还会触发专用提示或工具裁剪。顶层参数保持相同不保证最终输入消息相同。
+
+- **Messages 转 Codex 有独立模板。** `S/openai_gateway_messages.go:265–301` 要求保留工具编号并跳过通用默认指令，取已有指令或从输入抽取，连同原始、规范、计费、上游模型交给模板。`gateway.forced_codex_instructions_template_file` 启动时读入，缺省为空。非空渲染结果直接赋给 instructions，保留原指令取决于模板是否引用。不能按配置注释推定总是追加。见 `S/../config/config.go:2108–2115,2845`、`openai_codex_instructions_template.go:18–55`。
+- **孤立结果清理。** Codex 请求无前序响应引用时扫描整组 input，依据调用编号和 item 引用保留配对项。无编号但具名的独立函数输出有例外，其余失配结果可能被移除。有前序响应引用时此清理跳过。见 `S/openai_gateway_forward.go:801–813`、`openai_responses_input_compat.go:9–75`。它不从别的请求取回原调用。
+- **回包有两种不同变换。** 请求时记录的反向表用于还原名称，见 `S/openai_codex_tool_names.go:315–342`。另有针对特定客户端的工具词表和参数修正，例如把补丁工具改为编辑工具、规范工作目录和文件路径参数。普通 JSON、SSE 和 WS 皆存在调用点。词表改名无法证明新旧工具的参数意义相同。见 `S/openai_tool_corrector.go:15–41,78–134,161–306`、`openai_gateway_response_handling.go:715,1293`、`openai_ws_forwarder_v2.go:661`、`openai_ws_http_bridge.go:895`。
+
+**C 的请求侧。** 原生识别影响缺省 instructions 的填充。非原生且缺失或为 null 时可补空串。Responses 转 Codex 还会规范内置工具及其选择项。无调用编号的结果先尝试与本次输入中先前未闭合的调用配对，剩余独立输出可降为用户消息，委派输出有专门判断。此行为和 S 的删除策略有不同的可见后果。见 `C/codex_executor_request.go:880–901`、`C根/internal/translator/codex/openai/responses/codex_openai-responses_request.go:27–98,405–445`、`internal/translator/common/responses.go:192–330`。
+
+### 2.4 CPA 有三份用途不同的状态
+
+| 状态 | 来源、边界和生命周期 | 对请求的影响 |
+|---|---|---|
+| Codex 提示缓存标识 | `C/codex_executor_request.go:245–287`。Claude 来源先找其提示缓存记录，再按源格式取显式缓存键、提供方会话、可用的会话头。Chat 另有调用身份级兜底 | 选择缓存路由线索，不证明请求引用了哪个工具结果 |
+| 显式会话指令 | `C/helps/codex_session_instructions.go:20–25,59–158,246–361`。Responses 的 `client_metadata.cpa_session_instructions` 支持 `start`、`reuse`。要求有调用者作用域和无歧义会话。内存表 512 项、24 小时、单份 32 KiB，另有 KV 路径 | 首份基线先到先得。完整轮把基线放到首条 developer，当前指令相同则去重，变化部分保留。增量轮核对父响应、会话及基线摘要。缺失或不一致按分支报错，发送前还有最终结构检查 |
+| WS 工具配对 | 下游连接从客户端请求标识、轮次元数据中的 session、会话头变体依次取键。调用与结果分两个内存表，每表每会话最多 256 项，TTL 30 分钟，最后一个引用释放时主动清理 | 在处理器需要重建历史的分支按 session 与 call ID 查对端。这里的键构造函数本身未加入租户、模型和上游账号维度，不能拿它充当资源归属证明 |
+
+WS 细节见 `C根/sdk/api/handlers/openai/openai_responses_websocket_toolcall_repair.go:16–38,152–172,212–238,319–416,498–617` 与同目录 `openai_responses_websocket.go:678–679,811,1238–1246,1567–1596`。原生直通有分支，不能把下面的算法套用到所有 WS 帧。
+
+1. 无会话键则只做本轮去重。可修复时先扫描当前批次，分别记下已有调用与输出。无法解析的负载保留原值。
+2. 有前序响应引用时，带编号的单边项可保留给上游解析。无此引用时，缺调用就在输出前插入缓存调用，缺输出就在调用后补缓存结果。避免重复插入，最后去重。
+3. 找不到对端可能删除单边项。无编号的具名独立函数结果例外保留。回退分支有本轮暂存，转发错误分支跳过提交。**风险**是两个不同对话复用客户端给出的同一标识，或静默补回已经过时的工具输出。仅靠 TTL 无法消除歧义。
+
+## 3. Claude Messages
+
+### 3.1 sub2api 的识别、请求体和头分支
+
+`S/claude_code_validator.go:87–162,186–255,314–338` 对 UA、系统提示特征、客户端头、Beta、协议版本和结构化用户元数据做组合判断。计数、探测类请求有单独条件。识别结果及提取版本进入请求上下文，入口的可接受版本上下界另行检查，见 `S/../handler/gateway_handler.go:207–210,2418`。原生 Messages 转发层还可借已有用户元数据与归因块识别被代理的来访请求，避免重复重建前缀。这个后置判断不能追溯改变已执行的入口检查。
+
+| 步骤 | 实际行为与边界 | S 锚点 |
+|---|---|---|
+| 决定是否模拟 | 主线对 OAuth 类账号且未识别为 Claude Code 的请求进入模拟分支。这里的 `IsOAuth` 包括 SetupToken。Chat、Responses 转 Messages 有独立调用点 | `account.go:275–276`、`gateway_forward.go:250–320`、`gateway_forward_as_chat_completions.go:130`、`gateway_forward_as_responses.go:130` |
+| 重建 system | 开启提示注入才替换系统块。配置块构建失败尝试内置方案。符合条件的原始系统文本移到消息开头，配一轮用户与助手消息。已有特定前缀或相同文本会跳过搬移，指令角色可能改变 | `gateway_claude_oauth_body.go:717–751,819–884,913–997` |
+| 规范正文 | 按条件补齐工具数组、用户元数据、采样、输出上限、思考相关上下文管理，清理不兼容的工具选择。关闭提示注入仍可执行这些步骤 | `gateway_claude_oauth_body.go:194–328,385–447` |
+| 缓存与工具 | 消息断点重写有独立开关。工具别名变换与工具末项断点另行处理，反向表交给回包及流式还原。后续还有限制断点数量、TTL 顺序与压缩请求例外 | `gateway_forward.go:295–327`、`gateway_messages_cache.go:20–110`、`gateway_tool_rewrite.go:358–417`、`gateway_tool_rewrite_stream.go:44`、`gateway_claude_oauth_body.go:1079–1426` |
+| 生成上游请求 | 解析设备与元数据，更新归因块。先算最终 Beta，包括策略过滤、允许的账号覆写和模型限制，再按可用 Beta 清理依赖字段。非模拟分支筛选来访头，模拟 OAuth 分支跳过这轮复制 | `gateway_upstream_request.go:99–169,198–223,627` |
+| 最终写头 | 应用设备头、内容与协议默认值、OAuth 默认头、模拟专用头。重设 Beta，已有会话头按最终用户元数据对齐，执行允许的账号覆写后再做模型限制 | `gateway_upstream_request.go:224–265,1011`。计数构造器另见 `gateway_count_tokens.go:561–636` |
+
+**头的大小写与覆盖。** `S/gateway_service.go:494` 定义入站白名单。`header_util.go:87–113` 为已知字段选择线上的名字写法，覆盖时删除规范形式和已知变体，追加与覆盖分开。无需据此推断 HTTP/2 仍保留大小写。账号 `header_override_enabled` 与 `header_overrides` 受平台及授权种类限制。在本文三个主平台中，Anthropic、OpenAI 的 API Key 账号可用，Claude OAuth 与原生 Gemini 不在这两个分支。覆写按大小写无关去重，受限变量可引用请求上下文。逐跳头、目标主机、长度、认证、压缩、部分会话与 WS 字段被封锁。见 `S/account_header_override.go:12–98,168–203,269`、`account_header_override_vars.go:195–286`。
+
+### 3.2 sub2api 的状态与开关
+
+设备、调用身份和用户会话是三组不同数据。
+
+- **账号设备。** `S/identity_service.go:63–161,213–396` 过滤来访 UA 的格式、长度、第三方标记和明显异常的主版本。首见取合格字段与缺省值，命中时处理旧缓存污染、较新版本和版本下限。设备集合包含 UA、SDK 语言、包、系统、架构、运行时及其版本。Redis 按账号保存 7 天，正常命中超过 24 小时可懒续期。缓存更新失败仍可能使用当前内存结果。见 `S/../repository/identity_cache.go:15–17,51–74`。
+- **用户元数据。** `S/identity_service.go:399–452` 解析旧格式及 JSON 格式的 `metadata.user_id`，取账号设备、上游账号标识及按账号隔离的原会话，按 UA 版本选输出格式。既有字段不可解析时常规改写保留原值。模拟分支另有缺失补全路径，见 `S/gateway_claude_oauth_body.go:329–383,448–533`。
+- **会话掩码。** `S/identity_service.go:453–532` 在上述改写之后按账号复用一个短期 session，写入时续期 15 分钟。不同调用者可能因此共享可见标识。读取失败退回常规改写结果。关闭设备头统一不阻止获取设备对象，元数据改写是否执行还取决于透传开关、账号字段及实际请求。
+- **版本与归因。** `S/setting_gateway_runtime.go:413–485` 按人工版本、同步版本、内置版本回退。模拟时同次请求复用已选默认 UA，其他分支可取账号设备 UA 或经清理的回退值。`S/gateway_billing_header.go:21–101` 只处理 system 数组中具有归因前缀的文本块，同步版本和已识别的版本指纹后缀，OAuth 还清理部分第三方入口声明。该字段虽名为 header，实际位于正文。
+
+| 粒度 | 字段及缺省行为 | 约束与反例 |
+|---|---|---|
+| 动态全局 | `enable_fingerprint_unification` 开，`enable_metadata_passthrough` 关 | 两次决策。前者影响设备头应用，后者影响用户元数据补全和改写。两者均不能单独关闭整个模拟分支 |
+| 动态全局 | `enable_claude_oauth_system_prompt_injection` 开，配 `claude_oauth_system_prompt`、`claude_oauth_system_prompt_blocks` | 文本、块布局和缓存标记分开。只关此项仍可改工具和采样 |
+| 动态全局 | `rewrite_message_cache_control` 关，`enable_anthropic_cache_ttl_1h_injection` 关 | 前者针对消息断点，后者受 Anthropic OAuth / SetupToken 限制。两项关闭仍可能做数量和顺序约束 |
+| 动态全局 | `enable_client_dateline_normalization` 开，`enable_cch_signing` 默认关且已废弃 | 日期受平台及授权限制。CCH 字段仍存取，普通与计数构造器均丢弃第三个返回值，不据旧注释认定仍在签名 |
+| 动态全局 | `min_claude_code_version`、`max_claude_code_version` 管来访版本。`claude_code_client_version` 管出站，`claude_code_version_auto_sync_enabled` 与 `openai_codex_version_auto_sync_enabled` 初始化为开 | 自动同步提供候选，手工版本优先。运行时缓存与数据库读取失败的默认值会影响实际结果 |
+| 账号 extra | `session_id_masking_enabled`、`enable_tls_fingerprint` 均缺省关 | 只对 Anthropic OAuth / SetupToken 账号生效。两个开关互不替代 |
+
+默认值、故障回退与废弃证据见 `S/setting_parse.go:244–252,891–936`、`setting_gateway_runtime.go:867–1023`、`setting_update.go:828–830`、`account.go:2715–2752,2787–2800`、`domain_constants.go:692–695`、`gateway_upstream_request.go:99–135`、`gateway_count_tokens.go:561–587`。其中转发设置批量读取失败时，设备统一、系统注入和日期归一化仍按开处理。
+
+### 3.3 CPA 的四层判断
+
+| 层 | 触发和优先级 | 影响范围 |
+|---|---|---|
+| 原生识别 | `C/helps/claude_client_detection.go:70–89,168–198`。入口类别与强信号组合。普通请求看应用标记、UA 合理性、Beta 和用户元数据，计数放宽元数据要求，辅助请求有专用判断 | `C/claude_executor_cloaking.go:3453–3460` 还处理显式 never 时的形态识别和反向清理时取消确认 |
+| 身份档案 | `C/claude_fingerprint_policy.go:64–119,142`。OAuth 走 CLI 档案，普通 API Key 缺省保留调用方档案。可由授权属性、元数据或匹配条目的 `fingerprint-profile` 选择 `claude-code-cli`，旧别名 `oauth-cli` 归一 | 分开给出是否使用 OAuth 风格 Beta、是否写 CLI 身份、是否合成身份、MCP 别名、诊断与取消能力。选档案不会改变真实授权种类。规范化与管理写入校验见 `C根/internal/config/claude_fingerprint_profile.go:13–44` |
+| 正文策略 | `C/claude_executor_cloaking.go:3561–3663`。缺省 auto，全局 `disable-claude-cloak-mode` 改变默认，授权属性和解析出的单条 cloak 配置继续覆盖。确认的原生请求先返回，连 always 也跳过正文模拟 | auto 需要 CLI 档案或有效配置且来访未确认。非 CLI 档案显式 never 或 uncloak 可走反向清理。CLI 档案关掉正文模拟，档案本身仍可作用 |
+| 设备与实际头 | `C/claude_executor_request.go:1502–1566,1796–1810,2020–2068`。默认按来访可信程度选默认或经验证的字段，显式 never 且确认原生另有保留分支。固定设备还需开启 `stabilize-device-profile` | 最终头依请求摘要和模型选择 Beta，配置先 strip 再 append。授权属性可覆盖部分头，第一方端点会再次写回已算出的 Beta。流式、计数、辅助请求及线程分支继续约束能力 |
+
+设备固定默认关。开启后，确认原生请求才可能学习设备，其他请求使用默认档案。缓存区分授权身份与子客户端，候选经过版本和基线检查，本地有效记录按访问刷新 7 天，升级有比较条件。Home 模式有共享 KV 路径，要求解析设备的调用点会传回错误。见 `C/helps/claude_device_profile.go:28,132–137,230–247,405–447,485–552,714–761`。协议会话另由 `helps/claude_credential_identity.go:46–142` 解析，日期固定另取逻辑会话，不应把设备缓存命中当作会话延续。
+
+**提示处理有语义差异。** `C/claude_executor_cloaking.go:1511–1600,3702–3848` 在模拟分支重建归因、身份与可选前缀。严格模式直接结束原系统块转发。常规模式依工具历史与策略把可转发块留在 system 或搬到第一条用户消息的提醒区。Advisor 分支与 `caller-system-as-reminder` 分支有优先次序。显式缓存模式改变断点处理，探测、辅助与子任务有专用逻辑。敏感词或模式替换会改变输入，不能在审计时归入纯头处理。
+
+**工具续接有失败语义。** `C/claude_executor_tool_state.go:12–64,97–182` 的进程内表最多 1024 个索引，按上一条和当前消息标识关联反向别名。启用相应路径且 thread 续接省略工具列表时必须取回旧别名，未命中返回请求级 404。与 2.4 的补齐调用内容不同，此处取回的是名称映射。重启或淘汰后，不能用另一条线程的映射代替。
+
+### 3.4 四类常被混称为「签名」的处理
+
+| 对象 | sub2api | CPA |
+|---|---|---|
+| 协议版本与请求日期 | 协议版本头有默认值，来访 CLI 版本另由上下界限制 | 协议版本、SDK 版本、来访最低版本分开解析。协议版本日期不取会话的本地日期 |
+| 正文中的日期句 | `S/../pkg/anthropicfp/dateline.go:55–108,147–196,261` 只统一匹配句的撇号和日期分隔符，保留年月日。范围是 system 字符串、文本块及消息文本中成对的系统提醒区。普通用户正文、工具入参和结果不扫描 | 模拟分支可在首个用户轮清理、重排或插入日期提醒。命中已固定日期时可跨午夜维持原值。既改变文本也改变缓存前缀 |
+| 客户端计费归因与 CCH | 归因的版本后缀可能重算。CCH 开关可存取，当前主线无签名写入 | `C/claude_signing.go:299–314` 与 `claude_executor_execute.go:41,263–321` 表明生成主线的 OAuth、以及满足第一方端点条件的 CLI 档案仍有签名路径。不能从判断函数里出现的其他枚举推断每个执行器都接入 |
+| 模型返回的推理元数据 | 影响后续重放与错误恢复，按映射后模型、账号类型和入口决定是否可修正 | 请求侧识别已签思考块及其模型绑定。另有兼容模型的重放缓存，按会话与模型范围分开。不能用客户端计费签名替代模型输出 |
+
+**日期实际作用域。** S 的 `gateway_claude_oauth_body.go:1428–1448` 约束为 Anthropic OAuth / SetupToken，`gateway_forward.go:320` 在是否模拟的分支之外调用。此快照未见 Chat、Responses 转入或计数构造器调用同一日期归一化函数。C 的 `claude_executor_cloaking.go:2852–2886,3005–3018,3134–3155,3173–3220,3731–3798` 从授权时区、提供方时区、本地时区依次取有效值。可保留的既有固定日期优先，首次可从首条用户消息的特定日期提醒取值，再回退到候选本地日。辅助请求有独立分支。
+
+C 的 `upstream.claude.session-date-pin-days` 在纯内存模式缺省 7 天，显式 0 退回较短的连续性记录，仍可能固定日期。启用本地或 Home KV 时独立会话日期持久保存，不按该天数过期。会话日期与当前授权的轮次连续性有不同的键，换号未必改日期。见 `C/helps/claude_diagnostics.go:107–117,178–187,253–284,395–501`、`C根/internal/config/config_types.go:187–199`、`config.example.yaml:607–613`。
+
+**生成与计数的分歧。**
+
+- C 的普通和流式生成依次处理翻译、推理、系统块、缓存、工具映射与身份，必要时调整归因块并预留签名位置。执行用户 payload 规则后再序列化、排列字段、按条件签名、只读验证及构造头。对照 `C/claude_executor_execute.go:65–145,222–345`、`claude_executor_stream.go:49,131,240–334`。生成路径的签名判断独立于正文 cloak 是否开启。
+- `C/claude_executor_tokens.go:22–95,149–154,207–285` 区分第一方可用上游计数和本地计数。上游计数复用部分系统指令搬移、敏感词、缓存、工具与规则终结步骤，跳过完整生成模拟。S 计数有自己的设备、归因和 Beta 构造。不能用计数请求的字节快照代替生成快照。
+
+**推理签名错误按入口处理。**
+
+- `S/gateway_upstream_response.go:109–134` 先检查模型是否可修正。常规路径看总开关与 `thinking_signature_enabled`，API Key 路径另看 `apikey_signature_enabled` 与特征词。默认总开关、思考修正开，API Key 专项关，见 `settings_view.go:525–542`。主转发命中对应 400 后可先处理思考块，符合二次错误分类和时间预算时再处理工具敏感块。部分处理会把原块转成文本，改变角色含义。见 `gateway_forward.go:477–634`、`gateway_request.go:865–889,1406–1421`。
+- `S/gateway_forward_as_chat_completions.go:176–195` 对已重放且可删除的思考块存在独立的一次重试路径，判断不依赖上述三个开关。全局关闭不能据此承诺所有入口都会原样返回错误。
+- `C/claude_thinking_replay.go:22–55,122–144` 的该项缓存要求 Claude 来源、Claude API Key 类型和兼容模型，缺少会话则禁用。它与 CLI 身份无关。`claude_executor_execute.go:52–58,291,500` 负责读取、部分失败清理与成功写回，`claude_executor_request.go:427–527` 另行处理模型与已有思考块绑定。
+
+## 4. Gemini、Vertex 与 Antigravity
+
+### 4.1 sub2api
+
+| 路径 | 请求构造与修正 | S 锚点 |
+|---|---|---|
+| 原生 Gemini | 先过滤空的内容块，再校验动作并解析目标模型。API Key 走 Gemini 公共接口，服务账号有 Vertex 分支。OAuth 有项目且非计数时走带项目、模型和内层请求的 CLI 通路并指定 UA。无项目时走另一条公共接口分支 | `gemini_messages_compat_service.go:1106–1268` |
+| 生成与计数 | 带项目的 OAuth 非流生成可向上游请求流，再向下游聚合。原生计数将该 OAuth 分支导向 AI Studio，不复用项目包装 | 同文件 `1152–1165,1196–1265,2963–3014` |
+| Claude 转 Gemini | 历史思考签名作为相邻 part 的临时关联，工具块自身有签名时优先，用后清理临时状态。缺失时有兼容占位策略 | 同文件 `534–699,3727,3875–3965` |
+| 会话换号 | 原生处理器检测粘性账号改变，或带签名却找不到已有绑定。按本次映射模型决定是否在本次副本上清理，Claude 目标排除。另有非 Claude 函数调用缺签名的补位 | `../handler/gemini_v1beta_handler.go:659–677,769–770`、`gemini_native_signature_cleaner.go:12–79`、`gemini_messages_compat_service.go:1144–1146,3592–3631` |
+| Antigravity 的 Gemini 动作 | 处理系统身份表述、缺失时前置默认提示，再清理字段、调和混合工具、补关联编号，按模型处理签名。特定 400 还要求开启签名修正、命中相应错误、正文带签名且非 Claude，才进入另一次清理重试 | `antigravity_gateway_gemini.go:128–154,238–267`、`antigravity_gateway_service.go:695–750` |
+
+**全局提示开关的例外。** `enable_identity_patch` 缺省开，`identity_patch_prompt` 提供配置文本。通用选项构造会读设置，但 Claude 和部分兼容入口重新置为开，Gemini 原生分支直接执行自己的默认补丁函数。关闭全局开关不等价于所有路由停止注入。Antigravity 的 UA 版本另由后台合法值、环境默认、内置默认依次解析，独立于 Gemini CLI 使用的 UA。见 `S/setting_parse.go:808–813`、`antigravity_gateway_service.go:598–599`、`antigravity_gateway_claude.go:96`、`antigravity_gateway_compat.go:359`、`wire.go:835`、`setting_gateway_runtime.go:241–280`、`../pkg/antigravity/oauth.go:81–152`。
+
+### 4.2 CPA
+
+1. **原生 Gemini。** `C/gemini_executor.go:156–220,353–390,1179,1464–1470` 做协议翻译、图像参数与输出边界处理、签名整理、角色修正、条件式重放和最终 payload 规则。通用 Gemini 头助手调用授权属性覆写，未在这里统一成 Gemini CLI。Interactions 另补专属请求头与修订信息，见同文件 `890–903,983–996`。
+2. **角色边界。** `C/helps/gemini_content_turns.go:8–49,84–140` 检测首轮为 model 或 assistant 时可前置空用户轮。尾部模型轮有补空用户轮逻辑，一般保留末尾函数响应，嵌套媒体存在例外。生成主线跳过对计数动作的尾轮补齐。即使没有「身份提示」开关，消息数组仍可能变化。
+3. **签名来源。** `C/gemini_executor.go:1354–1381` 中 `allow_vertex_signatures` 先看授权属性，再看布尔元数据，缺省关。外部配置拼作 `allow-vertex-signatures`，见 `C根/config.example.yaml:739,799`。Vertex 执行器另用其目标策略，见 `gemini_vertex_executor.go:521–555`。`C根/internal/signature/gemini_sanitize.go:34–58,81–106,261–353` 依目标、块类型、是否首个函数调用选择保留、替换或移除，兼顾字段拼写规范。重放改变请求后还要再检查签名。某些兼容替换属于旧实现的容错，NextAPI 不接受占位签名作为归属证据。
+4. **Antigravity。** `C/antigravity_executor_request.go:388–408,722–728,810–888,1328–1378,1860–1886` 先统一会话字段与包装，再按目标处理工具 schema 和重放。出站 UA 有授权级取值，缺失时可用配置的平台信息和内置逻辑。头处理包含项目归属、受限原生头、附加头与授权属性，`helps/antigravity_headers.go:32` 仅接收指定的请求理由和共享类型字段。回退与续接在同文件 `524,634` 有各自的规则终结点。
+
+## 5. 横向机制与错判排查
+
+### 5.1 配置粒度与最后写入者
+
+| 观察点 | 生效方式 | 排查时应比较的两个阶段 |
+|---|---|---|
+| S 的 Anthropic Beta | `S/settings_view.go:545–584`、`gateway_upstream_request.go:781–842,883–915,963`。按全局或授权类别、特性、模型白名单和未命中回退动作，允许通过、过滤、阻断。规则过滤还要合并内置删除集合 | 入口请求的能力集合与最终出站集合。被删除能力若仍有依赖字段，会触发正文清理 |
+| S 的特殊目标会话 | `S/openai_opencode_session.go:66–158`。转换前保留已验证的会话线索。满足目标条件时优先调用者头，再看原正文缓存键或用户元数据、已有覆写，缺失才使用临时标识 | 原协议会话来源与最终目标所需头。不要把该专用行为外推到所有上游 |
+| C 的通用 OpenAI 兼容端点 | `C/openai_compat_executor.go:43–47,118–205` 优先使用已有或可取的 UA，再有兼容端点缺省值及自定义头。它与 Codex 的最终强制覆盖分属不同执行器 | 目标执行器与来访协议。相同 Responses 输入可以走不同出口 |
+| C 的通用头覆写 | `C根/internal/util/header_helpers.go:46–84,147–224`。授权属性可用静态值、来访头取值和内部会话变量。特殊主机字段还会写到请求对象。提供方后续强制字段仍可覆盖 | 调用助手后的值与真正发送前的值。不能把「支持自定义头」推论成「管理员拥有最终写权限」 |
+| C 的配置作用域 | `C根/internal/config/config_v8.go:36–63,98–110`、`oauth_scope.go:9–27`。区分共享 upstream、OAuth 专属配置与单条 API Key。API Key 使用剔除 OAuth 专属项的局部视图 | 配置文件层级和当前授权类型的有效视图，尤其注意未设置与显式 false |
+| C 的 Claude 细粒度设置 | `C根/config.example.yaml:607–679,963–985,1032–1045`。提供方有 `cloak`、`header-defaults`，条目有档案、模式、严格处理、敏感词等。入口、系统前缀、缓存时间、诊断、时区和设备固定分别决策 | `C/claude_signing.go:653–697` 先取实际条目，再看 `claude_executor_cloaking.go:3561–3663` 如何与公共值合并。不能仅看示例默认值 |
+
+### 5.2 CPA 的用户规则与发送边界
+
+`C/helps/payload_helpers.go:183,277–315,606–755` 及 `C根/config.example.yaml:339–436` 支持由模型候选、源和目标协议、头与字段条件选规则。按以下顺序理解冲突。
+
+1. default、default-raw 对缺失目标补值，同字段先写者优先。执行器还传入原始翻译视图，不能只看改写后的正文判断用户是否已提供字段。
+2. override、override-raw 按顺序覆盖，后写者优先。
+3. replace 按选定文本位置或路径替换。filter 最后移除字段。原始 JSON 类型与字符串值有区别。
+4. 某些执行器追踪被规则触碰的路径，供后续结构检查或头协商使用。以普通、流式、WS、计数、回退各自的最终业务正文为单位核查。重复执行文本替换可能放大内容，签名后再改业务字段则使先前计算失去对应关系。
+
+### 5.3 TLS 层
+
+- S 的 `tls_fingerprint_profile_id` 为正时查指定模板，-1 走随机选择，启用但无法取得模板会回到内置档案。关闭时返回空选择。见 `S/tls_fingerprint_profile_service.go:137–197`、`../pkg/tlsfingerprint/dialer.go:20–60`、`../repository/http_upstream.go:246`、`gateway_forward_as_responses.go:159`。
+- C 的 `helps/utls_client.go:339–394,491–531` 按实际目标站点选传输，Anthropic 有专用握手与头顺序，ChatGPT HTTPS 有另一条传输路径，其余回到一般传输。调用点包括 `claude_executor_execute.go:363`、`claude_executor_tokens.go:306`、`codex_executor_execute.go:356`。不能从同一个客户端构造函数推断所有目标都采用同一握手，也不能据 HTTP 路径推断 WS 拨号。
+- 头、正文、传输的开关作用域不同。排查顺序应为入口与目标、授权类别、操作与传输、有效策略、正文变化、尝试绑定、最终头和响应还原。没有独立依据时，不把服务商拒绝归因给某个外观字段。
+
+<a id="ports"></a>
+
+## 6. NextAPI 的预留接口
+
+本节全为提案。下列类型名、方法和配置位只用于评审，仓库没有为它们添加实现。目标是能说明**哪一条公开协议约束要求哪一处转换**，并且能在发送前拒绝无法无损表达的请求。
+
+### 6.1 按当前代码接入
+
+| 现状 | 设计落点 |
+|---|---|
+| `N/nextapi/src/http/inference.rs:146–159,180–237` 处理访问授权、目录、路由、请求准备、执行。下游 socket 在 `http/inference/socket.rs:142–146` 复用 invoke | 建议入口只提取受支持的版本、能力意图及当前传输，传有界枚举集合。原始头、客户端宣称的身份、原始 UA 不交给调度器 |
+| `N/nextapi/src/http/inference/routing.rs:80–104` 调用 `N/providers/src/connector.rs:48–128` 的 `Protocol::prepare`，生成持有序列化正文的 Request，随后才建立 plan、认领许可 | 先检查来源格式、目标协议、模型操作是否已支持。请求级策略在准备时确定，影响成本的变化必须在计划创建前解决。可复用 Request 不能含账号相关的值 |
+| `N/inference/src/chat.rs:90–149` 用待配对与已见集合验证工具历史，要求编号唯一、参数匹配声明、未完成的调用先有结果、最终全部闭合 | 保持既有拒绝语义。合法并行结果只做目标协议所需的分组，碰撞和孤立结果在编码前失败，禁止跨请求猜测缺失调用 |
+| `N/nextapi/src/http/inference/relay.rs:112–142` 每次消费 permit，核对授权并读取材料，检查取消与租约时间，然后置 sent 并调用 infer | 提案要求单次绑定在标记已发送前完成。若绑定将来可能失败，需在该边界之前增加纯准备步骤，再交给现有连接器发送。不可把本地拒绝伪报为上游拒绝 |
+| `N/providers/src/connector.rs:184–256` 分开发送计数和推理。OpenAI 支持 Chat 与 Responses，Claude 走 Messages，GeminiChat 将 Chat 或可表达的 Responses 发往 OpenAI 兼容端点 | `N/nextapi/src/http/inference/models.rs:113–133` 的计数只接受远端 Messages 与 Responses。接口设计不能扩大到原生 Gemini、Codex 私有端点或上游 WS |
+| `N/providers/src/oauth.rs:24–38,86–100,261–277` 的 Claude 头助手也用于资源检查。现有 `anthropic_beta` 校验平台与合法头值，版本固定为 `2023-06-01` | 扩展推理策略需显式传用途，避免改到授权交换、刷新与探测。现有合法配置无新增项时保持旧行为 |
+| `N/outbound/src/lib.rs:71–81` 统一真实 UA 为 NextAPI，禁自动重定向、透明重试和环境代理，使用受限解析器 | 保留标准 TLS。适配器不接收 Client、URL、代理策略或任意头写入器，不直接发送请求 |
+
+当前落地类型是 `inference::chat::Chat`、`wire::chat::Format`、`providers::connector::Protocol` 和该模块的 `Request`。`N/inference/src/target.rs:63–87` 的通用 Target / Prepared 仍有占位函数，与 HTTP 内部的 `routing::Target` 不同。不要为挂接本提案先引入第二套执行链。
+
+### 6.2 最小 trait 草图
+
+建议在 `providers` 内部保留一个纯决策接口。由现有协议枚举静态选择，初期无插件注册表。以下是未接线的签名草图，无方法体。引入新的端口前仍应确认确实存在多个变化点。
+
+```rust
+trait ClientAdaptation {
+    fn plan(
+        &self,
+        request: &RequestFacts<'_>,
+        policy: &EffectivePolicy,
+    ) -> Result<AdaptationPlan, AdaptationError>;
+
+    fn bind(
+        &self,
+        plan: &AdaptationPlan,
+        attempt: &AttemptFacts<'_>,
+    ) -> Result<AttemptProfile, AdaptationError>;
+}
+```
+
+| 类型 | 允许携带的最小信息 | 所有权与不变量 |
+|---|---|---|
+| `RequestFacts` | 输入 Format、目标 Protocol、公开操作、入站传输、出站响应方式、目标模型能力引用、版本和 Beta 意图、已验证的工具关联摘要 | 只读，按请求存活。协议、厂商和传输各占一维。不能从 UA 推断某个账号享有特定能力 |
+| `EffectivePolicy` | 已校验的提供方配置版本、协议版本集合、允许能力、受支持的无损转换、限制 | 同一调用冻结语义与策略版本。授权有效性仍须逐次复查，策略快照不延长授权 |
+| `AdaptationPlan` | 选定的协议版本、协商结果、编码选项、需要的关联类型、有界规则编号列表 | 不含账号、可逆客户端标识或授权材料。不能改变计费模型、服务层级、输出预算、工具集合、指令角色和顺序 |
+| `AttemptFacts` | 已选连接器与账号的不透明引用、授权代次、路由修订、操作、本次可用的受信归属证明 | 来自已认领许可和既有授权检查，计数从自己的已验证上下文构造。不给决策函数原始密钥、请求头表或任意会话查询能力 |
+| `AttemptProfile` | 枚举化的版本、Beta 子集、媒体类型、已验证的关联引用和可选反向名称表 | 只在当前尝试存在。反向表跟随 Exchange 至终态或取消，不能保存在共享 Provider。若未来需序列化关联字段，只能基于原计划新建尝试副本 |
+| `AdaptationError` | 未知版本、能力冲突、工具歧义、缺归属、配置失效、预算不符等有限原因 | 错误码指向阶段与字段类别，不包含内容。映射到现有输入错误、能力不足或未发送证明，禁止发起额外重试 |
+
+**体与头的写入权。** `wire` 负责协议字段与可逆编码，`inference` 验证语义，`providers` 决定允许的出站字段并由原有认证代码最后装配。接收响应时交给现有解码器，若存在名称表，仅在工具事件的结构化字段上反向映射，禁止在整段 SSE 文本上搜索替换。无损映射以外的变化没有通用回调。将来确需公开请求签名的连接器，在自身授权层消费已经冻结的正文及规范头，签后只做传输封装。此 trait 没有签名算法参数。
+
+**头规范化约束。** 先按大小写无关的字段名分组，拒绝歧义单值及非法控制字符。只对公开允许的列表型能力按各自语法解析、去重和限量，不能对所有头统一按逗号拼接。丢弃逐跳字段及 Connection 声明的扩展字段。目标主机、授权、正文长度、压缩、会话归属和握手均由本次连接器或 HTTP 栈决定。输出媒体类型由实际采用的上游传输确定，下游流式意图只参与协议决策。
+
+**尝试与重放。** 请求计划复用，单次绑定每次重建。现有 `N/gateway/src/chat.rs:138–140` 仅在明确拒绝、输出未绑定、首次尝试且另有候选时允许重试，执行循环在 `N/gateway/src/chat/execution.rs:32`。本地适配失败标记未发送，结果未知、已绑定输出或已完成均不触发重放。换号时销毁前一次的头、反向表与关联状态，重新验证目标能否消费原语义。连接器不能静默删历史再重发。
+
+**计数一致性。** 生成与计数共用规划函数及同一份受影响字段定义，操作字段各自编码。`N/wire/src/messages/request.rs:10–20` 已从 count_request 派生生成字段，`wire/src/responses/request.rs:7,59` 有两处入口。对照系统指令、文本顺序、工具声明、参数与结果关联，允许缺少流开关与生成上限。不能表达完整输入时沿用不支持结果，不能把近似结果标为精确计数。
+
+### 6.3 配置位与错误边界
+
+在 `N/nextapi/src/integrations.rs:9–22`、`N/providers/src/oauth.rs:24–38` 和 `connector.rs:19–29` 的现有结构上，**仅预留下面的名称**。今天的解析器拒绝未知字段。未改配置的部署不迁移、不多写头、不改变正文或计数。下表缺省值表示未来评审建议。
+
+| 拟议位置 | 类型与缺省 | 约束 |
+|---|---|---|
+| 顶层 `client_adaptation` | 可选的部署上限，缺省沿用现状 | 仅声明允许的公开协议版本、能力和关联方式。禁止运行时脚本、原始头模板与任意 JSON 路径规则 |
+| `oauth.<提供方>.adaptation` | 可选，缺省继承 | 只作用于三种推理提供方。登录身份提供方不得配置。独立于授权 URL、资源检查和刷新 |
+| `adaptation.protocol_version` | `inherit` 或已登记的版本枚举 | 只在支持版本协商的目标生效。未知、过期或与请求硬性需求冲突时拒绝，禁止自动追随用户 UA |
+| `adaptation.beta_policy` | `inherit` 或经审查的特性集合 | 与原有 `anthropic_beta` 建议互斥，双配报配置错误。缺省沿用旧值，显式空集合关闭可选能力。必需能力被禁时拒绝，不能只删头 |
+| `adaptation.tool_mapping` | `strict`，可预留 `reversible` | 仅处理合法标识的目标编码限制，要求一一对应且可逆。未知工具、语义替换、编号冲突和历史缺失不得修补 |
+| `adaptation.continuation` | `request_only`，预留 `verified_parent` | 当前仅本请求历史。后者必须已有持久归属证明、有效期和失效协议才可登记，未实现时拒绝启用 |
+| `adaptation.reasoning_metadata` | `supported_only` | 仅在已支持的方向保留来源明确且目标可消费的元数据。缺失必需关联、模型族或账号不符时拒绝，不合成替代值 |
+| `models.<别名>.adaptation` | 可选的操作级限制集，缺省继承 | 模型可以收窄公开能力，不能改变提供方、目标、授权种类或价格。当前无账号行覆写、终端用户强制位或通配回退 |
+
+**合并规则。** 部署允许集 ∩ 提供方实现集 ∩ 模型与操作允许集 ∩ 已授权范围，最后检查请求必需集合是否为其子集。缺省表示继承，显式空集表示禁用可选项，缺少必需项返回能力不足。版本只选共同支持的一项。配置冲突在加载时失败，调用者声明冲突在认领前拒绝，选中账号后发现代次失效走原有授权失效路径。禁止串联「先试再删参数」的探测重试。
+
+| 原矩阵项 | 仅预留的审查位置 | 固定边界 |
+|---|---|---|
+| R15 身份、UA、客户端签名和日期 | 规划阶段记录声明版本及冲突原因，绑定阶段确认真实出口身份 | UA 沿用 NextAPI。没有模拟身份、强制 CLI、专有签名、日期钉住或共享设备标识的可启用值 |
+| Q26 工具会话与提示补丁 | 规划阶段检查工具闭合、显式指令和父资源归属，响应阶段持有本次逆映射 | 不恢复其他对话内容，不重排系统和用户角色，不附加默认提示。需要指令的调用者显式提交 |
+| N19 传输模板 | 连接器调用既有 outbound 边界，测试验证出口策略不变 | 不提供 TLS 模板选择或自定义握手回调 |
+
+**可观测性。** 每次决策仅记录操作、目标协议、策略修订、阶段、有限规则编号、动作和结果。指标按有界维度聚合。复用现有调用编号做内部追踪，不把用户、账号、会话、模型自由文本或原始 UA 用作指标标签。禁止记录原始头值、提示、工具参数或结果、签名、归属材料和缓存键。诊断只能回答哪条约束生效，不能反向重建用户对话。
+
+<a id="checks"></a>
+
+## 7. 可复核的测试与后续接入顺序
+
+### 7.1 阅读参考实现时的反例
+
+以下为参考仓库已有测试定位，本次仅静态核对。测试用来找反例，NextAPI 应自行构造输入和预期。
+
+| 待证伪的判断 | 对照点 |
+|---|---|
+| S 透传且 off 后会话原样出站 | `S/openai_codex_fingerprint_test.go:895` 检查关闭后仍有隔离 |
+| S 任何日期字符串都改 | `S/../pkg/anthropicfp/dateline_test.go:160,241` 检查提醒区和多个提醒区，结合实现检查区外不变 |
+| C 设了 OAuth UA 仍无条件使用内置值 | `C/codex_oauth_cloaking_headers_issue9167_test.go:12` 对照 `codex_websockets_executor_test.go:1752` 的默认分支 |
+| C 的 WS 修复缓存收到一帧就永久生效 | `C根/sdk/api/handlers/openai/openai_responses_websocket_replay_sanitize_test.go:126` 对照同目录 `openai_responses_websocket_test.go:7017` 的修复后去重 |
+| C 所有 Claude 请求都重建同样的提示 | `C/claude_cloaked_date_pin_test.go:737` 与 `claude_prompt_cache_options_test.go:864` 分看续轮日期和计数断点 |
+| Gemini 平行工具的签名处理完全相同 | `C根/internal/signature/gemini_sanitize_test.go:75,705` 分看首项和 Vertex 目标 |
+
+### 7.2 NextAPI 契约样本
+
+所有样本使用独立生成的非敏感输入与本地接收器。只比较有业务意义的字段、归属证明和事件顺序，绝不依赖参考服务在线运行。
+
+| 编号 | 变量与操作 | 必须观察到的结果 |
+|---|---|---|
+| A01 | 旧配置分别请求 Chat、Responses、Messages、GeminiChat，普通和 SSE 成对验证 | 路径、业务字段、真实 UA、协议版本、现有 Beta、媒体协商、用量均与既有基线一致。未声明能力仍拒绝 |
+| A02 | 同一输入更换 UA、大小写、重复头、来源声明及未获准的转发头 | 不改变账号资格、价格、模型、指令、工具和目标地址。相冲突的受支持单值拒绝，未授权字段不上行 |
+| A03 | 必需 Beta 被禁、两个配置源冲突、向不支持的目标声明版本、未登记的策略值 | 分别在配置或规划阶段失败，零上游请求。已有单独的 Claude Beta 配置仍按原契约工作 |
+| A04 | 同一组显式工具并行调用，结果逆序返回，名称编码发生碰撞 | 合法编号按关联还原，工具结果不串位，碰撞拒绝。SSE 分片与非流聚合得到同一调用序列 |
+| A05 | 结果缺编号、重复编号、历史未闭合、前一请求恰有同名工具 | 不拼接、不补参、不转普通文本。保持 `Chat::valid_history` 的拒绝行为 |
+| A06 | 相同会话提示分别由两个调用主体、两个组、两个账号代次提交 | 不共享内容、反向映射、缓存归属或前序响应。若将来登记父引用能力，逐维错配、过期、撤销、缺记录均失败 |
+| A07 | 同一输入跨午夜或时区，包含日期、提醒样式文本、角色声明、工具字符串 | 输入语义不随服务器时钟变化。无系统前缀或合成对话，不改日期，不输出客户端专有归因 |
+| A08 | 带来源的推理元数据面对不同的模型族、账号和协议方向 | 不支持的必需能力在发送前失败，不填占位、不跨账号重放，不将思考块或工具结果转成普通用户文本 |
+| A09 | 计数与生成使用相同历史，覆盖并行工具、前缀和显式指令 | 交集字段等价。GeminiChat 不伪造原生计数，授权检查与探测不携带模型会话信息 |
+| A10 | 首次明确拒绝后安全换号，另测已输出、未知受理、取消与本地绑定失败 | 合法换号只重建本次绑定，禁止重复注入或跨号沿用。其他分支无额外发送。校验既有结算及释放路径 |
+| A11 | 请求中途配置变更、授权撤销、流被取消 | 策略快照不漂移，授权不能靠旧快照延长。释放尝试状态，日志与指标不含输入内容和身份值 |
+| A12 | 来访声明传输偏好、重定向或代理意图，混用下游 WS 与上游 HTTP | 仍受原有出口策略约束。下游传输不授予未实现的上游协议，也不产生透传握手 |
+
+### 7.3 接续顺序
+
+1. 先固定旧行为。在 `wire` 与 `providers` 记录 A01、A04、A05、A09 的自建等价样本，明确现有不支持的组合。
+2. 如后续计划批准公开协议扩展，先做只读规划和配置冲突检查，以 A02、A03、A07、A08 证明无隐式内容变化。不要先建通用改写引擎。
+3. 确有按账号变化的公开能力后，再接单次绑定和响应逆映射，以 A06、A10–A12 验证隔离、重放及生命周期。没有归属存储和失效证据时，父引用保持不可选。
+4. Q26、N19、R15 的取舍若要变化，需单独修订功能矩阵、协议承诺和验收边界。本研究不改变 06 的任务状态。
