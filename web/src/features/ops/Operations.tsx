@@ -1,57 +1,81 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from 'react-router'
+import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { api } from '../../api/http'
-import { Button } from '../../shared/ui/Button'
-import { Notice } from '../../shared/ui/Notice'
-
+import { Button } from '@/shared/ui/Button'
+import { Field } from '@/shared/ui/Field'
+import { Choices, Clock, LoadMore, Metric, PageHeader, ReadState, Records, Section, useResource } from './admin'
 import { Activity } from './Activity'
+
+const Maintenance = lazy(() => import('./Maintenance'))
 
 export function Operations() {
   const { t } = useTranslation('ops')
-  const queries = useQueryClient()
-  const ingress = useQuery({
-    queryKey: ['getIngress'],
-    queryFn: ({ signal }) => api('getIngress', {}, signal),
-    gcTime: 0,
-  })
-  return (
-    <div className="mx-auto grid max-w-4xl gap-5">
-    <section className="panel grid gap-5">
-      <h1 className="page-title">{t('ingress')}</h1>
-      {ingress.isPending && <p role="status">{t('loading', { ns: 'app' })}</p>}
-      {ingress.isError && <Notice kind="danger" title={t('unavailable', { ns: 'app' })} />}
-      {ingress.isSuccess && <>
-        <p role="status">{t(ingress.data.ready ? 'ready' : 'unavailable')}</p>
-        <p>{t('summary')}</p>
-        <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-          {(['unauthorized', 'forbidden', 'throttled', 'other'] as const).map(key => (
-            <div key={key}>
-              <dt className="text-sm text-secondary">{t(key)}</dt>
-              <dd className="text-xl font-semibold tabular-nums [overflow-wrap:anywhere]">{ingress.data[key].toLocaleString()}</dd>
-            </div>
-          ))}
-        </dl>
+  const [tab, setTab] = useState('runtime')
+  return <>
+    <PageHeader description={t('overviewHint')} />
+    <Choices label={t('title')} value={tab} onChange={setTab} options={[['runtime', t('runtime')], ['maintenance', t('maintenance')]]} />
+    {tab === 'runtime' ? <Overview /> : <Suspense fallback={t('app:loading')}><Maintenance /></Suspense>}
+  </>
+}
+
+function Overview() {
+  const { t } = useTranslation('ops')
+  const ingress = useResource('getIngress', {})
+  const metrics = useResource('operatingMetrics', {})
+  const ops = useResource('getOperations', {})
+  const { current } = metrics.data ?? {}
+  return <>
+    <Section title={t('ingress')} action={<Button intent="secondary" label={t('refresh')}
+      busy={ingress.isFetching || metrics.isFetching || ops.isFetching}
+      onClick={() => { void ingress.refetch(); void metrics.refetch(); void ops.refetch() }} />}>
+      <ReadState query={ingress} />
+      {ingress.data && <>
+        <p role="status" className={ingress.data.ready ? 'text-success' : 'text-destructive'}>{t(ingress.data.ready ? 'ready' : 'unavailable')}</p>
+        <p className="text-sm text-muted-foreground">{t('summary')}</p>
+        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+          {(['unauthorized', 'forbidden', 'throttled', 'other'] as const).map(key => <Metric key={key} label={t(key)}>{ingress.data?.[key]}</Metric>)}
+        </div>
       </>}
-      <Button intent="secondary" label={t('refresh')} busy={ingress.isFetching} onClick={() => {
-        void ingress.refetch()
-        void queries.invalidateQueries({ queryKey: ['getOperations'] })
-      }} />
-      <nav className="flex flex-wrap gap-x-5 gap-y-3 text-action underline">
-        <Link to="/admin/billing">{t('finance')}</Link>
-        <Link to="/admin/usage">{t('traffic')}</Link>
-        <Link to="/admin/alerts">{t('alerts')}</Link>
-        <Link to="/admin/monitor">{t('monitor')}</Link>
-        <Link to="/admin/subscriptions">{t('subscriptions')}</Link>
-        <Link to="/admin/vouchers">{t('vouchers')}</Link>
-        <Link to="/admin/pricing">{t('pricing')}</Link>
-        <Link to="/admin/groups">{t('groups')}</Link>
-        <Link to="/admin/settings/notifications">{t('settings')}</Link>
-      <Link className="text-action underline" to="/admin/audit">{t('audit')}</Link>
-      <Link className="text-action underline" to="/admin/users">{t('users')}</Link>
-      </nav>
-    </section>
-    <Activity />
-    </div>
-  )
+      <ReadState query={metrics} />
+      {current && <>
+        <div className="grid grid-cols-2 gap-4 border-t pt-4 md:grid-cols-4">
+          <Metric label={t('occupancy')}>{current.active} / {current.capacity}</Metric>
+          <Metric label="QPS">{current.qps}</Metric>
+          <Metric label={t('healthy')}>{current.healthy} / {current.accounts}</Metric>
+          <Metric label={t('online')}>{current.users}</Metric>
+        </div>
+        <Clock value={current.at} />
+      </>}
+    </Section>
+    <ReadState query={ops} />
+    {ops.data && <Activity data={ops.data} />}
+    {metrics.data && <Records caption={t('models')} rows={metrics.data.models} getRowId={m => m.platform + '/' + m.model} pageSize={10} columns={[
+      { header: t('model'), accessorFn: m => m.platform + ' · ' + m.model },
+      { header: t('requestCount'), accessorKey: 'requests' }, { header: t('failures'), accessorKey: 'failed' },
+      { header: t('pending'), accessorKey: 'pending' }, { header: '≥ 2000 ms', accessorKey: 'at_least_2000_ms' },
+    ]} />}
+    <Events />
+  </>
+}
+
+function Events() {
+  const { t } = useTranslation('ops')
+  const [source, setSource] = useState('')
+  const [before, setBefore] = useState('')
+  const events = useResource('systemEvents', { query: { ...source && { source }, ...before && { before } } })
+  const rows = events.data?.items
+  return <Section title={t('systemEvents')} action={<Field label={t('source')} control={<select className="control" value={source}
+    onChange={e => { setSource(e.target.value); setBefore('') }}>
+    <option value="">{t('all')}</option>{['gateway','probe','maintenance'].map(k => <option key={k} value={k}>{t(k)}</option>)}
+  </select>} />}>
+    <ReadState query={events} />
+    {events.data && <p className="text-sm text-muted-foreground">{t('lastSample')} · <Clock value={events.data.last_sample} />
+      {events.data.writer_fresh === false && ' · ' + t('app:stale')}</p>}
+    {rows && <>
+      <Records rows={rows} caption={t('systemEvents')} getRowId={r => [r.at, r.source, r.event, r.resource].join()} columns={[
+        { header: t('time'), cell: ({ row }) => <Clock value={row.original.at} /> },
+        { header: t('source'), accessorKey: 'source' }, { header: t('action'), accessorKey: 'event' }, { header: t('subject'), accessorKey: 'resource' },
+      ]} />
+      <LoadMore cursor={rows.length === 100 ? rows.at(-1)?.at : undefined} next={setBefore} back={before ? () => setBefore('') : undefined} />
+    </>}
+  </Section>
 }

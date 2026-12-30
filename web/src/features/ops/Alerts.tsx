@@ -1,69 +1,71 @@
-import { useMutation } from '@tanstack/react-query'
+import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { api, type Schema } from '../../api/http'
-import { useRead } from '../../api/useRead'
-import { Field } from '../../shared/ui/Field'
-import { Button } from '../../shared/ui/Button'
-import { RequestStatus } from '../../shared/ui/RequestStatus'
+import type { Schema } from '@/api/http'
+import { Button } from '@/shared/ui/Button'
+import { Field } from '@/shared/ui/Field'
+import { Input } from '@/shared/ui/primitives/input'
+import { ListDetail, Choices, Clock, Command, PageHeader, ReadState, Records, Section, useResource } from './admin'
 
-function Rule({ rule, reload }: { rule?: Schema['AlertRule']; reload: () => void }) {
-  const { t } = useTranslation('ops')
-  const save = useMutation({
-    mutationFn: (form: FormData | null) => {
-      const header = { 'Idempotency-Key': crypto.randomUUID() }
-      if (!form) return api('acknowledgeAlert', { path: { id: rule?.id ?? '' }, body: 'delete_rule', header })
-      const mute = Number(form.get('mute'))
-      return api('setAlert', { header, body: {
-        ...rule, group_id: rule?.group_id ?? String(form.get('group')), threshold: Number(form.get('threshold')),
-        muted_until: mute === -1 ? rule?.muted_until ?? null : mute ? new Date(Date.now() + mute * 60000).toISOString() : null,
-      } })
-    },
-    onSettled: reload,
-  })
-  return <form className="grid items-end gap-3 border-t border-subtle pt-3 sm:grid-cols-3" onSubmit={event => {
-    event.preventDefault()
-    save.mutate(new FormData(event.currentTarget))
-  }}>
-    <Field label={t('group_id')} control={<input className="control" required name="group" pattern="[0-9]+" defaultValue={rule?.group_id} readOnly={!!rule} />} />
-    <Field label={t('threshold')} control={<input className="control" required name="threshold" type="number" min="1" max="1000000" defaultValue={rule?.threshold ?? 5} />} />
-    <Field label={t('mute')} control={<select className="control" name="mute">
-      {rule?.muted_until && Date.parse(rule.muted_until) > Date.now() && <option value="-1">{new Date(rule.muted_until).toLocaleString()}</option>}
-      <option value="0">{t('active')}</option><option value="60">1 h</option><option value="1440">24 h</option>
-    </select>} />
-    <div className="flex flex-wrap items-center gap-2 sm:col-span-3">
-      <Button type="submit" intent={rule ? 'secondary' : 'primary'} label={t(rule ? 'save' : 'add')} busy={save.isPending} />
-      {rule && <Button intent="danger" label={t('delete')} disabled={save.isPending} onClick={() => save.mutate(null)} />}
-      <RequestStatus state={save} />
-    </div>
-  </form>
-}
+const Reports = lazy(() => import('./Reports'))
 
 export function AlertInbox() {
   const { t } = useTranslation('ops')
-  const alerts = useRead('listAlerts', {})
-  const resolve = useMutation({
-    mutationFn: (id: string) => api('acknowledgeAlert', { path: { id }, body: 'resolve_alert', header: { 'Idempotency-Key': crypto.randomUUID() } }),
-    onSettled: () => alerts.refetch(),
-  })
-  return <div className="grid min-w-0 gap-4">
-    <h1 className="page-title">{t('alerts')}</h1>
-    <RequestStatus state={alerts} />
-    {alerts.data && <div className="grid items-start gap-4 lg:grid-cols-2">
-      <section className="panel grid min-w-0 gap-4">
-        <h2 className="text-lg font-semibold">{t('events')}</h2>
-        <RequestStatus state={resolve} />
-        {!alerts.data.events.length && <p>{t('empty', { ns: 'app' })}</p>}
-        {alerts.data.events.map(e => <div key={e.id} className="grid gap-2 border-t border-subtle pt-3">
-          <strong>{t('group_id')} {e.group_id} · {t('failed')} {e.failures}</strong>
-          <time>{new Date(e.at).toLocaleString()}</time>
-          {e.resolved ? <p>{t('resolved')}</p> : <Button intent="secondary" label={t('resolve')} disabled={resolve.isPending} onClick={() => resolve.mutate(e.id)} />}
-        </div>)}
-      </section>
-      <section className="panel grid min-w-0 gap-4">
-        <h2 className="text-lg font-semibold">{t('rules')}</h2>
-        <Rule reload={alerts.refetch} />
-        {alerts.data.rules.map(rule => <Rule key={rule.id + '/' + rule.revision} rule={rule} reload={alerts.refetch} />)}
-      </section>
-    </div>}
-  </div>
+  const [tab, setTab] = useState('events')
+  const [editing, setEditing] = useState('')
+  const alerts = useResource('listAlerts', {}, tab !== 'reports')
+  const rule = alerts.data?.rules.find(r => r.id === editing)
+  return <>
+    <PageHeader description={t('rules')} action={tab === 'rules' && <Button label={t('add')} intent="primary" onClick={() => setEditing('new')} />} />
+    <Choices label={t('alerts')} value={tab} onChange={setTab}
+      options={[['events', t('events')], ['rules', t('rulesTab')], ['reports', t('reports')]]} />
+    {tab === 'reports' ? <Suspense fallback={t('app:loading')}><Reports /></Suspense> : <>
+      <ReadState query={alerts} />
+      {tab === 'events' && alerts.data && <Records caption={t('events')} rows={alerts.data.events} getRowId={e => e.id} pageSize={20} columns={[
+        { header: t('time'), cell: ({ row }) => <Clock value={row.original.at} /> },
+        { header: t('group_id'), accessorKey: 'group_id' }, { header: t('failures'), accessorKey: 'failures' },
+        { header: t('rule'), cell: ({ row }) => <button type="button" className="min-h-row underline"
+          onClick={() => { setEditing(row.original.rule_id); setTab('rules') }}>#{row.original.rule_id}</button> },
+        { header: t('state'), cell: ({ row }) => row.original.resolved ? t('resolved') : <Command op="acknowledgeAlert"
+          action="resolve_alert" label={t('resolve')} invalidate={['listAlerts']}
+          params={(_, header) => ({ header, path: { id: row.id }, body: 'resolve_alert' as const })} /> },
+      ]} />}
+      {tab === 'rules' && alerts.data && <>
+        <ListDetail title={t('rulesTab')} onClose={() => setEditing('')} list={<>
+          <Records caption={t('rules')} rows={alerts.data.rules} getRowId={r => r.id ?? r.group_id} columns={[
+            { header: t('group_id'), cell: ({ row }) => <button type="button" className="min-h-row underline" onClick={() => setEditing(row.id)}>{row.original.group_id}</button> },
+            { header: t('threshold'), accessorKey: 'threshold' },
+            { header: t('mute'), cell: ({ row }) => row.original.muted_until ? <Clock value={row.original.muted_until} /> : t('active') },
+          ]} />
+        </>}>
+          {(editing === 'new' || rule) && <Rule key={editing + rule?.revision} rule={rule} close={() => setEditing('')} />}
+        </ListDetail>
+      </>}
+    </>}
+  </>
+}
+
+function Rule({ rule, close }: { rule: Schema['AlertRule'] | undefined; close: () => void }) {
+  const { t } = useTranslation('ops')
+  const { id, revision } = rule ?? {}
+  return <Section title={rule ? t('rulesTab') + ' #' + id : t('add')}>
+    <Command op="setAlert" label={t('save')} action="alert_rule" onDone={close} invalidate={['listAlerts']}
+      params={(form, header) => {
+        const mute = Number(form.get('mute'))
+        return { header, body: {
+          ...rule, group_id: rule?.group_id ?? String(form.get('group_id')), threshold: Number(form.get('threshold')),
+          muted_until: mute === -1 ? rule?.muted_until ?? null : mute ? new Date(Date.now() + mute * 60000).toISOString() : null,
+        } }
+      }}>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label={t('group_id')} control={<Input name="group_id" required pattern="[1-9][0-9]*" defaultValue={rule?.group_id} readOnly={!!rule} />} />
+        <Field label={t('threshold')} control={<Input name="threshold" type="number" required min={1} max={1000000} defaultValue={rule?.threshold ?? 5} />} />
+        <Field label={t('mute')} control={<select className="control" name="mute">
+          {rule?.muted_until && Date.parse(rule.muted_until) > Date.now() && <option value="-1">{new Date(rule.muted_until).toLocaleString()}</option>}
+          <option value="0">{t('active')}</option><option value="60">1 h</option><option value="1440">24 h</option>
+        </select>} />
+      </div>
+    </Command>
+    {id && revision && <Command op="removeAlertRule" label={t('delete')} action="remove_alert" danger invalidate={['listAlerts']}
+      confirm={t('delete') + ' #' + id} params={(_, header) => ({ header: { ...header, 'If-Match': `"${revision}"` }, path: { id } })} onDone={close} />}
+  </Section>
 }

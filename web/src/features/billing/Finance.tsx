@@ -1,56 +1,87 @@
-import { Link } from 'react-router'
+import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { api } from '../../api/http'
-import { useRead } from '../../api/useRead'
-import { CommandForm } from '../../shared/ui/CommandForm'
-import { Field } from '../../shared/ui/Field'
-import { RequestStatus } from '../../shared/ui/RequestStatus'
+import { ListDetail, Choices, Clock, Command, Details, PageHeader, ReadState, Records, Section, useMember, useResource } from '@/features/ops/admin'
+import { Field } from '@/shared/ui/Field'
+import { Input } from '@/shared/ui/primitives/input'
+
+const Tools = lazy(() => import('./FinanceTools'))
 
 export function BillingOverview() {
   const { t } = useTranslation('billing')
-  const wallets = useRead('reconcile', {})
-  return <section className="grid min-w-0 gap-4">
-    <h1 className="page-title">{t('finance')}</h1>
-    <nav className="flex flex-wrap gap-4 text-action underline">
-      <Link to="/admin/subscriptions">{t('subscriptions')}</Link>
-      <Link to="/admin/vouchers">{t('vouchers')}</Link>
-      <Link to="/admin/reviews">{t('reviews')}</Link>
-    </nav>
-    <div className="grid min-w-0 items-start gap-4 md:grid-cols-2">
-      <section className="panel grid gap-3">
-        <h2 className="font-semibold">{t('adjust')}</h2>
-        <CommandForm label={t('adjust')} confirm={t('confirmAdjustment')} submit={async (form, header) => {
-          await api('adjustBalance', { header, body: {
-            owner_id: String(form.get('user')), reason: String(form.get('reason')),
-            change: { currency: 'USD', amount: String(form.get('amount')) },
-          } })
-          await wallets.refetch()
-        }}>
-          <Field label={t('user')} control={<input className="control" name="user" inputMode="numeric" pattern="[0-9]+" required />} />
-          <Field label={t('change')} control={<input className="control" name="amount" pattern="-?[0-9]+([.][0-9]+)?" required />} />
-          <Field label={t('reason')} control={<input className="control" name="reason" required />} />
-        </CommandForm>
-      </section>
-      <section className="panel grid gap-3">
-        <h2 className="font-semibold">{t('grant')}</h2>
-        <CommandForm label={t('grant')} confirm={t('confirmGrant')} submit={(data, header) => api('grantSubscription', { header, body: {
-          user_id: String(data.get('user')), group_id: String(data.get('group')), days: Number(data.get('days')),
-          daily: { currency: 'USD', amount: String(data.get('daily')) }, timezone: String(data.get('timezone')),
-        } })}>
-          {['user','group','days'].map(name => <Field label={t(name)} key={name}
-            control={<input className="control" name={name} inputMode="numeric" pattern="[0-9]+" required />} />)}
-          <Field label={t('daily')} control={<input className="control" name="daily" inputMode="decimal" required />} />
-          <Field label={t('timezone')} control={<input className="control" name="timezone" defaultValue="UTC" required />} />
-        </CommandForm>
-      </section>
-    </div>
-    <section className="panel grid min-w-0 gap-3">
-      <h2 className="font-semibold">{t('reconciliation')}</h2>
-      <RequestStatus state={wallets} />
-      {wallets.data?.items.map(w => <div key={w.owner_id} className="flex flex-wrap justify-between gap-2 break-all">
-        <span>#{w.owner_id} · {w.booked} {w.currency} · {t('held')} {w.held}</span>
-        <span>{t(w.matched ? 'matched' : 'mismatch')}</span>
-      </div>)}
-    </section>
-  </section>
+  const { admin } = useMember()
+  const [tab, setTab] = useState('wallet')
+  return <>
+    <PageHeader description={t('financeHint')} />
+    <Choices label={t('finance')} value={tab} onChange={setTab} options={[
+      ['wallet', t('reconciliation')], ['window', t('windowChecks')],
+      ...admin ? [['limits', t('limits')], ['affiliates', t('affiliates')], ['archive', t('archive')]] as const : [],
+    ]} />
+    {tab === 'wallet' ? <Wallets admin={admin} /> : tab === 'window' ? <WindowChecks admin={admin} />
+      : admin && <Suspense fallback={t('app:loading')}><Tools tab={tab} /></Suspense>}
+  </>
+}
+
+function Wallets({ admin }: { admin: boolean }) {
+  const { t } = useTranslation('billing')
+  const wallets = useResource('reconcile', {})
+  const [id, setId] = useState('')
+  const current = wallets.data?.items.find(w => w.owner_id === id)
+  return <>
+    <ReadState query={wallets} />
+    {wallets.data && <>
+      <Clock value={wallets.data.as_of} />
+      <ListDetail title={t('user') + ' #' + id} onClose={() => setId('')} list={<>
+        <Records rows={wallets.data.items} caption={t('reconciliation')} getRowId={w => w.owner_id} pageSize={25} columns={[
+          { header: t('user'), cell: ({ row }) => <button type="button" className="min-h-row underline" onClick={() => setId(row.id)}>#{row.id}</button> },
+          { header: t('booked'), accessorFn: w => w.booked + ' ' + w.currency }, { header: t('held'), accessorKey: 'held' },
+          { header: t('status'), accessorFn: w => t(w.matched ? 'matched' : 'mismatch') },
+        ]} />
+      </>}>
+        {current && <Section key={current.owner_id} title={t('user') + ' #' + id + ' · ' + current.currency}>
+          <Details items={[[t('booked'), current.booked], [t('expectedBooked'), current.expected_booked],
+            [t('held'), current.held], [t('expectedHeld'), current.expected_held]]} />
+          {admin && current.currency === 'USD' && <Command op="adjustBalance" label={t('adjust')} action="adjust" invalidate={['reconcile']}
+            confirm={form => t('confirmAdjustment') + ' #' + id + ' · ' + form.get('change') + ' USD'}
+            params={(form, header) => ({ header, body: { owner_id: id, reason: String(form.get('reason')),
+              change: { currency: current.currency, amount: String(form.get('change')) } } })}>
+            <div className="grid gap-3 md:grid-cols-2">
+              <Field label={t('change')} control={<Input name="change" pattern="-?[0-9]+([.][0-9]+)?" required />} />
+              <Field label={t('reason')} control={<Input name="reason" required />} />
+            </div>
+          </Command>}
+          {admin && !current.matched && <Command op="rebuildWallet" action="rebuild" danger invalidate={['reconcile']}
+            confirm={t('rebuildWallet') + ' #' + id + ' · ' + current.expected_booked + ' ' + current.currency}
+            label={t('rebuildWallet')} params={(_, header) => ({ header, path: { id } })} />}
+        </Section>}
+      </ListDetail>
+    </>}
+  </>
+}
+
+function WindowChecks({ admin }: { admin: boolean }) {
+  const { t } = useTranslation('billing')
+  const checks = useResource('reconcileWindows', {})
+  const [id, setId] = useState('')
+  const current = checks.data?.items.find(w => w.id === id)
+  return <>
+    <ReadState query={checks} />
+    {checks.data && <>
+      <Clock value={checks.data.as_of} />
+      <ListDetail title={t('windowChecks') + ' #' + id} onClose={() => setId('')} list={<>
+        <Records rows={checks.data.items} caption={t('windowChecks')} getRowId={r => r.id} pageSize={25} columns={[
+          { header: t('scope'), cell: ({ row }) => <button type="button" className="min-h-row underline" onClick={() => setId(row.id)}>{row.original.scope} #{row.id}</button> },
+          { header: t('period'), accessorKey: 'dimension' }, { header: t('used'), accessorKey: 'used' },
+          { header: t('held'), accessorKey: 'held' }, { header: t('status'), accessorFn: w => t(w.matched ? 'matched' : 'mismatch') },
+        ]} />
+      </>}>
+        {current && <Section title={current.scope + ' · #' + id} key={id}>
+          <Details items={[[t('used'), current.used], [t('expectedUsed'), current.expected_used],
+            [t('held'), current.held], [t('expectedHeld'), current.expected_held]]} />
+          {admin && !current.matched && <Command op="rebuildWindow" action="rebuild_window" danger invalidate={['reconcileWindows']}
+            label={t('rebuildWindow')} confirm={t('rebuildWindow') + ' · ' + current.scope + ' #' + id}
+            params={(_, header) => ({ header, path: { id } })} />}
+        </Section>}
+      </ListDetail>
+    </>}
+  </>
 }

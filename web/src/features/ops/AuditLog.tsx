@@ -6,10 +6,10 @@ import { ComplianceNotice } from './ComplianceNotice'
 export function AuditLog() {
   const { t } = useTranslation('ops')
   return (
-    <div className="mx-auto grid max-w-3xl grid-cols-1 gap-5">
+    <div className="grid min-w-0 grid-cols-1 gap-5">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="page-title">{t('audit')}</h1>
-        <Link className="text-action underline" to="/admin/ops">{t('ingress')}</Link>
+        <Link className="underline" to="/admin/ops">{t('ingress')}</Link>
       </header>
       <ComplianceNotice />
       <AuditHistory />

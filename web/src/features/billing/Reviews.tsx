@@ -1,49 +1,30 @@
-import { Link } from 'react-router'
+import { useState } from 'react'
+import { Link, useLocation } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { api, type Schema } from '../../api/http'
-import { useRead } from '../../api/useRead'
-import { Field } from '../../shared/ui/Field'
-import { CommandForm } from '../../shared/ui/CommandForm'
-import { RequestStatus } from '../../shared/ui/RequestStatus'
+import { Clock, PageHeader, ReadState, Records, useResource } from '@/features/ops/admin'
+import { Field } from '@/shared/ui/Field'
+import { Input } from '@/shared/ui/primitives/input'
 
 export function ReviewQueue() {
   const { t } = useTranslation('billing')
-  const list = useRead('listReviews', {})
-  return <section className="panel grid gap-4">
-    <h1 className="page-title">{t('reviews')}</h1>
-    <RequestStatus state={list} />
-    {list.data?.items.length === 0 && <p>{t('empty', { ns: 'app' })}</p>}
-    {list.data?.items.map(row => <Link className="text-action underline" key={row.call_id} to={'/admin/calls/' + row.call_id}>
-      #{row.call_id} · {row.status} · {row.reason}
-    </Link>)}
-  </section>
-}
-
-export function Resolution({ data, refresh }: { data: Schema['Diagnostic']; refresh: () => void }) {
-  const { t } = useTranslation('billing')
-  const review = data.review
-  if (review?.status !== 'open') return null
-  const choices = data.call.delivery === 'unsent' ? ['complete','not_accepted'] : ['complete']
-  return <section className="grid gap-4">
-    <h2>{t('reviews')} · {review.reason}</h2>
-    {choices.map(decision => <details key={decision}>
-      <summary className="cursor-pointer font-semibold">{t(decision)}</summary>
-      <CommandForm label={t(decision)} confirm={t('confirmReview')} submit={async (form, header) => {
-        await api('resolveReview', { path: { id: data.call.id }, header, body: {
-          decision, reason: String(form.get('reason')), evidence_ids: [String(form.get('evidence'))],
-          units: form.has('units') ? Number(form.get('units')) : null,
-          input_units: form.has('input') ? Number(form.get('input')) : null,
-        } })
-        refresh()
-      }}>
-        <Field label={t('evidence')} control={<input className="control" name="evidence" required />} />
-        <Field label={t('reason')} control={<input className="control" name="reason" required />} />
-        {decision === 'complete' && <>
-          <Field label={t('units')} control={<input className="control" name="units" type="number" min={review.confirmed_units ?? 0} required />} />
-          {review.requires_input && <Field label={t('input')} control={<input className="control" name="input" type="number" min={0}
-            defaultValue={review.confirmed_input ?? ''} readOnly={review.confirmed_input != null} required />} />}
-        </>}
-      </CommandForm>
-    </details>)}
-  </section>
+  const list = useResource('listReviews', {})
+  const location = useLocation()
+  const focusId = typeof location.state?.focus === 'string' ? location.state.focus : undefined
+  const [search, setSearch] = useState<string>(() => typeof location.state?.filter === 'string' ? location.state.filter : '')
+  const rows = list.data?.items.filter(row => [row.call_id, row.reason, row.status].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
+  return <>
+    <PageHeader title={t('reviews')} description={list.data && <Clock value={list.data.as_of} />} />
+    <ReadState query={list} />
+    {rows && <>
+      <Field label={t('reviewSearch')} control={<Input className="max-w-lg" type="search" value={search} onChange={e => setSearch(e.target.value)} />} />
+      <Records focusId={search === location.state?.filter ? focusId : undefined} key={search} caption={t('reviewQueue')} rows={rows} getRowId={r => r.id} pageSize={20}
+        sortBy={{ created: r => r.created_at }} columns={[
+          { header: t('call'), cell: ({ row: { original: r } }) => <Link data-focus-id={r.call_id} className="inline-flex min-h-row items-center font-mono"
+            state={{ origin: location.pathname, filter: search }} to={`/admin/calls/${encodeURIComponent(r.call_id)}`}>#{r.call_id}</Link> },
+          { header: t('status'), accessorKey: 'status' }, { header: t('reason'), accessorKey: 'reason' },
+          { header: t('units'), accessorFn: r => r.confirmed_units ?? '—' },
+          { id: 'created', header: t('created'), accessorKey: 'created_at', cell: ({ row }) => <Clock value={row.original.created_at} /> },
+        ]} />
+    </>}
+  </>
 }

@@ -1,55 +1,83 @@
-import { useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { useMutation } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { api, type Schema } from '../../api/http'
-import { Button } from '../../shared/ui/Button'
-import { Field } from '../../shared/ui/Field'
-import { RequestStatus } from '../../shared/ui/RequestStatus'
+import { api, type Output, type Schema } from '@/api/http'
+import { Clock, Command, Records } from '@/features/ops/admin'
+import { Button } from '@/shared/ui/Button'
+import { Field } from '@/shared/ui/Field'
+import { Input } from '@/shared/ui/primitives/input'
+import { RequestStatus } from '@/shared/ui/RequestStatus'
 
-export function Capacity({ accounts }: { accounts: Schema['AccountView'][] }) {
+interface Props {
+  accounts: Schema['AccountView'][]
+  selected: ReadonlyMap<string, string>
+  clear: () => void
+  done: (rows: Output<'changeAccounts'>) => void
+}
+
+export function Batch({ accounts, selected, clear, done }: Props) {
   const { t } = useTranslation('accounts')
-  const cache = useQueryClient()
+  const [capacity, setCapacity] = useState('')
+  const [enabled, setEnabled] = useState('')
+  const [expired, setExpired] = useState(false)
+  const [refreshed, setRefreshed] = useState<Output<'refreshAccounts'>>([])
+  const items = Array.from(selected, ([id, revision]) => ({ id, revision }))
+  const ids = [...selected.keys()]
+  const targets = accounts.filter(a => selected.has(a.id))
+  const stale = targets.length !== selected.size || targets.some(a => a.revision !== selected.get(a.id))
+  const canRefresh = ids.length <= 16 && targets.every(a => a.configured && a.access_mode === 'oauth')
   const preview = useMutation({
-    mutationFn: async (form: FormData) => {
-      const changes = { capacity: Number(form.get('capacity')) }
-      const targets = form.getAll('selected')
-      const items = accounts.filter(a => targets.includes(a.id)).map(({ id, revision }) => ({ id, revision }))
-      const plan = await api('previewAccounts', { body: { changes, selection: { kind: 'explicit', items } } })
-      return { plan, changes, intent: crypto.randomUUID() }
+    gcTime: 0,
+    mutationFn: async (changes: Schema['AccountPatch']) => {
+      const plan = await api('previewAccounts', { body: { selection: { kind: 'explicit', items }, changes } })
+      return { plan, changes }
     },
   })
-  const apply = useMutation({
-    mutationFn: async ({ plan, changes, intent }: NonNullable<typeof preview.data>) =>
-      api('changeAccounts', { header: { 'Idempotency-Key': intent }, body: { changes, snapshot: plan.snapshot, revision: plan.revision } }),
-    onSettled: () => cache.invalidateQueries({ queryKey: ['accounts'] }),
-  })
-  const [count, setCount] = useState(0)
   const proposal = preview.data
-  return <details className="panel min-w-0">
-    <summary className="cursor-pointer font-semibold">{t('batch')}</summary>
-    <form className="mt-3 grid gap-3" onSubmit={e => {
-      e.preventDefault()
-      if (proposal) apply.mutate(proposal)
-      else preview.mutate(new FormData(e.currentTarget))
-    }}>
-      <fieldset className="grid min-w-0 gap-3" disabled={preview.isPending || apply.isPending} onChange={e => {
-        setCount(e.currentTarget.querySelectorAll('input:checked').length)
-        preview.reset()
-        apply.reset()
+  useEffect(() => {
+    if (!proposal) return
+    const timer = window.setTimeout(() => setExpired(true), Date.parse(proposal.plan.expires_at) - Date.now())
+    return () => window.clearTimeout(timer)
+  }, [proposal])
+  return <div className="grid min-w-0 grid-cols-1 gap-3 border-b pb-4">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <strong role="status">{t('selected', { count: selected.size })}</strong>
+      <Button intent="secondary" label={t('clear')} onClick={clear} />
+    </div>
+    {stale ? <p role="alert">{t('stale')}</p> : <>
+      <form onChange={() => { preview.reset(); setExpired(false) }} onSubmit={event => {
+        event.preventDefault()
+        if (!(capacity || enabled) || preview.isPending || stale || selected.size < 1 || selected.size > 100) return
+        setExpired(false)
+        preview.mutate({ ...capacity && { capacity: Number(capacity) }, ...enabled && { enabled: enabled === 'true' } })
       }}>
-        <div className="grid max-h-48 gap-2 overflow-auto sm:grid-cols-2">
-          {accounts.map(a => <label className="break-all" key={a.id}>
-            <input name="selected" type="checkbox" value={a.id} /> {a.name} · {a.capacity}
-          </label>)}
-        </div>
-        <Field label={t('capacity')} control={<input className="control" name="capacity" type="number" min={1} required />} />
-      </fieldset>
-      {proposal && <p>{proposal.plan.affected} · {t('capacity')} → {proposal.changes.capacity}</p>}
-      <Button label={proposal ? t('apply') : t('preview', { count })} type="submit" intent="secondary"
-        busy={apply.isPending || preview.isPending} disabled={!count || count > 100 || apply.isSuccess} />
+        <fieldset disabled={preview.isPending} className="grid min-w-0 items-end gap-3 md:grid-cols-[1fr_1fr_auto]">
+          <Field label={t('state')} control={<select className="control" value={enabled} onChange={e => setEnabled(e.target.value)}>
+            <option value="">{t('unchanged')}</option><option value="true">{t('active')}</option><option value="false">{t('paused')}</option>
+          </select>} />
+          <Field label={t('capacity')} control={<Input type="number" value={capacity} min={1} onChange={e => setCapacity(e.target.value)} placeholder={t('unchanged')} />} />
+          <Button type="submit" label={t('preview', { count: selected.size })} intent="secondary" disabled={!capacity && !enabled} />
+        </fieldset>
+      </form>
+      {!capacity && !enabled && <p className="text-sm text-muted-foreground">{t('emptyChange')}</p>}
       <RequestStatus state={preview} />
-      <RequestStatus state={apply} />
-      {apply.isSuccess && <p role="status">{t('affected', { count: proposal?.plan.affected })}</p>}
-    </form>
-  </details>
+      {expired && <p role="alert">{t('expired')}</p>}
+      {proposal && !expired && <>
+        <p role="status">{t('plan', { count: proposal.plan.affected })} · {t('expires')} <Clock value={proposal.plan.expires_at} /></p>
+        <p className="text-sm">{t('state')} · {enabled ? t(enabled === 'true' ? 'active' : 'paused') : t('unchanged')}
+          {' / '}{t('capacity')} · {capacity || t('unchanged')}</p>
+        <Command key={proposal.plan.snapshot} op="changeAccounts" action="batch" label={t('apply')} invalidate={['listAccounts', 'getAccount']}
+          params={(_, header) => Date.parse(proposal.plan.expires_at) > Date.now() ? { header, body: {
+            changes: proposal.changes, snapshot: proposal.plan.snapshot, revision: proposal.plan.revision,
+          } } : null} onConflict={() => preview.reset()} onDone={done} confirm={t('verify', { ids: ids.join(', ') })} />
+      </>}
+      {canRefresh ? <Command op="refreshAccounts" repeatable label={t('refreshBatch')} params={() => ({ body: { account_ids: ids } })}
+        invalidate={['authorizationStatus', 'accountMonitor']} onDone={setRefreshed} confirm={t('refreshBatch') + ' · ' + ids.join(', ')} />
+        : <p className="text-sm text-muted-foreground">{t('refreshLimit')}</p>}
+    </>}
+    {refreshed.length > 0 && <Records caption={t('refreshBatch')} rows={refreshed} getRowId={r => r.account_id} columns={[
+      { header: t('name'), accessorKey: 'account_id' },
+      { header: t('state'), accessorFn: r => r.outcome === 'checked' ? r.health.status : r.error },
+    ]} />}
+  </div>
 }

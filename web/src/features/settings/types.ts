@@ -1,21 +1,11 @@
-import type { Schema } from '../../api/http'
-import type { FieldGroup, RevisionConflict } from '../../shared/forms'
+import type { Schema } from '@/api/http'
 
-export type SettingSections = {
-  site: { title: string; documentation: string; menus: string[]; legalRevision: string }
-  identity: { registration: boolean; providers: string[]; challenges: string[]; defaults: string[] }
-  mail: { configured: boolean; language: string; templates: string[] }
-  gateway: { operations: string[]; concurrency: number; moderation: string; destinations: string[] }
-  billing: { priceSources: string[]; plans: string[]; noticeThreshold: Schema['Money'] }
-  operations: { retentionDays: number; alerts: string[]; storagePurposes: string[]; backupEnabled: boolean }
-}
+export type SettingSection = Extract<Schema['Section'], 'site' | 'billing' | 'gateway'>
+export const fields = { site: 'title', billing: 'orders_open', gateway: 'admission_open' } as const
 
-export interface SectionSpec<S extends Schema['Section']> {
-  section: S
-  readAction: string
-  writeAction: string
-  revision: string
-  groups: FieldGroup<SettingSections[S]>[]
-  project(draft: SettingSections[S]): Schema['SettingsPatch']
-  conflict?: RevisionConflict<Schema['SettingsView'], SettingSections[S]>
+export function settingValue(view: Schema['SettingsView'], section: SettingSection) {
+  const field = view.fields.find(item => item.name === fields[section])
+  if (view.section !== section || field?.kind !== 'value') return
+  if (section === 'site' && typeof field.value === 'string') return field.value
+  if (section !== 'site' && typeof field.value === 'boolean') return field.value
 }

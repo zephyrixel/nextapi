@@ -1,1 +1,2 @@
-export { Connected as AccountList, Connected as ProxyList } from './Connected'
+export { AccountList } from './Connected'
+export { ProxyList } from './Proxies'
