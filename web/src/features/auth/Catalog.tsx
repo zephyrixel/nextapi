@@ -1,51 +1,106 @@
-import { profiles } from '../../api/generated/profiles'
 import { useState } from 'react'
-import { Link } from 'react-router'
+import type { ColumnDef } from '@tanstack/react-table'
 import { useTranslation } from 'react-i18next'
-import { useRead } from '../../api/useRead'
-import { Field } from '../../shared/ui/Field'
-import { RequestStatus } from '../../shared/ui/RequestStatus'
+import { Link, useLocation } from 'react-router'
+import type { Schema } from '@/api/http'
+import { useRead } from '@/api/useRead'
+import { Button } from '@/shared/ui/Button'
+import { DataTable } from '@/shared/ui/DataTable'
+import { Field } from '@/shared/ui/Field'
+import { Input } from '@/shared/ui/primitives/input'
+import { RequestStatus } from '@/shared/ui/RequestStatus'
+import { Capabilities } from './Capabilities'
+
+type Price = Schema['PublicPrice'] & { id: string }
+const rates = ['price', 'output', 'cached'] as const
+
+function Comparison({ rows }: { rows: Price[] }) {
+  const { t } = useTranslation('auth')
+  return <section className="grid gap-3 border-t pt-4">
+    <h3 className="font-semibold">{t('compare')} · {rows[0]?.dimension} / {rows[0]?.denominator}</h3>
+    {rates.map(field => <div key={field} className="grid gap-2">
+      <h4 className="text-sm text-muted-foreground">{t(field)}</h4>
+      <dl className="grid gap-2 md:grid-cols-3">
+        {rows.map(row => <div key={row.id} className="flex flex-wrap justify-between gap-2 rounded-control bg-muted p-3">
+          <dt>{row.model} · {row.platform}</dt>
+          <dd className="text-right tabular-nums">{row[field] ? row[field] + ' USD' : t('missing')}</dd>
+        </div>)}
+      </dl>
+    </div>)}
+  </section>
+}
+
+function Prices({ prices: published }: { prices: Schema['PublicPrice'][] }) {
+  // The public projection has no group ID. Equal rates can still be distinct rows.
+  const prices = published.map((row, index) => ({ ...row, id: JSON.stringify([row, index]) }))
+  const { t } = useTranslation('auth')
+  const [search, setSearch] = useState('')
+  const [platform, setPlatform] = useState('')
+  const [ids, setIds] = useState<string[]>([])
+  const selected = prices.filter(row => ids.includes(row.id))
+  const first = selected[0]
+  const rows = prices.filter(row => (!platform || platform === row.platform)
+    && row.model.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
+  const columns: ColumnDef<Price>[] = [
+    { id: 'compare', header: t('compare'), cell: ({ row: { original: item, id } }) => {
+      const checked = ids.includes(id)
+      const incompatible = first && (first.denominator !== item.denominator || first.dimension !== item.dimension)
+      return <input type="checkbox" aria-label={[t('compare'), item.platform, item.model, item.dimension, item.denominator].join(' ')}
+        aria-describedby="compare-hint" checked={checked} disabled={!checked && (!!incompatible || selected.length >= 3)}
+        onChange={() => setIds(checked ? ids.filter(value => value !== id) : [...ids, id])} />
+    } },
+    { id: 'model', header: t('model'), cell: ({ row }) => <div className="max-w-60 py-2">
+      <strong>{row.original.model}</strong><p className="text-muted-foreground">{row.original.platform}</p>
+    </div> },
+    { id: 'meter', header: t('meter'), cell: ({ row }) => <span>{row.original.dimension} / {row.original.denominator}</span> },
+    ...rates.map((field): ColumnDef<Price> => ({
+      id: field, header: () => <span className="block text-right">{t(field)}</span>,
+      cell: ({ row }) => <span className="block text-right tabular-nums">{row.original[field] || t('missing')}</span>,
+    })),
+  ]
+  return <section className="panel grid min-w-0 gap-4">
+    <div className="grid gap-3 md:grid-cols-2">
+      <Field label={t('search')} control={<Input type="search" value={search} onChange={e => setSearch(e.target.value)} />} />
+      <Field label={t('platform')} control={<select className="control" value={platform} onChange={e => setPlatform(e.target.value)}>
+        <option value="">{t('allPlatforms')}</option>
+        {[...new Set(prices.map(row => row.platform))].map(name => <option key={name}>{name}</option>)}
+      </select>} />
+    </div>
+    <p id="compare-hint" className="text-sm text-muted-foreground">{t('compareHint')}</p>
+    <div className="min-w-0 [&_table]:min-w-[43rem]">
+      <DataTable caption={t('publicPrices')} columns={columns} rows={rows} getRowId={row => row.id}
+        sort={[]} onSortChange={() => {}} state="ready" />
+    </div>
+    {!rows.length && (search || platform) && <Button label={t('resetFilters')} intent="secondary"
+      onClick={() => { setSearch(''); setPlatform('') }} />}
+    {first && <>
+      <Comparison rows={selected} />
+      <Button label={t('clearCompare')} intent="secondary" onClick={() => setIds([])} />
+    </>}
+  </section>
+}
 
 export function Catalog() {
   const { t } = useTranslation('auth')
-  const [operation, setOperation] = useState('chat')
-  const [selected, setSelected] = useState('')
+  const { state } = useLocation()
   const site = useRead('publicContent', {})
-  const workspace = useRead('getWorkspace', {})
-  const groups = workspace.data?.groups ?? []
-  const group = groups.find(g => g.id === selected) ?? groups[0]
-  const catalog = useRead('capabilities', { query: { ...(group && { group_id: group.id }), operation } }, !!group)
-  return <section className="panel mx-auto grid max-w-3xl gap-4">
+  const [inspect, setInspect] = useState(!!state?.fromWorkspace)
+  const session = useRead('currentUser', {}, inspect)
+  return <>
     <h1 className="page-title">{t('models')}</h1>
-    {site.data?.prices.map((r, i) => <article className="grid gap-1 break-words" key={i}>
-      <strong>{r.model} · {r.platform}</strong><span>{r.price} USD / {r.denominator} {r.dimension}</span>
-    </article>)}
-    {workspace.isError ? <Link className="text-action underline" to="/login">{t('signIn')}</Link> : <RequestStatus state={workspace} />}
-    {workspace.isSuccess && !group && <p>{t('empty', { ns: 'app' })}</p>}
-    {group && <>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label={t('group')} control={
-          <select className="control" value={group.id} onChange={e => setSelected(e.target.value)}>
-            {groups.map(g => <option key={g.id} value={g.id}>{g.name} · ×{g.price_factor}</option>)}
-          </select>
-        } />
-        <Field label={t('operation')} control={
-          <select className="control" value={operation} onChange={e => setOperation(e.target.value)}>
-            {Object.keys(profiles).map(op => <option key={op}>{op}</option>)}
-          </select>
-        } />
-      </div>
-      <RequestStatus state={catalog} />
-      {catalog.data?.entries.length === 0 && <p>{t('empty', { ns: 'app' })}</p>}
-      {catalog.data?.entries.map(entry => <article key={entry.models.join(',') + entry.transports.join(',')}
-        className="grid gap-1 break-all border-t border-subtle pt-3">
-        <h2 className="font-semibold">{entry.models.join(', ')} · {entry.platform}</h2>
-        <p>{entry.transports.join(' / ')} · {entry.billable ? t('billable') : t('unpriced')}</p>
-        {entry.limits.map(l => <p key={l.dimension}>{l.dimension} · {l.value} {l.unit}</p>)}
-        <p>{t('requiredFields')} · {entry.required_fields.join(', ')}</p>
-        {!!entry.optional_fields.length && <p>{t('optionalFields')} · {entry.optional_fields.join(', ')}</p>}
-      </article>)}
-      <Link className="text-action underline" to="/dashboard">{t('dashboard')}</Link>
-    </>}
-  </section>
+    <RequestStatus state={site} />
+    {site.isError && <Button intent="secondary" label={t('retry')} onClick={() => void site.refetch()} />}
+    {site.isSuccess && <Prices prices={site.data.prices} />}
+    <section className="panel grid gap-4">
+      <h2 className="text-lg font-semibold">{t('capabilities')}</h2>
+      {!inspect ? <div className="flex flex-wrap items-center gap-4">
+        <Button label={t('inspect')} intent="secondary" onClick={() => setInspect(true)} />
+        <Link to="/login">{t('signIn')}</Link>
+      </div> : session.isSuccess ? <Capabilities key={session.data.id + '/' + session.data.authority_revision} />
+        : <>
+          <RequestStatus state={session} />
+          {session.isError && <Link to="/login">{t('signIn')}</Link>}
+        </>}
+    </section>
+  </>
 }

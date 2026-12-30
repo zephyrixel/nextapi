@@ -1,49 +1,97 @@
 import { useTranslation } from 'react-i18next'
-import type { Schema } from '../../api/http'
+import { Link } from 'react-router'
+import type { Schema } from '@/api/http'
+import { useRead } from '@/api/useRead'
+import { Button } from '@/shared/ui/Button'
+import { Skeleton } from '@/shared/ui/primitives/skeleton'
+import { weekEnding } from './window'
 
 type Bucket = Schema['Bucket']
 
-function Bars({ rows }: { rows: Bucket[] }) {
-  const { t } = useTranslation('app')
-  const max = Math.max(1, ...rows.map(row => row.calls))
-  return <ul className="grid gap-3">
-    {rows.map(row => <li key={row.day ?? row.model} className="grid gap-1">
-      <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-        <span className="break-all">{row.day ?? row.model}</span>
-        <span className="tabular-nums text-secondary">{t('callsCount', { count: row.calls })} · {row.charge_usd} USD</span>
-      </div>
-      <div aria-hidden className="h-2 overflow-hidden rounded-full bg-canvas">
-        <div className="h-full rounded-full bg-action" style={{ width: (100 * row.calls / max) + '%' }} />
-      </div>
-    </li>)}
-  </ul>
+export function Metrics({ total }: { total: Bucket | undefined }) {
+  const { t } = useTranslation('usage')
+  const wallet = useRead('getWallet', {})
+  const funds = wallet.isSuccess ? wallet.data : undefined
+  const balance = funds && funds.available + ' ' + funds.currency
+  const metrics = [
+    [t('wallet'), balance],
+    [t('app:calls'), total?.calls],
+    [t('app:settled'), total?.settled],
+    [t('debit'), total && total.charge_usd + ' USD'],
+  ] as const
+  return <dl className="panel grid grid-cols-2 gap-4 tabular-nums lg:grid-cols-4">
+    {metrics.map(([name, value], i) => <div key={name}
+      className={String(value).length > 12 ? 'col-span-2 min-w-0 lg:col-span-1' : 'min-w-0'}>
+      <dt className="text-sm text-muted-foreground">{i === 0 ? <Link to="/wallet">{name}</Link> : name}</dt>
+      <dd className="mt-1 text-xl font-semibold md:text-2xl">
+        {i === 0 && wallet.isPending ? <Skeleton className="h-8" /> : value ?? t('unknown')}
+      </dd>
+      {i === 0 && funds && <dd className="text-sm text-muted-foreground">{t('held')} · {funds.held} {funds.currency}</dd>}
+      {i === 0 && wallet.isError && <dd><Button intent="secondary" label={t('retry')} onClick={() => void wallet.refetch()} /></dd>}
+    </div>)}
+  </dl>
 }
 
-export function Summary({ usage, time }: { usage: Bucket[]; time: string }) {
-  const { t, i18n } = useTranslation('app')
-  const all = usage.find(row => !row.model && !row.day)
-  if (!all) return null
-  return <section className="panel grid min-w-0 gap-5">
-    <div className="flex flex-wrap items-baseline justify-between gap-2">
-      <h2 className="text-lg font-semibold">{t('lastSeven')}</h2>
-      <time className="text-sm text-secondary" dateTime={time}>{new Date(time).toLocaleString(i18n.language)}</time>
-    </div>
-    <dl className="grid grid-cols-2 gap-4 md:grid-cols-3">
-      {(['calls', 'settled', 'released', 'reviews', 'tokens', 'charge_usd'] as const).map(key =>
-        <div key={key} className="min-w-0">
-          <dt className="text-sm text-secondary">{t(key)}</dt>
-          <dd className="break-all text-xl font-semibold tabular-nums">{all[key]}</dd>
-        </div>)}
-    </dl>
-    {all.calls > 0 && <div className="grid min-w-0 gap-6 md:grid-cols-2">
-      <div className="grid min-w-0 content-start gap-3">
-        <h3 className="font-medium">{t('byDay')}</h3>
-        <Bars rows={usage.filter(row => row.day)} />
-      </div>
-      <div className="grid min-w-0 content-start gap-3">
-        <h3 className="font-medium">{t('byModel')}</h3>
-        <Bars rows={usage.filter(row => row.model)} />
-      </div>
-    </div>}
-  </section>
+function Breakdown({ rows }: { rows: Bucket[] }) {
+  const { t } = useTranslation('usage')
+  return <details>
+    <summary className="min-h-row cursor-pointer text-sm underline underline-offset-4">{t('breakdown')}</summary>
+    <table className="w-full text-right text-sm tabular-nums">
+      <caption className="sr-only">{t('app:byDay')}</caption>
+      <thead><tr>
+        <th scope="col" className="text-left">UTC</th>
+        <th scope="col">{t('app:calls')}</th>
+        <th scope="col">{t('app:settled')}</th>
+        <th scope="col">{t('debit')} (USD)</th>
+      </tr></thead>
+      <tbody>{rows.map(row => <tr key={row.day} className="h-row border-t">
+        <th scope="row" className="text-left font-normal">{row.day}</th>
+        <td>{row.calls}</td><td>{row.settled}</td><td>{row.charge_usd}</td>
+      </tr>)}</tbody>
+    </table>
+  </details>
+}
+
+export function Summary({ usage, as_of }: Schema['Workspace']) {
+  const { t } = useTranslation('usage')
+  const daily = usage.filter(row => row.day && !row.model).sort((a, b) => String(a.day).localeCompare(String(b.day)))
+  const models = usage.filter(row => row.model && !row.day).sort((a, b) => b.calls - a.calls)
+  const peak = Math.max(1, ...daily.map(row => row.calls))
+  const leader = models[0]
+  return <div className="grid min-w-0 gap-4 lg:grid-cols-3">
+    <section className="panel grid content-start gap-4 lg:col-span-2">
+      <h2 className="text-lg font-semibold">{t('app:byDay')} · UTC</h2>
+      <ol className="grid grid-cols-7 gap-1 text-center text-xs tabular-nums sm:gap-2">
+        {weekEnding(as_of).days.map(date => {
+          const row = daily.find(item => item.day === date)
+          return <li key={date} className="grid grid-rows-[1fr_8rem_auto] items-end gap-1">
+            <span>{row ? row.calls : <span aria-label={t('unknown')}>—</span>}</span>
+            <div aria-hidden className="flex h-full items-end justify-center border-b border-input">
+              {row && <span className="w-3/5 max-w-12 rounded-t bg-chart-1 forced-colors:bg-[Highlight]"
+                style={{ height: 100 * row.calls / peak + '%' }} />}
+            </div>
+            <time dateTime={date}>{date.slice(5)}</time>
+          </li>
+        })}
+      </ol>
+      {daily.length < 7 && <p className="text-xs text-muted-foreground">{t('missing')}</p>}
+      {daily.length > 0 && <Breakdown rows={daily} />}
+    </section>
+    <section className="panel grid min-w-0 content-start gap-3">
+      <h2 className="text-lg font-semibold">{t('app:byModel')}</h2>
+      {leader ? <p className="text-sm text-muted-foreground">{t('leader', { model: leader.model, count: leader.calls })}</p>
+        : <p>{t('unknown')}</p>}
+      <ul className="grid max-h-72 gap-4 overflow-auto text-sm tabular-nums">
+        {models.map(row => <li key={row.model} className="grid gap-1">
+          <div className="flex flex-wrap items-baseline justify-between gap-1">
+            <span>{row.model}</span><span>{t('app:callsCount', { count: row.calls })} · {row.charge_usd} USD</span>
+          </div>
+          <div aria-hidden className="h-2 rounded-full bg-muted">
+            <div className="h-full rounded-full bg-chart-2 forced-colors:bg-[Highlight]"
+              style={{ width: 100 * row.calls / (leader?.calls || 1) + '%' }} />
+          </div>
+        </li>)}
+      </ul>
+    </section>
+  </div>
 }

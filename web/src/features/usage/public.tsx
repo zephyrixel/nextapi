@@ -1,57 +1,60 @@
-import { useMutation } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
-import { Button } from '../../shared/ui/Button'
-import { Field } from '../../shared/ui/Field'
-import { RequestStatus } from '../../shared/ui/RequestStatus'
-
-interface Usage {
-  as_of: string
-  settled_calls: number
-  amount: string
-  currency: string
-  group_rpm: number
-  price_factor: string
-  timezone: string
-  limits: { period: string; remaining: string; ceiling: string; ends_at: string | null }[]
-}
+import { Button } from '@/shared/ui/Button'
+import { Field } from '@/shared/ui/Field'
+import { Input } from '@/shared/ui/primitives/input'
+import { checkUsage } from './selfCheck'
 
 export function SelfCheck() {
   const { t, i18n } = useTranslation('usage')
-  const check = useMutation({
-    gcTime: 0,
-    mutationFn: async (field: HTMLInputElement): Promise<Usage> => {
-      const headers = new Headers({ 'x-api-key': field.value.trim() })
-      field.value = ''
-      const response = await fetch('/v1/usage', { headers, credentials: 'omit', cache: 'no-store', redirect: 'error' })
-      if (!response.ok) throw new Error('unavailable')
-      return response.json()
-    },
-  })
-  const usage = check.data
-  return <section className="panel mx-auto grid max-w-lg gap-4">
+  const [usage, setUsage] = useState<Awaited<ReturnType<typeof checkUsage>>>()
+  const [state, setState] = useState<'ready' | 'loading' | 'failed'>('ready')
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
+  const format = (value: string) => new Date(value).toLocaleString(i18n.language, { timeZone: 'UTC' }) + ' UTC'
+  return <section className="panel mx-auto grid max-w-xl gap-4">
     <h1 className="page-title">{t('selfCheck')}</h1>
-    <form className="grid gap-3" onSubmit={e => {
-      e.preventDefault()
-      const field = e.currentTarget.elements.namedItem('credential')
-      if (field instanceof HTMLInputElement) check.mutate(field)
+    <form autoComplete="off" className="grid gap-3" onSubmit={async event => {
+      event.preventDefault()
+      const field = event.currentTarget.elements.namedItem('credential')
+      if (request.current || !(field instanceof HTMLInputElement)) return
+      const controller = new AbortController()
+      request.current = controller
+      setState('loading')
+      setUsage(undefined)
+      try {
+        const result = await checkUsage(field, controller.signal)
+        if (!controller.signal.aborted) {
+          setUsage(result)
+          setState('ready')
+        }
+      } catch {
+        if (!controller.signal.aborted) setState('failed')
+      } finally {
+        request.current = null
+      }
     }}>
       <Field label={t('credential')} hint={t('localOnly')} control={
-        <input name="credential" type="password" autoComplete="off" className="control" required
-          onInput={() => check.reset()} disabled={check.isPending} />
+        <Input name="credential" type="password" autoComplete="off" required disabled={state === 'loading'}
+          onInput={() => { setUsage(undefined); setState('ready') }} />
       } />
-      <Button type="submit" intent="primary" busy={check.isPending} label={t('check')} />
+      <Button type="submit" intent="primary" busy={state === 'loading'} label={t('check')} />
     </form>
-    <RequestStatus state={check} />
-    {usage && <div className="grid gap-2 break-words tabular-nums" role="status">
-      <time>{new Date(usage.as_of).toLocaleString(i18n.language)}</time>
-      <p>{t('today')} ({usage.timezone}) · {usage.settled_calls} · {usage.amount} {usage.currency}</p>
-      <p>{usage.group_rpm || '∞'} RPM · ×{usage.price_factor}</p>
-      {usage.limits.map(limit => <p key={limit.period}>
-        {limit.period} · {t('left')} {limit.remaining} / {limit.ceiling}
-        {limit.ends_at && ' · ' + new Date(limit.ends_at).toLocaleString(i18n.language)}
-      </p>)}
+    {state === 'failed' && <p role="alert" className="text-destructive">{t('checkFailed')}</p>}
+    {usage && <div className="grid gap-3 border-t pt-4 tabular-nums">
+      <h2 className="text-lg font-semibold" role="status">{t('today')} · {usage.amount} {usage.currency}</h2>
+      <p className="text-sm text-muted-foreground">{format(usage.since)} — {t('asOf')} {format(usage.as_of)}</p>
+      <p>{t('app:callsCount', { count: usage.settled_calls })} · {usage.group_rpm || '∞'} RPM · ×{usage.price_factor}</p>
+      <h3 className="font-medium">{t('limits')} ({usage.currency})</h3>
+      {usage.limits.length === 0 && <p>{t('app:empty')}</p>}
+      {usage.limits.map(limit => <div className="grid gap-1 border-t pt-2 text-sm" key={limit.period}>
+        <strong>{t('period.' + limit.period, { defaultValue: limit.period })} · {t('left')} {limit.remaining} / {limit.ceiling}</strong>
+        <p>{t('used')} {limit.used} · {t('held')} {limit.held}</p>
+        <p>{t('resetAt')} · {limit.ends_at ? format(limit.ends_at) : t('noReset')}</p>
+      </div>)}
+      <Button intent="secondary" label={t('clearResult')} onClick={() => setUsage(undefined)} />
     </div>}
-    <Link className="text-action underline" to="/home">{t('home')}</Link>
+    <Link to="/home">{t('home')}</Link>
   </section>
 }

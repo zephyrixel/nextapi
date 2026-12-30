@@ -1,50 +1,72 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
-import { api, type Schema } from '../../api/http'
-import { endpoints } from '../../api/generated/endpoints'
-import { Button } from '../../shared/ui/Button'
-import { RequestStatus } from '../../shared/ui/RequestStatus'
+import { StatusText, type StatusKind } from '@/shared/ui/StatusText'
+import { ConfirmChange, Download } from './JobActions'
+import { pending } from './queries'
 import type { JobItem } from './types'
 
-function download(item: JobItem, batch: boolean) {
-  return endpoints.downloadImages.path.replace('{grant}', item.grant_id)
-    .replace('{id}', batch ? item.batch_id : item.id).replace('{kind}', batch ? 'archive' : 'content')
+const states: Record<string, StatusKind> = {
+  queued: 'info', sending: 'info', failed: 'danger', completed: 'success',
+  deleted: 'info', review: 'warning', cancelled: 'info',
 }
 
-export function JobItems({ items }: { items: JobItem[] }) {
+export function JobItems({ items, detail, refreshing }: { items: JobItem[]; detail: boolean; refreshing: boolean }) {
   const { t, i18n } = useTranslation('jobs')
-  const cache = useQueryClient()
-  const change = useMutation({
-    mutationFn: ({ id, grant, body }: { id: string; grant: string; body: Schema['ImageOperation'] }) =>
-      api('changeImages', { path: { id, grant }, body }),
-    onSettled: () => cache.invalidateQueries({ queryKey: ['listImages'] }),
-  })
   const first = items[0]
-  if (!first) return <p>{t('empty', { ns: 'app' })}</p>
-  const pending = items.some(i => i.status === 'queued' || i.status === 'sending')
-  const complete = items.some(i => i.status === 'completed')
-  const act = (body: Schema['ImageOperation'], id = first.batch_id) => {
-    if (body === 'cancel_batch' || window.confirm(t('confirmDelete'))) change.mutate({ id, grant: first.grant_id, body })
-  }
-  return <article className="panel grid min-w-0 gap-3 break-words">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <Link to={'/jobs/' + first.batch_id} className="font-medium text-action underline">{first.model} · #{first.batch_id}</Link>
-      <div className="flex flex-wrap items-center gap-3">
-        {items.some(i => i.status === 'queued') && <Button busy={change.isPending} intent="secondary" label={t('cancel')} onClick={() => act('cancel_batch')} />}
-        {complete && !pending && <>
-          <a className="text-action underline" href={download(first, true)} download={first.batch_id + '.zip'}>{t('archive')}</a>
-          <Button intent="danger" disabled={change.isPending} label={t('clear')} onClick={() => act('delete_batch')} />
-        </>}
+  if (!first) return null
+  const active = items.filter(pending).length
+  const available = items.filter(item => item.status === 'completed')
+  const known = items.every(item => Object.hasOwn(states, item.status))
+  const label = first.model + ' · #' + first.batch_id
+  const progress = t('progress', { finished: items.length - active, total: items.length, ready: available.length })
+  return <article className="panel grid min-w-0 gap-4">
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 className="text-lg font-semibold">
+          {detail ? label : <Link to={'/jobs/' + encodeURIComponent(first.batch_id)}>{label}</Link>}
+        </h2>
+        <p className="text-sm text-muted-foreground">{t('grant')} · #{first.grant_id}</p>
       </div>
-    </div>
-    <RequestStatus state={change} />
-    {items.map(item => <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-subtle pt-2">
-      <p>#{item.id} · {t(item.status)} <span className="text-sm text-secondary">{t('expires')} {new Date(item.expires_at).toLocaleString(i18n.language)}</span></p>
-      {item.status === 'completed' && <div className="flex items-center gap-3">
-        <a className="text-action underline" href={download(item,false)} download>{t('download')}</a>
-        <Button intent="secondary" disabled={change.isPending} label={t('remove')} onClick={() => act('delete_output',item.id)} />
+      {!detail && <Link to={'/jobs/' + encodeURIComponent(first.batch_id)} aria-label={t('detail') + ' #' + first.batch_id}>
+        {t('detail')}
+      </Link>}
+    </header>
+    {known ? <div className="grid gap-2 text-sm tabular-nums">
+      <p role="status">{progress}</p>
+      <progress aria-label={progress} className="h-2 w-full accent-[var(--chart-1)]"
+        value={items.length - active} max={items.length} />
+      {items.some(item => item.status === 'review') && <p className="text-warning">{t('reviewHelp')}</p>}
+    </div> : <p role="status">{t('unknown')}</p>}
+    {detail && <>
+      {known && <div className="flex flex-wrap items-center gap-3">
+        {items.some(item => item.status === 'queued') &&
+          <ConfirmChange item={first} action="cancel_batch" disabled={refreshing} />}
+        {!active && available.length > 0 && <>
+          <Download item={first} archive />
+          <ConfirmChange item={first} action="delete_batch" disabled={refreshing} />
+        </>}
       </div>}
-    </div>)}
+      <ul className="divide-y">
+        {items.map(item => <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+          <div>
+            <div className="flex flex-wrap gap-2">
+              <span className="font-mono">#{item.id}</span>
+              <StatusText kind={Object.hasOwn(states, item.status) ? states[item.status] ?? 'warning' : 'warning'}
+                label={Object.hasOwn(states, item.status) ? t(item.status) : t('unknown')} />
+            </div>
+            <p className="text-sm text-muted-foreground">{t('expires')} <time dateTime={item.expires_at}>
+              {new Date(item.expires_at).toLocaleString(i18n.language)}
+            </time></p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <Link to={'/calls/' + encodeURIComponent(item.id)}>{t('call')}</Link>
+            {item.status === 'completed' && <>
+              <Download item={item} />
+              <ConfirmChange item={item} action="delete_output" disabled={refreshing} />
+            </>}
+          </div>
+        </li>)}
+      </ul>
+    </>}
   </article>
 }

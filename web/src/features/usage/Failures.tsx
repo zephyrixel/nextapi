@@ -1,19 +1,50 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useRead } from '../../api/useRead'
-import { RequestStatus } from '../../shared/ui/RequestStatus'
+import { Link, useLocation } from 'react-router'
+import { useRead } from '@/api/useRead'
+import { Button } from '@/shared/ui/Button'
+import { Dialog } from '@/shared/ui/Dialog'
+import { RequestStatus } from '@/shared/ui/RequestStatus'
+
+function FailureDetail({ id }: { id: string }) {
+  const { t, i18n } = useTranslation('usage')
+  const { search } = useLocation()
+  const query = useRead('myFailure', { path: { id } })
+  if (!query.isSuccess) return <>
+    <RequestStatus state={query} />
+    {query.isError && <Button intent="secondary" label={t('retry')} onClick={() => void query.refetch()} />}
+  </>
+  const row = query.data
+  return <>
+    <time dateTime={row.at}>{new Date(row.at).toLocaleString(i18n.language)}</time>
+    <p>{t('failure.' + row.category, { defaultValue: t('unknown') })} · {row.duration_ms} ms</p>
+    <Link className="underline" to={'/calls/' + encodeURIComponent(row.call_id)} state={{ from: '/usage' + search }}>
+      {t('details')}
+    </Link>
+  </>
+}
 
 export function Failures() {
   const { t, i18n } = useTranslation('usage')
   const failures = useRead('userFailures', {})
-  return <details className="panel min-w-0">
-    <summary className="cursor-pointer font-semibold">{t('failures')}</summary>
+  const [selected, setSelected] = useState('')
+  return <section className="panel grid gap-3">
+    <h2 className="text-lg font-semibold">{t('failures')}</h2>
     <RequestStatus state={failures} />
-    {failures.data?.length === 0 && <p>{t('empty', { ns: 'app' })}</p>}
-    <ul className="grid gap-2 pt-3">
-      {failures.data?.map(row => <li key={row.call_id} className="flex flex-wrap justify-between gap-2 border-t border-subtle pt-2">
-        <span>#{row.call_id} · {t('failure.' + row.category)}</span>
-        <span>{row.duration_ms} ms · {new Date(row.at).toLocaleString(i18n.language)}</span>
+    {failures.isError && <Button intent="secondary" label={t('retry')} onClick={() => void failures.refetch()} />}
+    {failures.isSuccess && !failures.data.length && <p>{t('app:empty')}</p>}
+    {failures.isSuccess && <ul className="divide-y">
+      {failures.data.map(row => <li key={row.call_id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+        <button className="min-h-row text-left underline underline-offset-4" type="button"
+          aria-haspopup="dialog" onClick={() => setSelected(row.call_id)}>
+          #{row.call_id} · {t('failure.' + row.category, { defaultValue: t('unknown') })}
+        </button>
+        <span className="text-sm tabular-nums">{row.duration_ms} ms · <time dateTime={row.at}>{new Date(row.at).toLocaleString(i18n.language)}</time></span>
       </li>)}
-    </ul>
-  </details>
+    </ul>}
+    <Dialog open={!!selected} onOpenChange={open => { if (!open) setSelected('') }}
+      title={t('failureDetail')} description={'#' + selected}>
+      {selected && <FailureDetail id={selected} />}
+    </Dialog>
+  </section>
 }

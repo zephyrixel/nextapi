@@ -1,104 +1,89 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { ConnectionGuide } from './ConnectionGuide'
-import { useState } from 'react'
-import { Link, useParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { api, type Schema } from '../../api/http'
-import { Field } from '../../shared/ui/Field'
-import { Notice } from '../../shared/ui/Notice'
-import { Button } from '../../shared/ui/Button'
-
-function KeyForm({ current }: { current?: Schema['KeyView'] }) {
-  const { t } = useTranslation('keys')
-  const workspace = useQuery({
-    queryKey: ['getWorkspace'], queryFn: ({ signal }) => api('getWorkspace', {}, signal), gcTime: 0,
-  })
-  const [operation] = useState(() => crypto.randomUUID())
-  const save = useMutation({
-    mutationFn: async (form: FormData) => {
-      const body = {
-        label: String(form.get('label')).trim(),
-        group_ids: [String(form.get('group'))],
-        address_policy: String(form.get('addresses')).split(/[\s,]+/).filter(Boolean),
-      }
-      const header = { 'Idempotency-Key': operation }
-      if (!current) return api('createKey', { header, body })
-      await api('updateKey', {
-        path: { id: current.id }, header: { ...header, 'If-Match': JSON.stringify(current.revision) }, body,
-      })
-      location.assign('/keys')
-    },
-    gcTime: 0,
-  })
-  if (save.data) return <section className="grid min-w-0 gap-3">
-    <p role="status">{t(save.data.delivery ? 'copyNow' : 'alreadyIssued')}</p>
-    {save.data.delivery && <code className="block select-all rounded-control bg-canvas p-4 break-all">{save.data.delivery}</code>}
-    <Button intent="secondary" label={t('done')} onClick={() => location.replace('/keys')} />
-  </section>
-  if (!workspace.data) return <p role="status">{t(workspace.isPending ? 'loading' : 'unavailable', { ns: 'app' })}</p>
-  if (!workspace.data.groups.length) return <p>{t('noGroup')}</p>
-  return <form className="grid min-w-0 gap-4" onSubmit={event => {
-    event.preventDefault()
-    save.mutate(new FormData(event.currentTarget))
-  }}>
-    <Field label={t('label')} required control={
-      <input className="control" name="label" maxLength={128} defaultValue={current?.label} />
-    } />
-    <Field label={t('group')} required control={
-      <select className="control" name="group" defaultValue={current?.group_ids[0]}>
-        {workspace.data.groups.map(group => <option key={group.id} value={group.id}>{group.name} · {group.platform}</option>)}
-      </select>
-    } />
-    <Field label={t('networks')} hint={t('policy')} control={
-      <textarea className="control" rows={3} name="addresses" defaultValue={current?.address_policy.join('\n')} />
-    } />
-    <Button intent="primary" type="submit" busy={save.isPending} label={t(current ? 'save' : 'create')} />
-    {save.isError && <Notice kind="danger" title={t('failed')} />}
-  </form>
-}
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
+import { useRead } from '@/api/useRead'
+import { Button } from '@/shared/ui/Button'
+import { Notice } from '@/shared/ui/Notice'
+import { RequestStatus } from '@/shared/ui/RequestStatus'
+import { ConnectionGuide } from './ConnectionGuide'
+import { KeyForm } from './KeyForm'
+import { KeyStatus, KeyTable } from './KeyTable'
+import { useKey } from './queries'
+import { Revoke } from './Revoke'
 
 export function KeyList() {
-  const { t } = useTranslation('keys')
-  const keys = useQuery({ queryKey: ['listKeys'], queryFn: ({ signal }) => api('listKeys', {}, signal), gcTime: 0 })
-  const revoke = useMutation({
-    mutationFn: (key: Schema['KeyView']) => api('revokeKey', {
-      path: { id: key.id }, header: { 'Idempotency-Key': crypto.randomUUID(), 'If-Match': JSON.stringify(key.revision) },
-    }),
-    onSettled: () => { void keys.refetch() },
-  })
-  return <div className="grid min-w-0 items-start gap-5 lg:grid-cols-2">
-    <section className="panel grid min-w-0 gap-5">
-      <h1 className="page-title">{t('title')}</h1>
-      <Link to="/dashboard" className="text-action underline">{t('back')}</Link>
-      {keys.isPending && <p role="status">{t('loading', { ns: 'app' })}</p>}
-      {(keys.isError || revoke.isError) && <Notice kind="danger" title={t('failed')} />}
-      {keys.data?.items.length === 0 && <p>{t('empty', { ns: 'app' })}</p>}
-      {keys.data?.items.map(key => <article key={key.id} className="grid min-w-0 gap-2 border-t border-subtle pt-4">
-        <h2 className="font-semibold break-all">{key.label} · #{key.id}</h2>
-        <p className="text-sm break-all text-secondary">{key.address_policy.join(', ') || t('any')}</p>
-        {key.active ? <div className="flex flex-wrap items-center justify-between gap-3">
-          <Link to={'/keys/' + key.id} className="text-action underline">{t('edit')}</Link>
-          <Button intent="danger" label={t('revoke')} disabled={revoke.isPending}
-            onClick={() => { if (window.confirm(t('confirm', { name: key.label }))) revoke.mutate(key) }} />
-        </div> : <p>{t('inactive')}</p>}
-      </article>)}
-    </section>
-    <section className="panel grid min-w-0 gap-4">
-      <h2 className="text-lg font-semibold">{t('create')}</h2>
-      <KeyForm />
+  const { t, i18n } = useTranslation('keys')
+  const [params] = useSearchParams()
+  const navigate = useNavigate()
+  const creating = params.get('create') === '1'
+  const workspace = useRead('getWorkspace', {})
+  const keys = useRead('listKeys', {}, !creating)
+  return <>
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 className="page-title" id="keys" tabIndex={-1}>{t(creating ? 'create' : 'title')}</h1>
+        <p className="text-sm text-muted-foreground">{t(creating ? 'createHelp' : 'hint')}
+          {!creating && keys.isSuccess && <time dateTime={keys.data.as_of}> · {t('updated')} {new Date(keys.data.as_of).toLocaleString(i18n.language)}</time>}</p>
+      </div>
+      {creating ? <Link to="/keys">{t('title')}</Link> : <Link className="primary-link" to="/keys?create=1">{t('create')}</Link>}
+    </header>
+    {(workspace.isError || keys.isError) && <Notice kind="danger" title={t('app:unavailable')} action={
+      <Button intent="secondary" label={t('retry')} onClick={() => {
+        if (keys.isError) void keys.refetch()
+        if (workspace.isError) void workspace.refetch()
+      }} />
+    } />}
+    {creating ? <div className="grid items-start gap-4 lg:grid-cols-[3fr_2fr]">
+      <section className="panel min-w-0">
+        {workspace.isPending && <RequestStatus state={workspace} />}
+        {workspace.isSuccess && <KeyForm groups={workspace.data.groups} close={() => void navigate('/keys', { replace: true })} />}
+      </section>
       <ConnectionGuide />
-    </section>
-  </div>
+    </div> : <>
+      {keys.isPending && <RequestStatus state={keys} />}
+      {keys.isSuccess && <KeyTable rows={keys.data.items} groups={workspace.isSuccess ? workspace.data.groups : []} refreshing={keys.isFetching} />}
+      <ConnectionGuide />
+    </>}
+  </>
 }
 
 export function KeyEditor() {
   const { t } = useTranslation('keys')
   const { id = '' } = useParams()
-  const key = useQuery({ queryKey: ['getKey', id], queryFn: ({ signal }) => api('getKey', { path: { id } }, signal), gcTime: 0 })
-  return <section className="panel mx-auto grid max-w-lg gap-4">
-    <h1 className="page-title">{t('edit')}</h1>
-    {key.data ? <KeyForm key={key.data.id + '/' + key.data.revision} current={key.data} /> :
-      <p role="status">{t(key.isPending ? 'loading' : 'unavailable', { ns: 'app' })}</p>}
-    <Link to="/keys" className="text-action underline">{t('title')}</Link>
-  </section>
+  const { state } = useLocation()
+  const navigate = useNavigate()
+  const key = useKey(id)
+  const workspace = useRead('getWorkspace', {})
+  const item = key.isSuccess ? key.data.value : undefined
+  const tag = key.data?.tag
+  const back = { replace: true, state: { list: state?.list, row: id } }
+  return <>
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <h1 className="page-title">{t(item?.active ? 'edit' : 'metadata')}</h1>
+      <Link to="/keys" {...back}>{t('title')}</Link>
+    </header>
+    <RequestStatus state={key} />
+    {(key.isError || workspace.isError) && <Button label={t('retry')} intent="secondary"
+      onClick={() => { void key.refetch(); void workspace.refetch() }} />}
+    {item && <div key={id} className="grid items-start gap-4 lg:grid-cols-[3fr_2fr]">
+      <section className="panel grid min-w-0 gap-4">
+        <div className="flex flex-wrap justify-between gap-2">
+          <h2 className="font-semibold">{item.label} · <span className="font-mono">#{item.id}</span></h2>
+          <KeyStatus item={item} />
+        </div>
+        {!item.active ? <div className="grid gap-2">
+          <p>{t('group')} · #{item.group_ids.join(', ')}</p>
+          <p>{t('quota')} · {item.quota?.amount ?? t('unlimited')}</p>
+          <p>{t('expires')} · {item.expires_at ?? t('never')}</p>
+          <p>{item.address_policy.join(', ') || t('any')}</p>
+        </div> : <>
+          <RequestStatus state={workspace} />
+          {!tag && <Notice kind="warning" title={t('app:stale')} />}
+          {workspace.isSuccess && <KeyForm current={item} tag={key.isFetching ? undefined : tag}
+            groups={workspace.data.groups} close={() => void navigate('/keys', back)} />}
+          {tag && <Revoke item={item} tag={tag} disabled={key.isFetching} />}
+        </>}
+      </section>
+      <ConnectionGuide />
+    </div>}
+  </>
 }

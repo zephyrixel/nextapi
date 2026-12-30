@@ -1,102 +1,79 @@
-import { Failures } from './Failures'
-import { useQuery, useInfiniteQuery } from '@tanstack/react-query'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, useParams } from 'react-router'
-import { api, type Schema } from '../../api/http'
-import { Button } from '../../shared/ui/Button'
-import { Notice } from '../../shared/ui/Notice'
+import { Link, useMatch } from 'react-router'
+import { useRead } from '@/api/useRead'
+import { Button } from '@/shared/ui/Button'
+import { Notice } from '@/shared/ui/Notice'
+import { RequestStatus } from '@/shared/ui/RequestStatus'
 import { Bulletins } from './Bulletins'
 import { Inbox } from './Inbox'
-import { Summary } from './Summary'
+import { CallTable } from './CallTable'
+import { History } from './History'
+import { Metrics, Summary } from './Summary'
+import { historyLink, weekEnding } from './window'
 
-function CallRow({ call }: { call: Schema['CallView'] }) {
-  const { i18n } = useTranslation('usage')
-  return <Link className="flex flex-wrap items-center justify-between gap-2 border-t border-subtle py-3 hover:underline"
-    to={'/calls/' + call.id}>
-    <span className="min-w-0 break-all">{call.model} · #{call.id}</span>
-    <time className="text-sm text-secondary">{new Date(call.created_at).toLocaleString(i18n.language)}</time>
-    <span className="tabular-nums">{call.amount === null ? call.billing_status : call.amount + ' ' + call.currency}</span>
-  </Link>
+function Recent({ asOf }: { asOf: string }) {
+  const { t } = useTranslation('usage')
+  const { from, to } = weekEnding(asOf)
+  const calls = useRead('listUsage', { query: { from, to, limit: 5 } })
+  return <section className="panel grid min-w-0 content-start gap-2">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="text-lg font-semibold">{t('recent')}</h2>
+      <Link to={historyLink({ from, to })}>{t('all')}</Link>
+    </div>
+    <RequestStatus state={calls} />
+    {calls.isError && <Button intent="secondary" label={t('retry')} onClick={() => void calls.refetch()} />}
+    {calls.isSuccess && <CallTable rows={calls.data.items} from="/dashboard" refreshing={calls.isFetching} />}
+  </section>
 }
 
-function History() {
-  const { t } = useTranslation('usage')
-  const calls = useInfiniteQuery({
-    queryKey: ['listUsage'],
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ signal, pageParam }) => api('listUsage', { query: { limit: 20, ...(pageParam && { cursor: pageParam }) } }, signal),
-    getNextPageParam: page => page.next_cursor,
-    gcTime: 0,
-  })
-  return <section className="panel grid gap-3">
-    <h2 className="text-lg font-semibold">{t('history')}</h2>
-    {calls.isError && <Notice kind="danger" title={t('unavailable', { ns: 'app' })} />}
-    {calls.data?.pages.flatMap(page => page.items.map(call => <CallRow call={call} key={call.id} />))}
-    {calls.data?.pages[0]?.items.length === 0 && <p>{t('empty', { ns: 'app' })}</p>}
-    {calls.hasNextPage && <Button intent="secondary" busy={calls.isFetching} label={t('more')}
-      onClick={() => void calls.fetchNextPage()} />}
-  </section>
+function Dashboard() {
+  const { t, i18n } = useTranslation('usage')
+  const workspace = useRead('getWorkspace', {})
+  const data = workspace.isSuccess ? workspace.data : undefined
+  const total = data?.usage.find(row => !row.day && !row.model)
+  const [show, setShow] = useState(false)
+  return <>
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 className="page-title">{t('title')}</h1>
+        <p className="text-sm text-muted-foreground">{t('app:lastSeven')} · USD
+          {data && <time dateTime={data.as_of}> · {t('asOf')} {new Date(data.as_of).toLocaleString(i18n.language, { timeZone: 'UTC' })} UTC</time>}
+        </p>
+      </div>
+      <Link className="primary-link" to="/keys?create=1">{t('create')}</Link>
+    </header>
+    <Metrics total={total} />
+    {workspace.isError && <Notice kind="danger" title={t('app:unavailable')} action={
+      <Button intent="secondary" label={t('retry')} onClick={() => void workspace.refetch()} />
+    } />}
+    {workspace.isPending && <RequestStatus state={workspace} />}
+    {total?.calls === 0 ? <section className="panel grid gap-2">
+      <h2 className="text-lg font-semibold">{t('start')}</h2>
+      <p>{t('first')}</p>
+      <Link to="/models" state={{ fromWorkspace: 'workspace' }}>{t('models')}</Link>
+    </section> : data && <Summary {...data} />}
+    <div className="grid min-w-0 items-start gap-4 xl:grid-cols-3">
+      <div className="min-w-0 xl:col-span-2">{data && <Recent asOf={data.as_of} />}</div>
+      <aside className="grid min-w-0 gap-4">
+        <Button intent="secondary" aria-expanded={show} label={t('updates')} onClick={() => setShow(!show)} />
+        {show && <><Inbox /><Bulletins /></>}
+        {data && <section className="panel grid gap-3">
+          <h2 className="text-lg font-semibold">{t('groups')}</h2>
+          {!data.groups.length && <p>{t('app:empty')}</p>}
+          {data.groups.map(group => <div key={group.id}>
+            <p className="font-medium">{group.name}</p>
+            <p className="text-sm text-muted-foreground">{group.platform} · {group.rpm || '∞'} RPM · ×{group.price_factor}</p>
+          </div>)}
+        </section>}
+      </aside>
+    </div>
+  </>
 }
 
 export function UsageOverview() {
-  const { t } = useTranslation('usage')
-  const workspace = useQuery({ queryKey: ['getWorkspace'], queryFn: ({ signal }) => api('getWorkspace', {}, signal), gcTime: 0 })
-  const wallet = useQuery({ queryKey: ['getWallet'], queryFn: ({ signal }) => api('getWallet', {}, signal), gcTime: 0 })
-  if (workspace.isPending) return <p role="status">{t('loading', { ns: 'app' })}</p>
-  if (!workspace.data) return <Notice kind="danger" title={t('unavailable', { ns: 'app' })} />
-  return <div className="grid min-w-0 gap-5">
-    <header className="flex flex-wrap items-center justify-between gap-3">
-      <h1 className="page-title">{t('title')}</h1>
-      <nav className="flex flex-wrap gap-4 text-action underline">
-        <Link to="/wallet">{t('wallet')}</Link>
-        <Link to="/models">{t('models')}</Link>
-        <Link to="/chat">{t('chat')}</Link>
-        <Link to="/jobs">{t('jobs')}</Link>
-        <Link to="/keys">{t('keys')}</Link><Link to="/purchase">{t('purchase')}</Link>
-        <Link to="/redeem">{t('redeem')}</Link><Link to="/auth/callback">{t('back')}</Link>
-      </nav>
-    </header>
-    <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[2fr_1fr]">
-      <Summary usage={workspace.data.usage} time={workspace.data.as_of} />
-      <aside className="grid min-w-0 gap-5">
-        <section className="panel grid gap-2">
-          <h2 className="text-lg font-semibold">{t('wallet')}</h2>
-          {wallet.data && <>
-            <strong className="break-all text-2xl tabular-nums">{wallet.data.available} {wallet.data.currency}</strong>
-            <span className="break-all text-sm text-secondary">{t('held')} · {wallet.data.held}</span>
-          </>}
-          {wallet.isError && <p role="alert">{t('unavailable', { ns: 'app' })}</p>}
-        </section>
-        <section className="panel grid gap-3">
-          <h2 className="text-lg font-semibold">{t('groups')}</h2>
-          {!workspace.data.groups.length && <p>{t('empty', { ns: 'app' })}</p>}
-          {workspace.data.groups.map(group => <div key={group.id} className="grid gap-1 break-all">
-            <strong>{group.name}</strong>
-            <p className="text-sm text-secondary">{group.platform} · {group.rpm || '∞'} RPM · ×{group.price_factor}</p>
-          </div>)}
-        </section>
-        <Bulletins />
-      <Inbox />
-      </aside>
-    </div>
-    <Failures />
-    <History />
-  </div>
+  return useMatch('/usage') ? <History /> : <Dashboard />
 }
 
-export function CallDetails() {
-  const { id = '' } = useParams()
-  const { t } = useTranslation('usage')
-  const query = useQuery({ queryKey: ['getCall', id], queryFn: ({ signal }) => api('getCall', { path: { id } }, signal), gcTime: 0 })
-  const call = query.data
-  if (!call) return <p role="status">{t(query.isPending ? 'loading' : 'unavailable', { ns: 'app' })}</p>
-  return <section className="panel mx-auto grid max-w-lg gap-3">
-    <h1 className="page-title">{t('history')}</h1>
-    <CallRow call={call} />
-    <p>{call.billing_status} · {call.delivery}</p>
-    {call.units?.map(row => <p key={row.dimension}>{row.dimension} · {row.value}</p>)}
-    <Link className="text-action underline" to="/dashboard">{t('back')}</Link>
-  </section>
-}
-
+export { CallDetails } from './CallTable'
 export { ChatWorkspace } from './ChatWorkspace'
