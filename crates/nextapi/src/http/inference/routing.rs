@@ -38,9 +38,9 @@ impl Deployment {
                 })
             }),
             #[cfg(feature = "fixtures")]
-            Self::Fixtures { .. } => {
-                matches!(platform, "simulated" | "compatible").then_some(Route::Fixture)
-            }
+            Self::Fixtures { .. } => (matches!(platform, "simulated" | "compatible")
+                && !matches!(operation, "embeddings" | "generateContent"))
+            .then_some(Route::Fixture),
         }
     }
 }
@@ -78,12 +78,7 @@ impl<'a> Route<'a> {
         }
     }
 
-    pub(super) fn prepare(
-        &self,
-        _platform: &str,
-        input: &Chat,
-        format: Format,
-    ) -> Result<(Target, u32)> {
+    pub(super) fn prepare(&self, _platform: &str, input: &Input) -> Result<(Target, u32)> {
         match self {
             Self::Remote {
                 provider,
@@ -91,7 +86,7 @@ impl<'a> Route<'a> {
                 model,
             } => {
                 let request = protocol
-                    .prepare(model, input, format)
+                    .prepare(model, input)
                     .ok_or(ErrorCode::Unsatisfied)?;
                 Ok((
                     Target::Remote {
@@ -103,13 +98,16 @@ impl<'a> Route<'a> {
             }
             #[cfg(feature = "fixtures")]
             Self::Fixture => {
+                let Input::Conversation(input, format) = input else {
+                    return Err(ErrorCode::Unsatisfied);
+                };
                 if !providers::simulated::SimulatedConnector::supports_history(
-                    _platform, format, input,
+                    _platform, *format, input,
                 ) {
                     return Err(ErrorCode::Unsatisfied);
                 }
                 Ok((
-                    Target::Fixture(format),
+                    Target::Fixture(*format),
                     input.max_tokens.unwrap_or(30).max(30),
                 ))
             }

@@ -5,6 +5,7 @@ mod cli;
 mod config;
 pub mod http;
 mod integrations;
+mod mail;
 mod workers;
 
 use std::sync::Arc;
@@ -39,7 +40,8 @@ pub struct Application {
     shutdown: CancellationToken,
     rejections: http::Rejections,
     tasks: TaskTracker,
-    login_budget: tokio::sync::Semaphore,
+    inflating: tokio::sync::Semaphore,
+    login_budget: Arc<tokio::sync::Semaphore>,
     lanes: http::AdmissionLanes,
     admission: Arc<tokio::sync::Semaphore>,
 }

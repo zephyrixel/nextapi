@@ -1,3 +1,21 @@
 {
-  "title": "Access management"
+  "title": "Access management",
+  "copyNow": "Copy your credential now. It will not be shown again.",
+  "alreadyIssued": "Credential already issued.",
+  "done": "Done",
+  "noGroup": "No groups assigned.",
+  "label": "Name",
+  "group": "Group",
+  "networks": "Allowed sources",
+  "policy": "One IP address or CIDR network per line. Leave blank to allow any source.",
+  "save": "Save",
+  "create": "Create credential",
+  "failed": "Request failed. Check the input and refresh the current version.",
+  "back": "Usage dashboard",
+  "any": "Any source",
+  "edit": "Edit credential",
+  "revoke": "Revoke",
+  "confirm": "Permanently revoke {{name}}?",
+  "inactive": "Inactive",
+  "endpoint": "Compatible API base"
 }

@@ -10,8 +10,108 @@ pub struct Wxpay {
     pub serial: String,
     pub platform_serial: String,
     pub api_key: String,
+    pub jsapi: Option<Jsapi>,
     private_key: Private,
     platform_key: Public,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Jsapi {
+    authorize_url: String,
+    token_url: String,
+    app_secret: String,
+}
+
+impl Jsapi {
+    pub fn valid(&self, local: bool) -> bool {
+        !self.app_secret.trim().is_empty()
+            && [&self.authorize_url, &self.token_url]
+                .iter()
+                .all(|v| outbound::endpoint(v, local).is_some_and(|u| u.query().is_none()))
+    }
+}
+
+pub struct Bridge {
+    pub app_id: String,
+    pub timestamp: String,
+    pub nonce: String,
+    pub package: String,
+    pub signature: String,
+}
+
+impl Rail {
+    fn jsapi(&self) -> Result<(&Wxpay, &Jsapi), Failure> {
+        let Channel::Wxpay(c) = &self.channel else {
+            return Err(Failure::Rejected);
+        };
+        Ok((c, c.jsapi.as_ref().ok_or(Failure::Rejected)?))
+    }
+
+    pub fn wechat_url(&self, state: &str) -> Result<String, Failure> {
+        let (wx, js) = self.jsapi()?;
+        let mut url = reqwest::Url::parse(&js.authorize_url).map_err(|_| Failure::Rejected)?;
+        url.query_pairs_mut()
+            .append_pair("appid", &wx.app_id)
+            .append_pair(
+                "redirect_uri",
+                &format!("{}/api/v2/wechat/payment/callback", self.origin),
+            )
+            .append_pair("response_type", "code")
+            .append_pair("scope", "snsapi_base")
+            .append_pair("state", state);
+        url.set_fragment(Some("wechat_redirect"));
+        Ok(url.into())
+    }
+
+    pub async fn wechat_payer(&self, code: &str) -> Result<String, Failure> {
+        let (wx, js) = self.jsapi()?;
+        let payload = json_response(self.client.get(&js.token_url).query(&[
+            ("appid", wx.app_id.as_str()),
+            ("secret", js.app_secret.as_str()),
+            ("code", code),
+            ("grant_type", "authorization_code"),
+        ]))
+        .await?;
+        let payer = field(&payload, "openid")?;
+        if payload.get("errcode").is_some() || !valid_id(payer) {
+            return Err(Failure::Rejected);
+        }
+        Ok(payer.to_owned())
+    }
+
+    pub async fn wechat_prepay(
+        &self,
+        request: ChargeRequest,
+        payer: String,
+    ) -> Result<Bridge, Failure> {
+        let (wx, _) = self.jsapi()?;
+        if request.amount != self.price
+            || request.expires_at.as_micros() <= Utc::now().timestamp_micros()
+        {
+            return Err(Failure::Rejected);
+        }
+        let mut body = wx.order(self, &request)?;
+        body["payer"] = json!({"openid":payer});
+        let v = wx
+            .call(self, "/v3/pay/transactions/jsapi", Some(body))
+            .await?;
+        let prepay = field(&v, "prepay_id")?;
+        if !valid_id(prepay) {
+            return Err(Failure::UnknownOutcome);
+        }
+        let package = format!("prepay_id={prepay}");
+        let timestamp = Utc::now().timestamp().to_string();
+        let nonce = hex::encode(rand::random::<[u8; 16]>());
+        let message = format!("{}\n{timestamp}\n{nonce}\n{package}\n", wx.app_id);
+        Ok(Bridge {
+            app_id: wx.app_id.clone(),
+            timestamp,
+            nonce,
+            package,
+            signature: wx.private_key.sign(message.as_bytes())?,
+        })
+    }
 }
 
 impl Wxpay {
@@ -77,10 +177,20 @@ impl Wxpay {
         .map_err(|_| Failure::UnknownOutcome)?;
         serde_json::from_slice(&data).map_err(|_| Failure::UnknownOutcome)
     }
-    pub async fn create(&self, rail: &Rail, o: ChargeRequest) -> Result<Checkout, Failure> {
-        let body = json!({"appid":self.app_id,"mchid":rail.instance.merchant,"description":"NextAPI",
+    fn order(&self, rail: &Rail, o: &ChargeRequest) -> Result<Value, Failure> {
+        let expiry = chrono::DateTime::from_timestamp_micros(o.expires_at.as_micros())
+            .ok_or(Failure::Rejected)?;
+        Ok(
+            json!({"time_expire":expiry.to_rfc3339_opts(chrono::SecondsFormat::Secs,false),"appid":self.app_id,"mchid":rail.instance.merchant,"description":rail.product.title,
             "out_trade_no":format!("order_{}",o.order.get()),"notify_url":rail.notify,
-            "amount":{"total":o.amount.minor_units,"currency":"CNY"}});
+            "amount":{"total":o.amount.minor_units,"currency":"CNY"}}),
+        )
+    }
+    pub async fn create(&self, rail: &Rail, o: ChargeRequest) -> Result<Checkout, Failure> {
+        if self.jsapi.is_some() {
+            return Err(Failure::Rejected);
+        }
+        let body = self.order(rail, &o)?;
         let v = self
             .call(rail, "/v3/pay/transactions/native", Some(body))
             .await?;
@@ -98,7 +208,14 @@ impl Wxpay {
         if v["appid"] != self.app_id || v["mchid"] != rail.instance.merchant {
             return Err(Invalid::WrongMerchant);
         }
-        if v["trade_state"] != "SUCCESS" || v["trade_type"] != "NATIVE" {
+        if v["trade_state"] != "SUCCESS"
+            || v["trade_type"]
+                != if self.jsapi.is_some() {
+                    "JSAPI"
+                } else {
+                    "NATIVE"
+                }
+        {
             return Err(Invalid::Unsupported);
         }
         rail.paid(

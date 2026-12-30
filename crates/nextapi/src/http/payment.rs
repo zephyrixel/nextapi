@@ -34,6 +34,14 @@ pub async fn receive(
 pub fn quote(rail: &Rail) -> Quote {
     let i = &rail.instance;
     Quote {
+        product_id: rail.product.id.clone(),
+        product_revision: rail.product_revision.clone(),
+        title: rail.product.title.clone(),
+        principal_minor: rail.product.principal_minor,
+        bonus_minor: rail.product.bonus_minor,
+        rate_ppm: rail.product.rate_ppm,
+        fee_bps: rail.product.fee_bps,
+        timeout_minutes: rail.product.timeout_minutes,
         instance_id: i.id.0 as i64,
         merchant: i.merchant.clone(),
         revision: i.revision as i64,
@@ -69,14 +77,22 @@ pub async fn create(app: &Services, owner: i64, id: i64, rail: &Rail) -> Result<
         }
         commerce::CheckoutAction::Pending => CheckoutAction::Pending,
     };
+    save_action(app, config, id, checkout.remote.as_deref(), action).await
+}
+
+async fn save_action(
+    app: &Services,
+    config: &crate::integrations::Integrations,
+    id: i64,
+    remote: Option<&str>,
+    action: CheckoutAction,
+) -> Result<()> {
     let context = format!("checkout/{id}");
     let sealed = config.seal(
         context.as_bytes(),
         serde_json::to_vec(&action).map_err(|_| ErrorCode::Unavailable)?,
     )?;
-    app.store
-        .save_checkout(id, checkout.remote.as_deref(), &sealed)
-        .await?;
+    app.store.save_checkout(id, remote, &sealed).await?;
     Ok(())
 }
 
@@ -230,4 +246,93 @@ pub async fn maintain(app: Services) {
             }
         }
     }
+}
+
+use super::{dto::ErrorEnvelope, federation::AuthorizationLink};
+
+#[utoipa::path(post,path="/api/v2/orders/{id}/wechat",operation_id="authorizePayment",
+    params(("id"=String,Path)),responses((status=200,body=AuthorizationLink),(status="default",body=ErrorEnvelope)))]
+pub async fn wechat_start(
+    State(app): State<Services>,
+    User(actor): User,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    app.store.order(actor.id, id).await?;
+    let checkout = app.store.checkout(id).await?.ok_or(ErrorCode::NotFound)?;
+    let rail = original(&app, &checkout.quote)?;
+    let state = random_value();
+    let browser = random_value();
+    let url = rail
+        .wechat_url(&state)
+        .map_err(|_| ErrorCode::Unsatisfied)?;
+    app.store
+        .begin_wechat(
+            id,
+            &session_digest(&headers)?,
+            &digest(state),
+            &digest(&browser),
+        )
+        .await?;
+    let secure = if app.origin.starts_with("https:") {
+        "; Secure"
+    } else {
+        ""
+    };
+    let cookie = format!(
+        "payment_flow={browser}; HttpOnly; SameSite=Lax; Path=/api/v2/wechat/payment/callback; Max-Age=300{secure}"
+    );
+    Ok(([("set-cookie", cookie)], Json(AuthorizationLink { url })).into_response())
+}
+
+pub async fn wechat_callback(
+    State(app): State<Services>,
+    headers: HeaderMap,
+    Query(query): Query<super::federation::Callback>,
+) -> Result<Response> {
+    let browser = cookie(&headers, "payment_flow")?.ok_or(ErrorCode::Unauthenticated)?;
+    let current = cookie(&headers, "session")?.map(digest);
+    let (id, session) = app
+        .store
+        .take_wechat(&digest(query.state), &digest(browser), current.as_deref())
+        .await?;
+    let actor = app.store.session(&session).await?;
+    app.store.order(actor.id, id).await?;
+    let redirect = axum::response::Redirect::to(&format!("/checkout/{id}"));
+    let Some(code) = query
+        .code
+        .filter(|s| !s.is_empty() && s.len() <= 512 && query.error.is_none())
+    else {
+        return Ok(redirect.into_response());
+    };
+    let config = app.integrations().ok_or(ErrorCode::NotFound)?;
+    let checkout = app.store.checkout(id).await?.ok_or(ErrorCode::NotFound)?;
+    let rail = original(&app, &checkout.quote)?;
+    let Ok(payer) = rail.wechat_payer(&code).await else {
+        return Ok(redirect.into_response());
+    };
+    let expiry = app.store.dispatch_wechat(id, &session).await?;
+    let request = commerce::ChargeRequest {
+        order: id.try_into().map_err(|_| ErrorCode::InvalidInput)?,
+        amount: rail.price.clone(),
+        expires_at: core_types::InstantUtc::from_micros(expiry.timestamp_micros())
+            .map_err(|_| ErrorCode::InvalidInput)?,
+    };
+    if let Ok(bridge) = rail.wechat_prepay(request, payer).await {
+        save_action(
+            &app,
+            config,
+            id,
+            None,
+            CheckoutAction::WechatBridge {
+                app_id: bridge.app_id,
+                timestamp: bridge.timestamp,
+                nonce: bridge.nonce,
+                package: bridge.package,
+                signature: bridge.signature,
+            },
+        )
+        .await?;
+    }
+    Ok(redirect.into_response())
 }

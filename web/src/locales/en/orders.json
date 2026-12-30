@@ -1,5 +1,8 @@
 {
   "title": "Orders",
-  "buy": "Buy USD 100 in credit",
-  "empty": "No payment methods available"
+  "buy": "Add credit",
+  "empty": "No payment methods available",
+  "credit": "Wallet credit · {{amount}}",
+  "bonus": "Includes {{amount}} bonus",
+  "terms": "Fee of {{fee}}% included · Pay within {{minutes}} min"
 }

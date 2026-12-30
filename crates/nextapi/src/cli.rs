@@ -5,7 +5,7 @@ pub async fn run() -> Result<(), &'static str> {
     let mut args = std::env::args().skip(1);
     let command = args
         .next()
-        .ok_or("expected init, serve or export-contract")?;
+        .ok_or("expected preflight, init, serve or export-contract")?;
     if args.next().is_some() {
         return Err("unexpected arguments");
     }
@@ -19,7 +19,7 @@ pub async fn run() -> Result<(), &'static str> {
             );
             return Ok(());
         }
-        "init" | "serve" => {}
+        "preflight" | "init" | "serve" => {}
         _ => return Err("unrecognized command"),
     }
     let config = Config::load()?;
@@ -29,11 +29,21 @@ pub async fn run() -> Result<(), &'static str> {
     let waiting = RedisWaitRoom::connect(&config.redis)
         .await
         .map_err(|_| "wait service unavailable")?;
-    if command == "init" {
+    if command != "serve" {
         waiting
             .ping()
             .await
             .map_err(|_| "wait service unavailable")?;
+        if command == "preflight" {
+            println!(
+                "{}",
+                store
+                    .preflight()
+                    .await
+                    .map_err(|_| "unrecognized installation")?
+            );
+            return Ok(());
+        }
         store.migrate().await.map_err(|_| "migration failed")?;
     }
     let installed = store
@@ -84,7 +94,8 @@ pub async fn run() -> Result<(), &'static str> {
         shutdown: CancellationToken::new(),
         rejections: Default::default(),
         tasks: TaskTracker::new(),
-        login_budget: tokio::sync::Semaphore::new(4),
+        inflating: tokio::sync::Semaphore::new(32),
+        login_budget: Arc::new(tokio::sync::Semaphore::new(4)),
         lanes: Default::default(),
         admission: Arc::new(tokio::sync::Semaphore::new(2048)),
     });

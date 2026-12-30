@@ -4,6 +4,8 @@ use super::*;
 pub struct Actor {
     pub id: i64,
     pub name: String,
+    pub display_name: Option<String>,
+    pub password_generation: i64,
     pub revision: i64,
     pub admin: bool,
     pub scopes: Vec<String>,
@@ -17,6 +19,7 @@ pub struct Actor {
 
 #[derive(sqlx::FromRow)]
 pub struct Grant {
+    pub address_policy: Vec<String>,
     pub quota: Option<String>,
     pub id: i64,
     pub label: String,
@@ -26,7 +29,16 @@ pub struct Grant {
     pub revision: i64,
 }
 
+pub struct NewGrant {
+    pub label: String,
+    pub group: i64,
+    pub expiry: Option<Time>,
+    pub quota: Option<core_types::Amount>,
+    pub address_policy: Vec<String>,
+}
+
 pub struct GrantChange {
+    pub address_policy: Option<Vec<String>>,
     pub quota: Option<Option<core_types::Amount>>,
     pub label: Option<String>,
     pub active: Option<bool>,
@@ -66,14 +78,7 @@ impl PgStore {
             .bind(index == 0)
             .fetch_one(&mut *tx)
             .await?;
-            sqlx::query("INSERT INTO wallets(owner_id) VALUES($1)")
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("INSERT INTO capacity VALUES('user',$1,4,120)")
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
+            Self::provision_user(&mut tx, id).await?;
             if index == 0 {
                 sqlx::query("INSERT INTO installation(administrator,rail_material) VALUES($1,$2)")
                     .bind(id)
@@ -88,6 +93,25 @@ impl PgStore {
         }
         tx.commit().await?;
         Ok(true)
+    }
+
+    /// Inspect only. A completely fresh database has no migration ledger.
+    pub async fn preflight(&self) -> Result<&'static str> {
+        let empty: bool = sqlx::query_scalar(
+            "SELECT NOT EXISTS (
+            SELECT FROM pg_class WHERE relnamespace=current_schema()::regnamespace
+              AND relkind IN ('r','p','v','m','S','f'))",
+        )
+        .fetch_one(&self.ordinary)
+        .await?;
+        if empty {
+            return Ok("empty");
+        }
+        Ok(if self.installed().await? {
+            "initialized"
+        } else {
+            "init required"
+        })
     }
 
     pub async fn installed(&self) -> Result<bool> {
@@ -108,8 +132,8 @@ impl PgStore {
             .await?)
     }
 
-    pub async fn login(&self, name: &str) -> Result<(i64, i64, String)> {
-        sqlx::query_as("SELECT id,revision,verifier FROM users WHERE name=$1 AND enabled")
+    pub async fn login(&self, name: &str) -> Result<accounts::Login> {
+        sqlx::query_as("SELECT id,revision,verifier,password_generation,verified_email FROM users WHERE name=$1 AND enabled")
             .bind(name)
             .fetch_optional(&self.ordinary)
             .await?
@@ -117,7 +141,7 @@ impl PgStore {
     }
 
     pub async fn session(&self, digest: &[u8]) -> Result<Actor> {
-        sqlx::query_as("SELECT u.id,u.name,u.revision,u.admin,u.scopes,
+        sqlx::query_as("SELECT u.id,u.name,u.display_name,u.password_generation,u.revision,u.admin,u.scopes,
             ARRAY(SELECT group_id FROM batch_groups WHERE subject=u.id AND revision=u.revision ORDER BY group_id) AS batch_groups,
             ARRAY(SELECT group_id FROM review_groups WHERE subject=u.id AND revision=u.revision ORDER BY group_id) AS review_groups,
             ARRAY(SELECT instance_id FROM order_instances WHERE subject=u.id AND revision=u.revision ORDER BY instance_id) AS order_instances,
@@ -134,8 +158,20 @@ impl PgStore {
         revision: i64,
         digest: &[u8],
         old: Option<&[u8]>,
+        generation: Option<i64>,
     ) -> Result<Actor> {
         let mut tx = self.ordinary.begin().await?;
+        // Serialize session creation and refresh with password rotation.
+        sqlx::query(
+            "SELECT id FROM users WHERE id=$1 AND enabled AND revision=$2
+            AND ($3::bigint IS NULL OR password_generation=$3) FOR SHARE",
+        )
+        .bind(user)
+        .bind(revision)
+        .bind(generation)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Error::Authentication)?;
         if let Some(old) = old {
             let deleted=sqlx::query("DELETE FROM sessions WHERE digest=$1 AND user_id=$2 AND expires_at>clock_timestamp()")
                 .bind(old).bind(user).execute(&mut *tx).await?;
@@ -158,30 +194,27 @@ impl PgStore {
     }
 
     pub async fn keys(&self, user: i64, id: Option<i64>) -> Result<Vec<Grant>> {
-        Ok(sqlx::query_as("SELECT id,label,group_id,active,expires_at,revision,(SELECT ceiling::text FROM quota_windows WHERE id=grants.window_id) quota FROM grants WHERE user_id=$1 AND ($2::bigint IS NULL OR id=$2::bigint) ORDER BY created_at DESC,id DESC")
+        Ok(sqlx::query_as("SELECT id,label,group_id,active,expires_at,revision,address_policy::text[] address_policy,(SELECT ceiling::text FROM quota_windows WHERE id=grants.window_id) quota FROM grants WHERE user_id=$1 AND ($2::bigint IS NULL OR id=$2::bigint) ORDER BY created_at DESC,id DESC")
             .bind(user).bind(id).fetch_all(&self.ordinary).await?)
     }
 
     pub async fn create_key(
         &self,
         cmd: Command,
-        label: String,
-        group: i64,
-        expiry: Option<Time>,
-        quota: Option<core_types::Amount>,
+        grant: NewGrant,
         digest: &[u8],
     ) -> Result<(i64, bool)> {
         let mut w = self.begin(cmd).await?;
         if w.fresh {
-            let r=sqlx::query("INSERT INTO grants(id,user_id,group_id,label,expires_at,digest)
-                SELECT $1,user_id,group_id,$4,$5,$6 FROM memberships WHERE user_id=$2 AND group_id=$3 AND ($5::timestamptz IS NULL OR $5>now())")
-                .bind(w.id).bind(w.command.actor).bind(group).bind(label).bind(expiry).bind(digest).execute(&mut *w.tx).await?;
+            let r=sqlx::query("INSERT INTO grants(id,user_id,group_id,label,expires_at,digest,address_policy)
+                SELECT $1,user_id,group_id,$4,$5,$6,$7::text[]::cidr[] FROM memberships WHERE user_id=$2 AND group_id=$3 AND ($5::timestamptz IS NULL OR $5>now())")
+                .bind(w.id).bind(w.command.actor).bind(grant.group).bind(grant.label).bind(grant.expiry).bind(digest).bind(grant.address_policy).execute(&mut *w.tx).await?;
             if r.rows_affected() != 1 {
                 return Err(Error::Forbidden);
             }
         }
-        if w.fresh && quota.is_some() {
-            entitlements::set_limit(&mut w.tx, w.id, quota).await?
+        if w.fresh && grant.quota.is_some() {
+            entitlements::set_limit(&mut w.tx, w.id, grant.quota).await?
         }
         let fresh = w.fresh;
         Ok((w.commit().await?, fresh))
@@ -209,9 +242,9 @@ impl PgStore {
                 entitlements::set_limit(&mut w.tx, w.id, quota).await?
             }
             sqlx::query("UPDATE grants SET label=coalesce($2,label),active=coalesce($3,active),group_id=coalesce($4,group_id),
-                expires_at=CASE WHEN $5 THEN $6 ELSE expires_at END, revoked=$7,revision=revision+1 WHERE id=$1")
+                expires_at=CASE WHEN $5 THEN $6 ELSE expires_at END, revoked=$7,address_policy=coalesce($8::text[]::cidr[],address_policy),revision=revision+1 WHERE id=$1")
                 .bind(w.id).bind(change.label).bind(change.active).bind(change.group).bind(change.expiry.is_some())
-                .bind(change.expiry.flatten()).bind(change.revoke).execute(&mut *w.tx).await?;
+                .bind(change.expiry.flatten()).bind(change.revoke).bind(change.address_policy).execute(&mut *w.tx).await?;
         }
         w.commit().await
     }

@@ -28,6 +28,7 @@ pub async fn serve(app: Services, listener: TcpListener) -> Result<(), &'static 
     if app.integrations().is_some() {
         tasks.spawn(http::federation::maintain(app.clone()));
         tasks.spawn(http::payment::maintain(app.clone()));
+        tasks.spawn(crate::mail::deliver(app.clone()));
         println!("integration ready");
     } else {
         println!("simulation ready");

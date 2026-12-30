@@ -1,0 +1,236 @@
+use crate::http::{
+    common::*,
+    dto::{ErrorCode, ErrorEnvelope, Money, Page, Reference},
+};
+use serde::{Deserialize, Serialize};
+use storage::pg::community::{Announcement, Publication};
+use utoipa::ToSchema;
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Publish {
+    title: String,
+    body: String,
+    expires_at: String,
+    group_id: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Bulletin {
+    id: String,
+    revision: String,
+    title: String,
+    body: String,
+    group_id: Option<String>,
+    expires_at: String,
+    seen: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    readers: Option<i64>,
+}
+
+impl From<Announcement> for Bulletin {
+    fn from(n: Announcement) -> Self {
+        Self {
+            id: n.id.to_string(),
+            revision: n.revision.to_string(),
+            title: n.title,
+            body: n.body,
+            group_id: n.group_id.map(|v| v.to_string()),
+            expires_at: n.expires_at.to_rfc3339(),
+            seen: n.seen,
+            readers: n.readers,
+        }
+    }
+}
+
+#[utoipa::path(get,path="/api/v2/announcements",operation_id="announcements",
+    responses((status=200,body=Page<Bulletin>),(status="default",body=ErrorEnvelope)))]
+pub async fn list(State(app): State<Services>, User(actor): User) -> Result<Json<Page<Bulletin>>> {
+    Ok(page(
+        app.store
+            .announcements(actor.id, false)
+            .await?
+            .into_iter()
+            .map(Bulletin::from),
+    ))
+}
+
+#[utoipa::path(get,path="/api/v2/admin/announcements",operation_id="publishedAnnouncements",
+    responses((status=200,body=Page<Bulletin>),(status="default",body=ErrorEnvelope)))]
+pub async fn published(
+    State(app): State<Services>,
+    Admin(actor): Admin,
+) -> Result<Json<Page<Bulletin>>> {
+    Ok(page(
+        app.store
+            .announcements(actor.id, true)
+            .await?
+            .into_iter()
+            .map(Bulletin::from),
+    ))
+}
+
+#[utoipa::path(put,path="/api/v2/announcements/{id}/read",operation_id="readAnnouncement",
+    params(("id"=String,Path),("If-Match"=String,Header)),
+    responses((status=204),(status="default",body=ErrorEnvelope)))]
+pub async fn read(
+    State(app): State<Services>,
+    User(actor): User,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Result<StatusCode> {
+    app.store
+        .mark_read(actor.id, id, revision(&headers)?)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(post,path="/api/v2/admin/announcements",operation_id="publishAnnouncement",request_body=Publish,
+    params(("Idempotency-Key"=String,Header)),responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
+pub async fn publish(
+    State(app): State<Services>,
+    actor: Admin,
+    headers: HeaderMap,
+    Json(body): Json<Publish>,
+) -> Result<Json<Reference>> {
+    write(app, actor, headers, None, body).await
+}
+
+#[utoipa::path(put,path="/api/v2/admin/announcements/{id}",operation_id="editAnnouncement",request_body=Publish,
+    params(("id"=String,Path),("Idempotency-Key"=String,Header),("If-Match"=String,Header)),
+    responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
+pub async fn edit(
+    State(app): State<Services>,
+    actor: Admin,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(body): Json<Publish>,
+) -> Result<Json<Reference>> {
+    write(app, actor, headers, Some(id), body).await
+}
+
+async fn write(
+    app: Services,
+    Admin(actor): Admin,
+    headers: HeaderMap,
+    target: Option<i64>,
+    p: Publish,
+) -> Result<Json<Reference>> {
+    let cmd = command(actor.id, &headers, "publish_announcement", target, &p)?;
+    let rev = target.map(|_| revision(&headers)).transpose()?;
+    if p.body.trim().is_empty() || p.body.len() > 8192 {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let publication = Publication {
+        group: p.group_id.as_deref().map(id).transpose()?,
+        title: text(p.title)?,
+        body: p.body,
+        expires: instant(&p.expires_at)?,
+        revision: rev,
+    };
+    let key = app.store.publish(cmd, actor.revision, publication).await?;
+    Ok(Json(Reference {
+        id: key.to_string(),
+        revision: rev.unwrap_or(0).saturating_add(1).to_string(),
+    }))
+}
+
+#[utoipa::path(delete,path="/api/v2/admin/announcements/{id}",operation_id="withdrawAnnouncement",
+    params(("id"=String,Path),("Idempotency-Key"=String,Header),("If-Match"=String,Header)),
+    responses((status=204),(status="default",body=ErrorEnvelope)))]
+pub async fn withdraw(
+    State(app): State<Services>,
+    Admin(actor): Admin,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<StatusCode> {
+    let cmd = command(actor.id, &headers, "withdraw_announcement", Some(id), &())?;
+    app.store
+        .withdraw(cmd, actor.revision, revision(&headers)?)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoucherIssue {
+    amount: Money,
+    beneficiary: Option<String>,
+    expires_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Voucher {
+    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delivery: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Redeem {
+    code: String,
+}
+
+#[utoipa::path(post,path="/api/v2/admin/vouchers",operation_id="issueVoucher",request_body=VoucherIssue,
+    params(("Idempotency-Key"=String,Header)),responses((status=201,body=Voucher),(status="default",body=ErrorEnvelope)))]
+pub async fn issue(
+    State(app): State<Services>,
+    Admin(actor): Admin,
+    headers: HeaderMap,
+    Json(body): Json<VoucherIssue>,
+) -> Result<(StatusCode, Json<Voucher>)> {
+    let cmd = command(actor.id, &headers, "issue_voucher", None, &body)?;
+    let delivery = random_value();
+    let (key, fresh) = app
+        .store
+        .issue_voucher(
+            cmd,
+            actor.revision,
+            &digest(&delivery),
+            body.beneficiary.as_deref().map(id).transpose()?,
+            amount(body.amount)?,
+            instant(&body.expires_at)?,
+        )
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(Voucher {
+            id: key.to_string(),
+            delivery: fresh.then_some(delivery),
+        }),
+    ))
+}
+
+#[utoipa::path(delete,path="/api/v2/admin/vouchers/{id}",operation_id="revokeVoucher",
+    params(("id"=String,Path),("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
+pub async fn revoke(
+    State(app): State<Services>,
+    Admin(actor): Admin,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<StatusCode> {
+    let cmd = command(actor.id, &headers, "revoke_voucher", Some(id), &())?;
+    app.store.revoke_voucher(cmd, actor.revision).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(post,path="/api/v2/vouchers/redeem",operation_id="redeemVoucher",request_body=Redeem,
+    params(("Idempotency-Key"=String,Header)),responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
+pub async fn redeem(
+    State(app): State<Services>,
+    User(actor): User,
+    headers: HeaderMap,
+    Json(body): Json<Redeem>,
+) -> Result<Json<Reference>> {
+    if body.code.len() != 64 {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let hash = digest(body.code);
+    let cmd = command(actor.id, &headers, "redeem_voucher", None, &hash)?;
+    let key = app.store.redeem(cmd, &hash).await?;
+    Ok(Json(Reference {
+        id: key.to_string(),
+        revision: "1".into(),
+    }))
+}

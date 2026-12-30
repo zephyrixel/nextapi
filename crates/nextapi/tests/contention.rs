@@ -58,7 +58,9 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     for _ in 0..16 {
         let store = store.clone();
         starts.spawn(async move {
-            let identity = store.authenticate(&material).await?;
+            let identity = store
+                .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into())
+                .await?;
             let plan = store.plan(identity, "chat".into(), false, 30).await?;
             store.admit(&plan, None, None).await
         });
@@ -230,7 +232,9 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         ));
     }
 
-    let identity = store.authenticate(&material).await?;
+    let identity = store
+        .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into())
+        .await?;
     let plan = store.plan(identity, "chat".into(), false, 30).await?;
     let Start::Granted(permit) = store.admit(&plan, None, None).await? else {
         panic!("slot was not freed")
@@ -256,7 +260,9 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     // Expiring a hold does not erase an unanswered liability.
     let pending = store
         .plan(
-            store.authenticate(&material).await?,
+            store
+                .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into())
+                .await?,
             "chat".into(),
             false,
             24,
@@ -292,7 +298,9 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     )
     .execute(&db)
     .await?;
-    let invocation = store.authenticate(&material).await?;
+    let invocation = store
+        .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into())
+        .await?;
     let plan = store
         .plan(invocation.clone(), "chat".into(), false, 24)
         .await?;

@@ -1,3 +1,15 @@
 {
-  "title": "财务与权益"
+  "title": "财务与权益",
+  "users": "用户与限额",
+  "search": "查找显示名称",
+  "apply": "查询",
+  "enabled": "启用",
+  "disabled": "停用",
+  "more": "下一页",
+  "warning": "停用将撤销会话并停用所有调用凭证，恢复用户后凭证仍保持停用。确认继续？",
+  "rpm": "分组 {{group}} 的 RPM",
+  "set": "保存覆盖值",
+  "default": "恢复默认",
+  "saved": "已更新",
+  "capacity": "用户容量 {{count}} · 每分钟 {{rpm}} 次"
 }

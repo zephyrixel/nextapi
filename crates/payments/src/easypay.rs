@@ -22,7 +22,7 @@ impl Easypay {
         let mut fields = Form::from([
             ("pid".into(), rail.instance.merchant.clone()),
             ("type".into(), self.payment_type.clone()),
-            ("name".into(), "NextAPI".into()),
+            ("name".into(), rail.product.title.clone()),
             ("money".into(), decimal(o.amount.minor_units)),
             ("out_trade_no".into(), o.order.get().to_string()),
             ("notify_url".into(), rail.notify.clone()),

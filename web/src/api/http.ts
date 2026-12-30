@@ -52,7 +52,7 @@ export async function request<Op extends Operation>(
   }
   try {
     const response = await fetch(url, init)
-    const data = response.status === 204 ? undefined : await response.json()
+    const data = response.status === 204 || (response.status === 202 && !response.headers.has('content-type')) ? undefined : await response.json()
     if (!response.ok) return { kind: 'rejected', status: response.status, error: data.error }
     const meta: ResponseMeta = { requestId: response.headers.get('x-request-id') ?? '' }
     const etag = response.headers.get('etag')

@@ -6,9 +6,7 @@ export function Wallet() {
   return null
 }
 
-export function Redemption() {
-  return null
-}
+export { Redemption } from './Redemption'
 
 export function Referrals() {
   return null

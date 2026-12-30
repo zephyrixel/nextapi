@@ -11,5 +11,15 @@
   "selectRow": "Select row {{id}}",
   "prototype": "Local preview",
   "compact": "Compact",
-  "dark": "Dark"
+  "dark": "Dark",
+  "callsCount": "{{count}} calls",
+  "lastSeven": "Last seven days · UTC",
+  "calls": "Calls",
+  "settled": "Settled",
+  "released": "Released",
+  "reviews": "Under review",
+  "tokens": "Settled tokens",
+  "charge_usd": "Charge (USD)",
+  "byDay": "Calls by day",
+  "byModel": "Models · Top 50"
 }

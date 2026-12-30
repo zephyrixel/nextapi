@@ -41,7 +41,7 @@ async fn revalidate(
     // Lock the authorization roots as one small relation. Keeping pricing
     // outside this join bounds the planner's search on cold connections.
     sqlx::query_as("WITH authorized AS MATERIALIZED (
-        SELECT k.window_id,m.id membership,m.rpm group_rpm,k.expires_at
+        SELECT k.window_id,m.id membership,coalesce(m.rpm_override,m.rpm) group_rpm,k.expires_at
         FROM grants k JOIN users u ON u.id=k.user_id
           JOIN operator_settings cfg ON cfg.section='gateway' AND cfg.enabled
           JOIN memberships m ON m.user_id=u.id AND m.group_id=k.group_id
@@ -111,11 +111,16 @@ async fn reserve(
 }
 
 impl PgStore {
-    pub async fn authenticate(&self, digest: &[u8]) -> Result<Invocation> {
+    pub async fn authenticate(
+        &self,
+        digest: &[u8],
+        source: std::net::IpAddr,
+    ) -> Result<Invocation> {
         let (id, user, grant, group, revision): (i64, i64, i64, i64, i64) = sqlx::query_as(
-            "SELECT nextval('entity_id'),user_id,id,group_id,revision FROM active_grant($1)",
+            "SELECT nextval('entity_id'),user_id,id,group_id,revision FROM active_grant($1,$2::text::inet)",
         )
         .bind(digest)
+        .bind(source.to_canonical().to_string())
         .fetch_optional(&self.ordinary)
         .await?
         .ok_or(Error::Authentication)?;

@@ -1,19 +1,23 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/http'
 import { Button } from '../../shared/ui/Button'
 import { Notice } from '../../shared/ui/Notice'
 
+import { Activity } from './Activity'
+
 export function Operations() {
   const { t } = useTranslation('ops')
+  const queries = useQueryClient()
   const ingress = useQuery({
     queryKey: ['getIngress'],
     queryFn: ({ signal }) => api('getIngress', {}, signal),
     gcTime: 0,
   })
   return (
-    <section className="panel mx-auto grid max-w-3xl gap-5">
+    <div className="mx-auto grid max-w-4xl gap-5">
+    <section className="panel grid gap-5">
       <h1 className="page-title">{t('ingress')}</h1>
       {ingress.isPending && <p role="status">{t('loading', { ns: 'app' })}</p>}
       {ingress.isError && <Notice kind="danger" title={t('unavailable', { ns: 'app' })} />}
@@ -29,8 +33,14 @@ export function Operations() {
           ))}
         </dl>
       </>}
-      <Button intent="secondary" label={t('refresh')} busy={ingress.isFetching} onClick={() => void ingress.refetch()} />
+      <Button intent="secondary" label={t('refresh')} busy={ingress.isFetching} onClick={() => {
+        void ingress.refetch()
+        void queries.invalidateQueries({ queryKey: ['getOperations'] })
+      }} />
       <Link className="text-action underline" to="/admin/audit">{t('audit')}</Link>
+      <Link className="text-action underline" to="/admin/users">{t('users')}</Link>
     </section>
+    <Activity />
+    </div>
   )
 }

@@ -14,8 +14,16 @@ pub async fn serve(req: Request) -> Response {
         .is_some_and(|v| v.contains("text/html"));
     let route = if navigation
         && !path.contains('.')
-        && !["api", "v1", "assets", "payments"]
-            .contains(&path.split('/').nth(1).unwrap_or_default())
+        && ![
+            "api",
+            "v1",
+            "v1beta",
+            "ws",
+            "backend-api",
+            "assets",
+            "payments",
+        ]
+        .contains(&path.split('/').nth(1).unwrap_or_default())
     {
         "/index.html"
     } else {

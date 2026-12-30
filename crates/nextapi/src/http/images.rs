@@ -1,6 +1,6 @@
 //! The simulation exposes a single asynchronous image, with a separate
 //! price and authenticated result endpoint. Prompts are never persisted.
-use super::{common::*, dto::ErrorCode, inference::grant_digest};
+use super::{common::*, dto::ErrorCode, inference::Credential};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use storage::pg::jobs::ImageAction;
@@ -15,9 +15,10 @@ pub struct Generation {
 pub async fn create(
     State(app): State<Services>,
     headers: HeaderMap,
+    material: Credential,
     Json(body): Json<Generation>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let inv = app.store.authenticate(&grant_digest(&headers)?).await?;
+    let inv = material.authenticate(&app, "images", 120).await?;
     if body.prompt.trim().is_empty()
         || body.prompt.len() > 4096
         || body.prompt.chars().any(char::is_control)
@@ -37,11 +38,11 @@ pub async fn create(
 
 pub async fn task(
     State(app): State<Services>,
-    headers: HeaderMap,
+    material: Credential,
     Path(id): Path<i64>,
     method: axum::http::Method,
 ) -> Result<Json<Value>> {
-    let inv = app.store.authenticate(&grant_digest(&headers)?).await?;
+    let inv = material.authenticate(&app, "images", 120).await?;
     let action = match method {
         axum::http::Method::POST => ImageAction::Cancel,
         axum::http::Method::DELETE => ImageAction::Delete,
@@ -55,10 +56,10 @@ pub async fn task(
 
 pub async fn content(
     State(app): State<Services>,
-    headers: HeaderMap,
+    material: Credential,
     Path(id): Path<i64>,
 ) -> Result<Response> {
-    let inv = app.store.authenticate(&grant_digest(&headers)?).await?;
+    let inv = material.authenticate(&app, "images", 120).await?;
     let task = app.store.image(&inv, id, ImageAction::Content).await?;
     let bytes = task.output.ok_or(ErrorCode::NotFound)?;
     Ok((

@@ -20,13 +20,13 @@ pub enum Start {
 }
 #[derive(Serialize, ToSchema)]
 pub struct AuthorizationLink {
-    url: String,
+    pub(super) url: String,
 }
 #[derive(Deserialize)]
 pub struct Callback {
-    state: String,
-    code: Option<String>,
-    error: Option<String>,
+    pub(super) state: String,
+    pub(super) code: Option<String>,
+    pub(super) error: Option<String>,
 }
 
 impl From<Error> for ErrorCode {
@@ -63,17 +63,34 @@ pub async fn identities(
     ))
 }
 
+#[derive(Deserialize, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in=Query)]
+pub struct Destination {
+    return_to: Option<String>,
+}
+
 #[utoipa::path(post,path="/api/v2/oauth/{provider}/start",operation_id="startAuthorization",
-    params(("provider"=String,Path)),request_body=Start,
+    params(("provider"=String,Path),Destination),request_body=Start,
     responses((status=200,body=AuthorizationLink),(status="default",body=ErrorEnvelope)))]
 pub async fn start(
     State(app): State<Services>,
     Path(name): Path<String>,
     headers: HeaderMap,
+    Query(destination): Query<Destination>,
     Json(input): Json<Start>,
 ) -> Result<Response> {
     let config = app.integrations().ok_or(ErrorCode::NotFound)?;
     let provider = config.oauth.get(&name).ok_or(ErrorCode::NotFound)?;
+    if let Some(path) = destination.return_to.as_deref()
+        && (provider.upstream().is_some()
+            || !matches!(
+                path,
+                "/auth/callback" | "/profile" | "/dashboard" | "/purchase"
+            ))
+    {
+        return Err(ErrorCode::InvalidInput);
+    }
     let register = matches!(input, Start::Register);
     let (session, account) = match (input, provider.upstream()) {
         (Start::Login | Start::Register, None) => {
@@ -119,6 +136,7 @@ pub async fn start(
                 session_digest: session,
                 account_id: account,
                 register,
+                return_path: destination.return_to,
             },
         )
         .await?;
@@ -127,9 +145,12 @@ pub async fn start(
     } else {
         ""
     };
-    let cookie = format!(
-        "flow={browser}; HttpOnly; SameSite=Lax; Path=/api/v2/oauth/{name}/callback; Max-Age=600{secure}"
-    );
+    let path = provider
+        .callback()
+        .strip_prefix(&app.origin)
+        .ok_or(ErrorCode::Unavailable)?;
+    let cookie =
+        format!("flow={browser}; HttpOnly; SameSite=Lax; Path={path}; Max-Age=600{secure}");
     Ok(([("set-cookie", cookie)], Json(AuthorizationLink { url })).into_response())
 }
 
@@ -137,10 +158,14 @@ pub async fn callback(
     State(app): State<Services>,
     Path(name): Path<String>,
     headers: HeaderMap,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     Query(query): Query<Callback>,
 ) -> Result<Response> {
     let config = app.integrations().ok_or(ErrorCode::NotFound)?;
     let provider = config.oauth.get(&name).ok_or(ErrorCode::NotFound)?;
+    if provider.callback().strip_prefix(&app.origin) != Some(uri.path()) {
+        return Err(ErrorCode::NotFound);
+    }
     let browser = cookie(&headers, "flow")?.ok_or(ErrorCode::Unauthenticated)?;
     let namespace = provider.namespace();
     let mut flow = app
@@ -209,7 +234,7 @@ pub async fn callback(
                 .store
                 .external_login(&namespace, &subject, flow.register)
                 .await?;
-            identity::issue(&app, user, revision, None).await?
+            identity::issue(&app, user, revision, None, None).await?
         }
     };
     if headers
@@ -221,11 +246,12 @@ pub async fn callback(
         let path = if provider.upstream().is_some() {
             "/admin/accounts"
         } else {
-            "/auth/callback"
+            flow.return_path.as_deref().unwrap_or("/auth/callback")
         };
-        response
-            .headers_mut()
-            .insert("location", axum::http::HeaderValue::from_static(path));
+        response.headers_mut().insert(
+            "location",
+            path.parse().map_err(|_| ErrorCode::Unavailable)?,
+        );
         *response.body_mut() = axum::body::Body::empty();
     }
     Ok(response)
@@ -456,6 +482,8 @@ pub async fn maintain(app: Services) {
 #[derive(Serialize, ToSchema)]
 pub struct IntegrationOptions {
     enabled: bool,
+    email_registration: bool,
+    email_recovery: bool,
     providers: Vec<LoginOption>,
     methods: Vec<PaymentOption>,
 }
@@ -469,6 +497,13 @@ pub struct LoginOption {
 
 #[derive(Serialize, ToSchema)]
 pub struct PaymentOption {
+    product_id: String,
+    product_revision: String,
+    title: String,
+    credit: super::dto::Tender,
+    bonus_minor: String,
+    fee_bps: i32,
+    timeout_minutes: i32,
     method: super::dto::PaymentMethod,
     total: super::dto::Tender,
 }
@@ -486,8 +521,29 @@ pub async fn options(State(app): State<Services>) -> Result<Json<IntegrationOpti
                 registration: provider.registration(),
             })
         }
-        for rail in config.rails.iter().filter(|r| r.instance.accepts_new) {
+        let mut published = std::collections::BTreeSet::new();
+        let enabled = !config.rails.is_empty() && app.store.billing_enabled().await?;
+        for rail in config
+            .rails
+            .iter()
+            .filter(|r| enabled && r.instance.accepts_new)
+        {
+            let p = &rail.product;
+            if !published.insert((rail.method, &p.id)) {
+                continue;
+            }
             methods.push(PaymentOption {
+                product_id: p.id.clone(),
+                product_revision: rail.product_revision.clone(),
+                title: p.title.clone(),
+                credit: super::dto::Tender {
+                    currency: "USD".into(),
+                    minor_units: (p.principal_minor + p.bonus_minor).to_string(),
+                    scale: 2,
+                },
+                bonus_minor: p.bonus_minor.to_string(),
+                fee_bps: p.fee_bps,
+                timeout_minutes: p.timeout_minutes,
                 method: serde_json::from_value(serde_json::json!(rail.method))
                     .map_err(|_| ErrorCode::Unavailable)?,
                 total: super::dto::Tender {
@@ -500,6 +556,11 @@ pub async fn options(State(app): State<Services>) -> Result<Json<IntegrationOpti
     }
     Ok(Json(IntegrationOptions {
         enabled: app.integrations().is_some(),
+        email_registration: app
+            .integrations()
+            .and_then(|i| i.email.as_ref())
+            .is_some_and(|m| m.config.registration_open),
+        email_recovery: app.integrations().is_some_and(|i| i.email.is_some()),
         providers,
         methods,
     }))

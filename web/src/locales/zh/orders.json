@@ -1,5 +1,8 @@
 {
   "title": "订单",
-  "buy": "购买 100 美元余额",
-  "empty": "暂无可用付款方式"
+  "buy": "余额充值",
+  "empty": "暂无可用付款方式",
+  "credit": "到账 {{amount}}",
+  "bonus": "含赠送 {{amount}}",
+  "terms": "手续费 {{fee}}% 已计入总价 · {{minutes}} 分钟内支付"
 }

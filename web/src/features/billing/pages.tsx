@@ -14,9 +14,7 @@ export function SubscriptionManagement() {
   return null
 }
 
-export function UserManagement() {
-  return null
-}
+export { UserManagement } from './Users'
 
 export function RefundApproval() {
   return null

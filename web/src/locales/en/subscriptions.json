@@ -1,3 +1,9 @@
 {
-  "title": "Subscriptions"
+  "title": "Subscriptions",
+  "redeem": "Redeem credit",
+  "code": "Redemption code",
+  "balance": "Available credit",
+  "dashboard": "Usage dashboard",
+  "denied": "Unable to redeem. Check the code, expiration and eligibility.",
+  "done": "Credit posted"
 }

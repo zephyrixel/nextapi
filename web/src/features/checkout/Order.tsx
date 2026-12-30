@@ -5,7 +5,25 @@ import { api, type Schema } from '../../api/http'
 import { Button } from '../../shared/ui/Button'
 import { Notice } from '../../shared/ui/Notice'
 
-async function openPayment(action: Schema['CheckoutAction']) {
+type Wechat = {
+  invoke: (action: string, data: Record<string, string>, done: () => void) => void
+}
+
+async function openPayment(id: string, action: Schema['CheckoutAction']) {
+  if (action.kind === 'wechat_authorization') {
+    const link = await api('authorizePayment', { path: { id } })
+    location.assign(link.url)
+    return
+  }
+  if (action.kind === 'wechat_bridge') {
+    const bridge = (window as Window & { WeixinJSBridge?: Wechat }).WeixinJSBridge
+    if (!bridge) throw new Error()
+    bridge.invoke('getBrandWCPayRequest', {
+      appId: action.app_id, timeStamp: action.timestamp, nonceStr: action.nonce,
+      package: action.package, signType: 'RSA', paySign: action.signature,
+    }, () => location.reload())
+    return
+  }
   if (action.kind === 'redirect') {
     const url = new URL(action.url)
     const local = url.protocol === 'http:' && location.protocol === 'http:' &&
@@ -33,7 +51,7 @@ export function Order({ id }: { id: string }) {
     queryFn: ({ signal }) => api('getOrder', { path: { id } }, signal),
     gcTime: 0,
   })
-  const pay = useMutation({ mutationFn: openPayment, gcTime: 0 })
+  const pay = useMutation({ mutationFn: (action: Schema['CheckoutAction']) => openPayment(id, action), gcTime: 0 })
   const check = useMutation({
     mutationFn: () => api('confirmOrder', { path: { id } }),
     onSuccess: () => order.refetch(),
@@ -50,7 +68,7 @@ export function Order({ id }: { id: string }) {
       <p>{t('due')} <strong>{amount}</strong></p>
       <p role="status">{t('state')} · {status}</p>
       {action?.kind === 'qr_code' && <QRCodeSVG className="mx-auto" title={t('scan')} value={action.value} size={224} marginSize={4} />}
-      {(action?.kind === 'redirect' || action?.kind === 'component') &&
+      {(action?.kind === 'redirect' || action?.kind === 'component' || action?.kind === 'wechat_authorization' || action?.kind === 'wechat_bridge') &&
         <Button intent="primary" label={t('pay')} busy={pay.isPending} onClick={() => pay.mutate(action)} />}
       {status !== 'paid' && status !== 'late' &&
         <Button intent="secondary" label={t('query')} busy={check.isPending} onClick={() => check.mutate()} />}

@@ -24,7 +24,8 @@ test('login, upstream checks and checkout use server state', async ({ page }) =>
     switch (path) {
       case 'public/integrations':
         return json({ enabled: true, providers: [{ name: 'GitHub' }, { name: 'OpenAI', platform: 'openai' }],
-          methods: [{ method: 'alipay', total }] })
+          methods: [{ method: 'alipay', total, title: 'Plus', product_id: 'plus', product_revision: '2',
+            credit: { currency: 'USD', scale: 2, minor_units: '11000' }, bonus_minor: '1000', fee_bps: 0, timeout_minutes: 30 }] })
       case 'oauth/GitHub/start':
         expect(request.postDataJSON()).toEqual({ purpose: 'login' })
         return json({ url: base + 'auth/callback' })
@@ -40,7 +41,7 @@ test('login, upstream checks and checkout use server state', async ({ page }) =>
       case 'admin/accounts/1/health':
         return json({ status: 'healthy', expires_at: new Date().toISOString() })
       case 'orders':
-        expect(request.postDataJSON().method).toBe('alipay')
+        expect(request.postDataJSON()).toEqual({ method: 'alipay', product_id: 'plus', product_revision: '2' })
         expect(request.headers()['idempotency-key']).toBeTruthy()
         return json({ id: '8' })
       case 'orders/8/confirm':

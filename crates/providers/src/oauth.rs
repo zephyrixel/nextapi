@@ -32,6 +32,8 @@ pub struct Config {
     pub scope: String,
     #[serde(default)]
     pub allow_registration: bool,
+    #[serde(default)]
+    pub callback_alias: bool,
     pub anthropic_beta: Option<String>,
     #[serde(default)]
     pub models: std::collections::BTreeMap<String, crate::connector::Model>,
@@ -130,6 +132,10 @@ impl Provider {
             "{}\n{}\n{}\n{}",
             c.authorize_url, c.token_url, c.resource_url, c.client_id
         )))
+    }
+
+    pub fn callback(&self) -> &str {
+        &self.callback
     }
 
     pub fn authorize(&self, state: &str, verifier: &str) -> Url {

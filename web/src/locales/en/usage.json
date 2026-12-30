@@ -1,3 +1,15 @@
 {
-  "title": "Usage"
+  "title": "Usage dashboard",
+  "keys": "API access",
+  "purchase": "Add credit",
+  "redeem": "Redeem",
+  "back": "Workspace",
+  "wallet": "Available balance",
+  "held": "Held",
+  "groups": "Your groups",
+  "history": "Call history",
+  "more": "Earlier calls",
+  "announcements": "Announcements",
+  "seen": "Read",
+  "mark": "Mark as read"
 }

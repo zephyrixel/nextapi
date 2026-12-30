@@ -1,5 +1,7 @@
+pub mod accounts;
 pub mod audit;
 pub mod catalog;
+pub mod community;
 pub mod control;
 pub mod entitlements;
 mod finish;
@@ -9,6 +11,7 @@ pub mod jobs;
 pub mod ledger;
 pub mod oauth;
 pub mod orders;
+pub mod overview;
 pub mod payments;
 pub mod rebuild;
 mod recovery;

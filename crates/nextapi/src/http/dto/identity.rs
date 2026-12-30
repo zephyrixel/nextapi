@@ -102,6 +102,7 @@ pub struct KeyView {
     pub label: String,
     pub group_ids: Vec<String>,
     pub expires_at: Option<String>,
+    /// Allowed IPv4/IPv6 hosts or networks, up to 64. Empty permits any source.
     pub address_policy: Vec<String>,
     pub quota: Option<Money>,
     pub active: bool,
@@ -122,6 +123,7 @@ pub struct KeyCreate {
     pub label: String,
     pub group_ids: Vec<String>,
     pub expires_at: Option<String>,
+    /// Allowed IPv4/IPv6 hosts or networks, up to 64. Empty permits any source.
     pub address_policy: Vec<String>,
     pub quota: Option<Money>,
 }

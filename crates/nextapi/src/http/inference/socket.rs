@@ -13,34 +13,27 @@ enum Session {
 
 pub async fn responses(
     State(app): State<Services>,
-    headers: HeaderMap,
+    material: Credential,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
-    upgrade(app, headers, ws, Session::Responses).await
+    upgrade(app, material, ws, Session::Responses).await
 }
 
 pub async fn live(
     State(app): State<Services>,
-    headers: HeaderMap,
+    material: Credential,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
-    upgrade(app, headers, ws, Session::Live(LiveSession::default())).await
+    upgrade(app, material, ws, Session::Live(LiveSession::default())).await
 }
 
 async fn upgrade(
     app: Services,
-    headers: HeaderMap,
+    material: Credential,
     ws: WebSocketUpgrade,
     mode: Session,
 ) -> Result<Response> {
-    if headers
-        .get("origin")
-        .is_some_and(|v| v.as_bytes() != app.origin.as_bytes())
-    {
-        return Err(ErrorCode::Forbidden);
-    }
-    let material = grant_digest(&headers)?;
-    app.store.authenticate(&material).await?;
+    material.authenticate(&app, "socket", 60).await?;
     let pending = app.tasks.token();
     Ok(ws
         .max_message_size(256 * 1024)
@@ -94,7 +87,7 @@ async fn serve(
     mut socket: WebSocket,
     mut mode: Session,
     app: Services,
-    material: Vec<u8>,
+    material: Credential,
 ) -> Result<()> {
     loop {
         let next = tokio::select! {
@@ -128,7 +121,7 @@ async fn exchange(
     socket: &mut WebSocket,
     mode: &mut Session,
     app: &Services,
-    material: &[u8],
+    material: &Credential,
     raw: &str,
 ) -> Result<()> {
     let Some((id, chat)) = mode.parse(raw)? else {
@@ -146,8 +139,7 @@ async fn exchange(
     let (_, mut rx) = invoke(
         app,
         material,
-        chat,
-        format,
+        Input::Conversation(chat, format),
         false,
         Some(digest(format!("{key}/{id}"))),
     )

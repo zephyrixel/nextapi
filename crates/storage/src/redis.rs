@@ -95,6 +95,28 @@ impl RedisWaitRoom {
         Ok(())
     }
 
+    /// Charge only identities that the store has already authenticated.
+    pub async fn throttle_subject(
+        &self,
+        category: &'static str,
+        id: i64,
+        limit: i64,
+    ) -> Result<(), Error> {
+        let n: i64 = Script::new(
+            "local n=redis.call('incr',KEYS[1])
+             if n==1 then redis.call('expire',KEYS[1],60) end
+             return n",
+        )
+        .key(format!("nextapi.{category}.{id}"))
+        .invoke_async(&mut self.connection.clone())
+        .await
+        .map_err(|_| Error::Unavailable)?;
+        if n > limit {
+            return Err(Error::Rate);
+        }
+        Ok(())
+    }
+
     pub async fn reject_identity(&self, ip: std::net::IpAddr) -> Result<(), Error> {
         Script::new("if redis.call('incr',KEYS[1])==1 then redis.call('expire',KEYS[1],60) end")
             .key(format!("nextapi.{{{ip}}}.invalid"))

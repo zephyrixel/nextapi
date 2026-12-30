@@ -1,0 +1,231 @@
+use super::*;
+
+#[derive(sqlx::FromRow)]
+pub struct Login {
+    pub id: i64,
+    pub revision: i64,
+    pub verifier: String,
+    pub password_generation: i64,
+    pub verified_email: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Mail {
+    pub id: i64,
+    pub digest: Vec<u8>,
+    pub sealed: Vec<u8>,
+    pub attempts: i32,
+}
+
+pub struct Challenge<'a> {
+    pub purpose: &'static str,
+    pub address: &'a str,
+    pub generation: Option<i64>,
+    pub digest: &'a [u8],
+    pub sealed: &'a [u8],
+}
+
+impl PgStore {
+    /// No account existence result is exposed to the requester. A resend
+    /// after the cooldown replaces the verifier and fences the old worker.
+    pub async fn challenge(&self, c: Challenge<'_>) -> Result<()> {
+        let result = sqlx::query("INSERT INTO email_challenges(purpose,address,subject,generation,digest,sealed)
+            SELECT $1,$2,u.id,u.password_generation,$4,$5
+            FROM (VALUES(1)) seed(n) LEFT JOIN users u ON u.verified_email=$2
+            WHERE ($1='register' AND u.id IS NULL AND NOT EXISTS (SELECT FROM users WHERE lower(name)=$2))
+               OR ($1 IN ('login','reset') AND u.enabled AND ($3::bigint IS NULL OR u.password_generation=$3))
+            ON CONFLICT(address,purpose) DO UPDATE SET id=excluded.id,subject=excluded.subject,
+                generation=excluded.generation,digest=excluded.digest,sealed=excluded.sealed,
+                attempts=0,due_at=now(),issued_at=now()
+            WHERE email_challenges.issued_at < now()-interval '60 seconds'")
+            .bind(c.purpose).bind(c.address).bind(c.generation).bind(c.digest).bind(c.sealed)
+            .execute(&self.ordinary).await?;
+        if c.purpose == "login" && result.rows_affected() == 0 {
+            return Err(Error::Rate);
+        }
+        Ok(())
+    }
+
+    pub async fn due_mail(&self) -> Result<Vec<Mail>> {
+        Ok(sqlx::query_as(
+            "WITH expired AS (
+            DELETE FROM email_challenges WHERE issued_at<=now()-interval '10 minutes'
+        ), due AS (
+            SELECT id FROM email_challenges WHERE sealed IS NOT NULL AND due_at<=now()
+              AND issued_at>now()-interval '10 minutes' AND attempts<5
+            ORDER BY due_at LIMIT 8 FOR UPDATE SKIP LOCKED
+        ) UPDATE email_challenges c SET attempts=attempts+1,
+            due_at=now()+interval '15 seconds'*(1<<attempts)
+            FROM due WHERE due.id=c.id RETURNING c.id,c.digest,c.sealed,c.attempts",
+        )
+        .fetch_all(&self.recovery)
+        .await?)
+    }
+
+    pub async fn delivered_mail(&self, id: i64, attempts: i32) -> Result<()> {
+        sqlx::query("UPDATE email_challenges SET sealed=NULL WHERE id=$1 AND attempts=$2")
+            .bind(id)
+            .bind(attempts)
+            .execute(&self.recovery)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn register_email(
+        &self,
+        digest: &[u8],
+        address: &str,
+        verifier: &str,
+        limit: Option<u32>,
+        group: Option<i64>,
+    ) -> Result<()> {
+        let mut tx = self.ordinary.begin().await?;
+        let (_, domain) = address.split_once('@').ok_or(Error::Invalid)?;
+        if let Some(limit) = limit {
+            sqlx::query("SELECT pg_advisory_xact_lock(4701,hashtext($1))")
+                .bind(domain)
+                .execute(&mut *tx)
+                .await?;
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM users
+                WHERE verified_email IS NOT NULL AND split_part(verified_email,'@',2)=$1",
+            )
+            .bind(domain)
+            .fetch_one(&mut *tx)
+            .await?;
+            if count >= i64::from(limit) {
+                return Err(Error::Denied);
+            }
+        }
+        let user: i64 = sqlx::query_scalar(
+            "WITH verified AS (
+            DELETE FROM email_challenges WHERE digest=$1 AND purpose='register' AND address=$2
+              AND issued_at>clock_timestamp()-interval '10 minutes' RETURNING address
+        ) INSERT INTO users(name,verified_email,verifier)
+          SELECT address,address,$3 FROM verified RETURNING id",
+        )
+        .bind(digest)
+        .bind(address)
+        .bind(verifier)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Error::Authentication)?;
+        Self::provision_user(&mut tx, user).await?;
+        if let Some(group) = group {
+            sqlx::query("INSERT INTO memberships(user_id,group_id) VALUES ($1,$2)")
+                .bind(user)
+                .bind(group)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query("INSERT INTO audit(actor,action,subject) VALUES($1,'email_register',$1)")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn provision_user(tx: &mut Tx<'_>, user: i64) -> Result<()> {
+        sqlx::query("INSERT INTO wallets(owner_id) VALUES($1)")
+            .bind(user)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("INSERT INTO capacity VALUES('user',$1,4,120)")
+            .bind(user)
+            .execute(&mut **tx)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn verify_login(&self, digest: &[u8]) -> Result<(i64, i64, i64)> {
+        sqlx::query_as("DELETE FROM email_challenges c USING users u
+            WHERE c.digest=$1 AND c.purpose='login' AND c.issued_at>clock_timestamp()-interval '10 minutes'
+            AND u.id=c.subject AND u.enabled AND u.verified_email=c.address AND u.password_generation=c.generation
+            RETURNING u.id,u.revision,u.password_generation")
+            .bind(digest).fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)
+    }
+
+    pub async fn reset_password(&self, digest: &[u8], address: &str, verifier: &str) -> Result<()> {
+        let mut tx = self.ordinary.begin().await?;
+        let (user,generation): (i64,i64) = sqlx::query_as("DELETE FROM email_challenges
+            WHERE purpose='reset' AND address=$1 AND digest=$2 AND issued_at>clock_timestamp()-interval '10 minutes'
+            RETURNING subject,generation").bind(address).bind(digest)
+            .fetch_optional(&mut *tx).await?.ok_or(Error::Authentication)?;
+        Self::replace_password(tx, user, generation, Some(verifier)).await
+    }
+
+    pub async fn change_password(
+        &self,
+        user: i64,
+        generation: i64,
+        verifier: Option<&str>,
+    ) -> Result<()> {
+        Self::replace_password(self.ordinary.begin().await?, user, generation, verifier).await
+    }
+
+    async fn replace_password(
+        mut tx: Tx<'_>,
+        user: i64,
+        generation: i64,
+        verifier: Option<&str>,
+    ) -> Result<()> {
+        sqlx::query("UPDATE users SET verifier=coalesce($3,verifier),password_generation=password_generation+1
+            WHERE id=$1 AND password_generation=$2 AND enabled RETURNING id")
+            .bind(user).bind(generation).bind(verifier).fetch_optional(&mut *tx).await?.ok_or(Error::Authentication)?;
+        sqlx::query("DELETE FROM sessions WHERE user_id=$1")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        let action = if verifier.is_some() {
+            "change_password"
+        } else {
+            "revoke_sessions"
+        };
+        sqlx::query("INSERT INTO audit(actor,action,subject) VALUES($1,$2,$1)")
+            .bind(user)
+            .bind(action)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn rename(&self, cmd: Command, display_name: String) -> Result<()> {
+        let mut w = self.begin(cmd).await?;
+        if w.fresh {
+            sqlx::query("UPDATE users SET display_name=$2 WHERE id=$1 AND enabled RETURNING id")
+                .bind(w.command.actor)
+                .bind(display_name)
+                .fetch_one(&mut *w.tx)
+                .await?;
+        }
+        w.commit().await?;
+        Ok(())
+    }
+
+    pub async fn unlink_identity(
+        &self,
+        cmd: Command,
+        issuer: &str,
+        available: &[String],
+    ) -> Result<()> {
+        let mut w = self.begin(cmd).await?;
+        if w.fresh {
+            let local: bool = sqlx::query_scalar(
+                "SELECT verifier<>'' FROM users WHERE id=$1 AND enabled FOR UPDATE",
+            )
+            .bind(w.command.actor)
+            .fetch_one(&mut *w.tx)
+            .await?;
+            let deleted = sqlx::query("DELETE FROM external_identities WHERE user_id=$1 AND issuer=$2
+                AND ($3 OR EXISTS(SELECT FROM external_identities WHERE user_id=$1 AND issuer<>$2 AND issuer=ANY($4)))")
+                .bind(w.command.actor).bind(issuer).bind(local).bind(available).execute(&mut *w.tx).await?;
+            if deleted.rows_affected() != 1 {
+                return Err(Error::Denied);
+            }
+        }
+        w.commit().await?;
+        Ok(())
+    }
+}

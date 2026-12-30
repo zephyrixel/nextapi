@@ -1,3 +1,15 @@
 {
-  "title": "Billing and entitlements"
+  "title": "Billing and entitlements",
+  "users": "Users and limits",
+  "search": "Find by display name",
+  "apply": "Search",
+  "enabled": "Enable",
+  "disabled": "Disable",
+  "more": "Next page",
+  "warning": "Disabling revokes sessions and leaves credentials inactive after reactivation. Continue?",
+  "rpm": "RPM for group {{group}}",
+  "set": "Set override",
+  "default": "Restore default",
+  "saved": "Updated",
+  "capacity": "User capacity {{count}} · {{rpm}} RPM"
 }

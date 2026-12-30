@@ -14,6 +14,7 @@ pub enum PaymentMethod {
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct OrderCreate {
     pub product_id: String,
     pub product_revision: String,
@@ -23,9 +24,23 @@ pub struct OrderCreate {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CheckoutAction {
-    QrCode { value: String },
-    Redirect { url: String },
-    Component { reference: String },
+    QrCode {
+        value: String,
+    },
+    Redirect {
+        url: String,
+    },
+    Component {
+        reference: String,
+    },
+    WechatAuthorization,
+    WechatBridge {
+        app_id: String,
+        timestamp: String,
+        nonce: String,
+        package: String,
+        signature: String,
+    },
     Pending,
 }
 

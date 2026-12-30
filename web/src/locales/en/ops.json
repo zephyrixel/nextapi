@@ -17,5 +17,16 @@
   "forbidden": "Forbidden",
   "throttled": "Rate limited",
   "other": "Other client errors",
-  "refresh": "Refresh"
+  "refresh": "Refresh",
+  "users": "Users",
+  "providers": "Upstream accounts · Today UTC",
+  "unknown": "Unknown",
+  "checked": "Last checked",
+  "occupancy": "Active slots",
+  "attempts": "Attempts",
+  "rejected": "Rejected",
+  "tokens": "Settled tokens",
+  "p95_ms": "P95 latency (ms)",
+  "cashflow": "Payments today · UTC",
+  "totals": "{{currency}} · {{count}} paid · {{received}} cents received · {{returned}} cents refunded"
 }

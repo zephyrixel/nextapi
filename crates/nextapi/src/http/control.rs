@@ -1,9 +1,12 @@
 //! Control handlers and the forward contract for later milestones. The operation names are the TypeScript client keys.
+pub mod accounts;
 pub mod audit;
 pub mod catalog;
 pub mod commerce;
+pub mod community;
 pub mod finance;
 pub mod identity;
+pub mod overview;
 pub mod pricing;
 pub mod settings;
 pub mod usage;
@@ -16,6 +19,28 @@ use utoipa::OpenApi;
 #[derive(OpenApi)]
 #[openapi(paths(
     super::health::ingress,
+    super::payment::wechat_start,
+    accounts::request_email,
+    accounts::confirm_email,
+    accounts::verify_session,
+    accounts::end_all,
+    accounts::change_password,
+    accounts::update_profile,
+    accounts::unlink,
+    overview::workspace,
+    overview::operations,
+    overview::users,
+    overview::set_status,
+    overview::set_rpm,
+    community::list,
+    community::published,
+    community::publish,
+    community::edit,
+    community::withdraw,
+    community::read,
+    community::issue,
+    community::redeem,
+    community::revoke,
     audit::list,
     audit::get,
     audit::compliance,

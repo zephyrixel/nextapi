@@ -20,28 +20,41 @@ pub async fn create_order(
     headers: HeaderMap,
     Json(body): Json<OrderCreate>,
 ) -> Result<(StatusCode, Json<OrderView>)> {
-    if body.product_id != commerce::top_up::PRODUCT || body.product_revision != "1" {
-        return Err(ErrorCode::Unsatisfied);
-    }
     let cmd = command(actor.id, &headers, "place", None, &body)?;
     let method = serde_json::to_value(body.method).map_err(|_| ErrorCode::InvalidInput)?;
     let method = method.as_str().ok_or(ErrorCode::InvalidInput)?;
-    let rail = app
-        .integrations()
-        .map(|c| {
-            c.rails
-                .iter()
-                .find(|r| r.method == method && r.instance.accepts_new)
-                .ok_or(ErrorCode::Unsatisfied)
-        })
-        .transpose()?;
-    let quote = rail.map(payment::quote);
-    let (id, fresh) = app.store.place_order(cmd, method, quote.as_ref()).await?;
-    if fresh && let Some(rail) = rail {
-        payment::create(&app, actor.id, id, rail).await?;
-    }
+    let id = if let Some(config) = app.integrations() {
+        let rails: Vec<_> = config
+            .rails
+            .iter()
+            .filter(|r| {
+                r.instance.accepts_new
+                    && r.method == method
+                    && r.product.id == body.product_id
+                    && r.product_revision == body.product_revision
+            })
+            .collect();
+        let offers: Vec<_> = rails
+            .iter()
+            .map(|r| (payment::quote(r), r.daily_limit_minor))
+            .collect();
+        let (id, selected) = app.store.place_order(cmd, method, Some(&offers)).await?;
+        if let Some(index) = selected
+            && method != "wxpay_jsapi"
+        {
+            payment::create(&app, actor.id, id, rails[index]).await?;
+        }
+        id
+    } else {
+        if body.product_id != commerce::top_up::PRODUCT || body.product_revision != "1" {
+            return Err(ErrorCode::Unsatisfied);
+        }
+        app.store.place(cmd, method).await?
+    };
     let view = read_order(&app, actor.id, id).await?;
-    let status = if rail.is_some() && matches!(view.next_action, Some(CheckoutAction::Pending)) {
+    let status = if app.integrations().is_some()
+        && matches!(view.next_action, Some(CheckoutAction::Pending))
+    {
         StatusCode::ACCEPTED
     } else {
         StatusCode::CREATED
@@ -281,13 +294,17 @@ async fn read_order(app: &Services, owner: i64, id: i64) -> Result<OrderView> {
     let mut view = order(app.store.order(owner, id).await?);
     if view.next_action.is_some()
         && let Some(c) = app.integrations()
-        && let Some(mut sealed) = app.store.checkout(id).await?.and_then(|r| r.sealed_action)
+        && let Some(checkout) = app.store.checkout(id).await?
     {
-        let context = format!("checkout/{id}");
-        view.next_action = Some(
-            serde_json::from_slice(c.open(context.as_bytes(), &mut sealed)?)
-                .map_err(|_| ErrorCode::Unavailable)?,
-        );
+        if let Some(mut sealed) = checkout.sealed_action {
+            let context = format!("checkout/{id}");
+            view.next_action = Some(
+                serde_json::from_slice(c.open(context.as_bytes(), &mut sealed)?)
+                    .map_err(|_| ErrorCode::Unavailable)?,
+            );
+        } else if checkout.quote.instance_id == 5 && checkout.prepay_dispatched_at.is_none() {
+            view.next_action = Some(CheckoutAction::WechatAuthorization);
+        }
     }
     Ok(view)
 }
