@@ -7,7 +7,7 @@ import { api } from '../../api/http'
 import { useMutation } from '@tanstack/react-query'
 import { Legal } from './Legal'
 import { External } from './External'
-import { VerifySignIn } from './Email'
+import { VerifySignIn } from './VerifySignIn'
 
 export function SignIn() {
   const login = useMutation({

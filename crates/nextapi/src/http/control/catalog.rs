@@ -25,7 +25,7 @@ pub(crate) fn meter(operation: &str) -> (ledger::Dimension, &'static str, &'stat
         "tts" => (Speech, "speech", "character"),
         "stt" => (Audio, "audio", "millisecond"),
         "realtime" => (RealtimeAudio, "realtime_audio", "millisecond"),
-        "video" => (Video, "video", "millisecond"),
+        "video" => (VideoDuration, "video", "millisecond"),
         _ => (TotalTokens, "total_tokens", "token"),
     }
 }

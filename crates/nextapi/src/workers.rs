@@ -10,6 +10,7 @@ pub async fn serve(app: Services, listener: TcpListener) -> Result<(), &'static 
     let mut term =
         signal::unix::signal(SignalKind::terminate()).map_err(|_| "signal registration failed")?;
     let tasks = app.tasks.clone();
+    tasks.spawn(crate::operations::maintain(app.clone()));
     let cancel = app.shutdown.clone();
     let worker = app.clone();
     let recovery = tokio::spawn(async move {
@@ -28,15 +29,19 @@ pub async fn serve(app: Services, listener: TcpListener) -> Result<(), &'static 
     if app.integrations().is_some() {
         if app.integrations().is_some_and(|i| {
             i.oauth.values().any(|p| {
-                p.models()
-                    .keys()
-                    .any(|alias| p.route(alias, "images").is_some())
+                p.models().keys().any(|alias| {
+                    ["images", "gemini_batch", "vertex_batch"]
+                        .iter()
+                        .any(|op| p.route(alias, op).is_some())
+                })
             })
         }) {
+            tasks.spawn(crate::media::batch_worker(app.clone()));
             for _ in 0..2 {
                 tasks.spawn(crate::media::worker(app.clone()));
             }
         }
+        tasks.spawn(http::media_worker(app.clone()));
         tasks.spawn(http::federation::checks::maintain(app.clone()));
         tasks.spawn(http::payment::maintain(app.clone()));
         tasks.spawn(crate::mail::deliver(app.clone()));

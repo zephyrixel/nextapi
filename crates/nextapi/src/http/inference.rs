@@ -213,6 +213,7 @@ pub enum ResponseInput {
     Conversation(ResponsesRequest),
     Image(super::images::api::ImageTool),
     Search(search::Native),
+    Video(super::av::video::Read),
 }
 
 pub async fn responses(
@@ -223,6 +224,9 @@ pub async fn responses(
 ) -> Result<Response> {
     let input = match input {
         ResponseInput::Search(s) => return run(app, headers, material, s.input()?).await,
+        ResponseInput::Video(input) => {
+            return super::av::video::read(&app, &headers, material, input).await;
+        }
         ResponseInput::Image(tool) => {
             return super::images::api::tool(app, headers, material, tool).await;
         }
@@ -264,11 +268,23 @@ async fn run(
     material: Credential,
     input: Input,
 ) -> Result<Response> {
+    let invocation = material.authenticate(&app, "inference", 3000).await?;
+    run_authenticated(app, headers, material, invocation, input).await
+}
+
+async fn run_authenticated(
+    app: Services,
+    headers: HeaderMap,
+    material: Credential,
+    invocation: chat::Invocation,
+    input: Input,
+) -> Result<Response> {
     let stream = input.stream();
     let speech = matches!(&input,Input::Action(a) if a.kind==wire::native::action::Kind::Tts);
     let (id, mut rx) = invoke(
         &app,
         &material,
+        invocation,
         input,
         headers.contains_key("x-nextapi-timing"),
         None,
@@ -307,6 +323,7 @@ async fn run(
 async fn invoke(
     app: &Services,
     material: &Credential,
+    invocation: chat::Invocation,
     mut input: Input,
     diagnostics: bool,
     turn: Option<Vec<u8>>,
@@ -321,7 +338,6 @@ async fn invoke(
         .clone()
         .try_acquire_owned()
         .map_err(|_| ErrorCode::Capacity)?;
-    let invocation = material.authenticate(app, "inference", 3000).await?;
     let id = invocation.id.get();
     let dedicated = material.dedicated;
     let previous = material.previous;
@@ -459,6 +475,23 @@ async fn invoke(
 impl Runtime for Call {
     type Error = DeliveryError;
     async fn start(&self, previous: Option<Lease>) -> Result<Permit, DeliveryError> {
+        let account = self
+            .plan
+            .candidate(previous)
+            .ok_or(ErrorCode::Unsatisfied)?;
+        super::moderation::inspect(
+            &self.app,
+            self.plan.invocation(),
+            self.plan.affinity(),
+            Some(account.get()),
+            super::moderation::Material::Prompt(&self.input),
+        )
+        .await
+        .map_err(|code| DeliveryError {
+            code,
+            cause: Some("content"),
+            retry_after: None,
+        })?;
         let permit = self.acquire(previous).await?;
         if let Some(t) = &self.timing {
             t.admitted.get_or_init(Instant::now);
@@ -475,17 +508,27 @@ impl Runtime for Call {
             error,
         } = &mut result
         {
+            if *cause == "content" {
+                let _ = super::moderation::provider_refusal(
+                    &self.app,
+                    self.plan.invocation(),
+                    self.plan.affinity(),
+                )
+                .await;
+            }
             error.cause = Some(match *cause {
                 "model_permission" | "authorization" | "upstream_limit" | "deadline"
-                | "unavailable" | "connect" | "open" => *cause,
+                | "unavailable" | "connect" | "open" | "content" => *cause,
                 _ => "delivery",
             });
-            if chat::retry(
-                *proof,
-                *bound,
-                lease.generation,
-                self.plan.candidate_count(),
-            ) {
+            if *cause != "content"
+                && chat::retry(
+                    *proof,
+                    *bound,
+                    lease.generation,
+                    self.plan.candidate_count(),
+                )
+            {
                 let _ = self.app.store.record_retry(lease, cause).await;
             }
         }

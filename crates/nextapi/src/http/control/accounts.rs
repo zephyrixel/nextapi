@@ -26,6 +26,7 @@ pub struct EmailRequest {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EmailConfirmation {
+    referral: Option<String>,
     promotion: Option<String>,
     invitation: Option<String>,
     terms_revision: Option<String>,
@@ -217,6 +218,7 @@ pub async fn confirm_email(
                     limit: mailer.config.domain_limit,
                     group: mailer.config.default_group_id,
                     promotion: promotion.as_deref(),
+                    referral: body.referral.as_deref(),
                     invitation: code.as_deref(),
                     terms: terms.as_deref(),
                 })

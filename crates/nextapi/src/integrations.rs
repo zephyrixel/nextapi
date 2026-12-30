@@ -11,6 +11,8 @@ use std::{collections::BTreeMap, fs};
 struct File {
     protocol: Option<ProtocolPolicy>,
     #[serde(default)]
+    detectors: BTreeMap<String, crate::http::moderation::DetectorConfig>,
+    #[serde(default)]
     publication: crate::http::control::publication::Publication,
     origin: String,
     compliance_notice: Option<String>,
@@ -64,6 +66,7 @@ pub struct ProtocolPolicy {
 }
 pub struct Integrations {
     pub protocol: Option<ProtocolPolicy>,
+    pub detectors: BTreeMap<String, crate::http::moderation::Detector>,
     pub publication: crate::http::control::publication::Publication,
     pub proxies: BTreeMap<String, Proxy>,
     pub origin: String,
@@ -195,6 +198,11 @@ impl Integrations {
         Ok(Self {
             protocol: file.protocol,
             publication: file.publication,
+            detectors: file
+                .detectors
+                .into_iter()
+                .map(|(name, c)| Ok((name, crate::http::moderation::Detector::new(c, local)?)))
+                .collect::<Result<_, &str>>()?,
             email: file
                 .email
                 .map(|c| crate::mail::Mailer::new(c, local))

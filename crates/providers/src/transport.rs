@@ -29,6 +29,8 @@ pub(crate) enum Wrapper {
 pub struct Exchange {
     wrapper: Option<Wrapper>,
     display: Option<String>,
+    guard: crate::safeguard::Guardrail,
+    refused: bool,
     response: reqwest::Response,
     #[cfg(feature = "fixtures")]
     pull: Option<(AccountId, CallId)>,
@@ -69,6 +71,9 @@ impl Exchange {
             _ => None,
         }
     }
+    pub fn refused(&self) -> bool {
+        self.refused
+    }
     pub async fn next(&mut self, input: &Input) -> Result<Part, Proof> {
         let model = self.display.as_deref().unwrap_or(input.model());
         loop {
@@ -87,6 +92,10 @@ impl Exchange {
                     if chunk.is_empty() {
                         continue;
                     }
+                    if self.guard.push(&chunk) {
+                        self.refused = true;
+                        return Err(Proof::Rejected);
+                    }
                     let parts = match self.decoder.as_mut().ok_or(Proof::Unknown)? {
                         Decoder::Action(d) => d.push(&chunk),
                         Decoder::Embeddings(decoder) => decoder.push(&chunk),
@@ -103,6 +112,10 @@ impl Exchange {
                         Some(Wrapper::Internal(reply)) => {
                             let bytes = reply.finish(input.stream())?;
                             if !bytes.is_empty() {
+                                if self.guard.push(&bytes) {
+                                    self.refused = true;
+                                    return Err(Proof::Rejected);
+                                }
                                 let parts = match self.decoder.as_mut().ok_or(Proof::Unknown)? {
                                     Decoder::Messages(d) => d.push(&bytes, model, input.stream()),
                                     Decoder::Generate(d) => d.push(&bytes, model, input.stream()),
@@ -115,6 +128,10 @@ impl Exchange {
                             }
                         }
                         None => {}
+                    }
+                    if self.guard.finish() {
+                        self.refused = true;
+                        return Err(Proof::Rejected);
                     }
                     #[cfg(feature = "fixtures")]
                     if let Some(value) = self.response.headers().get("x-simulation-next-bound") {
@@ -168,6 +185,8 @@ impl Exchange {
             wrapper,
             display,
             response,
+            guard: Default::default(),
+            refused: false,
             decoder: Some(decoder),
             pending: VecDeque::new(),
             #[cfg(feature = "fixtures")]

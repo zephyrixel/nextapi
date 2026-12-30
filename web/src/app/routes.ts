@@ -1,7 +1,7 @@
 import type { ComponentType } from 'react'
 import { createBrowserRouter, replace } from 'react-router'
 import type { Action } from '../api/http'
-import { loadSetupAuth, loadPublicAuth, loadUserAuth } from '../features/auth'
+import { loadSetupAuth, loadSignIn, loadPublicAuth, loadUserAuth } from '../features/auth'
 import { loadPublicJobs, loadUserJobs } from '../features/jobs'
 import { loadPublicUsage, loadUserUsage } from '../features/usage'
 import { NotFound, RouteError, RouteLoading } from './boundaries'
@@ -30,6 +30,7 @@ function pages<Page extends string>(
 }
 
 const setupAuth = pages('setup', 'auth', loadSetupAuth)
+const signIn = pages('public', 'auth', loadSignIn)
 const publicAuth = pages('public', 'auth', loadPublicAuth)
 const publicUsage = pages('public', 'usage', loadPublicUsage)
 const publicJobs = pages('public', 'jobs', loadPublicJobs)
@@ -54,7 +55,7 @@ export const setupRoutes = [
 export const publicRoutes = [
   { id: 'home', path: '/', loader: () => replace('/login') },
   publicAuth('site', '/home', 'SiteHome'),
-  publicAuth('login', '/login', 'SignIn'),
+  signIn('login', '/login', 'SignIn'),
   publicAuth('register', '/register', 'Registration'),
   publicAuth('recover', '/recovery', 'Recovery'),
   publicAuth('callback', '/auth/callback', 'ExternalReturn'),

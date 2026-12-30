@@ -212,6 +212,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/admin/affiliates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["affiliates"];
+        put: operations["setAffiliates"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/affiliates/payout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["recordPayout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/admin/alerts": {
         parameters: {
             query?: never;
@@ -316,6 +348,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["diagnoseCall"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["scopedCandidates"];
         put?: never;
         post?: never;
         delete?: never;
@@ -436,6 +484,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/admin/groups/{id}/tariff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getTariff"];
+        put: operations["saveTariff"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/admin/image-stores": {
         parameters: {
             query?: never;
@@ -532,6 +596,102 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/admin/moderation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["publishModeration"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/moderation/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reviewModeration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/moderation/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["moderationEvents"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/moderation/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["previewKeywords"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/moderation/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["testDetector"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/moderation/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["moderationStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/admin/operations/archive": {
         parameters: {
             query?: never;
@@ -542,6 +702,102 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["archiveOperations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/ops/cleanup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["cleanupTasks"];
+        put?: never;
+        post: operations["cleanupUsage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/ops/cleanup/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["previewCleanup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/ops/cleanup/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["cancelCleanup"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/ops/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["logLevel"];
+        put: operations["setLogLevel"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/ops/policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["opsPolicy"];
+        put: operations["saveOpsPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/ops/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["reports"];
+        put: operations["subscribeReports"];
+        post: operations["testReport"];
         delete?: never;
         options?: never;
         head?: never;
@@ -628,6 +884,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/admin/probe-templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["probeTemplates"];
+        put: operations["saveProbeTemplate"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/probe-templates/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["applyProbeTemplate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/probe-templates/impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["probeImpact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/admin/products": {
         parameters: {
             query?: never;
@@ -637,6 +941,22 @@ export interface paths {
         };
         get: operations["listProducts"];
         put: operations["publishProduct"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["profiles"];
+        put: operations["saveProfiles"];
         post?: never;
         delete?: never;
         options?: never;
@@ -958,6 +1278,22 @@ export interface paths {
         get: operations["traffic"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/traffic/rebuild": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["rebuildMinutes"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1572,6 +1908,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/me/referrals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["myReferrals"];
+        put?: never;
+        post: operations["transferRebate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/notices": {
         parameters: {
             query?: never;
@@ -1844,6 +2196,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/traffic/minutes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["trafficMinutes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/usage": {
         parameters: {
             query?: never;
@@ -1957,6 +2325,7 @@ export interface components {
             parent_id?: string | null;
             platform: string;
             proxy_id?: string | null;
+            quota_dimension: string;
             revision: string;
         };
         /** @enum {string} */
@@ -1966,6 +2335,30 @@ export interface components {
             original_id?: string | null;
             owner_id: string;
             reason: string;
+        };
+        Affiliate: {
+            available: string;
+            /** Format: int32 */
+            basis_points: number;
+            code?: string | null;
+            earnings: string;
+            /** Format: int32 */
+            freeze_hours: number;
+            frozen: string;
+            /** Format: int64 */
+            invited: number;
+            name: string;
+            revision: string;
+            user_id: string;
+        };
+        AffiliateRule: {
+            /** Format: int32 */
+            basis_points: number;
+            code?: string | null;
+            /** Format: int32 */
+            freeze_hours: number;
+            revision: string;
+            user_id: string;
         };
         /** @enum {string} */
         AlertAction: "resolve_alert" | "resolve_error" | "delete_rule";
@@ -1998,6 +2391,11 @@ export interface components {
             /** Format: int32 */
             retry_after_ms?: number | null;
         };
+        ApplicationRequest: {
+            revision: string;
+            targets: components["schemas"]["ProbeTarget"][];
+            template_id: string;
+        };
         AttemptView: {
             acceptance: string;
             account_id: string;
@@ -2008,6 +2406,12 @@ export interface components {
             id: string;
             /** Format: int32 */
             sequence: number;
+        };
+        Attribute: {
+            field_id: string;
+            revision: string;
+            user_id: string;
+            value?: string | null;
         };
         AuditEvent: {
             action: string;
@@ -2137,6 +2541,8 @@ export interface components {
         Capability: {
             access_mode: string;
             billable: boolean;
+            /** @description The default alias is always billed as the listed model. */
+            default_alias?: string | null;
             exclusions: string[];
             limits: components["schemas"]["CapabilityLimit"][];
             models: string[];
@@ -2190,6 +2596,14 @@ export interface components {
             /** @enum {string} */
             kind: "pending";
         };
+        Cleanup: {
+            created_at: string;
+            cutoff: string;
+            id: string;
+            /** Format: int64 */
+            removed: number;
+            status: string;
+        };
         Compliance: {
             confirmed_at?: string | null;
             notice: string;
@@ -2213,6 +2627,10 @@ export interface components {
         };
         /** @enum {string} */
         Delivery: "unsent" | "headers_only" | "bound" | "ended";
+        DetectorProbe: {
+            model: string;
+            name: string;
+        };
         Diagnostic: {
             attempts: components["schemas"]["AttemptView"][];
             call: components["schemas"]["CallView"];
@@ -2264,6 +2682,13 @@ export interface components {
             /** Format: int64 */
             users: number;
         };
+        Earning: {
+            amount: string;
+            available_at: string;
+            created_at: string;
+            id: string;
+            kind: string;
+        };
         EmailConfirmation: {
             address: string;
             code: string;
@@ -2271,6 +2696,7 @@ export interface components {
             password: string;
             promotion?: string | null;
             purpose: components["schemas"]["Purpose"];
+            referral?: string | null;
             terms_revision?: string | null;
         };
         EmailRequest: {
@@ -2295,6 +2721,13 @@ export interface components {
             public_status: number;
             /** Format: int32 */
             retry_seconds?: number | null;
+        };
+        EventFilter: {
+            before?: string | null;
+            group_id: string;
+            ids: string[];
+            outcome?: string | null;
+            user_id?: string | null;
         };
         Exclusion: {
             account_id: string;
@@ -2340,6 +2773,10 @@ export interface components {
             size?: string | null;
         };
         GroupCreate: {
+            adapters?: {
+                [key: string]: string;
+            };
+            display_upstream?: string[];
             member_ids: string[];
             mixed: boolean;
             models: string[];
@@ -2347,12 +2784,27 @@ export interface components {
             platform?: string | null;
         };
         GroupView: {
+            adapters?: {
+                [key: string]: string;
+            };
+            display_upstream?: string[];
             id: string;
             mixed: boolean;
             models: string[];
             name: string;
             platform: string;
             revision: string;
+        };
+        GuardStatus: {
+            available: number;
+            policy?: null | components["schemas"]["ModerationPolicy"];
+            scanners: components["schemas"]["Scanner"][];
+        };
+        GuardUpdate: {
+            policy: components["schemas"]["ModerationPolicy"];
+            /** Format: int32 */
+            remove?: number | null;
+            replace?: string[] | null;
         };
         HardLimit: {
             ceiling: components["schemas"]["Money"];
@@ -2471,6 +2923,20 @@ export interface components {
             quota?: null | components["schemas"]["Money"];
             revision: string;
         };
+        KeywordPreview: {
+            group_id: string;
+            sample: string;
+        };
+        LogLevel: {
+            level: string;
+            /** Format: int32 */
+            seconds: number;
+        };
+        LogRequest: {
+            level?: string | null;
+            /** Format: int32 */
+            seconds: number;
+        };
         LoginOption: {
             name: string;
             platform?: string | null;
@@ -2536,6 +3002,10 @@ export interface components {
             history: components["schemas"]["History"][];
             models: components["schemas"]["Distribution"][];
         };
+        MinuteRange: {
+            from: string;
+            to: string;
+        };
         /** @enum {string} */
         ModelBasis: "requested" | "display" | "channel" | "upstream" | "response";
         ModelPause: {
@@ -2546,6 +3016,48 @@ export interface components {
         ModelSync: {
             models: string[];
             sampled: string;
+        };
+        ModerationEvent: {
+            call_id: string;
+            created_at: string;
+            expires_at: string;
+            grant_id: string;
+            group_id: string;
+            id: string;
+            kind: string;
+            outcome: string;
+            reversed: boolean;
+            revision: string;
+            /** Format: int32 */
+            score?: number | null;
+            session: boolean;
+            user_id: string;
+        };
+        ModerationPolicy: {
+            /** Format: int32 */
+            ban_minutes: number;
+            detector?: string | null;
+            excluded: string[];
+            group_id: string;
+            /** Format: int32 */
+            keyword_count: number;
+            mode: string;
+            model?: string | null;
+            notify: boolean;
+            /** Format: int32 */
+            recent_turns: number;
+            /** Format: int32 */
+            retention_days: number;
+            revision: string;
+            /** Format: int32 */
+            sample_bps: number;
+            scan_images: boolean;
+            /** Format: int32 */
+            session_minutes: number;
+            /** Format: int32 */
+            strikes: number;
+            /** Format: int32 */
+            threshold: number;
         };
         Money: {
             amount: string;
@@ -2618,6 +3130,16 @@ export interface components {
             cashflow: components["schemas"]["Cashflow"][];
             usage: components["schemas"]["Bucket"][];
         };
+        OpsPolicy: {
+            active: boolean;
+            hidden_models: string[];
+            passive: boolean;
+            /** Format: int32 */
+            retention_days: number;
+            revision: string;
+            /** Format: int32 */
+            slow_ms: number;
+        };
         OrderCreate: {
             method: components["schemas"]["PaymentMethod"];
             product_id: string;
@@ -2652,6 +3174,7 @@ export interface components {
                 parent_id?: string | null;
                 platform: string;
                 proxy_id?: string | null;
+                quota_dimension: string;
                 revision: string;
             }[];
             next_cursor: string | null;
@@ -2718,6 +3241,10 @@ export interface components {
         Page_GroupView: {
             as_of: string;
             items: {
+                adapters?: {
+                    [key: string]: string;
+                };
+                display_upstream?: string[];
                 id: string;
                 mixed: boolean;
                 models: string[];
@@ -2897,6 +3424,27 @@ export interface components {
             title: string;
             total: components["schemas"]["Tender"];
         };
+        Payout: {
+            amount: components["schemas"]["Money"];
+            confirmed: boolean;
+            receipt: string;
+            user_id: string;
+        };
+        Period: {
+            /** Format: int32 */
+            end_minute: number;
+            factor: string;
+            layer: string;
+            /** Format: int32 */
+            start_minute: number;
+            weekdays: boolean;
+            zone: string;
+        };
+        Preference: {
+            enabled: boolean;
+            /** Format: int32 */
+            hour_utc: number;
+        };
         Preview: {
             candidates: components["schemas"]["Candidate"][];
             channel_model: string;
@@ -2953,6 +3501,13 @@ export interface components {
             unit_price: string;
             units_from: string;
         };
+        ProbeEffect: {
+            eligible: boolean;
+            id: string;
+            revision: string;
+            /** Format: int32 */
+            seconds?: number | null;
+        };
         ProbeSample: {
             at: string;
             directory: string;
@@ -2962,10 +3517,24 @@ export interface components {
             origin: string;
             proxy?: string | null;
             quota_source?: string | null;
+            quota_unit?: string | null;
+            quota_value?: string | null;
             /** Format: int32 */
             remaining_percent?: number | null;
             resets_at?: string | null;
             status: string;
+        };
+        ProbeTarget: {
+            id: string;
+            revision: string;
+        };
+        ProbeTemplate: {
+            id: string;
+            name: string;
+            references: string[];
+            revision: string;
+            /** Format: int32 */
+            seconds: number;
         };
         ProductChange: {
             bonus_minor: string;
@@ -2978,6 +3547,19 @@ export interface components {
         Profile: {
             avatar?: string | null;
             display_name: string;
+        };
+        ProfileField: {
+            from_display_name: boolean;
+            id?: string | null;
+            kind: string;
+            name: string;
+            /** Format: int32 */
+            position: number;
+            revision: string;
+        };
+        Profiles: {
+            fields: components["schemas"]["ProfileField"][];
+            values: components["schemas"]["Attribute"][];
         };
         Promotion: {
             domain?: string | null;
@@ -3084,6 +3666,10 @@ export interface components {
             id: string;
             revision: string;
         };
+        ReferralView: {
+            history: components["schemas"]["Earning"][];
+            summary: components["schemas"]["Affiliate"];
+        };
         RefreshBatch: {
             account_ids: string[];
         };
@@ -3107,8 +3693,16 @@ export interface components {
             amount: components["schemas"]["Tender"];
             reason: string;
         };
+        Reports: {
+            configured: boolean;
+            deliveries: components["schemas"]["Delivery"][];
+            settings: components["schemas"]["Preference"];
+        };
         RestoreTemplate: {
             revision: string;
+        };
+        Retention: {
+            cutoff: string;
         };
         Review: {
             call_id: string;
@@ -3133,6 +3727,33 @@ export interface components {
             reason: string;
             /** Format: int32 */
             units?: number | null;
+        };
+        ReviewEvents: {
+            action: string;
+            events: string[];
+            group_id: string;
+            /** Format: int32 */
+            minutes?: number | null;
+            reason: string;
+        };
+        RuleChanges: {
+            reason: string;
+            rules: components["schemas"]["AffiliateRule"][];
+        };
+        Scanner: {
+            engine: string;
+            images: boolean;
+            models: string[];
+            name: string;
+        };
+        ScopedCandidate: {
+            account_id: string;
+            /** Format: int64 */
+            active: number;
+            /** Format: int32 */
+            ceiling: number;
+            platform: string;
+            proxy?: string | null;
         };
         /** @enum {string} */
         Section: "site" | "identity" | "mail" | "gateway" | "billing" | "operations";
@@ -3302,6 +3923,20 @@ export interface components {
             last_sample?: string | null;
             writer_fresh?: boolean | null;
         };
+        Tariff: {
+            enforce_grant_window: boolean;
+            periods: components["schemas"]["Period"][];
+            revision: string;
+            usage_only: boolean;
+        };
+        TemplateEdit: {
+            id?: string | null;
+            name?: string | null;
+            remove: boolean;
+            revision?: string | null;
+            /** Format: int32 */
+            seconds: number;
+        };
         TemplateView: {
             defaults: components["schemas"]["MailTemplate"];
             preview: string;
@@ -3312,6 +3947,18 @@ export interface components {
             minor_units: string;
             /** Format: int32 */
             scale: number;
+        };
+        TrafficBucket: {
+            billed: string;
+            bucket: string;
+            dimension: string;
+            /** Format: int64 */
+            errors: number;
+            /** Format: int64 */
+            max_ms: number;
+            /** Format: int64 */
+            requests: number;
+            units: string;
         };
         TrafficView: {
             as_of: string;
@@ -3987,6 +4634,98 @@ export interface operations {
             };
         };
     };
+    affiliates: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                search?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Affiliate"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    setAffiliates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleChanges"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    recordPayout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Payout"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     listAlerts: {
         parameters: {
             query?: never;
@@ -4322,6 +5061,36 @@ export interface operations {
             };
         };
     };
+    scopedCandidates: {
+        parameters: {
+            query: {
+                group_id: string;
+                model: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScopedCandidate"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     rebuildCandidates: {
         parameters: {
             query?: never;
@@ -4636,6 +5405,68 @@ export interface operations {
             };
         };
     };
+    getTariff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Tariff"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    saveTariff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Tariff"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     listImageStores: {
         parameters: {
             query?: never;
@@ -4837,6 +5668,190 @@ export interface operations {
             };
         };
     };
+    publishModeration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GuardUpdate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reviewModeration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewEvents"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    moderationEvents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EventFilter"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModerationEvent"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    previewKeywords: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeywordPreview"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": number[];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    testDetector: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DetectorProbe"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": number;
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    moderationStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GuardStatus"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     archiveOperations: {
         parameters: {
             query: {
@@ -4856,6 +5871,323 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Reference"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cleanupTasks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Cleanup"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cleanupUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Retention"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    previewCleanup: {
+        parameters: {
+            query: {
+                cutoff: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Preview"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancelCleanup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    logLevel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogLevel"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    setLogLevel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LogRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogLevel"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    opsPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsPolicy"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    saveOpsPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpsPolicy"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reports: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reports"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    subscribeReports: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Preference"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    testReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
                 };
             };
             default: {
@@ -5041,6 +6373,124 @@ export interface operations {
             };
         };
     };
+    probeTemplates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProbeTemplate"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    saveProbeTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TemplateEdit"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    applyProbeTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplicationRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    probeImpact: {
+        parameters: {
+            query: {
+                accounts: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProbeEffect"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     listProducts: {
         parameters: {
             query?: never;
@@ -5088,6 +6538,66 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    profiles: {
+        parameters: {
+            query?: {
+                users?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Profiles"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    saveProfiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Profiles"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
             };
             default: {
                 headers: {
@@ -5940,6 +7450,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TrafficView"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    rebuildMinutes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MinuteRange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
                 };
             };
             default: {
@@ -7441,6 +8982,67 @@ export interface operations {
             };
         };
     };
+    myReferrals: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                search?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReferralView"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    transferRebate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Money"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     listNotices: {
         parameters: {
             query?: never;
@@ -7983,6 +9585,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Page_Subscription"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    trafficMinutes: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+                source: string;
+                dimension: string;
+                interval: string;
+                group_id?: string;
+                users?: string;
+                grants?: string;
+                raw?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrafficBucket"][];
                 };
             };
             default: {

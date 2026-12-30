@@ -11,10 +11,15 @@ DECLARE
 BEGIN
     -- A/B hold the grant and account roots. Policy writers lock their root
     -- exclusively, so read the rules in a new statement after this lock.
-    -- Resolve even during retries. The advertised group platform need not
-    -- be the platform actually selected by a composite rule.
-    SELECT p.id INTO STRICT platform_id FROM platforms p JOIN accounts a ON p.name=a.platform
-        WHERE a.id=p_account FOR SHARE OF p;
+    -- The selected account takes precedence, including on retries. Probes
+    -- may request just the group's platform or just the grant's windows.
+    IF p_account IS NOT NULL THEN
+        SELECT p.id INTO STRICT platform_id FROM platforms p JOIN accounts a ON p.name=a.platform
+            WHERE a.id=p_account FOR SHARE OF p;
+    ELSIF p_group IS NOT NULL THEN
+        SELECT p.id INTO STRICT platform_id FROM platforms p JOIN channels c ON p.name=c.platform
+            WHERE c.group_id=p_group FOR SHARE OF p;
+    END IF;
     at_time := clock_timestamp();
     FOR rule IN
         WITH rules AS (

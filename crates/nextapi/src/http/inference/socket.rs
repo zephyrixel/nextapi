@@ -139,6 +139,7 @@ async fn exchange(
     let (_, mut rx) = invoke(
         app,
         material,
+        material.authenticate(app, "inference", 3000).await?,
         Input::Conversation(chat, format),
         false,
         Some(digest(format!("{key}/{id}"))),

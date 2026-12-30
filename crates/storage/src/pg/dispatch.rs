@@ -116,7 +116,7 @@ impl PgStore {
         previous: Option<i64>,
         affinity: Option<&[u8]>,
     ) -> Result<()> {
-        let (factor,account):(String,Option<i64>)=sqlx::query_as("SELECT coalesce(m.price_factor,1)::text,
+        let (factor,account):(String,Option<i64>)=sqlx::query_as("SELECT (coalesce(m.price_factor,1)*(SELECT factor FROM tariff_at($2,now())))::ledger_amount::text,
             (SELECT a.account_id FROM calls c JOIN quotes q ON q.id=c.id JOIN attempts a ON a.id=c.output_attempt
              WHERE c.user_id=$1 AND c.grant_id=$3 AND c.group_id=$2 AND c.model=$4 AND q.grant_revision=$5
                AND c.state='settled' AND (c.id=$6 OR ($6 IS NULL AND q.affinity=$7 AND q.created_at>now()-interval '1 hour'))

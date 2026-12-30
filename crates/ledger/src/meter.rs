@@ -9,7 +9,10 @@ pub enum Dimension {
     CacheWrite,
     CacheStorage,
     Image { size: String },
-    Video,
+    VideoDuration,
+    Video { height: u16 },
+    VideoTokens,
+    Realtime,
     SearchSuccess,
     Speech,
     Audio,
@@ -40,9 +43,12 @@ impl Dimension {
             | Self::CacheWrite => *unit == Unit::Tokens,
             Self::CacheStorage => matches!(unit, Unit::ByteSeconds | Unit::TokenSeconds),
             Self::ImageCount | Self::Image { .. } => *unit == Unit::Images,
-            Self::Video | Self::Audio | Self::RealtimeAudio => {
-                matches!(unit, Unit::Seconds | Unit::Milliseconds)
-            }
+            Self::VideoTokens => *unit == Unit::Tokens,
+            Self::Video { .. }
+            | Self::VideoDuration
+            | Self::RealtimeAudio
+            | Self::Realtime
+            | Self::Audio => matches!(unit, Unit::Seconds | Unit::Milliseconds),
             Self::SearchSuccess | Self::Request => *unit == Unit::Requests,
             Self::Speech => *unit == Unit::Characters,
         }

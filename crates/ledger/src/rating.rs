@@ -96,7 +96,7 @@ mod tests {
                 Images,
                 1,
             ),
-            (Video, Seconds, 60),
+            (Video { height: 720 }, Seconds, 60),
             (SearchSuccess, Requests, 1),
             (Speech, Characters, 100),
             (Audio, Milliseconds, 1000),

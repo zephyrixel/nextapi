@@ -63,16 +63,13 @@ pub async fn enforce(
     let inference = path.starts_with("/v1/")
         || path.starts_with("/v1beta/")
         || path.starts_with("/antigravity/")
+        || super::av::is_media_path(path)
         || path.starts_with("/ws/")
         || path.starts_with("/backend-api/codex/")
         || path.starts_with("/models/")
         || matches!(
             path,
-            "/tts"
-                | "/stt"
-                | "/realtime"
-                | "/videos/generations"
-                | "/models"
+            "/models"
                 | "/web_search"
                 | "/x_search"
                 | "/alpha/search"

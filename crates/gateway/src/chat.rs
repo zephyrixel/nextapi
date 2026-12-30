@@ -67,7 +67,10 @@ impl Plan {
                     | ledger::Dimension::Speech
                     | ledger::Dimension::Audio
                     | ledger::Dimension::RealtimeAudio
-                    | ledger::Dimension::Video
+                    | ledger::Dimension::VideoDuration
+                    | ledger::Dimension::Video { .. }
+                    | ledger::Dimension::VideoTokens
+                    | ledger::Dimension::Realtime
             )
             || (!matches!(route.platform, Platform::Compatible | Platform::Simulated)
                 && selection

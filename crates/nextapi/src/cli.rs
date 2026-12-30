@@ -97,6 +97,7 @@ pub async fn run() -> Result<(), &'static str> {
         inflating: tokio::sync::Semaphore::new(32),
         downloads: tokio::sync::Semaphore::new(4),
         login_budget: Arc::new(tokio::sync::Semaphore::new(4)),
+        moderation: http::moderation::queue(),
         lanes: Default::default(),
         admission: Arc::new(tokio::sync::Semaphore::new(2048)),
     });

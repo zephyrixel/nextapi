@@ -57,26 +57,14 @@ use axum::extract::{
 };
 use wire::native::action::{Action, Kind};
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Speech {
-    model: String,
-    text: String,
-    voice_id: String,
-    language: Option<String>,
-}
-
 pub async fn speech(
-    State(app): State<Services>,
+    app: Services,
     material: Credential,
     headers: HeaderMap,
-    Json(input): Json<Speech>,
+    invocation: chat::Invocation,
+    input: super::super::av::audio::Speech,
 ) -> Result<Response> {
-    if input.text.trim().is_empty()
-        || input.text.chars().count() > 10000
-        || input.voice_id.trim().is_empty()
-        || input.voice_id.len() > 128
-    {
+    if input.voice_id.trim().is_empty() || input.voice_id.len() > 128 {
         return Err(ErrorCode::InvalidInput);
     }
     let mut body =
@@ -84,18 +72,20 @@ pub async fn speech(
     if let Some(lang) = input.language {
         body["language"] = lang.into()
     }
-    run(
+    run_authenticated(
         app,
         headers,
         material,
+        invocation,
         Action::new(Kind::Tts, input.model, body).input(),
     )
     .await
 }
 
 pub async fn transcription(
-    State(app): State<Services>,
+    app: Services,
     material: Credential,
+    invocation: chat::Invocation,
     headers: HeaderMap,
     mut form: Multipart,
 ) -> Result<Response> {
@@ -128,7 +118,7 @@ pub async fn transcription(
         json!({"language":language}),
     );
     a.file = Some(file.ok_or(ErrorCode::InvalidInput)?);
-    run(app, headers, material, a.input()).await
+    run_authenticated(app, headers, material, invocation, a.input()).await
 }
 
 #[derive(Deserialize)]
@@ -140,10 +130,11 @@ pub struct Video {
 }
 
 pub async fn video(
-    State(app): State<Services>,
+    app: Services,
     material: Credential,
+    invocation: chat::Invocation,
     headers: HeaderMap,
-    Json(input): Json<Video>,
+    input: Video,
 ) -> Result<Response> {
     if input.prompt.trim().is_empty()
         || input.prompt.len() > 8192
@@ -157,28 +148,22 @@ pub async fn video(
         json!({"prompt":input.prompt,"duration":input.duration}),
     );
     a.seconds = input.duration;
-    run(app, headers, material, a.input()).await
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Voice {
-    model: String,
+    run_authenticated(app, headers, material, invocation, a.input()).await
 }
 
 pub async fn voice(
-    State(app): State<Services>,
+    app: Services,
     material: Credential,
-    Query(q): Query<Voice>,
+    invocation: chat::Invocation,
+    model: String,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
-    material.authenticate(&app, "socket", 60).await?;
     let pending = app.tasks.token();
     Ok(ws.max_message_size(256*1024).max_frame_size(256*1024).on_upgrade(move|mut socket| async move{
         let _pending=pending;
         let (tx,rx)=mpsc::channel(8);
-        let input=Action::new(Kind::Realtime,q.model,json!({})).input();
-        let Ok((_,mut replies))=invoke(&app,&material,input,false,None,Some(rx)).await else{return};
+        let input=Action::new(Kind::Realtime,model,json!({})).input();
+        let Ok((_,mut replies))=invoke(&app,&material,invocation,input,false,None,Some(rx)).await else{return};
         loop {
             tokio::select! {
                 received=socket.recv()=>match received{

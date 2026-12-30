@@ -7,6 +7,7 @@ pub mod http;
 mod integrations;
 mod mail;
 mod media;
+mod operations;
 mod workers;
 
 use std::sync::Arc;
@@ -44,6 +45,7 @@ pub struct Application {
     inflating: tokio::sync::Semaphore,
     downloads: tokio::sync::Semaphore,
     login_budget: Arc<tokio::sync::Semaphore>,
+    moderation: Arc<tokio::sync::Semaphore>,
     lanes: http::AdmissionLanes,
     admission: Arc<tokio::sync::Semaphore>,
 }

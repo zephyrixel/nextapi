@@ -24,6 +24,7 @@ pub struct Registration<'a> {
     pub limit: Option<u32>,
     pub group: Option<i64>,
     pub promotion: Option<&'a [u8]>,
+    pub referral: Option<&'a str>,
     pub invitation: Option<&'a [u8]>,
     pub terms: Option<&'a str>,
 }
@@ -93,6 +94,7 @@ impl PgStore {
             limit,
             group,
             promotion,
+            referral,
             invitation,
             terms,
         } = registration;
@@ -128,6 +130,10 @@ impl PgStore {
         .await?
         .ok_or(Error::Authentication)?;
         Self::provision_user(&mut tx, user).await?;
+        if let Some(code) = referral {
+            sqlx::query("INSERT INTO referrals(member_id,owner_id) SELECT $1,a.owner_id FROM affiliates a JOIN users u ON u.id=a.owner_id WHERE code=$2 AND u.enabled FOR SHARE OF a,u RETURNING member_id")
+            .bind(user).bind(code.trim().to_ascii_uppercase()).fetch_optional(&mut *tx).await?.ok_or(Error::Denied)?;
+        }
         if let Some(code) = invitation {
             Self::redeem_credit(&mut tx, user, code, true).await?;
         }

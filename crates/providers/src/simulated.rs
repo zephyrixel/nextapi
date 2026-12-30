@@ -91,6 +91,8 @@ impl SimulatedConnector {
         Ok(Exchange {
             wrapper: None,
             display: None,
+            guard: Default::default(),
+            refused: false,
             response,
             pull: (platform == "simulated" && input.stream).then_some((account, call)),
             decoder: Some(decoder),

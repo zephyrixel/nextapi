@@ -8,13 +8,17 @@ pub mod dispatch;
 pub mod factors;
 pub mod finance;
 pub mod governance;
+pub mod growth;
 pub mod identity;
 pub mod members;
 pub mod metrics;
+pub mod moderation;
 pub mod monitor;
 pub mod notifications;
 pub mod overview;
 pub mod passkeys;
+
+pub mod operations;
 pub mod pricing;
 pub mod products;
 pub mod promotions;
@@ -34,6 +38,39 @@ use utoipa::OpenApi;
 
 #[derive(OpenApi)]
 #[openapi(paths(
+    moderation::status,
+    moderation::probe,
+    moderation::publish,
+    moderation::preview,
+    moderation::events,
+    moderation::action,
+    operations::traffic,
+    operations::rebuild,
+    operations::policy,
+    operations::update,
+    operations::level,
+    operations::set_level,
+    operations::reports,
+    operations::subscribe,
+    operations::test,
+    operations::preview,
+    operations::jobs,
+    operations::clean,
+    operations::cancel,
+    operations::templates,
+    operations::save,
+    operations::impact,
+    operations::apply,
+    growth::tariff,
+    growth::change_tariff,
+    growth::mine,
+    growth::transfer,
+    growth::list,
+    growth::rules,
+    growth::payout,
+    growth::profiles,
+    growth::save_profiles,
+    growth::candidates,
     super::health::ingress,
     super::payment::wechat_start,
     monitor::monitor,

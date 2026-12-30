@@ -67,7 +67,7 @@ impl PgStore {
     ) -> Result<i64> {
         let mut w = self.begin_admin(cmd, actor).await?;
         if w.fresh {
-            sqlx::query("UPDATE routing_defaults SET group_id=$2,fallback_model=$3,revision=revision+1 WHERE revision=$1 AND ($3 IS NULL OR ($3<>'default' AND NOT EXISTS(SELECT FROM routes WHERE group_id=$2 AND model='default') AND EXISTS(
+            sqlx::query("UPDATE routing_defaults SET group_id=$2,fallback_model=$3,revision=revision+1 WHERE revision=$1 AND ($3::text IS NULL OR ($3<>'default' AND NOT EXISTS(SELECT FROM routes WHERE group_id=$2 AND model='default') AND EXISTS(
               SELECT FROM prices WHERE group_id=$2 AND model=$3 AND starts_at<=now() AND ends_at>now() AND dimension='total_tokens'))) RETURNING revision")
             .bind(revision).bind(group).bind(fallback).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
         }

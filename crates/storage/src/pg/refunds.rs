@@ -153,6 +153,7 @@ impl PgStore {
                 .map_err(|_| Error::Invalid)?;
             let settlement =
                 ledger::post(&mut tx, user, "refund", request, "principal", &change).await?;
+            affiliates::reverse(&mut tx, request, minor).await?;
             sqlx::query("UPDATE refunds SET approved_at=now(),settlement_id=$2 WHERE id=$1")
                 .bind(request)
                 .bind(settlement)

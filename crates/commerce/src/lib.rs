@@ -11,4 +11,5 @@ pub use order::*;
 pub use rail::*;
 pub use receipt::*;
 pub use refund::*;
+pub mod rebate;
 pub mod top_up;

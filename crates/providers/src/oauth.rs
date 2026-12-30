@@ -62,6 +62,9 @@ pub struct Config {
     pub personal_account: Option<String>,
     pub resource_url: String,
     #[serde(default)]
+    pub artifact_origins: Vec<String>,
+    pub vertex: Option<crate::batch::Vertex>,
+    #[serde(default)]
     pub client_id: String,
     pub client_secret: Option<String>,
     #[serde(default)]
@@ -201,18 +204,25 @@ impl Provider {
                 return Err(Error::Invalid);
             }
         }
-        if (config.quota_url.is_some()
-            && !matches!(
-                config.platform,
-                Platform::Openai
-                    | Platform::Grok
-                    | Platform::Deepseek
-                    | Platform::Kimi
-                    | Platform::Zhipu
-                    | Platform::Minimax
-                    | Platform::OllamaCloud
-                    | Platform::OpencodeGo
-            ))
+        if config
+            .vertex
+            .as_ref()
+            .is_some_and(|v| !v.valid() || config.platform != Platform::Gemini)
+            || config.artifact_origins.iter().any(|s| {
+                outbound::endpoint(s, local).is_none_or(|u| u.path() != "/" || u.query().is_some())
+            })
+            || (config.quota_url.is_some()
+                && !matches!(
+                    config.platform,
+                    Platform::Openai
+                        | Platform::Grok
+                        | Platform::Deepseek
+                        | Platform::Kimi
+                        | Platform::Zhipu
+                        | Platform::Minimax
+                        | Platform::OllamaCloud
+                        | Platform::OpencodeGo
+                ))
             || config.personal_account.as_ref().is_some_and(|id| {
                 config.platform != Platform::Openai
                     || config.quota_url.is_none()

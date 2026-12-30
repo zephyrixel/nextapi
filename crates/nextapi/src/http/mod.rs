@@ -6,8 +6,11 @@ pub mod dto;
 pub mod federation;
 mod health;
 pub(crate) use health::Rejections;
+mod av;
 mod images;
+pub(crate) use av::video::worker as media_worker;
 mod inference;
+pub(crate) mod moderation;
 pub(crate) use inference::AdmissionLanes;
 pub mod mcp;
 pub(crate) mod payment;
@@ -51,6 +54,9 @@ pub fn routes(app: Services) -> Router {
         .merge(control::passkeys::routes())
         .merge(control::notifications::routes())
         .merge(mcp::control())
+        .merge(control::growth::routes())
+        .merge(control::moderation::routes())
+        .merge(control::operations::routes())
         .route(
             "/admin/promotions",
             get(promotions::list).post(promotions::create),
@@ -334,6 +340,7 @@ pub fn routes(app: Services) -> Router {
     let control = control.route("/orders/{id}/notice", post(commerce::simulate_notice));
     let control = control.route_layer(middleware::from_fn_with_state(app.clone(), common::origin));
     let routes = Router::new()
+        .merge(av::routes())
         .route(
             "/v1/images/edits",
             post(images::api::edit).layer(DefaultBodyLimit::max(8 * 1024 * 1024 + 16384)),
@@ -368,13 +375,6 @@ pub fn routes(app: Services) -> Router {
         );
     let openai = responses
         .clone()
-        .route("/tts", post(inference::grok::speech))
-        .route(
-            "/stt",
-            post(inference::grok::transcription).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
-        )
-        .route("/realtime", get(inference::grok::voice))
-        .route("/videos/generations", post(inference::grok::video))
         .route("/web_search", post(inference::search::search))
         .route("/x_search", post(inference::search::search))
         .route("/chat/completions", post(inference::infer));

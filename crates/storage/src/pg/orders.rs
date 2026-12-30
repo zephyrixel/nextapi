@@ -229,6 +229,7 @@ impl PgStore {
         .bind(row.id)
         .execute(&mut *tx)
         .await?;
+        affiliates::accrue(&mut tx, row.owner_id, row.id, row.minor_units).await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)
     }
 }

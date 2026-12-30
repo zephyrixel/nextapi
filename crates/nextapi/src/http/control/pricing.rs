@@ -23,12 +23,16 @@ pub async fn create_price(
         ModelBasis::Requested | ModelBasis::Upstream | ModelBasis::Channel | ModelBasis::Response
     ) || !matches!(
         (body.dimension.as_str(), body.unit.as_str()),
-        ("total_tokens", "token")
+        ("total_tokens" | "video_tokens", "token")
             | ("images", "image")
             | ("cache_storage", "token_second")
             | ("search_success", "request")
             | ("speech", "character")
             | ("audio" | "video" | "realtime_audio", "millisecond")
+            | (
+                "video_480p" | "video_720p" | "video_1080p" | "realtime",
+                "second"
+            )
     ) || !matches!(
         body.source.as_str(),
         "explicit" | "channel" | "catalog" | "approved"
@@ -249,7 +253,14 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
                 r.priority
             )
         });
-    c.apply_margin("1")?;
+    let (time_factor, usage_only) = app
+        .store
+        .time_price(
+            id(&body.group_id)?,
+            body.at.as_deref().map(instant).transpose()?,
+        )
+        .await?;
+    c.apply_margin(&time_factor)?;
     let cost_factor = c
         .selection
         .candidates
@@ -341,10 +352,16 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
         }
         _ => return Err(ErrorCode::Unsatisfied),
     };
-    let amount = match usage {
-        Some(usage) => Some(c.rate.charge(usage)?),
-        None if c.rate.output_unit.is_none() => Some(c.rate.maximum(1)?),
-        None => None,
+    let mut customer_rate = c.rate.clone();
+    customer_rate.factors.push(time_factor);
+    let amount = if usage_only {
+        Some(ledger::charge::usd("0").map_err(|_| ErrorCode::InvalidInput)?)
+    } else {
+        match usage {
+            Some(usage) => Some(customer_rate.charge(usage)?),
+            None if c.rate.output_unit.is_none() => Some(customer_rate.maximum(1)?),
+            None => None,
+        }
     };
     let profit = if let (Some(amount), Some(factor)) = (&amount, cost_factor) {
         let mut costs = c.rate.clone();

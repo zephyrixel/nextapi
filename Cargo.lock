@@ -1581,6 +1581,7 @@ dependencies = [
  "storage",
  "tokio",
  "tokio-stream",
+ "tokio-tungstenite",
  "tokio-util",
  "totp-rs",
  "tower",
@@ -2767,6 +2768,7 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.27",
  "tokio",
+ "utoipa",
 ]
 
 [[package]]

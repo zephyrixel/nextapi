@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { Legal } from './Legal'
 import { useTranslation } from 'react-i18next'
-import { EmailForm } from './Email'
 import { Link } from 'react-router'
 import { useAuthorization, useIntegrations } from '../../api/integrations'
 import { Button } from '../../shared/ui/Button'
@@ -28,12 +27,4 @@ export function External({ purpose, linked }: ExternalProps) {
       {purpose !== 'login' && <Link to="/login">{t('back')}</Link>}
     </div>
   )
-}
-
-export function Registration() {
-  const options = useIntegrations()
-  return <section className="panel mx-auto grid max-w-md gap-6">
-    {options.data?.email_registration && <EmailForm purpose="register" />}
-    <External purpose="register" />
-  </section>
 }

@@ -201,13 +201,14 @@ impl PgStore {
               WHERE sampled_at>now()-interval '10 minutes' ORDER BY account_id,id DESC) s
             WHERE u.admin AND u.enabled AND s.remaining<=10 AND (s.resets_at IS NULL OR s.resets_at>now())
             ON CONFLICT DO NOTHING").execute(&mut *tx).await?;
+        // Publish notices and expire the source samples in the same transaction.
+        sqlx::query("SELECT cleanup_page((SELECT id FROM cleanup_tasks WHERE status IN ('pending','running') ORDER BY id LIMIT 1))")
+            .execute(&mut *tx).await?;
         for sql in [
             "DELETE FROM login_factors WHERE expires_at<=now()",
             "DELETE FROM authenticators WHERE pending_until<=now()",
             "DELETE FROM provider_objects WHERE call_id IN (SELECT call_id FROM provider_objects WHERE expires_at<=now() AND modifying IS NULL LIMIT 2000)",
             "DELETE FROM conversation_history WHERE call_id IN (SELECT call_id FROM conversation_history WHERE expires_at<=now() LIMIT 2000)",
-            "DELETE FROM gateway_errors WHERE call_id IN (SELECT call_id FROM gateway_errors WHERE observed_at<now()-interval '30 days' LIMIT 2000)",
-            "DELETE FROM probe_samples WHERE id IN (SELECT id FROM probe_samples WHERE sampled_at<now()-interval '30 days' LIMIT 2000)",
         ] {
             let count = sqlx::query(sql).execute(&mut *tx).await?.rows_affected();
             if count > 0 {

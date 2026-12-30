@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '../../shared/ui/Button'
 import { Notice } from '../../shared/ui/Notice'
 import { access } from './access'
-import { VerifySignIn } from './Email'
+import { VerifySignIn } from './VerifySignIn'
 
 interface Flow { flow: string; options: { publicKey: object } }
 interface Device { id: string; name: string; rp: string; matches_site: boolean; used_at: string | null }

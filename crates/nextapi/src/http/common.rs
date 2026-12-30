@@ -7,8 +7,9 @@ pub(crate) use axum::{
     response::{IntoResponse, Response},
 };
 use axum::{
+    body::HttpBody,
     extract::{FromRequestParts, Request},
-    http::request::Parts,
+    http::{Version, request::Parts},
     middleware::Next,
 };
 use chrono::{DateTime, Utc};
@@ -25,6 +26,7 @@ tokio::task_local! {static REQUEST_ID:String;}
 
 pub async fn context(State(app): State<Services>, req: Request, next: Next) -> Response {
     let id = rand::random::<u64>();
+    let started = std::time::Instant::now();
     let request_id = id.to_string();
     REQUEST_ID
         .scope(request_id.clone(), async move {
@@ -32,6 +34,7 @@ pub async fn context(State(app): State<Services>, req: Request, next: Next) -> R
             let protocol=req.uri().path().starts_with("/api/v2/mcp");
             let gemini = req.uri().path().starts_with("/v1beta/") || req.uri().path().starts_with("/antigravity/v1beta/");
             let messages = req.uri().path().starts_with("/v1/messages") || req.uri().path().starts_with("/antigravity/v1/messages");
+            let http1_body = req.version() == Version::HTTP_11 && !req.body().is_end_stream();
             let mut res = next.run(req).await;
             if !payment_callback && !protocol
                 && res.status().is_client_error()
@@ -59,6 +62,11 @@ pub async fn context(State(app): State<Services>, req: Request, next: Next) -> R
                 && !res.headers().contains_key("x-call-id")
             {
                 app.rejections.record(res.status());
+                // A header rejection can leave an unread HTTP/1.1 request body.
+                // Tell the client before it attempts to reuse this connection.
+                if http1_body {
+                    res.headers_mut().insert("connection", axum::http::HeaderValue::from_static("close"));
+                }
             }
             if (gemini || messages) && (res.status().is_client_error() || res.status().is_server_error()) {
                 let status = res.status();
@@ -83,6 +91,7 @@ pub async fn context(State(app): State<Services>, req: Request, next: Next) -> R
                 res.headers_mut().insert("content-type",axum::http::HeaderValue::from_static("application/json"));
                 *res.body_mut() = axum::body::Body::from(body.to_string());
             }
+            crate::operations::record(id,res.status().as_u16(),started);
             let headers = res.headers_mut();
             headers.insert("x-request-id", id.into());
             for (name, value) in [

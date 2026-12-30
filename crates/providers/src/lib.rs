@@ -5,11 +5,13 @@ pub mod grok;
 mod profile;
 pub use profile::DirectGrant;
 mod antigravity;
+pub mod batch;
 mod bedrock;
 pub mod catalog;
 pub mod connector;
 pub mod images;
 mod inventory;
+pub mod media;
 mod quota;
 pub use quota::Quota;
 pub mod oauth;
@@ -26,3 +28,4 @@ pub use transport::*;
 
 #[cfg(test)]
 mod contract;
+mod safeguard;

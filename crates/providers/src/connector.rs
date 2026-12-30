@@ -82,6 +82,7 @@ impl Model {
 
 #[derive(Clone, Copy)]
 pub enum Protocol {
+    Media,
     Images,
     Action,
     CompatibleChat,
@@ -133,6 +134,11 @@ impl Protocol {
             | (Platform::Grok, "web_search" | "x_search") => Some(Self::Action),
             (Platform::Grok, "stt" | "tts" | "video" | "realtime") => Some(Self::Action),
             (Platform::Openai | Platform::Grok, "images") => Some(Self::Images),
+            (
+                Platform::Openai,
+                "videos" | "seedance" | "tts" | "stt" | "voices" | "realtime" | "video_read",
+            ) => Some(Self::Media),
+            (Platform::Gemini, "gemini_batch" | "vertex_batch") => Some(Self::Media),
             (Platform::Openai, "embeddings") => Some(Self::Embeddings),
             (Platform::Gemini, "generateContent") => Some(Self::Generate),
             (Platform::Openai, "chat") => Some(Self::Chat),
@@ -281,6 +287,7 @@ pub struct Request {
 
 #[derive(Debug)]
 pub enum Failure {
+    Content,
     NotSent,
     Rejected,
     Forbidden,
@@ -433,7 +440,7 @@ impl Provider {
         }
         let gemini;
         let path = match request.protocol {
-            Protocol::Images | Protocol::Action => return Err(Failure::NotSent),
+            Protocol::Images | Protocol::Action | Protocol::Media => return Err(Failure::NotSent),
             Protocol::Embeddings => "/v1/embeddings",
             Protocol::Generate => {
                 let action = if input.stream() {
@@ -515,9 +522,24 @@ impl Provider {
                 return Err(Failure::RateLimited(Some(reset)));
             }
             return Err(fallback.err().unwrap_or(Failure::Invalid));
-        } else {
-            status(&response)?;
         }
+        if matches!(response.status().as_u16(), 400 | 403 | 422) {
+            let fallback = status(&response);
+            let mut body = Vec::new();
+            let mut reply = response;
+            while let Ok(Some(chunk)) = reply.chunk().await {
+                if body.len() + chunk.len() > 65536 {
+                    break;
+                }
+                body.extend_from_slice(&chunk);
+            }
+            return Err(if crate::safeguard::rejected(&body) {
+                Failure::Content
+            } else {
+                fallback.err().unwrap_or(Failure::Invalid)
+            });
+        }
+        status(&response)?;
         let decoder = match (request.protocol, input) {
             (Protocol::Embeddings, Input::Embeddings(e)) => {
                 Decoder::Embeddings(native::embeddings::Parser::new(&request.upstream, e))

@@ -5,6 +5,7 @@ use gateway::chat::{Finish, Lease, Proof, ServiceTier, Usage};
 
 #[derive(sqlx::FromRow)]
 pub(super) struct Root {
+    usage_only: bool,
     dimension: String,
     user_id: i64,
     subscription_id: Option<i64>,
@@ -29,7 +30,7 @@ impl Root {
         }
     }
     pub(super) async fn lock(tx: &mut Tx<'_>, call: i64) -> Result<Self> {
-        Ok(sqlx::query_as("SELECT c.dimension,q.subscription_id,c.user_id,c.state,c.generation,a.id attempt,a.account_id,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,array_append(p.factors,q.price_factor::text) factors,p.steps,
+        Ok(sqlx::query_as("SELECT q.usage_only,c.dimension,q.subscription_id,c.user_id,c.state,c.generation,a.id attempt,a.account_id,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,array_append(p.factors,q.price_factor::text) factors,p.steps,
             a.multiplier::text multiplier,c.units,
             c.output_attempt IS NOT NULL bound,c.expires_at<=clock_timestamp() expired
             FROM calls c JOIN attempts a ON a.call_id=c.id AND a.ordinal=c.generation
@@ -130,14 +131,18 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
 
     let (state, acceptance) = match cmd.proof {
         Proof::Complete(n) => {
-            if (n.input.is_some() || n.tier.is_some()) && root.dimension != "total_tokens"
+            if (n.input.is_some()
+                || n.tier.is_some()
+                || n.cached_input.is_some()
+                || n.cache_written.is_some())
+                && root.dimension != "total_tokens"
                 || root.dimension == "search_success" && n.total != 1
             {
                 return Err(Error::Invalid);
             }
             let amount = root.rate.charge(n)?;
             unhold(tx, id, root.user_id, Some(&numeric(&amount))).await?;
-            if root.subscription_id.is_none() {
+            if root.subscription_id.is_none() && !root.usage_only {
                 let debit = Amount::from_atoms(amount.currency().clone(), -amount.atoms())
                     .map_err(|_| Error::Invalid)?;
                 ledger::post(tx, root.user_id, "call", id, "usage", &debit).await?;
@@ -146,7 +151,11 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
             cost_rate.factors.pop(); // Account costs exclude the member price override.
             cost_rate.factors.push(root.multiplier.clone());
             spent = Some(numeric(&cost_rate.charge(n)?));
-            billed = Some(numeric(&amount));
+            billed = Some(if root.usage_only {
+                0.into()
+            } else {
+                numeric(&amount)
+            });
             units = Some(i64::from(n.total));
             input = n.input.map(i64::from);
             cached_input = n.cached_input.map(i64::from);
@@ -232,9 +241,9 @@ impl PgStore {
              JOIN accounts root ON root.id=coalesce(a.parent_id,a.id) AND root.enabled
              JOIN platforms p ON p.name=a.platform
              WHERE c.id=$1 AND k.active AND u.enabled AND k.user_id=c.user_id AND k.group_id=c.group_id
-               AND k.window_id IS NOT DISTINCT FROM (
+               AND (NOT (SELECT enforce_grant_window FROM quotes WHERE id=$1) OR k.window_id IS NOT DISTINCT FROM (
                  SELECT w.id FROM hold_lines l JOIN quota_windows w ON w.id=l.window_id
-                 WHERE l.hold_id=c.id AND w.scope_kind='invocation' AND w.dimension='charge')
+                 WHERE l.hold_id=c.id AND w.scope_kind='invocation' AND w.dimension='charge'))
              FOR SHARE OF k,u,cfg,ag,a,root,p")
             .bind(id).bind(root.account_id).fetch_optional(&mut *tx).await?.ok_or(Error::Denied)?;
         slots::lock(&mut tx, root.user_id, &[root.account_id], true).await?;

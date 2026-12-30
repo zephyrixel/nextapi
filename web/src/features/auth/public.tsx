@@ -1,3 +1,6 @@
+import { useIntegrations } from '../../api/integrations'
+import { EmailForm } from './Email'
+import { External } from './External'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Navigate, Link } from 'react-router'
@@ -27,9 +30,14 @@ export function SiteHome() {
   </section>
 }
 
-export { SignIn } from './SignIn'
+export function Registration() {
+  const options = useIntegrations()
+  return <section className="panel mx-auto grid max-w-md gap-6">
+    {options.data?.email_registration && <EmailForm purpose="register" />}
+    <External purpose="register" />
+  </section>
+}
 
-export { Registration } from './External'
 export { ExternalReturn } from './ExternalReturn'
 
 export { Recovery } from './Email'
