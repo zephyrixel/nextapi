@@ -1,0 +1,320 @@
+//! Authorization code clients. Only the operator supplies endpoint URLs.
+//! No redirects, cookies, fallback proxies, raw provider errors or automatic retries.
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::{DateTime, Utc};
+use reqwest::{Client, RequestBuilder, StatusCode};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::time::Duration;
+use url::Url;
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Platform {
+    Openai,
+    Claude,
+    Gemini,
+    Github,
+    Google,
+    Linuxdo,
+    Userinfo,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub platform: Platform,
+    pub authorize_url: String,
+    pub token_url: String,
+    pub resource_url: String,
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub scope: String,
+    #[serde(default)]
+    pub allow_registration: bool,
+    pub anthropic_beta: Option<String>,
+}
+
+pub struct Provider {
+    client: Client,
+    config: Config,
+    callback: String,
+    authorize: Url,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    Invalid,
+    Revoked,
+    Unavailable,
+    Limited,
+    Denied,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Tokens {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Deserialize)]
+struct Exchange {
+    access_token: String,
+    refresh_token: Option<String>,
+    token_type: Option<String>,
+    expires_in: Option<i64>,
+}
+
+pub fn endpoint(value: &str, local: bool) -> Result<Url, Error> {
+    let url = Url::parse(value).map_err(|_| Error::Invalid)?;
+    let loopback = matches!(url.host(),Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+        || matches!(url.host(),Some(url::Host::Ipv6(ip)) if ip.is_loopback());
+    if !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || if local {
+            !loopback || !matches!(url.scheme(), "http" | "https")
+        } else {
+            url.scheme() != "https"
+        }
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(url)
+}
+
+impl Provider {
+    pub fn new(config: Config, callback: String, local: bool) -> Result<Self, Error> {
+        let authorize = endpoint(&config.authorize_url, local)?;
+        endpoint(&config.token_url, local)?;
+        endpoint(&config.resource_url, local)?;
+        endpoint(&callback, local)?;
+        if authorize.query().is_some()
+            || config.scope.trim().is_empty()
+            || config.client_id.trim().is_empty()
+            || config
+                .client_secret
+                .as_ref()
+                .is_some_and(|s| s.trim().is_empty())
+        {
+            return Err(Error::Invalid);
+        }
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(10))
+            .user_agent("NextAPI")
+            .build()
+            .map_err(|_| Error::Unavailable)?;
+        Ok(Self {
+            client,
+            config,
+            callback,
+            authorize,
+        })
+    }
+    pub fn upstream(&self) -> Option<&'static str> {
+        match self.config.platform {
+            Platform::Openai => Some("openai"),
+            Platform::Claude => Some("claude"),
+            Platform::Gemini => Some("gemini"),
+            _ => None,
+        }
+    }
+    pub fn registration(&self) -> bool {
+        self.config.allow_registration && self.upstream().is_none()
+    }
+
+    // Scope persisted subjects and sealed material to this issuer and application.
+    pub fn namespace(&self) -> String {
+        let c = &self.config;
+        URL_SAFE_NO_PAD.encode(Sha256::digest(format!(
+            "{}\n{}\n{}\n{}",
+            c.authorize_url, c.token_url, c.resource_url, c.client_id
+        )))
+    }
+
+    pub fn authorize(&self, state: &str, verifier: &str) -> Url {
+        let mut url = self.authorize.clone();
+        let mut q = url.query_pairs_mut();
+        q.append_pair("client_id", &self.config.client_id)
+            .append_pair("redirect_uri", &self.callback)
+            .append_pair("response_type", "code")
+            .append_pair("scope", &self.config.scope)
+            .append_pair("state", state)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair(
+                "code_challenge",
+                &URL_SAFE_NO_PAD.encode(Sha256::digest(verifier)),
+            );
+        if self.config.platform == Platform::Gemini {
+            q.append_pair("access_type", "offline")
+                .append_pair("prompt", "consent")
+                .append_pair("include_granted_scopes", "true");
+        }
+        drop(q);
+        url
+    }
+
+    pub async fn exchange(&self, code: &str, state: &str, verifier: &str) -> Result<Tokens, Error> {
+        if code.trim().is_empty() || code.len() > 4096 {
+            return Err(Error::Invalid);
+        }
+        let mut fields = vec![
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", &self.callback),
+            ("code_verifier", verifier),
+        ];
+        if self.config.platform == Platform::Claude {
+            fields.push(("state", state));
+        }
+        self.tokens(fields).await
+    }
+    pub async fn refresh(&self, previous: &Tokens) -> Result<Tokens, Error> {
+        let value = previous.refresh_token.as_deref().ok_or(Error::Revoked)?;
+        let mut next = self
+            .tokens(vec![
+                ("grant_type", "refresh_token"),
+                ("refresh_token", value),
+            ])
+            .await?;
+        if next.refresh_token.is_none() {
+            next.refresh_token = previous.refresh_token.clone();
+        }
+        Ok(next)
+    }
+    async fn tokens<'a>(
+        &'a self,
+        mut fields: Vec<(&'static str, &'a str)>,
+    ) -> Result<Tokens, Error> {
+        fields.push(("client_id", &self.config.client_id));
+        if let Some(secret) = &self.config.client_secret {
+            fields.push(("client_secret", secret))
+        }
+        let request = self
+            .client
+            .post(&self.config.token_url)
+            .header("accept", "application/json");
+        let request = if self.config.platform == Platform::Claude {
+            request.json(
+                &fields
+                    .into_iter()
+                    .collect::<std::collections::BTreeMap<_, _>>(),
+            )
+        } else {
+            request.form(&fields)
+        };
+        let json = read(request).await?;
+        if json.get("error").is_some() {
+            return Err(if json["error"] == "invalid_grant" {
+                Error::Revoked
+            } else {
+                Error::Denied
+            });
+        }
+        let t: Exchange = serde_json::from_value(json).map_err(|_| Error::Invalid)?;
+        if t.access_token.trim().is_empty()
+            || t.token_type
+                .is_some_and(|s| !s.eq_ignore_ascii_case("bearer"))
+            || t.refresh_token
+                .as_ref()
+                .is_some_and(|s| s.trim().is_empty())
+        {
+            return Err(Error::Invalid);
+        }
+        let expires_at = match t.expires_in {
+            Some(seconds @ 1..=315360000) => Some(Utc::now() + chrono::Duration::seconds(seconds)),
+            None if self.upstream().is_none() => None,
+            _ => return Err(Error::Invalid),
+        };
+        Ok(Tokens {
+            access_token: t.access_token,
+            refresh_token: t.refresh_token,
+            expires_at,
+        })
+    }
+
+    fn resource(&self, tokens: &Tokens) -> RequestBuilder {
+        self.client
+            .get(&self.config.resource_url)
+            .bearer_auth(&tokens.access_token)
+            .header("accept", "application/json")
+    }
+    pub async fn subject(&self, tokens: &Tokens) -> Result<String, Error> {
+        if self.upstream().is_some() {
+            return Err(Error::Denied);
+        }
+        let json = read(self.resource(tokens)).await?;
+        let id = match self.config.platform {
+            Platform::Github | Platform::Linuxdo => json["id"]
+                .as_u64()
+                .filter(|&n| n > 0)
+                .map(|n| n.to_string()),
+            _ => json["sub"].as_str().map(String::from),
+        };
+        id.filter(|s| !s.trim().is_empty() && s.len() <= 255 && !s.contains(char::is_control))
+            .ok_or(Error::Invalid)
+    }
+    pub async fn check(&self, tokens: &Tokens) -> Result<(), Error> {
+        if self.upstream().is_none() {
+            return Err(Error::Denied);
+        }
+        let mut req = self.resource(tokens);
+        if self.config.platform == Platform::Claude {
+            req = req.header("anthropic-version", "2023-06-01");
+            if let Some(beta) = &self.config.anthropic_beta {
+                req = req.header("anthropic-beta", beta)
+            }
+        }
+        let json = read(req).await?;
+        if !json.is_object() || json.get("error").is_some() {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+}
+
+async fn read(request: RequestBuilder) -> Result<serde_json::Value, Error> {
+    let mut response = request.send().await.map_err(|_| Error::Unavailable)?;
+    match response.status() {
+        StatusCode::UNAUTHORIZED => return Err(Error::Revoked),
+        StatusCode::FORBIDDEN => return Err(Error::Denied),
+        StatusCode::TOO_MANY_REQUESTS => return Err(Error::Limited),
+        StatusCode::BAD_REQUEST => {}
+        code if code.is_success() => {}
+        _ => return Err(Error::Unavailable),
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unavailable)? {
+        if body.len() + chunk.len() > 512 * 1024 {
+            return Err(Error::Invalid);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let json: serde_json::Value = serde_json::from_slice(&body).map_err(|_| Error::Invalid)?;
+    if !response.status().is_success() {
+        return Err(if json["error"] == "invalid_grant" {
+            Error::Revoked
+        } else {
+            Error::Denied
+        });
+    }
+    Ok(json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_fixture_cannot_select_a_remote_destination() {
+        assert!(endpoint("http://127.0.0.1:8080/start", true).is_ok());
+        assert!(endpoint("https://example.invalid", true).is_err());
+        assert!(endpoint("http://example.invalid", false).is_err());
+        assert!(endpoint("https://example.invalid/path#fragment", false).is_err());
+    }
+}

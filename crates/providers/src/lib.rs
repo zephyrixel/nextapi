@@ -2,6 +2,7 @@
 pub mod auth;
 pub mod catalog;
 pub mod connector;
+pub mod oauth;
 pub mod probe;
 pub mod simulated;
 pub mod transport;

@@ -68,6 +68,54 @@ export interface paths {
         patch: operations["updateAccount"];
         trace?: never;
     };
+    "/api/v2/admin/accounts/{id}/authorization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["disconnectAccount"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/accounts/{id}/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["checkAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/accounts/{id}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["refreshAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/admin/adjustments": {
         parameters: {
             query?: never;
@@ -484,6 +532,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/oauth/{provider}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["startAuthorization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/operations/{id}": {
         parameters: {
             query?: never;
@@ -590,6 +654,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["requestRefund"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/public/integrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["integrationOptions"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -774,6 +854,9 @@ export interface components {
             /** Format: int32 */
             sequence: number;
         };
+        AuthorizationLink: {
+            url: string;
+        };
         BalanceCheck: {
             booked: string;
             currency: string;
@@ -930,6 +1013,16 @@ export interface components {
             scope_id: string;
             scope_kind: string;
         };
+        Health: {
+            checked_at?: string | null;
+            expires_at: string;
+            status: string;
+        };
+        IntegrationOptions: {
+            enabled: boolean;
+            methods: components["schemas"]["PaymentOption"][];
+            providers: components["schemas"]["LoginOption"][];
+        };
         KeyCreate: {
             address_policy: string[];
             expires_at?: string | null;
@@ -959,6 +1052,11 @@ export interface components {
             label: string;
             quota?: null | components["schemas"]["Money"];
             revision: string;
+        };
+        LoginOption: {
+            name: string;
+            platform?: string | null;
+            registration: boolean;
         };
         Me: {
             actions: components["schemas"]["Action"][];
@@ -1195,6 +1293,10 @@ export interface components {
         };
         /** @enum {string} */
         PaymentMethod: "simulated" | "easypay" | "alipay" | "wxpay_native" | "wxpay_jsapi" | "stripe" | "airwallex";
+        PaymentOption: {
+            method: components["schemas"]["PaymentMethod"];
+            total: components["schemas"]["Tender"];
+        };
         Preview: {
             candidates: components["schemas"]["Candidate"][];
             channel_model: string;
@@ -1370,6 +1472,20 @@ export interface components {
             /** Format: int32 */
             duration_ms: number;
             name: string;
+        };
+        Start: {
+            /** @enum {string} */
+            purpose: "login";
+        } | {
+            /** @enum {string} */
+            purpose: "register";
+        } | {
+            /** @enum {string} */
+            purpose: "bind";
+        } | {
+            account_id: string;
+            /** @enum {string} */
+            purpose: "account";
         };
         Subscription: {
             group_id: string;
@@ -1652,6 +1768,91 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    disconnectAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    checkAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Health"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    refreshAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Health"];
                 };
             };
             default: {
@@ -2784,6 +2985,39 @@ export interface operations {
             };
         };
     };
+    startAuthorization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Start"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorizationLink"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     getOperation: {
         parameters: {
             query: {
@@ -3013,6 +3247,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    integrationOptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationOptions"];
                 };
             };
             default: {

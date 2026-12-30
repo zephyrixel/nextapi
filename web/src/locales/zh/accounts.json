@@ -23,5 +23,10 @@
   "affected": "已更改 {{count}} 项。",
   "cancel": "取消",
   "hint": "更改仅保存在当前页面，刷新后恢复。",
-  "clear": "清除选择"
+  "clear": "清除选择",
+  "connect": "授权 {{name}}",
+  "probe": "检查连接",
+  "refresh": "刷新授权",
+  "expires": "到期时间",
+  "emptyList": "请先创建上游账号。"
 }

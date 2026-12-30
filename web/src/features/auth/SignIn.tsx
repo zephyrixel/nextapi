@@ -3,12 +3,24 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '../../shared/ui/Button'
 import { Field } from '../../shared/ui/Field'
 
+import { useIntegrations } from '../../api/integrations'
+import { api } from '../../api/http'
+import { useMutation } from '@tanstack/react-query'
+import { External } from './External'
+
 export function SignIn() {
+  const { data } = useIntegrations()
+  const login = useMutation({
+    mutationFn: (body: { name: string; password: string }) => api('createSession', { body }),
+    onSuccess: result => {
+      if (result.step === 'authenticated') location.assign('/auth/callback')
+    },
+    gcTime: 0,
+  })
   const { t } = useTranslation('auth')
   const [invalid, setInvalid] = useState<string[]>([])
   const [next, setNext] = useState(false)
   const destination = new URLSearchParams(location.search).get('returnTo')
-  // Only demo destinations are available before the session flow lands.
   const target = destination === '/checkout/demo' ? destination : '/'
   return (
     <section className="panel mx-auto grid max-w-md gap-6 sm:mt-12">
@@ -30,6 +42,7 @@ export function SignIn() {
             const errors = fields.filter((field) => !field.validity.valid)
             setInvalid(errors.map((field) => field.name))
             if (errors.length) errors[0]?.focus()
+            else if (data?.enabled) login.mutate({ name: fields[0]!.value, password: fields[1]!.value })
             else setNext(true)
           }}
           onInput={(event) => {
@@ -41,13 +54,13 @@ export function SignIn() {
         >
           <div>
             <h1 className="page-title">{t('signIn')}</h1>
-            <p className="mt-2 text-sm text-secondary">{t('demo')}</p>
+            {!data?.enabled && <p className="mt-2 text-sm text-secondary">{t('demo')}</p>}
           </div>
           <Field
-            label={t('email')}
+            label={t(data?.enabled ? 'name' : 'email')}
             required
             error={invalid.includes('email') ? t('emailError') : ''}
-            control={<input className="control" type="email" name="email" autoComplete="username" />}
+            control={<input className="control" type={data?.enabled ? "text" : "email"} name="email" autoComplete="username" />}
           />
           <Field
             label={t('password')}
@@ -55,9 +68,11 @@ export function SignIn() {
             error={invalid.includes('password') ? t('passwordError') : ''}
             control={<input className="control" type="password" name="password" autoComplete="current-password" />}
           />
-          <Button type="submit" intent="primary" label={t('continue')} />
+          {login.isError && <p role="alert">{t('failed')}</p>}
+          <Button busy={login.isPending} type="submit" intent="primary" label={t('continue')} />
         </form>
       )}
+      {data?.enabled && <External purpose="login" />}
     </section>
   )
 }

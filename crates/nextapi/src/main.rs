@@ -3,6 +3,7 @@ mod bootstrap;
 mod cli;
 mod config;
 pub mod http;
+mod integrations;
 mod workers;
 
 use payments::simulated::Simulated;
@@ -13,6 +14,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 type Services = Arc<Application>;
 pub struct Application {
+    integrations: Option<integrations::Integrations>,
     store: PgStore,
     waiting: RedisWaitRoom,
     models: SimulatedConnector,

@@ -14,6 +14,11 @@ use utoipa::OpenApi;
 
 #[derive(OpenApi)]
 #[openapi(paths(
+    super::federation::options,
+    super::federation::start,
+    super::federation::check,
+    super::federation::refresh,
+    super::federation::disconnect,
     identity::public_site,
     identity::current_user,
     identity::set_permissions,

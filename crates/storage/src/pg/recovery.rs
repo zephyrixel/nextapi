@@ -31,7 +31,7 @@ impl PgStore {
               ) AS pending
               UNION ALL
               SELECT w.business_id,coalesce(s.observed_at,w.available_at),true
-                FROM work w LEFT JOIN simulated_refund_results s ON s.action_id=w.business_id
+                FROM work w LEFT JOIN refund_results s ON s.action_id=w.business_id
                 WHERE w.action_kind='refund' AND (w.status='uncertain' OR s.action_id IS NOT NULL)
               ORDER BY due,id LIMIT 1")
                 .fetch_optional(&self.recovery).await?;

@@ -8,7 +8,7 @@ mod images;
 mod inference;
 pub(crate) use inference::AdmissionLanes;
 pub mod mcp;
-mod payment;
+pub(crate) mod payment;
 use crate::Services;
 use axum::{
     Router,
@@ -25,6 +25,15 @@ pub fn contract() -> openapi::OpenApi {
 
 pub fn routes(app: Services) -> Router {
     let control = Router::new()
+        .route("/public/integrations", get(federation::options))
+        .route("/oauth/{provider}/start", post(federation::start))
+        .route("/oauth/{provider}/callback", get(federation::callback))
+        .route("/admin/accounts/{id}/health", post(federation::check))
+        .route("/admin/accounts/{id}/refresh", post(federation::refresh))
+        .route(
+            "/admin/accounts/{id}/authorization",
+            delete(federation::disconnect),
+        )
         .route("/public/site", get(identity::public_site))
         .route("/me", get(identity::current_user))
         .route("/sessions", post(identity::create_session))
@@ -133,6 +142,10 @@ pub fn routes(app: Services) -> Router {
         .route(
             "/payments/simulated/notify",
             post(payment::receive).layer(DefaultBodyLimit::max(2048)),
+        )
+        .route(
+            "/payments/{method}/notify",
+            get(payment::notify).post(payment::notify),
         )
         .route("/health/ready", get(health::ready))
         .route("/health/live", get(|| async { "ok" }))

@@ -9,6 +9,7 @@ pub struct Order {
     pub instance_id: i64,
     pub product: String,
     pub minor_units: i64,
+    pub currency: String,
     pub created_at: Time,
     pub expires_at: Time,
     pub paid_at: Option<Time>,
@@ -17,6 +18,15 @@ pub struct Order {
 
 impl PgStore {
     pub async fn place(&self, cmd: Command, method: &str) -> Result<i64> {
+        Ok(self.place_order(cmd, method, None).await?.0)
+    }
+
+    pub async fn place_order(
+        &self,
+        cmd: Command,
+        method: &str,
+        quote: Option<&payments::Quote>,
+    ) -> Result<(i64, bool)> {
         let mut w = self.begin(cmd).await?;
         if w.fresh {
             sqlx::query(
@@ -27,12 +37,21 @@ impl PgStore {
             .ok_or(Error::Denied)?;
             sqlx::query("INSERT INTO orders(id,owner_id,instance_id,product,minor_units,currency) SELECT $1,$2,id,$4,$5,'USD' FROM simulated_instances WHERE method=$3 RETURNING id")
                 .bind(w.id).bind(w.command.actor).bind(method).bind(top_up::PRODUCT).bind(top_up::PRICE_MINOR).fetch_optional(&mut *w.tx).await?.ok_or(Error::Invalid)?;
+            if let Some(q) = quote {
+                sqlx::query("INSERT INTO external_checkouts(order_id,instance_id,merchant,revision,currency,minor)
+                    SELECT id,instance_id,$3,$4,$5,$6 FROM orders WHERE id=$1 AND instance_id=$2 RETURNING order_id")
+                    .bind(w.id).bind(q.instance_id).bind(&q.merchant).bind(q.revision).bind(&q.currency).bind(q.minor)
+                    .fetch_one(&mut *w.tx).await?;
+            }
         }
-        w.commit().await
+        let fresh = w.fresh;
+        Ok((w.commit().await?, fresh))
     }
 
     pub async fn order(&self, owner: i64, id: i64) -> Result<Order> {
-        Ok(sqlx::query_as("SELECT id,owner_id,instance_id,product,minor_units,created_at,expires_at,paid_at,cancelled_at FROM orders WHERE owner_id=$1 AND id=$2")
+        Ok(sqlx::query_as("SELECT id,owner_id,orders.instance_id,product,coalesce(e.minor,minor_units) minor_units,
+             coalesce(e.currency,orders.currency)::text currency,created_at,expires_at,paid_at,cancelled_at
+             FROM orders LEFT JOIN external_checkouts e ON e.order_id=id WHERE owner_id=$1 AND id=$2")
             .bind(owner).bind(id).fetch_one(&self.ordinary).await?)
     }
 
@@ -54,6 +73,7 @@ impl PgStore {
         sqlx::query(
             "INSERT INTO simulated_captures(order_id,instance_id,minor_units,currency)
             SELECT id,instance_id,minor_units,currency FROM orders WHERE owner_id=$1 AND id=$2
+            AND NOT EXISTS(SELECT FROM external_checkouts WHERE order_id=$2)
             ON CONFLICT(order_id) DO NOTHING",
         )
         .bind(owner)
@@ -84,7 +104,7 @@ impl PgStore {
 
     pub async fn confirm(&self, fact: Payment) -> Result<()> {
         let mut tx = self.callback.begin().await?;
-        let row:Order=sqlx::query_as("SELECT id,owner_id,instance_id,product,minor_units,created_at,expires_at,paid_at,cancelled_at FROM orders WHERE id=$1 FOR UPDATE")
+        let row:Order=sqlx::query_as("SELECT id,owner_id,instance_id,product,minor_units,currency::text,created_at,expires_at,paid_at,cancelled_at FROM orders WHERE id=$1 AND NOT EXISTS(SELECT FROM external_checkouts WHERE order_id=$1) FOR UPDATE")
             .bind(fact.order.get()).fetch_one(&mut *tx).await?;
         let transaction = sqlx::query_scalar(
             "SELECT transaction_id FROM simulated_captures
@@ -107,8 +127,16 @@ impl PgStore {
             Decision::Mismatch => return Err(Error::Conflict),
             Decision::Post(amount) => amount,
         };
+        Self::post_order(tx, row, fact.transaction, principal).await
+    }
+    pub(super) async fn post_order(
+        mut tx: Tx<'_>,
+        row: Order,
+        transaction: i64,
+        principal: core_types::Amount,
+    ) -> Result<()> {
         sqlx::query("INSERT INTO receipts(instance_id,transaction_id,order_id,minor_units) VALUES($1,$2,$3,$4)")
-            .bind(fact.instance).bind(fact.transaction).bind(row.id).bind(fact.minor).execute(&mut *tx).await?;
+            .bind(row.instance_id).bind(transaction).bind(row.id).bind(row.minor_units).execute(&mut *tx).await?;
         let settlement = ledger::post(
             &mut tx,
             row.owner_id,
@@ -144,11 +172,12 @@ impl PgStore {
         paid: Option<bool>,
         limit: i64,
     ) -> Result<Vec<Order>> {
-        Ok(sqlx::query_as("SELECT id,owner_id,instance_id,product,minor_units,created_at,expires_at,paid_at,cancelled_at
-            FROM orders WHERE ($1::bigint IS NULL OR id<$1) AND created_at<=$2
+        Ok(sqlx::query_as("SELECT id,owner_id,orders.instance_id,product,coalesce(e.minor,minor_units) minor_units,
+            coalesce(e.currency,orders.currency)::text currency,created_at,expires_at,paid_at,cancelled_at
+            FROM orders LEFT JOIN external_checkouts e ON e.order_id=id WHERE ($1::bigint IS NULL OR id<$1) AND created_at<=$2
               AND ($3::timestamptz IS NULL OR created_at>=$3) AND ($4::timestamptz IS NULL OR created_at<$4)
               AND ($5::boolean IS NULL OR (paid_at IS NOT NULL)=$5)
-              AND instance_id IN (SELECT visible_order_instances($7,$8))
+              AND orders.instance_id IN (SELECT visible_order_instances($7,$8))
             ORDER BY id DESC LIMIT $6").bind(cursor.0).bind(cursor.1).bind(from).bind(to).bind(paid).bind(limit)
             .bind(actor.id).bind(actor.revision)
             .fetch_all(&self.ordinary).await?)

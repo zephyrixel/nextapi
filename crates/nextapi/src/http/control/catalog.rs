@@ -210,8 +210,16 @@ pub async fn create_account(
     headers: HeaderMap,
     Json(body): Json<AccountCreate>,
 ) -> Result<(StatusCode, Json<AccountView>)> {
-    if !matches!(body.platform.as_str(), "simulated" | "compatible")
-        || body.access_mode != "local"
+    let supported = match body.access_mode.as_str() {
+        "local" => matches!(body.platform.as_str(), "simulated" | "compatible"),
+        "oauth" => app.integrations.as_ref().is_some_and(|i| {
+            i.oauth
+                .values()
+                .any(|p| p.upstream() == Some(&body.platform))
+        }),
+        _ => false,
+    };
+    if !supported
         || body.proxy_id.is_some()
         || body.parent_id.is_some()
         || body.group_ids.is_empty()
@@ -396,10 +404,15 @@ fn account(row: Account) -> AccountView {
         group_ids: row.groups.iter().map(i64::to_string).collect(),
         proxy_id: None,
         parent_id: None,
-        configured: true,
+        configured: row.configured,
         cost_multiplier: Some(row.cost),
+        access_mode: if matches!(row.platform.as_str(), "simulated" | "compatible") {
+            "local"
+        } else {
+            "oauth"
+        }
+        .into(),
         platform: row.platform,
-        access_mode: "local".into(),
     }
 }
 async fn read(app: &Services, id: i64) -> Result<AccountView> {

@@ -25,6 +25,14 @@ impl PgStore {
             .bind(order)
             .fetch_one(&mut *w.tx)
             .await?;
+            let quote: Option<i64> =
+                sqlx::query_scalar("SELECT minor FROM external_checkouts WHERE order_id=$1")
+                    .bind(order)
+                    .fetch_optional(&mut *w.tx)
+                    .await?;
+            if quote.is_some_and(|q| (i128::from(q) * i128::from(minor)) % i128::from(total) != 0) {
+                return Err(Error::Invalid);
+            }
             if minor <= 0 || minor > total - claimed {
                 return Err(Error::Conflict);
             }
@@ -93,10 +101,14 @@ impl PgStore {
             .bind(w.id)
             .execute(&mut *w.tx)
             .await?;
-            sqlx::query("INSERT INTO simulated_refund_results(action_id,returned) VALUES($1,true)")
-                .bind(w.id)
-                .execute(&mut *w.tx)
-                .await?;
+            sqlx::query(
+                "INSERT INTO simulated_refund_results(action_id,returned)
+                SELECT $1,true WHERE NOT EXISTS(SELECT FROM external_checkouts WHERE order_id=$2)",
+            )
+            .bind(w.id)
+            .bind(order)
+            .execute(&mut *w.tx)
+            .await?;
         }
         w.commit().await
     }
@@ -114,7 +126,7 @@ impl PgStore {
         .await?;
         let pending:Option<(i64,i64,Option<bool>)>=sqlx::query_as(
             "SELECT r.id,r.minor_units,s.returned FROM refunds r
-             LEFT JOIN simulated_refund_results s USING(action_id)
+             LEFT JOIN refund_results s USING(action_id)
              WHERE r.action_id=$1 AND r.settlement_id IS NULL AND r.declined_at IS NULL FOR UPDATE OF r")
             .bind(action).fetch_optional(&mut *tx).await?;
         let Some((request, minor, returned)) = pending else {

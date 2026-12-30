@@ -1,6 +1,7 @@
 use super::ListQuery;
 use crate::http::common::*;
 use crate::http::dto::*;
+use crate::http::payment;
 
 #[utoipa::path(
     post, path = "/api/v2/orders", operation_id = "createOrder",
@@ -24,14 +25,29 @@ pub async fn create_order(
     }
     let cmd = command(actor.id, &headers, "place", None, &body)?;
     let method = serde_json::to_value(body.method).map_err(|_| ErrorCode::InvalidInput)?;
-    let id = app
-        .store
-        .place(cmd, method.as_str().ok_or(ErrorCode::InvalidInput)?)
-        .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(order(app.store.order(actor.id, id).await?)),
-    ))
+    let method = method.as_str().ok_or(ErrorCode::InvalidInput)?;
+    let rail = app
+        .integrations
+        .as_ref()
+        .map(|c| {
+            c.rails
+                .get(method)
+                .filter(|r| r.instance.accepts_new)
+                .ok_or(ErrorCode::Unsatisfied)
+        })
+        .transpose()?;
+    let quote = rail.map(payment::quote);
+    let (id, fresh) = app.store.place_order(cmd, method, quote.as_ref()).await?;
+    if fresh && let Some(rail) = rail {
+        payment::create(&app, actor.id, id, rail).await?;
+    }
+    let view = read_order(&app, actor.id, id).await?;
+    let status = if rail.is_some() && matches!(view.next_action, Some(CheckoutAction::Pending)) {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((status, Json(view)))
 }
 
 #[utoipa::path(
@@ -47,7 +63,7 @@ pub async fn get_order(
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<Response> {
-    let view = order(app.store.order(actor.id, id).await?);
+    let view = read_order(&app, actor.id, id).await?;
     Ok(tagged(&view.revision, &view))
 }
 
@@ -155,6 +171,12 @@ pub async fn approve_refund(
             reason,
         )
         .await?;
+    if app.integrations.is_some() {
+        let worker = app.clone();
+        app.tasks.spawn(async move {
+            let _ = payment::refund(&worker, row).await;
+        });
+    }
     Ok((
         StatusCode::ACCEPTED,
         Json(Reference {
@@ -256,6 +278,21 @@ pub async fn list_admin_orders(
     }))
 }
 
+async fn read_order(app: &Services, owner: i64, id: i64) -> Result<OrderView> {
+    let mut view = order(app.store.order(owner, id).await?);
+    if view.next_action.is_some()
+        && let Some(c) = &app.integrations
+        && let Some(mut sealed) = app.store.checkout(id).await?.and_then(|r| r.sealed_action)
+    {
+        let context = format!("checkout/{id}");
+        view.next_action = Some(
+            serde_json::from_slice(c.open(context.as_bytes(), &mut sealed)?)
+                .map_err(|_| ErrorCode::Unavailable)?,
+        );
+    }
+    Ok(view)
+}
+
 fn order(o: storage::read::Order) -> OrderView {
     let paid = o.paid_at.is_some();
     let expired = o.expires_at <= chrono::Utc::now();
@@ -276,7 +313,7 @@ fn order(o: storage::read::Order) -> OrderView {
         },
         total: Tender {
             minor_units: o.minor_units.to_string(),
-            currency: "USD".into(),
+            currency: o.currency,
             scale: 2,
         },
         fulfillment: if paid {
@@ -298,7 +335,7 @@ pub async fn cancel_order(
     Path(id): Path<i64>,
 ) -> Result<Json<OrderView>> {
     app.store.cancel_order(actor.id, id).await?;
-    Ok(Json(order(app.store.order(actor.id, id).await?)))
+    Ok(Json(read_order(&app, actor.id, id).await?))
 }
 #[utoipa::path(post,path="/api/v2/orders/{id}/confirm",operation_id="confirmOrder",params(("id"=String,Path)),
  responses((status=200,body=OrderView),(status="default",body=ErrorEnvelope)))]
@@ -307,10 +344,12 @@ pub async fn confirm_order(
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<Json<OrderView>> {
-    if let Some(payment) = app.store.capture(actor.id, id).await? {
+    if app.integrations.is_some() {
+        payment::reconcile(&app, actor.id, id).await?;
+    } else if let Some(payment) = app.store.capture(actor.id, id).await? {
         app.store.confirm(payment).await?;
     }
-    Ok(Json(order(app.store.order(actor.id, id).await?)))
+    Ok(Json(read_order(&app, actor.id, id).await?))
 }
 #[utoipa::path(post,path="/api/v2/orders/{id}/notice",operation_id="simulateNotice",params(("id"=String,Path)),
  responses((status=200,body=SimulatedNotice),(status="default",body=ErrorEnvelope)))]
@@ -319,6 +358,9 @@ pub async fn simulate_notice(
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<Json<SimulatedNotice>> {
+    if app.integrations.is_some() {
+        return Err(ErrorCode::NotFound);
+    }
     let payment = app.store.simulate_capture(actor.id, id).await?;
     let proof = app.rail.issue_notice(payment);
     Ok(Json(SimulatedNotice {

@@ -2,6 +2,7 @@ use crate::Instance;
 use core_types::{Currency, InstantUtc, Period, UserId};
 use ledger::{Benefit, Ratio};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tender {
     pub currency: Currency,
     pub minor_units: i128,
@@ -13,6 +14,7 @@ pub enum ProductKind {
     Plan,
 }
 
+#[derive(Clone, Copy)]
 pub enum LatePayment {
     Fulfill,
     Refund,
@@ -58,11 +60,61 @@ pub enum SaleError {
 }
 
 pub fn offer(
-    _product: Product,
-    _buyer: UserId,
-    _limits: &SaleLimits,
-    _instances: &[Instance],
-    _at: InstantUtc,
+    product: Product,
+    buyer: UserId,
+    limits: &SaleLimits,
+    instances: &[Instance],
+    at: InstantUtc,
 ) -> Result<OrderPlan, SaleError> {
-    todo!()
+    if !product.validity.contains(at) || product.benefits.is_empty() {
+        return Err(SaleError::Unavailable);
+    }
+    let price = &product.price;
+    let compatible =
+        |other: &Tender| other.currency == price.currency && other.scale == price.scale;
+    if ![
+        &product.fee,
+        &limits.minimum,
+        &limits.maximum,
+        &limits.daily_remaining,
+    ]
+    .into_iter()
+    .all(compatible)
+    {
+        return Err(SaleError::InvalidCurrency);
+    }
+    let total = price
+        .minor_units
+        .checked_add(product.fee.minor_units)
+        .ok_or(SaleError::OutsideLimits)?;
+    if price.minor_units <= 0
+        || product.fee.minor_units < 0
+        || total < limits.minimum.minor_units
+        || total > limits.maximum.minor_units
+        || total > limits.daily_remaining.minor_units
+    {
+        return Err(SaleError::OutsideLimits);
+    }
+    if limits.pending >= limits.max_pending {
+        return Err(SaleError::TooManyPending);
+    }
+    if limits.cancellations >= limits.max_cancellations {
+        return Err(SaleError::CancellationLimit);
+    }
+    let instance = instances
+        .iter()
+        .find(|i| {
+            i.accepts_new
+                && i.remaining
+                    .as_ref()
+                    .is_none_or(|r| compatible(r) && r.minor_units >= total)
+        })
+        .ok_or(SaleError::NoInstance)?
+        .clone();
+    Ok(OrderPlan {
+        buyer,
+        expires_at: product.validity.end(),
+        product,
+        instance,
+    })
 }

@@ -1,6 +1,7 @@
 use std::{env, net::SocketAddr};
 
 pub struct Config {
+    pub integrations: Option<crate::integrations::Integrations>,
     pub listen: SocketAddr,
     pub model: Option<SocketAddr>,
     pub database: String,
@@ -17,10 +18,13 @@ fn local(value: &str) -> Result<SocketAddr, &'static str> {
 
 impl Config {
     pub fn load() -> Result<Self, &'static str> {
-        if env::var("NEXTAPI_MODE").as_deref() != Ok("simulation") {
-            return Err("only isolated simulation is available");
-        }
+        let integrations = match env::var("NEXTAPI_MODE").as_deref() {
+            Ok("simulation") => None,
+            Ok("integration") => Some(crate::integrations::Integrations::load()?),
+            _ => return Err("expected simulation or integration mode"),
+        };
         Ok(Self {
+            integrations,
             listen: local(&env::var("NEXTAPI_LISTEN").unwrap_or_else(|_| "127.0.0.1:8080".into()))?,
             model: env::var("NEXTAPI_MODEL")
                 .ok()

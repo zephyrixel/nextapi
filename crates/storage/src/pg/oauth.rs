@@ -1,0 +1,191 @@
+use super::*;
+
+#[derive(sqlx::FromRow)]
+pub struct Flow {
+    pub provider: String,
+    pub verifier: Vec<u8>,
+    pub session_digest: Option<Vec<u8>>,
+    pub account_id: Option<i64>,
+    pub register: bool,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Authorization {
+    pub account_id: i64,
+    pub provider: String,
+    pub sealed: Vec<u8>,
+    pub generation: i64,
+    pub expires_at: Time,
+}
+
+impl PgStore {
+    pub async fn start_flow(&self, state: &[u8], browser: &[u8], flow: Flow) -> Result<()> {
+        sqlx::query("INSERT INTO authorization_flows(state_digest,browser_digest,provider,verifier,session_digest,account_id,register)
+            VALUES($1,$2,$3,$4,$5,$6,$7)")
+            .bind(state).bind(browser).bind(flow.provider).bind(flow.verifier).bind(flow.session_digest)
+            .bind(flow.account_id).bind(flow.register).execute(&self.ordinary).await?;
+        Ok(())
+    }
+
+    // Commit the consume before any network call. A failed exchange needs a fresh flow.
+    pub async fn take_flow(&self, state: &[u8], browser: &[u8], provider: &str) -> Result<Flow> {
+        sqlx::query_as("DELETE FROM authorization_flows
+            WHERE state_digest=$1 AND browser_digest=$2 AND provider=$3 AND expires_at>clock_timestamp()
+            RETURNING provider,verifier,session_digest,account_id,register")
+            .bind(state).bind(browser).bind(provider).fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)
+    }
+
+    pub async fn external_login(
+        &self,
+        issuer: &str,
+        subject: &str,
+        register: bool,
+    ) -> Result<(i64, i64)> {
+        let mut tx = self.ordinary.begin().await?;
+        let row = sqlx::query_as(
+            "SELECT u.id,u.revision FROM external_identities e JOIN users u ON u.id=e.user_id
+            WHERE issuer=$1 AND subject=$2 AND u.enabled",
+        )
+        .bind(issuer)
+        .bind(subject)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(existing) = row {
+            return Ok(existing);
+        }
+        if !register {
+            return Err(Error::Authentication);
+        }
+        // No matching on name or email. An empty verifier cannot pass Argon2 verification.
+        let user: i64 = sqlx::query_scalar(
+            "WITH n AS (SELECT nextval('entity_id') id)
+            INSERT INTO users(id,name,verifier) SELECT id,'external-'||id,'' FROM n RETURNING id",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query("INSERT INTO wallets(owner_id) VALUES($1)")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO capacity VALUES('user',$1,4,120)")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO external_identities VALUES($1,$2,$3)")
+            .bind(issuer)
+            .bind(subject)
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO audit(actor,action,subject) VALUES($1,'external_register',$1)")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok((user, 1))
+    }
+
+    pub async fn bind_identity(&self, session: &[u8], issuer: &str, subject: &str) -> Result<()> {
+        let mut tx = self.ordinary.begin().await?;
+        let user:i64=sqlx::query_scalar("INSERT INTO external_identities
+            SELECT $2,$3,u.id FROM sessions s JOIN users u ON u.id=s.user_id
+            WHERE s.digest=$1 AND s.expires_at>clock_timestamp() AND u.enabled AND u.revision=s.revision
+            RETURNING user_id")
+            .bind(session).bind(issuer).bind(subject).fetch_optional(&mut *tx).await?.ok_or(Error::Authentication)?;
+        sqlx::query("INSERT INTO audit(actor,action,subject) VALUES($1,'external_bind',$1)")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn authorize_account(
+        &self,
+        session: &[u8],
+        platform: &str,
+        account: i64,
+        provider: &str,
+        sealed: &[u8],
+        expires: Time,
+    ) -> Result<()> {
+        let mut tx = self.ordinary.begin().await?;
+        let actor:i64=sqlx::query_scalar("SELECT u.id FROM sessions s JOIN users u ON u.id=s.user_id
+            JOIN accounts a ON a.id=$2 WHERE s.digest=$1 AND u.enabled AND u.admin AND u.revision=s.revision
+            AND s.expires_at>clock_timestamp() AND a.platform=$3 FOR SHARE")
+            .bind(session).bind(account).bind(platform).fetch_optional(&mut *tx).await?.ok_or(Error::Forbidden)?;
+        sqlx::query("INSERT INTO account_authorizations(account_id,provider,sealed,expires_at) VALUES($1,$2,$3,$4)
+            ON CONFLICT(account_id) DO UPDATE SET provider=$2,sealed=$3,expires_at=$4,
+            generation=nextval('entity_id'),leased_until=NULL,checked_at=NULL,health='unknown',next_check=now()")
+            .bind(account).bind(provider).bind(sealed).bind(expires).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO audit(actor,action,subject) VALUES($1,'account_authorize',$2)")
+            .bind(actor)
+            .bind(account)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn revoke_authorization(
+        &self,
+        actor: i64,
+        revision: i64,
+        account: i64,
+    ) -> Result<()> {
+        sqlx::query("WITH removed AS (DELETE FROM account_authorizations WHERE account_id=$3 AND EXISTS(
+            SELECT FROM users WHERE id=$1 AND revision=$2 AND enabled AND admin) RETURNING account_id)
+            INSERT INTO audit(actor,action,subject) SELECT $1,'account_disconnect',account_id FROM removed RETURNING id")
+            .bind(actor).bind(revision).bind(account).fetch_one(&self.ordinary).await?;
+        Ok(())
+    }
+
+    pub async fn due_authorizations(&self) -> Result<Vec<i64>> {
+        sqlx::query("DELETE FROM authorization_flows WHERE expires_at<=now()")
+            .execute(&self.renewal)
+            .await?;
+        Ok(sqlx::query_scalar(
+            "SELECT account_id FROM account_authorizations JOIN accounts ON id=account_id
+            WHERE enabled AND next_check<=now() AND (leased_until IS NULL OR leased_until<=now())
+            ORDER BY next_check LIMIT 32",
+        )
+        .fetch_all(&self.renewal)
+        .await?)
+    }
+
+    // A new lease consumes a unique generation, even across disconnect and reconnect.
+    pub async fn claim_authorization(&self, account: i64) -> Result<Authorization> {
+        sqlx::query_as(
+            "UPDATE account_authorizations SET generation=nextval('entity_id'),
+            leased_until=clock_timestamp()+interval '45 seconds'
+            WHERE account_id=$1 AND (leased_until IS NULL OR leased_until<=clock_timestamp())
+            RETURNING account_id,provider,sealed,generation,expires_at",
+        )
+        .bind(account)
+        .fetch_optional(&self.renewal)
+        .await?
+        .ok_or(Error::Conflict)
+    }
+
+    // A rotating refresh value can be invalidated by the exchange itself.
+    // Commit it before the independent resource probe, retaining the same lease.
+    pub async fn save_rotation(&self, auth: &Authorization) -> Result<()> {
+        sqlx::query("UPDATE account_authorizations SET sealed=$3,expires_at=$4,health='unknown',
+            next_check=now() WHERE account_id=$1 AND generation=$2 AND leased_until>clock_timestamp()
+            RETURNING account_id")
+            .bind(auth.account_id).bind(auth.generation).bind(&auth.sealed).bind(auth.expires_at)
+            .fetch_optional(&self.renewal).await?.ok_or(Error::Stale)?;
+        Ok(())
+    }
+
+    pub async fn complete_check(&self, auth: &Authorization, status: &str) -> Result<Time> {
+        sqlx::query_scalar("UPDATE account_authorizations SET health=$3,
+            checked_at=clock_timestamp(),leased_until=NULL,next_check=CASE
+            WHEN $3='revoked' THEN 'infinity'::timestamptz
+            WHEN $3='healthy' THEN greatest(now()+interval '30 seconds',least(expires_at-interval '2 minutes',now()+interval '10 minutes'))
+            ELSE now()+interval '2 minutes' END
+            WHERE account_id=$1 AND generation=$2 AND leased_until>clock_timestamp() RETURNING checked_at")
+            .bind(auth.account_id).bind(auth.generation).bind(status)
+            .fetch_optional(&self.renewal).await?.ok_or(Error::Stale)
+    }
+}

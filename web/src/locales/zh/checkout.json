@@ -8,5 +8,9 @@
   "wallet": "电子钱包",
   "confirm": "模拟使用{{method}}支付",
   "simulated": "仅模拟选择，未下单或扣款。",
-  "unavailable": "无法核实原订单，请返回订单列表。"
+  "unavailable": "无法核实原订单，请返回订单列表。",
+  "query": "向渠道核实付款",
+  "pay": "前往支付",
+  "scan": "扫码支付",
+  "state": "订单状态"
 }

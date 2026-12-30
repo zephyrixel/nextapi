@@ -27,7 +27,13 @@ pub async fn serve(app: Services, listener: TcpListener) -> Result<(), &'static 
             }
             cancel.cancel();
         });
-    println!("simulation ready");
+    if app.integrations.is_some() {
+        tasks.spawn(http::federation::maintain(app.clone()));
+        tasks.spawn(http::payment::maintain(app.clone()));
+        println!("integration ready");
+    } else {
+        println!("simulation ready");
+    }
     server.await.map_err(|_| "server failed")?;
     tasks.close();
     if timeout(Duration::from_secs(15), tasks.wait())

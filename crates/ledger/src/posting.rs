@@ -32,6 +32,7 @@ pub enum FeeKind {
     Reversal,
 }
 
+#[derive(Clone)]
 pub enum Benefit {
     Principal(Amount),
     Bonus(Amount),

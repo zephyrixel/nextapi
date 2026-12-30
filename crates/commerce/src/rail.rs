@@ -1,6 +1,7 @@
 use crate::{Tender, VerifiedFact};
 use core_types::{InstantUtc, OrderId, RefundId};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RailKind {
     Simulated,
     Easypay,
@@ -10,7 +11,9 @@ pub enum RailKind {
     Airwallex,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InstanceId(pub u64);
+#[derive(Clone)]
 pub struct Instance {
     pub id: InstanceId,
     pub kind: RailKind,
@@ -27,9 +30,15 @@ pub struct ChargeRequest {
 }
 
 pub struct ChargeRef {
+    pub remote: Option<String>,
     pub order: OrderId,
     pub instance: InstanceId,
     pub merchant: String,
+}
+
+pub struct Checkout {
+    pub remote: Option<String>,
+    pub action: CheckoutAction,
 }
 
 pub enum CheckoutAction {
@@ -86,6 +95,7 @@ pub enum RefundFact {
     Unknown(RefundRef),
 }
 
+#[derive(Debug)]
 pub enum VerifyError {
     Malformed,
     Invalid,
@@ -94,6 +104,7 @@ pub enum VerifyError {
     Unavailable,
 }
 
+#[derive(Debug)]
 pub enum RailError {
     Rejected,
     Unavailable,
@@ -106,7 +117,7 @@ pub trait PaymentRail: Send + Sync {
         &self,
         instance: &Instance,
         order: ChargeRequest,
-    ) -> impl Future<Output = Result<CheckoutAction, RailError>> + Send;
+    ) -> impl Future<Output = Result<Checkout, RailError>> + Send;
     fn verify(
         &self,
         instance: &Instance,

@@ -1,3 +1,5 @@
+import { useIntegrations } from '../../api/integrations'
+import { Connected } from './Connected'
 import { lazy, Suspense, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ColumnDef } from '@tanstack/react-table'
@@ -31,6 +33,12 @@ const empty: Explicit = { kind: 'explicit', revisions: new Map() }
 const revision = (row: Account) => String(row.revision)
 
 export function AccountList() {
+  const options = useIntegrations()
+  if (options.isPending) return null
+  return options.data?.enabled ? <Connected /> : <SampleAccounts />
+}
+
+function SampleAccounts() {
   const { t } = useTranslation('accounts')
   const [rows, setRows] = useState(sample)
   const [selection, setSelection] = useState(empty)

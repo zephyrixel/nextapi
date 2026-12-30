@@ -11,6 +11,7 @@
     "measure": "node scripts/measure.mjs"
   },
   "dependencies": {
+    "@airwallex/components-sdk": "^1",
     "@radix-ui/react-dialog": "1.1.15",
     "@radix-ui/react-dropdown-menu": "2.3.3",
     "@radix-ui/react-switch": "1.2.6",
@@ -19,6 +20,7 @@
     "@tanstack/react-table": "8.21.3",
     "eventsource-parser": "^4.1.4",
     "i18next": "27.2.17",
+    "qrcode.react": "^4",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-i18next": "18.0.5",

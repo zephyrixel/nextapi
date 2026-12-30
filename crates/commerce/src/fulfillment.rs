@@ -36,6 +36,18 @@ pub enum FulfillError {
     Unavailable,
 }
 
-pub fn plan(_item: &Fulfillment) -> Result<PostingPlan, FulfillError> {
-    todo!()
+pub fn plan(item: &Fulfillment) -> Result<PostingPlan, FulfillError> {
+    match item.state {
+        FulfillmentState::PausedForRefund => return Err(FulfillError::RefundPending),
+        FulfillmentState::Pending | FulfillmentState::Failed => {}
+        _ => return Err(FulfillError::Stale),
+    }
+    ledger::grant(
+        ledger::GrantSource::Order {
+            order: item.order,
+            item: item.item,
+        },
+        item.benefit.clone(),
+    )
+    .map_err(|_| FulfillError::InvalidBenefit)
 }

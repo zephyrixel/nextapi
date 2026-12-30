@@ -48,7 +48,11 @@ pub async fn run() -> Result<(), &'static str> {
         waiting,
         rail,
         models,
-        origin: format!("http://{}", config.listen),
+        origin: config
+            .integrations
+            .as_ref()
+            .map_or_else(|| format!("http://{}", config.listen), |i| i.origin.clone()),
+        integrations: config.integrations,
         shutdown: CancellationToken::new(),
         tasks: TaskTracker::new(),
         login_budget: tokio::sync::Semaphore::new(4),

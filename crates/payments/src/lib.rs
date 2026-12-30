@@ -1,89 +1,396 @@
-//! Channel-specific adapter contracts. Order state remains in commerce.
-use commerce::{
-    BoundedNotice, ChargeRef, ChargeRequest, CheckoutAction, Instance, NoticeEvidence,
-    NoticeOutcome, PaymentRail, RailError, RailReply, RefundFact, RefundRef, RefundRequest,
-    VerifiedFact, VerifyError,
-};
+//! Payment clients own the protocol. Only the order service may credit a wallet.
+use RailError as Failure;
+use VerifyError as Invalid;
+use chrono::Utc;
+use commerce::*;
+use core_types::{Currency, InstantUtc, OrderId};
+use reqwest::{Client, RequestBuilder};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, time::Duration};
+use url::Url;
 
-#[allow(dead_code)]
-pub struct Network {
-    client: reqwest::Client,
-    permitted_hosts: Vec<String>,
-}
-
-impl Network {
-    pub fn new(
-        _permitted_hosts: Vec<String>,
-        _timeout: std::time::Duration,
-    ) -> Result<Self, RailError> {
-        todo!()
-    }
-}
-
-macro_rules! rail_skeleton {
-    ($adapter:ty) => {
-        impl PaymentRail for $adapter {
-            async fn create(
-                &self,
-                _instance: &Instance,
-                _order: ChargeRequest,
-            ) -> Result<CheckoutAction, RailError> {
-                todo!()
-            }
-            async fn verify(
-                &self,
-                _instance: &Instance,
-                _notice: BoundedNotice,
-            ) -> Result<NoticeEvidence, VerifyError> {
-                todo!()
-            }
-            async fn query(
-                &self,
-                _instance: &Instance,
-                _reference: ChargeRef,
-            ) -> Result<VerifiedFact, RailError> {
-                todo!()
-            }
-            async fn refund(
-                &self,
-                _instance: &Instance,
-                _request: RefundRequest,
-            ) -> Result<RefundFact, RailError> {
-                todo!()
-            }
-            async fn query_refund(
-                &self,
-                _instance: &Instance,
-                _action: RefundRef,
-            ) -> Result<RefundFact, RailError> {
-                todo!()
-            }
-            fn acknowledge(&self, _outcome: NoticeOutcome) -> RailReply {
-                todo!()
-            }
-        }
-    };
-}
-
-pub mod airwallex;
-pub mod alipay;
-pub mod easypay;
+mod airwallex;
+mod alipay;
+mod crypto;
+mod easypay;
 pub mod simulated;
-pub mod stripe;
-pub mod wxpay;
+mod stripe;
+mod wxpay;
 
-pub enum Rail {
-    Simulated(simulated::Simulated),
-    Easypay(easypay::Easypay),
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    merchant: String,
+    revision: u64,
+    api_base: String,
+    pub currency: String,
+    pub price_minor: i64,
+    accepts_new: bool,
+    channel: Channel,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Channel {
+    Stripe(stripe::Stripe),
     Alipay(alipay::Alipay),
     Wxpay(wxpay::Wxpay),
-    Stripe(stripe::Stripe),
+    Easypay(easypay::Easypay),
     Airwallex(airwallex::Airwallex),
 }
 
-rail_skeleton!(Rail);
-rail_skeleton!(easypay::Easypay);
-rail_skeleton!(alipay::Alipay);
-rail_skeleton!(wxpay::Wxpay);
-rail_skeleton!(stripe::Stripe);
-rail_skeleton!(airwallex::Airwallex);
+pub struct Rail {
+    pub instance: Instance,
+    pub price: Tender,
+    pub method: &'static str,
+    base: String,
+    notify: String,
+    origin: String,
+    client: Client,
+    channel: Channel,
+}
+
+impl Rail {
+    pub fn new(config: Config, origin: &str, local: bool) -> Result<Self, Failure> {
+        let (id, method, kind) = match &config.channel {
+            Channel::Stripe(c) if !c.secret.is_empty() && !c.webhook_secret.is_empty() => {
+                (6, "stripe", RailKind::Stripe)
+            }
+            Channel::Alipay(c) if !c.app_id.is_empty() => (3, "alipay", RailKind::Alipay),
+            Channel::Wxpay(c)
+                if c.api_key.len() == 32
+                    && !c.app_id.is_empty()
+                    && !c.serial.is_empty()
+                    && !c.platform_serial.is_empty() =>
+            {
+                (4, "wxpay_native", RailKind::Wxpay)
+            }
+            Channel::Easypay(c) if !c.secret.is_empty() && !c.payment_type.is_empty() => {
+                (2, "easypay", RailKind::Easypay)
+            }
+            Channel::Airwallex(c)
+                if !c.client_id.is_empty()
+                    && !c.api_key.is_empty()
+                    && !c.webhook_secret.is_empty() =>
+            {
+                (7, "airwallex", RailKind::Airwallex)
+            }
+            _ => return Err(Failure::Rejected),
+        };
+        if config.merchant.trim().is_empty()
+            || config.revision == 0
+            || config.revision > i64::MAX as u64
+            || !(1..=999_999_999_999).contains(&config.price_minor)
+            || !matches!(config.currency.as_str(), "USD" | "CNY")
+            || matches!(kind, RailKind::Wxpay | RailKind::Alipay | RailKind::Easypay)
+                && config.currency != "CNY"
+        {
+            return Err(Failure::Rejected);
+        }
+        let url = Url::parse(&config.api_base).map_err(|_| Failure::Rejected)?;
+        let loopback = matches!(url.host(),Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+            || matches!(url.host(),Some(url::Host::Ipv6(ip)) if ip.is_loopback());
+        if url.origin().ascii_serialization() != config.api_base
+            || !url.has_host()
+            || if local {
+                !loopback || url.scheme() != "http"
+            } else {
+                url.scheme() != "https"
+            }
+        {
+            return Err(Failure::Rejected);
+        }
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(12))
+            .build()
+            .map_err(|_| Failure::Unavailable)?;
+        let instance = Instance {
+            id: InstanceId(id),
+            kind,
+            merchant: config.merchant,
+            revision: config.revision,
+            accepts_new: config.accepts_new,
+            remaining: None,
+        };
+        let price = Tender {
+            currency: Currency::parse(&config.currency).map_err(|_| Failure::Rejected)?,
+            minor_units: config.price_minor.into(),
+            scale: 2,
+        };
+        Ok(Self {
+            instance,
+            price,
+            method,
+            base: config.api_base,
+            notify: format!("{origin}/payments/{method}/notify"),
+            origin: origin.into(),
+            client,
+            channel: config.channel,
+        })
+    }
+    fn matches(&self, instance: &Instance) -> bool {
+        self.instance.id == instance.id
+            && self.instance.kind == instance.kind
+            && self.instance.merchant == instance.merchant
+            && self.instance.revision == instance.revision
+    }
+    fn owns(&self, reference: &ChargeRef) -> bool {
+        reference.instance == self.instance.id && reference.merchant == self.instance.merchant
+    }
+    pub fn reference(&self, order: OrderId, remote: Option<String>) -> ChargeRef {
+        ChargeRef {
+            order,
+            merchant: self.instance.merchant.clone(),
+            instance: self.instance.id,
+            remote,
+        }
+    }
+    fn paid(
+        &self,
+        order: &str,
+        remote: Option<String>,
+        transaction: &str,
+        minor: i128,
+        currency: &str,
+        source: ConfirmationSource,
+    ) -> Result<VerifiedFact, Invalid> {
+        if !valid_id(transaction)
+            || minor != self.price.minor_units
+            || currency != self.price.currency.code()
+        {
+            return Err(Invalid::Invalid);
+        }
+        let order = order
+            .parse::<i64>()
+            .ok()
+            .and_then(|v| OrderId::try_from(v).ok())
+            .ok_or(Invalid::Malformed)?;
+        Ok(VerifiedFact::Paid(Receipt {
+            charge: self.reference(order, remote),
+            transaction: transaction.into(),
+            amount: self.price.clone(),
+            source,
+            confirmed_at: InstantUtc::from_micros(Utc::now().timestamp_micros())
+                .map_err(|_| Invalid::Unavailable)?,
+        }))
+    }
+    fn validate_refund(&self, i: &Instance, r: &RefundRef) -> Result<(), Failure> {
+        if !self.matches(i)
+            || !self.owns(&r.original.charge)
+            || r.original.amount != self.price
+            || !valid_id(&r.original.transaction)
+        {
+            return Err(Failure::Rejected);
+        }
+        Ok(())
+    }
+}
+
+impl PaymentRail for Rail {
+    async fn create(&self, i: &Instance, o: ChargeRequest) -> Result<Checkout, Failure> {
+        if !self.matches(i)
+            || !self.instance.accepts_new
+            || !i.accepts_new
+            || o.amount != self.price
+            || o.expires_at.as_micros() <= Utc::now().timestamp_micros()
+        {
+            return Err(Failure::Rejected);
+        }
+        match &self.channel {
+            Channel::Stripe(c) => c.create(self, o).await,
+            Channel::Airwallex(c) => c.create(self, o).await,
+            Channel::Easypay(c) => c.create(self, o),
+            Channel::Alipay(c) => c.create(self, o).await,
+            Channel::Wxpay(c) => c.create(self, o).await,
+        }
+    }
+    async fn verify(&self, i: &Instance, n: BoundedNotice) -> Result<NoticeEvidence, Invalid> {
+        if !self.matches(i) {
+            return Err(Invalid::WrongMerchant);
+        }
+        if n.body.len() > 256 * 1024
+            || n.raw_query.len() > 8192
+            || n.headers.len() > 128
+            || !matches!(self.channel, Channel::Easypay(_))
+                && (!matches!(n.method, NoticeMethod::Post) || !n.raw_query.is_empty())
+        {
+            return Err(Invalid::Malformed);
+        }
+        let fact = match &self.channel {
+            Channel::Stripe(c) => c.verify(self, &n)?,
+            Channel::Airwallex(c) => c.verify(self, &n)?,
+            Channel::Easypay(c) => c.verify(self, &n).await?,
+            Channel::Alipay(c) => c.verify(self, &n)?,
+            Channel::Wxpay(c) => c.verify(self, &n)?,
+        };
+        Ok(NoticeEvidence::Verified(fact))
+    }
+    async fn query(&self, i: &Instance, r: ChargeRef) -> Result<VerifiedFact, Failure> {
+        if !self.matches(i) || !self.owns(&r) {
+            return Err(Failure::Rejected);
+        }
+        let expected = r.order;
+        let fact = match &self.channel {
+            Channel::Stripe(c) => c.query(self, r).await?,
+            Channel::Airwallex(c) => c.query(self, r).await?,
+            Channel::Easypay(c) => c.query(self, r).await?,
+            Channel::Alipay(c) => c.query(self, r).await?,
+            Channel::Wxpay(c) => c.query(self, r).await?,
+        };
+        if matches!(&fact,VerifiedFact::Paid(receipt) if receipt.charge.order!=expected) {
+            return Err(Failure::Rejected);
+        }
+        Ok(fact)
+    }
+    async fn refund(&self, i: &Instance, r: RefundRequest) -> Result<RefundFact, Failure> {
+        self.validate_refund(i, &r.action)?;
+        if r.amount.currency != self.price.currency
+            || r.amount.scale != 2
+            || !(1..=self.price.minor_units).contains(&r.amount.minor_units)
+        {
+            return Err(Failure::Rejected);
+        }
+        match &self.channel {
+            Channel::Stripe(c) => c.refund(self, r).await,
+            Channel::Airwallex(c) => c.refund(self, r).await,
+            Channel::Easypay(c) => c.refund(self, r).await,
+            Channel::Alipay(c) => c.refund(self, r.action, Some(r.amount)).await,
+            Channel::Wxpay(c) => c.refund(self, r.action, Some(r.amount)).await,
+        }
+    }
+    async fn query_refund(&self, i: &Instance, r: RefundRef) -> Result<RefundFact, Failure> {
+        self.validate_refund(i, &r)?;
+        match &self.channel {
+            Channel::Stripe(c) => c.query_refund(self, r).await,
+            Channel::Airwallex(c) => c.query_refund(self, r).await,
+            Channel::Easypay(_) => Ok(RefundFact::Unknown(r)),
+            Channel::Alipay(c) => c.refund(self, r, None).await,
+            Channel::Wxpay(c) => c.refund(self, r, None).await,
+        }
+    }
+    fn acknowledge(&self, outcome: NoticeOutcome) -> RailReply {
+        let (status, content_type, body) = match (&self.channel, outcome) {
+            (Channel::Alipay(_) | Channel::Easypay(_), NoticeOutcome::Persisted) => {
+                (200, "text/plain", "success")
+            }
+            (_, NoticeOutcome::Persisted) => (204, "text/plain", ""),
+            (Channel::Wxpay(_), NoticeOutcome::Retry) => (
+                500,
+                "application/json",
+                r#"{"code":"FAIL","message":"retry"}"#,
+            ),
+            (_, NoticeOutcome::Retry) => (503, "text/plain", "fail"),
+            (_, NoticeOutcome::Rejected) => (400, "text/plain", "fail"),
+        };
+        RailReply {
+            status,
+            content_type: content_type.into(),
+            body: body.as_bytes().into(),
+        }
+    }
+}
+
+fn valid_id(s: &str) -> bool {
+    (1..=256).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+async fn send(req: RequestBuilder) -> Result<(reqwest::header::HeaderMap, Vec<u8>), Failure> {
+    let mut res = req.send().await.map_err(|_| Failure::UnknownOutcome)?;
+    if !res.status().is_success() {
+        return Err(Failure::UnknownOutcome);
+    }
+    let mut data = Vec::new();
+    while let Some(part) = res.chunk().await.map_err(|_| Failure::UnknownOutcome)? {
+        if data.len() + part.len() > 512 * 1024 {
+            return Err(Failure::UnknownOutcome);
+        }
+        data.extend_from_slice(&part);
+    }
+    Ok((std::mem::take(res.headers_mut()), data))
+}
+async fn json_response(req: RequestBuilder) -> Result<Value, Failure> {
+    serde_json::from_slice(&send(req).await?.1).map_err(|_| Failure::UnknownOutcome)
+}
+fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, Invalid> {
+    v[key]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or(Invalid::Malformed)
+}
+fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str, Failure> {
+    string(v, key).map_err(|_| Failure::UnknownOutcome)
+}
+fn header<'a>(notice: &'a BoundedNotice, name: &str) -> Result<&'a str, Invalid> {
+    let mut values = notice
+        .headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name));
+    let value = values.next().ok_or(Invalid::Malformed)?;
+    if values.next().is_some() {
+        return Err(Invalid::Malformed);
+    }
+    std::str::from_utf8(&value.1).map_err(|_| Invalid::Malformed)
+}
+fn decimal(minor: i128) -> String {
+    format!("{}.{:02}", minor / 100, minor % 100)
+}
+fn minor(value: &str) -> Result<i128, Invalid> {
+    let (whole, frac) = value.split_once('.').unwrap_or((value, ""));
+    if whole.is_empty()
+        || whole.len() > 14
+        || frac.len() > 2
+        || !whole
+            .bytes()
+            .chain(frac.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return Err(Invalid::Malformed);
+    }
+    format!("{whole}{frac:0<2}")
+        .parse()
+        .map_err(|_| Invalid::Malformed)
+}
+type Form = BTreeMap<String, String>;
+fn form(bytes: &[u8]) -> Result<Form, Invalid> {
+    let pairs: Vec<(String, String)> =
+        serde_urlencoded::from_bytes(bytes).map_err(|_| Invalid::Malformed)?;
+    let mut fields = Form::new();
+    for (name, value) in pairs {
+        if name.is_empty()
+            || value.contains(char::REPLACEMENT_CHARACTER)
+            || fields.insert(name, value).is_some()
+        {
+            return Err(Invalid::Malformed);
+        }
+    }
+    Ok(fields)
+}
+fn canonical(fields: &Form, notice: bool) -> String {
+    fields
+        .iter()
+        .filter(|(k, v)| !v.is_empty() && *k != "sign" && !(notice && *k == "sign_type"))
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_ambiguous_forms_and_fractional_minor_units() {
+        for text in ["1.009", "1e2", "-1", "1,00", " 1", "NaN"] {
+            assert!(minor(text).is_err())
+        }
+        assert_eq!(minor("12.5").unwrap(), 1250);
+        assert_eq!(minor("12.05").unwrap(), 1205);
+        assert!(form(b"amount=1&%61mount=2").is_err());
+    }
+}

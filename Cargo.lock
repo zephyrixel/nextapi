@@ -318,6 +318,7 @@ checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
  "num-traits",
+ "serde",
  "windows-link 0.2.1",
 ]
 
@@ -1233,6 +1234,7 @@ dependencies = [
  "access",
  "argon2",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "commerce",
  "core-types",
@@ -1244,6 +1246,7 @@ dependencies = [
  "pool",
  "providers",
  "rand 0.8.8",
+ "ring",
  "serde",
  "serde_json",
  "sha2",
@@ -1399,12 +1402,25 @@ dependencies = [
 name = "payments"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
  "commerce",
  "core-types",
  "hex",
  "hmac",
+ "md-5",
+ "rand 0.8.8",
  "reqwest",
+ "ring",
+ "rsa",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
  "sha2",
+ "subtle",
+ "tokio",
+ "url",
 ]
 
 [[package]]
@@ -1506,13 +1522,20 @@ dependencies = [
 name = "providers"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
  "core-types",
  "inference",
+ "rand 0.8.8",
  "rcgen",
  "reqwest",
+ "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-rustls",
+ "url",
  "wire",
 ]
 
@@ -1802,6 +1825,7 @@ dependencies = [
  "pkcs1",
  "pkcs8",
  "rand_core 0.6.4",
+ "sha2",
  "signature",
  "spki",
  "subtle",

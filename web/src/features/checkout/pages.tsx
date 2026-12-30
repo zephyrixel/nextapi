@@ -1,3 +1,4 @@
+import { Order } from './Order'
 import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
@@ -12,6 +13,7 @@ export function Checkout() {
   const { t, i18n } = useTranslation('checkout')
   const [method, setMethod] = useState<Method>()
   const { id } = useParams()
+  if (id && /^[1-9]\d*$/.test(id)) return <Order key={id} id={id} />
   if (id !== 'demo') return <Notice kind="danger" title={t('unavailable')} />
   const total = new Intl.NumberFormat(i18n.language, { style: 'currency', currency: 'USD' }).format(24)
   return (

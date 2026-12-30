@@ -61,5 +61,13 @@ tokio-stream = "0.1"
 tokio-util = "0.7"
 futures-util = "0.3"
 
+base64 = "0.22"
+ring = "0.17"
+rsa = { version = "0.9", features = ["sha2"] }
+md5 = { package = "md-5", version = "0.10" }
+serde_urlencoded = "0.7"
+subtle = "2"
+url = "2"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -23,5 +23,10 @@
   "affected": "Updated {{count}} accounts.",
   "cancel": "Cancel",
   "hint": "Changes apply to this page until you reload.",
-  "clear": "Clear selection"
+  "clear": "Clear selection",
+  "connect": "Connect {{name}}",
+  "probe": "Check connection",
+  "refresh": "Refresh authorization",
+  "expires": "Expires",
+  "emptyList": "Create an upstream account first."
 }

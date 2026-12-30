@@ -96,7 +96,11 @@ pub async fn end_session(
     headers: HeaderMap,
 ) -> Result<Response> {
     app.store.logout(&session_digest(&headers)?).await?;
-    Ok((StatusCode::NO_CONTENT, [("set-cookie", cookie("", 0))]).into_response())
+    Ok((
+        StatusCode::NO_CONTENT,
+        [("set-cookie", cookie("", 0, &app.origin))],
+    )
+        .into_response())
 }
 
 #[utoipa::path(
@@ -284,10 +288,20 @@ fn me(actor: Actor) -> Me {
         authority_revision: actor.revision.to_string(),
     }
 }
-fn cookie(value: &str, age: u32) -> String {
-    format!("session={value}; HttpOnly; SameSite=Strict; Path=/api/v2; Max-Age={age}")
+fn cookie(value: &str, age: u32, origin: &str) -> String {
+    let secure = if origin.starts_with("https:") {
+        "; Secure"
+    } else {
+        ""
+    };
+    format!("session={value}; HttpOnly; SameSite=Strict; Path=/api/v2; Max-Age={age}{secure}")
 }
-async fn issue(app: &Services, user: i64, revision: i64, old: Option<Vec<u8>>) -> Result<Response> {
+pub(crate) async fn issue(
+    app: &Services,
+    user: i64,
+    revision: i64,
+    old: Option<Vec<u8>>,
+) -> Result<Response> {
     let value = random_value();
     let actor = app
         .store
@@ -300,7 +314,7 @@ async fn issue(app: &Services, user: i64, revision: i64, old: Option<Vec<u8>>) -
     };
     Ok((
         status,
-        [("set-cookie", cookie(&value, 28800))],
+        [("set-cookie", cookie(&value, 28800, &app.origin))],
         Json(SessionResult::Authenticated {
             user: Box::new(me(actor)),
         }),

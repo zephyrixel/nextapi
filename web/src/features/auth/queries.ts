@@ -1,8 +1,8 @@
-import type { Params } from '../../api/http'
+import { api, type Params } from '../../api/http'
 import type { ReadOptions } from '../../api/query-client'
 
 export type Filters = Params<'publicSite'>
 
 export function queryOptions(_filters: Filters): ReadOptions<'publicSite'> {
-  throw new Error('Not implemented')
+  return { queryKey: ['public', 'publicSite'], queryFn: ({ signal }) => api('publicSite', _filters, signal) }
 }

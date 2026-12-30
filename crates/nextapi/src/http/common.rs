@@ -27,8 +27,10 @@ pub async fn context(req: Request, next: Next) -> Response {
     let request_id = rand::random::<u64>().to_string();
     REQUEST_ID
         .scope(request_id.clone(), async move {
+            let payment_callback = req.uri().path().starts_with("/payments/");
             let mut res = next.run(req).await;
-            if res.status().is_client_error()
+            if !payment_callback
+                && res.status().is_client_error()
                 && !res.headers().contains_key("x-request-id")
                 && !res.headers().contains_key("x-call-id")
             {

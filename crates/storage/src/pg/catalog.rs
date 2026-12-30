@@ -13,6 +13,7 @@ pub struct Group {
 }
 #[derive(sqlx::FromRow)]
 pub struct Account {
+    pub configured: bool,
     pub platform: String,
     pub id: i64,
     pub name: String,
@@ -205,7 +206,8 @@ impl PgStore {
         w.commit().await
     }
     pub async fn accounts(&self, id: Option<i64>) -> Result<Vec<Account>> {
-        Ok(sqlx::query_as("SELECT a.id,a.name,a.platform,a.revision,a.enabled,c.ceiling,a.cost_multiplier::text cost,
+        Ok(sqlx::query_as("SELECT a.id,a.name,a.platform,a.revision,a.enabled,
+            (a.platform IN ('simulated','compatible') OR EXISTS(SELECT FROM account_authorizations auth WHERE auth.account_id=a.id)) configured,c.ceiling,a.cost_multiplier::text cost,
             ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id ORDER BY group_id) groups
             FROM accounts a JOIN capacity c ON c.kind='account' AND c.resource_id=a.id
             WHERE $1::bigint IS NULL OR a.id=$1 ORDER BY created_at DESC,id DESC").bind(id).fetch_all(&self.ordinary).await?)

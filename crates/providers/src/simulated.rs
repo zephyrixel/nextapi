@@ -40,6 +40,9 @@ impl SimulatedConnector {
 
     // Chat has no way to place text between or after parallel calls.
     pub fn supports_history(platform: &str, format: Format, input: &Chat) -> bool {
+        if !matches!(platform, "compatible" | "simulated") {
+            return false;
+        }
         (platform == "compatible" && format == Format::Messages)
             || !input.messages.iter().any(|message| matches!(message,
                 Message::Assistant { text_blocks, .. } if text_blocks.iter().any(|b| b.after_calls > 0)))

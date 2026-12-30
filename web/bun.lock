@@ -5,6 +5,7 @@
     "": {
       "name": "nextapi-web",
       "dependencies": {
+        "@airwallex/components-sdk": "^1",
         "@radix-ui/react-dialog": "1.1.15",
         "@radix-ui/react-dropdown-menu": "2.3.3",
         "@radix-ui/react-switch": "1.2.6",
@@ -13,6 +14,7 @@
         "@tanstack/react-table": "8.21.3",
         "eventsource-parser": "^4.1.4",
         "i18next": "27.2.17",
+        "qrcode.react": "^4",
         "react": "19.3.1",
         "react-dom": "19.3.1",
         "react-i18next": "18.0.5",
@@ -37,6 +39,10 @@
     },
   },
   "packages": {
+    "@airwallex/airtracker": ["@airwallex/airtracker@3.5.3", "", {}, "sha512-JhSGcSZQaKB3xjzlkVuZ6Qfr1c3SpqnyCS6JtTbszR+LEloG1gryGRtTSMaGs9B/IQzx4jLUsGm0/ozr+74qPA=="],
+
+    "@airwallex/components-sdk": ["@airwallex/components-sdk@1.38.0", "", { "dependencies": { "@airwallex/airtracker": "^3.0.0" } }, "sha512-/L2ilEuod7JUCAu2O6kKP/W8Ie74rShMl4ZL9FXmel1I0eVIoroHHFEOqLX8PZ5ZRJ/AcmTKGlV3MIJ0WwuJ/A=="],
+
     "@babel/code-frame": ["@babel/code-frame@7.29.20", "", { "dependencies": { "@babel/helper-validator-identifier": "^7.29.20", "js-tokens": "^4.0.0", "picocolors": "^1.1.1" } }, "sha512-ftjFDL2cqMzvvK/x59SijatQjZM4E3T3bPdE7SyLerjEKvoVwQ6KZHGNqadPM75GWCIWNf6oH5HhF+0zP1bVIA=="],
 
     "@babel/compat-data": ["@babel/compat-data@7.29.17", "", {}, "sha512-pC/HCNB1loXYCLB9S7FDieWKJiXH8LJTUGFvVAm+7hWUKBjL07EcvVITNH9KlXdS/TTSbChZHZCYx/yag6LbRw=="],
@@ -560,6 +566,8 @@
     "postcss": ["postcss@8.5.35", "", { "dependencies": { "nanoid": "^3.3.20", "picocolors": "^1.1.1", "source-map-js": "^1.3.0" } }, "sha512-BcO2AITrmcLMT9E6ePMePF2b8zIO3bDQrwcojnCZFncJ0V5cdITS09TOST7mj1wm/lCCMPmwkYUX3kY5zdLifA=="],
 
     "prop-types": ["prop-types@15.8.1", "", { "dependencies": { "loose-envify": "^1.4.0", "object-assign": "^4.1.1", "react-is": "^16.13.1" } }, "sha512-oj87CgZICdulUohogVAR7AjlC0327U4el4L6eAvOqCeudMDVU0NThNaV+b9Df4dXgSP1gXMTnPdhfe/2qDH5cg=="],
+
+    "qrcode.react": ["qrcode.react@4.2.0", "", { "peerDependencies": { "react": "^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0" } }, "sha512-QpgqWi8rD9DsS9EP3z7BT+5lY5SFhsqGjpgW5DY/i3mK4M9DTBNz3ErMi8BWYEfI3L0d8GIbGmcdFAS1uIRGjA=="],
 
     "react": ["react@19.3.1", "", {}, "sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw=="],
 

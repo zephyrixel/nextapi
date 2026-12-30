@@ -8,5 +8,9 @@
   "wallet": "Digital wallet",
   "confirm": "Simulate payment with {{method}}",
   "simulated": "Selection simulated. No order or charge was made.",
-  "unavailable": "Order unverified. Return to your orders."
+  "unavailable": "Order unverified. Return to your orders.",
+  "query": "Check payment",
+  "pay": "Continue to payment",
+  "scan": "Scan to pay",
+  "state": "Order status"
 }
