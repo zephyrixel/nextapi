@@ -1,4 +1,5 @@
 use super::*;
+use core_types::{CallId, GrantId, GroupId, UserId};
 
 #[derive(sqlx::FromRow)]
 pub struct Signal {
@@ -66,16 +67,21 @@ pub struct Availability {
     pub unknown: i64,
 }
 
-impl PgStore {
-    pub async fn signals(&self, user: i64) -> Result<Vec<Signal>> {
+#[derive(Clone)]
+pub struct PgUserSignals {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgUserSignals {
+    pub async fn signals(&self, user: UserId) -> Result<Vec<Signal>> {
         Ok(
             sqlx::query_as("SELECT * FROM inbox WHERE owner_id=$1 ORDER BY id DESC LIMIT 100")
-                .bind(user)
+                .bind(user.get())
                 .fetch_all(&self.ordinary)
                 .await?,
         )
     }
-    pub async fn availability(&self, groups: Vec<i64>) -> Result<Vec<Availability>> {
+    pub async fn availability(&self, actor: &access::Actor) -> Result<Vec<Availability>> {
         Ok(sqlx::query_as("WITH last AS (
             SELECT DISTINCT ON (ag.group_id,s.account_id,date_trunc('hour',s.sampled_at)) ag.group_id,s.sampled_at,s.status
             FROM probe_samples s JOIN account_groups ag USING(account_id) JOIN accounts a ON a.id=s.account_id
@@ -85,14 +91,20 @@ impl PgStore {
             count(*) FILTER(WHERE status IN ('denied','revoked','limited')) failed,
             count(*) FILTER(WHERE status='unavailable') AS unknown
             FROM last GROUP BY group_id,date_trunc('hour',sampled_at) ORDER BY at DESC LIMIT 500")
-            .bind(groups).fetch_all(&self.ordinary).await?)
+            .bind(&actor.groups).fetch_all(&self.ordinary).await?)
     }
+}
+
+impl PgMonitoring {
     pub async fn traffic(
         &self,
-        group: Option<i64>,
-        user: Option<i64>,
-        grant: Option<i64>,
+        group: Option<GroupId>,
+        user: Option<UserId>,
+        grant: Option<GrantId>,
     ) -> Result<(Vec<Traffic>, Vec<Recent>, Vec<Fault>)> {
+        let group = group.map(GroupId::get);
+        let user = user.map(UserId::get);
+        let grant = grant.map(GrantId::get);
         let mut tx = self.ordinary.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx)
@@ -129,51 +141,9 @@ impl PgStore {
             .fetch_all(&self.ordinary).await?;
         Ok((rules, events))
     }
-    pub async fn set_rule(&self, cmd: Command, rule: Rule) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
-        if w.fresh {
-            if w.command.target.is_some() {
-                sqlx::query(
-                    "UPDATE alert_rules SET threshold=$3,muted_until=$4,revision=revision+1
-                    WHERE id=$1 AND group_id=$2 AND revision=$5 AND enabled RETURNING id",
-                )
-                .bind(w.id)
-                .bind(rule.group_id)
-                .bind(rule.threshold)
-                .bind(rule.muted_until)
-                .bind(rule.revision)
-                .fetch_optional(&mut *w.tx)
-                .await?
-                .ok_or(Error::Stale)?;
-            } else {
-                sqlx::query("INSERT INTO alert_rules(id,group_id,threshold,muted_until) VALUES($1,$2,$3,$4)")
-                    .bind(w.id).bind(rule.group_id).bind(rule.threshold).bind(rule.muted_until).execute(&mut *w.tx).await?;
-            }
-        }
-        w.commit().await
-    }
+}
 
-    pub async fn acknowledge(&self, cmd: Command) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
-        if w.fresh {
-            let sql = match w.command.action {
-                "resolve_alert" => {
-                    "UPDATE alert_events SET resolved_at=coalesce(resolved_at,now()) WHERE id=$1 RETURNING id"
-                }
-                "resolve_error" => {
-                    "UPDATE gateway_errors SET resolved_at=coalesce(resolved_at,now()) WHERE call_id=$1 RETURNING call_id"
-                }
-                "delete_rule" => {
-                    "UPDATE alert_rules SET enabled=false,revision=revision+1 WHERE id=$1 RETURNING id"
-                }
-                _ => return Err(Error::Invalid),
-            };
-            sqlx::query(sql).bind(w.id).fetch_one(&mut *w.tx).await?;
-        }
-        w.commit().await?;
-        Ok(())
-    }
-
+impl PgStore {
     pub async fn maintain_signals(&self) -> Result<()> {
         let mut tx = self.ordinary.begin().await?;
         if !sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock(829145)")
@@ -229,9 +199,13 @@ pub struct UserFailure {
     pub category: String,
 }
 
-impl PgStore {
+impl PgUserSignals {
     /// The user projection never selects account identifiers, policies or provider causes.
-    pub async fn user_failures(&self, owner: i64, call: Option<i64>) -> Result<Vec<UserFailure>> {
+    pub async fn user_failures(
+        &self,
+        owner: UserId,
+        call: Option<CallId>,
+    ) -> Result<Vec<UserFailure>> {
         Ok(sqlx::query_as(
             "SELECT call_id,observed_at,duration_ms,
                 CASE cause WHEN 'deadline' THEN 'timeout' WHEN 'delivery' THEN 'interrupted'
@@ -239,8 +213,60 @@ impl PgStore {
             FROM gateway_errors WHERE user_id=$1 AND (SELECT show_failures FROM installation) AND ($2::bigint IS NULL OR call_id=$2) AND observed_at>=now()-interval '24 hours'
             ORDER BY observed_at DESC,call_id DESC LIMIT 50",
         )
-        .bind(owner).bind(call)
+        .bind(owner.get()).bind(call.map(CallId::get))
         .fetch_all(&self.ordinary)
         .await?)
+    }
+}
+
+#[derive(Clone)]
+pub struct PgSignals {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgSignals {
+    pub async fn set_rule(&self, cmd: Command, rule: Rule) -> Result<i64> {
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        if w.fresh {
+            if w.command.target.is_some() {
+                sqlx::query(
+                    "UPDATE alert_rules SET threshold=$3,muted_until=$4,revision=revision+1
+                    WHERE id=$1 AND group_id=$2 AND revision=$5 AND enabled RETURNING id",
+                )
+                .bind(w.id)
+                .bind(rule.group_id)
+                .bind(rule.threshold)
+                .bind(rule.muted_until)
+                .bind(rule.revision)
+                .fetch_optional(&mut *w.tx)
+                .await?
+                .ok_or(Error::Stale)?;
+            } else {
+                sqlx::query("INSERT INTO alert_rules(id,group_id,threshold,muted_until) VALUES($1,$2,$3,$4)")
+                    .bind(w.id).bind(rule.group_id).bind(rule.threshold).bind(rule.muted_until).execute(&mut *w.tx).await?;
+            }
+        }
+        w.commit().await
+    }
+
+    pub async fn acknowledge(&self, cmd: Command) -> Result<()> {
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        if w.fresh {
+            let sql = match w.command.action {
+                "resolve_alert" => {
+                    "UPDATE alert_events SET resolved_at=coalesce(resolved_at,now()) WHERE id=$1 RETURNING id"
+                }
+                "resolve_error" => {
+                    "UPDATE gateway_errors SET resolved_at=coalesce(resolved_at,now()) WHERE call_id=$1 RETURNING call_id"
+                }
+                "delete_rule" => {
+                    "UPDATE alert_rules SET enabled=false,revision=revision+1 WHERE id=$1 RETURNING id"
+                }
+                _ => return Err(Error::Invalid),
+            };
+            sqlx::query(sql).bind(w.id).fetch_one(&mut *w.tx).await?;
+        }
+        w.commit().await?;
+        Ok(())
     }
 }

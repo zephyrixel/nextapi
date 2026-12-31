@@ -27,6 +27,22 @@ states! {
     MemberAdmin(storage::PgMemberAdmin) => member_admin;
     ProfileFields(storage::PgProfileFields) => profile_fields;
     Promotions(storage::PgPromotions) => promotions;
+    OperationCommands(storage::PgOperationCommands) => operation_commands;
+    Rebuild(storage::PgRebuild) => rebuild;
+    MetricsPolicy(storage::PgMetrics) => metrics;
+    Telemetry(storage::PgTelemetry) => telemetry;
+    SignalCommands(storage::PgSignals) => signals;
+    ProxyCommands(storage::PgProxies) => proxies;
+    Governance(storage::PgGovernance) => governance;
+    Monitoring(storage::PgMonitoring) => monitoring;
+    UserSignals(storage::PgUserSignals) => user_signals;
+    TrafficReports(storage::PgTrafficReports) => traffic_reports;
+    Reconciliation(storage::PgReconciliation) => reconciliation;
+    AccountReports(storage::PgAccountReports) => account_reports;
+    OperationResults(storage::PgOperationResults) => operation_results;
+    Operations(storage::PgOperations) => operations;
+    Overview(storage::PgOverview) => overview;
+    Entitlements(storage::PgEntitlements) => entitlements;
     LoginBudget(std::sync::Arc<tokio::sync::Semaphore>) => login_budget;
     SiteOrigin(String) => origin;
 }

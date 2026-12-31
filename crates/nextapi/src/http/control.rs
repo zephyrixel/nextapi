@@ -35,6 +35,7 @@ use super::{
     common::*,
     dto::{ErrorEnvelope, OperationView, Reference},
 };
+use state::OperationResults;
 use utoipa::OpenApi;
 
 #[derive(OpenApi)]
@@ -260,12 +261,14 @@ pub struct CapabilityQuery {
     )
 )]
 pub async fn get_operation(
-    State(app): State<Services>,
+    State(OperationResults(results)): State<OperationResults>,
     User(actor): User,
     Path(id): Path<String>,
     Query(q): Query<OperationQuery>,
 ) -> Result<Json<OperationView>> {
-    let resource = app.store.operation(actor.id, &q.operation, &id).await?;
+    let resource = results
+        .operation(actor.id.try_into()?, &q.operation, &id)
+        .await?;
     Ok(Json(OperationView {
         id,
         operation: q.operation,

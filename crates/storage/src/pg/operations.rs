@@ -112,117 +112,6 @@ impl PgOperations {
 }
 
 impl PgStore {
-    pub async fn request_backup(&self, cmd: Command) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
-        if w.fresh {
-            sqlx::query("UPDATE backup_status SET request_id=$1,requested_at=now(),phase='queued',finished_at=NULL
-                WHERE online AND phase NOT IN ('queued','running') RETURNING request_id")
-                .bind(w.id).fetch_optional(&mut *w.tx).await?.ok_or(Error::Conflict)?;
-        }
-        w.commit().await
-    }
-
-    pub async fn set_log(&self, cmd: Command, level: Option<&str>, seconds: i32) -> Result<bool> {
-        if level.is_some() && !(30..=3600).contains(&seconds) {
-            return Err(Error::Invalid);
-        }
-        let mut w = self.begin_admin(cmd).await?;
-        if w.fresh {
-            sqlx::query("UPDATE ops_policy SET log_level=$1,log_until=CASE WHEN $1::text IS NOT NULL THEN clock_timestamp()+make_interval(secs=>$2::int) END")
-                .bind(level).bind(seconds).execute(&mut *w.tx).await?;
-        }
-        let changed = w.fresh;
-        w.commit().await?;
-        Ok(changed)
-    }
-    pub async fn save_template(
-        &self,
-        cmd: Command,
-        expected: Option<i64>,
-        name: Option<String>,
-        seconds: i32,
-    ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
-        if w.fresh {
-            match (name, expected) {
-                (Some(name), None) => {
-                    sqlx::query("INSERT INTO probe_templates(id,name,seconds) VALUES($1,$2,$3)")
-                        .bind(w.id)
-                        .bind(name)
-                        .bind(seconds)
-                        .execute(&mut *w.tx)
-                        .await?;
-                }
-                (Some(name), Some(v)) => {
-                    sqlx::query("UPDATE probe_templates SET name=$2,seconds=$3,revision=revision+1 WHERE id=$1 AND revision=$4 RETURNING id")
-                    .bind(w.id).bind(name).bind(seconds).bind(v).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
-                }
-                (None, Some(v)) => {
-                    sqlx::query(
-                        "DELETE FROM probe_templates WHERE id=$1 AND revision=$2 AND NOT EXISTS
-                    (SELECT FROM accounts WHERE probe_template=$1) RETURNING id",
-                    )
-                    .bind(w.id)
-                    .bind(v)
-                    .fetch_optional(&mut *w.tx)
-                    .await?
-                    .ok_or(Error::Conflict)?;
-                }
-                _ => return Err(Error::Invalid),
-            }
-        }
-        w.commit().await
-    }
-    pub async fn apply_template(
-        &self,
-        cmd: Command,
-        template: i64,
-        expected: i64,
-        accounts: &[i64],
-        revisions: &[i64],
-    ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
-        if w.fresh {
-            let seconds: i32 = sqlx::query_scalar(
-                "SELECT seconds FROM probe_templates WHERE id=$1 AND revision=$2 FOR SHARE",
-            )
-            .bind(template)
-            .bind(expected)
-            .fetch_optional(&mut *w.tx)
-            .await?
-            .ok_or(Error::Stale)?;
-            let updated=sqlx::query("WITH eligible AS MATERIALIZED (
-              SELECT a.id FROM accounts a JOIN unnest($1::bigint[],$2::bigint[]) s(id,revision) USING(id,revision)
-              JOIN account_authorizations au ON au.account_id=a.id WHERE au.leased_until IS NULL ORDER BY a.id FOR UPDATE OF a,au)
-              UPDATE accounts SET revision=revision+1,probe_seconds=$3,probe_template=$4,probe_revision=$5 WHERE id IN (SELECT id FROM eligible)")
-              .bind(accounts).bind(revisions).bind(seconds).bind(template).bind(expected).execute(&mut *w.tx).await?;
-            if updated.rows_affected() != accounts.len() as u64 {
-                return Err(Error::Stale);
-            }
-            sqlx::query("INSERT INTO audit(actor,action,subject) SELECT $1,'apply_probe',unnest($2::bigint[])")
-             .bind(w.command.actor).bind(accounts).execute(&mut *w.tx).await?;
-        }
-        w.commit().await
-    }
-    pub async fn change_report(&self, cmd: Command, preference: Option<Preference>) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
-        if w.fresh {
-            if let Some(p) = preference {
-                sqlx::query("INSERT INTO report_preferences(owner_id,enabled,hour_utc) SELECT id,$2,$3 FROM users
-                 WHERE id=$1 AND (NOT $2 OR verified_email IS NOT NULL)
-                 ON CONFLICT(owner_id) DO UPDATE SET enabled=$2,hour_utc=$3,changed_at=now() RETURNING owner_id")
-                 .bind(w.command.actor).bind(p.enabled).bind(p.hour_utc).fetch_optional(&mut *w.tx).await?.ok_or(Error::Denied)?;
-                if !p.enabled {
-                    sqlx::query("UPDATE ops_mail SET state='cancelled' WHERE owner_id=$1 AND state='waiting'").bind(w.command.actor).execute(&mut *w.tx).await?;
-                }
-            } else {
-                sqlx::query("INSERT INTO ops_mail(owner_id,kind,source,detail)
-                 SELECT owner_id,'test',$2,'Notification test' FROM report_preferences WHERE owner_id=$1 AND enabled RETURNING id")
-                 .bind(w.command.actor).bind(w.id).fetch_optional(&mut *w.tx).await?.ok_or(Error::Denied)?;
-            }
-        }
-        w.commit().await
-    }
     pub async fn schedule_reports(&self) -> Result<()> {
         sqlx::query("WITH due AS (SELECT r.owner_id,date_trunc('day',now(),'UTC') d FROM report_preferences r
             JOIN users u ON u.id=r.owner_id AND u.enabled AND (u.admin OR 'operations'=ANY(u.scopes))
@@ -253,5 +142,127 @@ impl PgStore {
            WHERE id=$1 AND attempts=$2 AND state='waiting'")
           .bind(notice.id).bind(notice.attempts).bind(ok).execute(&self.ordinary).await?;
         Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct PgOperationCommands {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgOperationCommands {
+    pub async fn request_backup(&self, cmd: Command) -> Result<i64> {
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        if w.fresh {
+            sqlx::query("UPDATE backup_status SET request_id=$1,requested_at=now(),phase='queued',finished_at=NULL
+                WHERE online AND phase NOT IN ('queued','running') RETURNING request_id")
+                .bind(w.id).fetch_optional(&mut *w.tx).await?.ok_or(Error::Conflict)?;
+        }
+        w.commit().await
+    }
+
+    pub async fn set_log(&self, cmd: Command, level: Option<&str>, seconds: i32) -> Result<bool> {
+        if level.is_some() && !(30..=3600).contains(&seconds) {
+            return Err(Error::Invalid);
+        }
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        if w.fresh {
+            sqlx::query("UPDATE ops_policy SET log_level=$1,log_until=CASE WHEN $1::text IS NOT NULL THEN clock_timestamp()+make_interval(secs=>$2::int) END")
+                .bind(level).bind(seconds).execute(&mut *w.tx).await?;
+        }
+        let changed = w.fresh;
+        w.commit().await?;
+        Ok(changed)
+    }
+
+    pub async fn save_template(
+        &self,
+        cmd: Command,
+        expected: Option<i64>,
+        name: Option<String>,
+        seconds: i32,
+    ) -> Result<i64> {
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        if w.fresh {
+            match (name, expected) {
+                (Some(name), None) => {
+                    sqlx::query("INSERT INTO probe_templates(id,name,seconds) VALUES($1,$2,$3)")
+                        .bind(w.id)
+                        .bind(name)
+                        .bind(seconds)
+                        .execute(&mut *w.tx)
+                        .await?;
+                }
+                (Some(name), Some(v)) => {
+                    sqlx::query("UPDATE probe_templates SET name=$2,seconds=$3,revision=revision+1 WHERE id=$1 AND revision=$4 RETURNING id")
+                    .bind(w.id).bind(name).bind(seconds).bind(v).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+                }
+                (None, Some(v)) => {
+                    sqlx::query(
+                        "DELETE FROM probe_templates WHERE id=$1 AND revision=$2 AND NOT EXISTS
+                    (SELECT FROM accounts WHERE probe_template=$1) RETURNING id",
+                    )
+                    .bind(w.id)
+                    .bind(v)
+                    .fetch_optional(&mut *w.tx)
+                    .await?
+                    .ok_or(Error::Conflict)?;
+                }
+                _ => return Err(Error::Invalid),
+            }
+        }
+        w.commit().await
+    }
+
+    pub async fn apply_template(
+        &self,
+        cmd: Command,
+        template: i64,
+        expected: i64,
+        accounts: &[i64],
+        revisions: &[i64],
+    ) -> Result<i64> {
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        if w.fresh {
+            let seconds: i32 = sqlx::query_scalar(
+                "SELECT seconds FROM probe_templates WHERE id=$1 AND revision=$2 FOR SHARE",
+            )
+            .bind(template)
+            .bind(expected)
+            .fetch_optional(&mut *w.tx)
+            .await?
+            .ok_or(Error::Stale)?;
+            let updated=sqlx::query("WITH eligible AS MATERIALIZED (
+              SELECT a.id FROM accounts a JOIN unnest($1::bigint[],$2::bigint[]) s(id,revision) USING(id,revision)
+              JOIN account_authorizations au ON au.account_id=a.id WHERE au.leased_until IS NULL ORDER BY a.id FOR UPDATE OF a,au)
+              UPDATE accounts SET revision=revision+1,probe_seconds=$3,probe_template=$4,probe_revision=$5 WHERE id IN (SELECT id FROM eligible)")
+              .bind(accounts).bind(revisions).bind(seconds).bind(template).bind(expected).execute(&mut *w.tx).await?;
+            if updated.rows_affected() != accounts.len() as u64 {
+                return Err(Error::Stale);
+            }
+            sqlx::query("INSERT INTO audit(actor,action,subject) SELECT $1,'apply_probe',unnest($2::bigint[])")
+             .bind(w.command.actor).bind(accounts).execute(&mut *w.tx).await?;
+        }
+        w.commit().await
+    }
+
+    pub async fn change_report(&self, cmd: Command, preference: Option<Preference>) -> Result<i64> {
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        if w.fresh {
+            if let Some(p) = preference {
+                sqlx::query("INSERT INTO report_preferences(owner_id,enabled,hour_utc) SELECT id,$2,$3 FROM users
+                 WHERE id=$1 AND (NOT $2 OR verified_email IS NOT NULL)
+                 ON CONFLICT(owner_id) DO UPDATE SET enabled=$2,hour_utc=$3,changed_at=now() RETURNING owner_id")
+                 .bind(w.command.actor).bind(p.enabled).bind(p.hour_utc).fetch_optional(&mut *w.tx).await?.ok_or(Error::Denied)?;
+                if !p.enabled {
+                    sqlx::query("UPDATE ops_mail SET state='cancelled' WHERE owner_id=$1 AND state='waiting'").bind(w.command.actor).execute(&mut *w.tx).await?;
+                }
+            } else {
+                sqlx::query("INSERT INTO ops_mail(owner_id,kind,source,detail)
+                 SELECT owner_id,'test',$2,'Notification test' FROM report_preferences WHERE owner_id=$1 AND enabled RETURNING id")
+                 .bind(w.command.actor).bind(w.id).fetch_optional(&mut *w.tx).await?.ok_or(Error::Denied)?;
+            }
+        }
+        w.commit().await
     }
 }

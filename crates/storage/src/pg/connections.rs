@@ -1,10 +1,13 @@
 use super::{
-    PgAdjustments, PgAdmission, PgAffiliateRules, PgAffiliates, PgAnnouncements, PgAudit,
-    PgCatalog, PgCommunity, PgDelegations, PgEntitlements, PgGrok, PgHardLimits, PgHoldChanges,
-    PgIdentity, PgImageStores, PgLeases, PgLedger, PgMailTemplates, PgMediaJobs, PgMemberAdmin,
-    PgMembers, PgOperations, PgOrders, PgOutputBinding, PgOverview, PgPayments, PgPayouts,
-    PgPersonalProfile, PgProfileFields, PgPromotions, PgRecovery, PgRedemptions, PgRefunds,
-    PgReview, PgSettlement, PgStore, PgSubscriptions, PgVoucherAdmin, Result,
+    PgAccountReports, PgAdjustments, PgAdmission, PgAffiliateRules, PgAffiliates, PgAnnouncements,
+    PgAudit, PgCatalog, PgCommunity, PgDelegations, PgEntitlements, PgGovernance, PgGrok,
+    PgHardLimits, PgHoldChanges, PgIdentity, PgImageStores, PgLeases, PgLedger, PgMailTemplates,
+    PgManagement, PgManagementReports, PgMediaJobs, PgMemberAdmin, PgMembers, PgMetrics,
+    PgMonitoring, PgOperationCommands, PgOperationResults, PgOperations, PgOrders, PgOutputBinding,
+    PgOverview, PgPayments, PgPayouts, PgPersonalProfile, PgProfileFields, PgPromotions, PgProxies,
+    PgRebuild, PgReconciliation, PgRecovery, PgRedemptions, PgRefunds, PgReview, PgSettlement,
+    PgSignals, PgStore, PgSubscriptions, PgTelemetry, PgTrafficReports, PgUserSignals,
+    PgVoucherAdmin, Result,
 };
 use sqlx::{
     Connection,
@@ -36,7 +39,22 @@ pub struct PgStorage {
     pub ledger: PgLedger,
     pub grok: PgGrok,
     pub members: PgMembers,
+    pub operation_commands: PgOperationCommands,
+    pub monitoring: PgMonitoring,
+    pub user_signals: PgUserSignals,
+    pub traffic_reports: PgTrafficReports,
+    pub reconciliation: PgReconciliation,
+    pub account_reports: PgAccountReports,
+    pub operation_results: PgOperationResults,
+    pub management_reports: PgManagementReports,
     pub operations: PgOperations,
+    pub metrics: PgMetrics,
+    pub rebuild: PgRebuild,
+    pub telemetry: PgTelemetry,
+    pub signals: PgSignals,
+    pub proxies: PgProxies,
+    pub management: PgManagement,
+    pub governance: PgGovernance,
     pub overview: PgOverview,
     pub identity: PgIdentity,
     pub adjustments: PgAdjustments,
@@ -148,7 +166,52 @@ impl PgStorage {
             members: PgMembers {
                 ordinary: ordinary.clone(),
             },
+            operation_commands: PgOperationCommands {
+                ordinary: ordinary.clone(),
+            },
+            monitoring: PgMonitoring {
+                ordinary: ordinary.clone(),
+            },
+            user_signals: PgUserSignals {
+                ordinary: ordinary.clone(),
+            },
+            traffic_reports: PgTrafficReports {
+                ordinary: ordinary.clone(),
+            },
+            reconciliation: PgReconciliation {
+                ordinary: ordinary.clone(),
+            },
+            account_reports: PgAccountReports {
+                ordinary: ordinary.clone(),
+            },
+            operation_results: PgOperationResults {
+                ordinary: ordinary.clone(),
+            },
+            management_reports: PgManagementReports {
+                ordinary: ordinary.clone(),
+            },
             operations: PgOperations {
+                ordinary: ordinary.clone(),
+            },
+            metrics: PgMetrics {
+                ordinary: ordinary.clone(),
+            },
+            rebuild: PgRebuild {
+                ordinary: ordinary.clone(),
+            },
+            telemetry: PgTelemetry {
+                ordinary: ordinary.clone(),
+            },
+            signals: PgSignals {
+                ordinary: ordinary.clone(),
+            },
+            proxies: PgProxies {
+                ordinary: ordinary.clone(),
+            },
+            management: PgManagement {
+                ordinary: ordinary.clone(),
+            },
+            governance: PgGovernance {
                 ordinary: ordinary.clone(),
             },
             overview: PgOverview {
@@ -265,7 +328,22 @@ mod tests {
             &storage.ledger.ordinary,
             &storage.grok.ordinary,
             &storage.members.ordinary,
+            &storage.operation_commands.ordinary,
+            &storage.monitoring.ordinary,
+            &storage.user_signals.ordinary,
+            &storage.traffic_reports.ordinary,
+            &storage.reconciliation.ordinary,
+            &storage.account_reports.ordinary,
+            &storage.operation_results.ordinary,
+            &storage.management_reports.ordinary,
             &storage.operations.ordinary,
+            &storage.metrics.ordinary,
+            &storage.rebuild.ordinary,
+            &storage.telemetry.ordinary,
+            &storage.signals.ordinary,
+            &storage.proxies.ordinary,
+            &storage.management.ordinary,
+            &storage.governance.ordinary,
             &storage.overview.ordinary,
             &storage.identity.ordinary,
             &storage.adjustments.ordinary,

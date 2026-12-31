@@ -101,7 +101,12 @@ impl PgAdjustments {
     }
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgReconciliation {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgReconciliation {
     pub async fn reconcile(&self, actor: &access::Actor) -> Result<Vec<BalanceCheck>> {
         Ok(sqlx::query_as(
             "SELECT owner_id,booked::text,held::text,expected_booked::text,expected_held::text,

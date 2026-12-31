@@ -4,11 +4,11 @@
 
 ## 构造与统计口径
 
-- 审计基点有 72 个 PgStore 实现块、335 个实例方法（331 公开、4 非公开）和 9 个关联函数。F 第三批后有 57 个实现块、229 个实例方法（227 公开、2 非公开）和 3 个非公开关联函数。其他接收者及模块私有函数不计入。
+- 审计基点有 72 个 PgStore 实现块、335 个实例方法（331 公开、4 非公开）和 9 个关联函数。F 第五批后有 50 个实现块、178 个实例方法（176 公开、2 非公开）和 3 个非公开关联函数。其他接收者及模块私有函数不计入。
 - `cli::run` 通过 `PgStorage::connect` 一次建池，拆分能力后装配 Application。旧存储与各能力共享指定池。CLI 维护入口、bootstrap、integrations 和 http/federation/checks 仍使用 PgStore。异步块和宏归属所在 Rust 函数。
 - A3 移除基点的 `mod::connect` 和 `media::image_stores`，旧方法调用分别从 4 处和 1 处降为零。前者由上面的工厂替代，后者的唯一调用方 `http/control/stores::stores` 经 ImageStores 子状态访问 `pg/image_stores::PgImageStores::list`，只读普通池，规则见 V4。管理命令仍在 media 中。
-- `nextapi/src/http/` 按文件和函数去重，直接取应用存储字段的函数 **196** 个，`State<Services>` 参数 **259** 个，交集 **154**，两侧独有 **42** 和 **105**。基点分别为 296、289 和 226。字段统计包含传引用、跨行、self.app 和别名 services，排除请求中的两个同名布尔选项。
-- 按逐方法表去重，直接调用 PgStore 方法的 HTTP 函数有 194 个。`av/mod::client`、`control/governance::validate` 只取路由字段，`inference/models::count_input` 传出存储引用，`federation/checks::probe` 直接使用传入的 PgStore。
+- `nextapi/src/http/` 按文件和函数去重，直接取应用存储字段的函数 **151** 个，`State<Services>` 参数 **206** 个，交集 **110**，两侧独有 **41** 和 **96**。基点分别为 296、289 和 226。字段统计包含传引用、跨行、self.app 和别名 services，排除请求中的两个同名布尔选项。
+- 按逐方法表去重，直接调用 PgStore 方法的 HTTP 函数有 149 个。`av/mod::client`、`control/governance::from_ref` 只取路由字段，`inference/models::count_input` 传出存储引用，`federation/checks::probe` 直接使用传入的 PgStore。
 - `integrations::routed` 消费只读 ProxyRoutes。传递引用的入口仍须随迁。测试文件按直接调用记录，postgres 的迁移探针直接用 SQLx。原始基点的 plan、finish 只被测试调用，import_batch、claim、complete 没有工作区调用者，仍须核对导出后逐项处置。
 - 从仓库根运行 `python3 tools/m0/pgstore.py` 复核声明、逐方法调用者、A0 引用和两个差集。依赖见 [m0 工具清单](../../tools/m0/requirements.txt)，本项用到 `tree-sitter` 和 `tree-sitter-rust`。扫描遵循当前代码的接收者约定，当引入别名或改变调用形态时需同步复核语义。变更前另以 Rust 编译器类型解析交叉核对同名调用。
 
@@ -91,7 +91,48 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 
 以上命令共用普通池的 `command::begin` 或 `begin_admin`。个人改名、兑换和本人转余额校验主体版本，线下兑付及其他管理写另验权限。开通用户、核销兑换码和授予订阅的 3 个关联函数改为模块函数，只借入主调方事务。
 
-PostgreSQL 18 与 Redis 隔离测试 11 项通过。[续订并发用例](../../crates/storage/src/pg/tests.rs)核对同号重放、异义冲突、越权和失败回滚。两组 HTTP 与 MCP 场景前后操作、审计、发件箱、订阅期、分录数及钱包总额一致，默认构建的 OpenAPI 导出一致。
+## F 第四批 · 管理命令事务
+
+对照 `38bd46b`，25 个公开方法的旧调用从生产 27 处、测试 0 处降为零。PgStore 公开方法从 227 降到 202，HTTP 直接取旧存储字段的函数从 196 降到 174，根状态参数从 259 降到 237。
+
+| 能力 | 已迁方法 | 入口 |
+|---|---|---|
+| PgOperationCommands | request_backup、set_log、save_template、apply_template、change_report | HTTP 运维与探针模板 |
+| PgMetrics | disable_rule、show_failures | HTTP 指标策略 |
+| PgRebuild | rebuild、archive、rebuild_window | HTTP 钱包、操作和窗口维护 |
+| PgTelemetry | save_ops、rebuild_minutes、clean_usage | HTTP 运维策略与清理 |
+| PgSignals | set_rule、acknowledge | HTTP 告警管理 |
+| PgProxies | save_proxy、delete_proxy、clear_limit | HTTP 代理管理 |
+| PgManagement | edit_group、delete_group、clear_transient | MCP 管理工具 |
+| PgGovernance | import_resources、shadow、set_account_policy、sample_costs | HTTP 资源与账号治理 |
+
+写能力经普通池的 `command::begin_admin` 开启事务，各自提交。运维只读入口保留 PgOperations。工作区 91 项通过，另有 11 项由 PostgreSQL 18 和 Redis 隔离入口执行，全部通过。
+
+## F 第五批 · 监控、报表与命令结果
+
+26 个公开方法的旧调用从生产 34 处、测试 1 处降为零。PgStore 公开方法从 202 降到 176，HTTP 直接取旧存储字段的函数从 174 降到 151，根状态参数从 237 降到 206。
+
+| 原模块 | 已迁方法 | 只读能力 |
+|---|---|---|
+| metrics | load、samples、distribution、system_events | PgMonitoring |
+| signals | traffic、alerts | PgMonitoring |
+| signals | signals、availability、user_failures | PgUserSignals |
+| rebuild | notices | PgUserSignals |
+| telemetry | ops_policy、cleanup_preview、cleanup_tasks | PgOperations |
+| telemetry | traffic_buckets | PgTrafficReports |
+| ledger | reconcile | PgReconciliation |
+| rebuild | window_checks | PgReconciliation |
+| rebuild | operation | PgOperationResults |
+| command | replay_admin | PgOperationResults |
+| governance | account_policy、cost_report | PgAccountReports |
+| management | member_channels | PgMembers |
+| management | platform_quotas | PgOverview |
+| management | subscription_summary | PgEntitlements |
+| management | member_details、subscription_detail、management_usage | PgManagementReports |
+
+指标快照与实时流以 `Option<GroupId>` 区分全局和指定组。流量明细仍在同一只读快照中读取。HTTP 与 MCP 共用工作台、运营概览和用户分页结果，成本采样提交后与 CLI 共用查询。运维、财务、指标、信号和概览已清除根状态参数。
+
+工作区 93 项通过，含错用主体 ID 和只读能力写入的编译负例。PostgreSQL 18 与 Redis 隔离测试 12 项全部通过，[新增断言](../../crates/storage/src/pg/tests.rs)覆盖空组与缺失组、本人消息先过滤后分页、跨主体查重隔离及旧版本重放拒绝。
 
 ## 条件编译与无生产调用
 
@@ -144,13 +185,7 @@ PostgreSQL 18 与 Redis 隔离测试 11 项通过。[续订并发用例](../../c
 | governance::replace_authorizations | X1 委托与作用域 | F-governance-replace_authorizations | 普 | 管理 | http/control/governance::authorizations |
 | governance::export_resources | X4 资源导入导出 | F-governance-export_resources | 普 | 独立，另调 proxy_routes | http/control/governance::export |
 | governance::preview_resources | X4 资源导入导出 | F-governance-preview_resources | 普 | 本方法 | http/control/governance::preview |
-| governance::import_resources | X4 资源导入导出 | F-governance-import_resources | 普 | 管理 | http/control/governance::import |
-| governance::shadow | X4 资源导入导出 | F-governance-shadow | 普 | 管理 | http/control/governance::shadow |
-| governance::account_policy | S5 账号配置 | F-governance-account_policy | 普 | 独立 | http/control/governance::account_policy |
-| governance::set_account_policy | S5 账号配置 | F-governance-set_account_policy | 普 | 管理 | http/control/governance::save_policy |
-| governance::sample_costs | M6 成本核对 | F-governance-sample_costs | 普 | 管理 | http/control/governance::sample |
 | governance::reconcile_sample | M6 成本核对 | F-governance-reconcile_sample | 普 | 管理 | http/control/governance::reconcile |
-| governance::cost_report | X3 余额与成本 | F-governance-cost_report | 普 | 独立 | cli::maintenance、http/control/governance::costs、http/control/governance::sample |
 | grok::set_grok_policy | A2 限速策略 | F-grok-set_grok_policy | 普 | 管理 | http/inference/grok::set_policy |
 | identity::migrate | X5 启动装配 | F-identity-migrate | 普 | SQLx 迁移器 | cli::run、pg/tests::setup、tests/accounting::admit、tests/contention::one_permit_one_debit_and_no_resurrection |
 | identity::initialize | X5 启动装配 | F-identity-initialize | 普 | 本方法 | bootstrap::initialize、pg/tests::setup、tests/accounting::admit、tests/contention::one_permit_one_debit_and_no_resurrection |
@@ -163,16 +198,6 @@ PostgreSQL 18 与 Redis 隔离测试 11 项通过。[续订并发用例](../../c
 | identity::create_key | X2 登录与授权 | F-identity-create_key | 普 | 命令 | http/control/identity::issue_key、pg/tests::session_and_adjustment_authority |
 | identity::change_key | X2 登录与授权 | F-identity-change_key | 普 | 命令 | http/control/identity::edit_key、http/control/identity::remove_key |
 | import::import_batch | X4 资源导入导出 | F-import-import_batch 导入能力 | 普 | 本方法 | 无 |
-| ledger::reconcile | M6 钱包调账与核对 | F-ledger-reconcile | 普 | 独立 | http/control/finance::reconcile、pg/tests::session_and_adjustment_authority |
-| management::member_details | X3 管理查询 | F-management-member_details | 普 | 独立 | http/mcp/tools::invoke |
-| management::member_channels | X3 管理查询 | F-management-member_channels | 普 | 独立 | http/mcp/tools::invoke |
-| management::platform_quotas | X3 管理查询 | F-management-platform_quotas | 普 | 独立 | http/control/overview::workspace、http/mcp/tools::invoke |
-| management::subscription_summary | X3 管理查询 | F-management-subscription_summary | 普 | 独立 | http/mcp/tools::invoke |
-| management::subscription_detail | X3 管理查询 | F-management-subscription_detail | 普 | 独立 | http/mcp/tools::invoke |
-| management::management_usage | X3 管理查询 | F-management-management_usage | 普 | 独立 | http/mcp/tools::invoke |
-| management::edit_group | X4 目录维护 | F-management-edit_group | 普 | 管理 | http/mcp/tools::invoke |
-| management::delete_group | X4 目录维护 | F-management-delete_group | 普 | 管理 | http/mcp/tools::invoke |
-| management::clear_transient | X4 清理与重建 | F-management-clear_transient | 普 | 管理 | http/mcp/tools::invoke |
 | mcp::register_mcp | X1 MCP 委托 | F-mcp-register_mcp | 普 | 独立 | http/mcp/oauth::register、pg/tests::delegated_replay_keeps_its_scope_across_tasks |
 | mcp::mcp_client | X1 MCP 委托 | F-mcp-mcp_client | 普 | 独立 | http/mcp/oauth::consent |
 | mcp::approve_mcp | X1 MCP 委托 | F-mcp-approve_mcp | 普 | 独立 | http/mcp/oauth::consent、pg/tests::delegated_replay_keeps_its_scope_across_tasks |
@@ -192,14 +217,7 @@ PostgreSQL 18 与 Redis 隔离测试 11 项通过。[续订并发用例](../../c
 | media::retire_store | V4 图片存储 | F-media-retire_store | 普 | 管理 | http/control/stores::set_store |
 | media::test_store | V4 图片存储 | F-media-test_store | 普 | 本方法回滚 | http/control/stores::test_store |
 | members::login_consent | X2 主体管理 | F-members-login_consent | 普 | 独立 | http/control/identity::create_session、http/control/passkeys::authenticate、http/federation/mod::callback |
-| metrics::load | X3 运行监控 | F-metrics-load | 普 | 独立 | http/control/metrics::live、http/control/metrics::metrics |
-| metrics::samples | X3 运行监控 | F-metrics-samples | 普 | 独立 | http/control/metrics::metrics |
-| metrics::distribution | X3 运行监控 | F-metrics-distribution | 普 | 独立 | http/control/metrics::metrics |
-| metrics::disable_rule | X4 运行策略 | F-metrics-disable_rule | 普 | 管理 | http/control/metrics::disable |
-| metrics::show_failures | X4 运行策略 | F-metrics-show_failures | 普 | 管理 | http/control/metrics::visibility |
-| metrics::system_events | X3 运行监控 | F-metrics-system_events | 普 | 独立 | http/control/metrics::events |
 | mod::ping | X5 启动装配 | F-mod-ping | 普 | 独立 | http/health::ready、pg/connections::connect |
-| command::replay_admin | X1 管理命令重放 | A4 命令事务 | 普 | 本方法 | http/control/monitor::policy、http/control/operations::test、http/federation/resets::redeem、moderation::publish |
 | command::begin_admin 内 | X1 命令重放 | A4 命令事务 | 普 | 开 Write，交调用者 | 管理各行 |
 | command::begin 内 | X1 命令重放 | A4 命令事务 | 普 | 开 Write，交调用者 | 命令各行 |
 | moderation::guard | H1 检测策略 | F-moderation-guard | 普 | 独立 | http/control/moderation::status、moderation::inspect、moderation::preview、moderation::provider_refusal、moderation::publish |
@@ -229,11 +247,6 @@ PostgreSQL 18 与 Redis 隔离测试 11 项通过。[续订并发用例](../../c
 | oauth::claim_authorization | S5 账号接入与维护 | F-oauth-claim_authorization | 续 | 独立 | http/federation/checks::inspect |
 | oauth::save_rotation | S5 账号接入与维护 | F-oauth-save_rotation | 续 | 独立 | http/federation/checks::probe |
 | oauth::complete_check | S5 账号接入与维护 | F-oauth-complete_check | 续 | 本方法 | http/federation/checks::inspect |
-| operations::request_backup | X4 系统配置 | F-operations-request_backup | 普 | 管理 | http/control/operations::request_backup |
-| operations::set_log | X4 系统配置 | F-operations-set_log | 普 | 管理 | http/control/operations::set_level |
-| operations::save_template | X4 系统配置 | F-operations-save_template | 普 | 管理 | http/control/operations::save |
-| operations::apply_template | X4 系统配置 | F-operations-apply_template | 普 | 管理 | http/control/operations::apply |
-| operations::change_report | X4 系统配置 | F-operations-change_report | 普 | 管理 | http/control/operations::subscribe、http/control/operations::test |
 | operations::schedule_reports | X4 系统配置 | F-operations-schedule_reports | 普 | 独立 | operations::maintain |
 | operations::next_notice | R4 通知投递 | F-operations-next_notice | 普 | 独立 | mail::deliver_notices |
 | operations::sent_notice | R4 通知投递 | F-operations-sent_notice | 普 | 独立 | mail::deliver_notices |
@@ -282,15 +295,6 @@ PostgreSQL 18 与 Redis 隔离测试 11 项通过。[续订并发用例](../../c
 | proxies::proxy_routes | S5 代理路由 | F-proxies-proxy_routes | 普 | 独立 | http/control/monitor::monitor、http/control/proxies::list、pg/governance::export_resources |
 | proxies::proxy_groups | S5 代理路由 | F-proxies-proxy_groups | 普 | 独立 | http/control/monitor::policy |
 | proxies::proxy_quality | S5 代理路由 | F-proxies-proxy_quality | 普 | 独立 | http/control/monitor::policy、http/control/proxies::list |
-| proxies::save_proxy | S5 代理路由 | F-proxies-save_proxy | 普 | 管理 | http/control/proxies::save |
-| proxies::delete_proxy | S5 代理路由 | F-proxies-delete_proxy | 普 | 管理 | http/control/proxies::remove |
-| proxies::clear_limit | S5 代理路由 | F-proxies-clear_limit | 普 | 管理 | http/control/proxies::clear |
-| rebuild::rebuild | X4 清理与重建 | F-rebuild-rebuild | 普 | 管理 | http/control/finance::rebuild |
-| rebuild::archive | X4 清理与重建 | F-rebuild-archive | 普 | 管理 | http/control/finance::archive |
-| rebuild::operation | X3 运行监控 | F-rebuild-operation | 普 | 独立 | http/control::get_operation |
-| rebuild::notices | X3 运行监控 | F-rebuild-notices | 普 | 独立 | http/control/finance::notices |
-| rebuild::window_checks | M6 钱包调账与核对 | F-rebuild-window_checks | 普 | 独立 | http/control/finance::windows |
-| rebuild::rebuild_window | M6 钱包调账与核对 | F-rebuild-rebuild_window | 普 | 管理 | http/control/finance::rebuild_window |
 | refunds::pending_refunds | P3 申请与审批退款 | F-refunds-pending_refunds | 普 | 独立 | http/control/commerce::pending_refunds |
 | resets::reset_authorization | S5 账号接入与维护 | F-resets-reset_authorization | 普 | 独立 | http/federation/resets::fetch |
 | resets::claim_reset | S5 账号接入与维护 | F-resets-claim_reset | 普 | 管理 | http/federation/resets::redeem |
@@ -307,27 +311,13 @@ PostgreSQL 18 与 Redis 隔离测试 11 项通过。[续订并发用例](../../c
 | search::search_start | I1 搜索限额 | F-search-search_start | 普 | 本方法 | http/inference/relay::open |
 | search::search_used | I1 搜索限额 | F-search-search_used | 普 | 独立 | http/inference/search::connector |
 | search::reset_search | I1 搜索限额 | F-search-reset_search | 普 | 管理 | http/inference/search::connector |
-| signals::signals | X3 运行监控 | F-signals-signals | 普 | 独立 | http/control/signals::inbox |
-| signals::availability | X3 运行监控 | F-signals-availability | 普 | 独立 | http/control/signals::availability |
-| signals::traffic | X3 运行监控 | F-signals-traffic | 普 | 本方法 | http/control/signals::traffic |
-| signals::alerts | X3 运行监控 | F-signals-alerts | 普 | 独立 | http/control/signals::alerts |
-| signals::set_rule | X4 运行策略 | F-signals-set_rule | 普 | 管理 | http/control/signals::set |
-| signals::acknowledge | X4 运行策略 | F-signals-acknowledge | 普 | 管理 | http/control/signals::acknowledge |
 | signals::maintain_signals | X4 运行策略 | F-signals-maintain_signals | 普 | 本方法 | workers::serve |
-| signals::user_failures | X3 运行监控 | F-signals-user_failures | 普 | 独立 | http/control/signals::failure、http/control/signals::failures |
 | tariffs::tariff | M2 生效价查询 | F-tariffs-tariff | 普 | 独立 | http/control/growth::tariff |
 | tariffs::time_price | M2 生效价查询 | F-tariffs-time_price | 普 | 独立 | http/control/pricing::preview |
 | tariffs::save_tariff | M2 价格发布 | F-tariffs-save_tariff | 普 | 管理 | http/control/growth::change_tariff |
-| telemetry::ops_policy | X3 运行监控 | F-telemetry-ops_policy | 普 | 独立 | http/control/operations::policy |
-| telemetry::save_ops | X4 运行策略 | F-telemetry-save_ops | 普 | 管理 | http/control/operations::update |
-| telemetry::traffic_buckets | X3 运行监控 | F-telemetry-traffic_buckets | 普 | 独立 | http/control/operations::traffic |
-| telemetry::rebuild_minutes | X4 清理与重建 | F-telemetry-rebuild_minutes | 普 | 管理 | http/control/operations::rebuild |
 | telemetry::record_ingress | X3 运行监控 | F-telemetry-record_ingress | 普 | 独立 | operations::maintain |
 | telemetry::expired_ingress | X4 清理与重建 | F-telemetry-expired_ingress | 普 | 本方法 | cli::maintenance |
 | telemetry::maintain_minutes | X4 清理与重建 | F-telemetry-maintain_minutes | 普 | 本方法 | operations::maintain |
-| telemetry::cleanup_preview | X3 运行监控 | F-telemetry-cleanup_preview | 普 | 独立 | http/control/operations::preview |
-| telemetry::cleanup_tasks | X3 运行监控 | F-telemetry-cleanup_tasks | 普 | 独立 | http/control/operations::jobs |
-| telemetry::clean_usage | X4 清理与重建 | F-telemetry-clean_usage | 普 | 管理 | http/control/operations::cancel、http/control/operations::clean |
 | usage::usage | X3 用量查询 | F-usage-usage | 普 | 独立 | http/control/usage::get_call、http/control/usage::list_usage |
 | usage::reviews | H3 账务复核 | F-usage-reviews | 普 | 独立 | http/control/usage::list_reviews |
 | usage::diagnostic | X3 用量查询 | F-usage-diagnostic | 普 | 本方法 | http/control/usage::diagnose_call、tests/contention::one_permit_one_debit_and_no_resurrection |
@@ -351,7 +341,7 @@ PostgreSQL 18 与 Redis 隔离测试 11 项通过。[续订并发用例](../../c
 - http/control/catalog · add_group、edit_account
 - http/control/commerce · read_order
 - http/control/factors · challenge、consume、reauthenticate、sensitive、verify
-- http/control/governance · validate
+- http/control/governance · from_ref
 - http/control/identity · edit_key、issue、issue_key、read、remove_key
 - http/control/passkeys · devices
 - http/control/pricing · preview
@@ -364,13 +354,11 @@ PostgreSQL 18 与 Redis 隔离测试 11 项通过。[续订并发用例](../../c
 - http/inference/objects · resolve
 - http/inference/relay · forward、open
 - http/inference · authenticate、relay、run、start_invocation
-- http/mcp/tools · invoke
 - http/mcp · access
 
 ### 有根状态参数但未直接访问字段
 
 - http/control/audit · compliance、get、list、policy
-- http/control/operations · backup_status、impact、level、reports、templates
 - http/inference/grok · policy
 
 - http/av/audio · stt、tts
@@ -387,13 +375,11 @@ PostgreSQL 18 与 Redis 隔离测试 11 项通过。[续订并发用例](../../c
 - http/control/governance · protocol
 - http/control/identity · create_key、get_key、refresh_session、revoke_key、update_key
 - http/control/moderation · preview、probe、publish
-- http/control/overview · activity、operations、users
 - http/control/pricing · preview_price、preview_route
 - http/control/publication · document_image
 - http/control/publication · content
 - http/control/settings · get_settings
 - http/control/subscriptions · admin、list
-- http/control/finance · account_limits
 - http/control/growth · list、mine
 - http/control/templates · get、preview、probe
 - http/control/usage · resolve_review

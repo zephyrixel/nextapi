@@ -339,7 +339,7 @@ pub async fn publish(
     replace: Option<Vec<String>>,
     remove: Option<u32>,
 ) -> Result<i64> {
-    if let Some(result) = app.store.replay_admin(&cmd).await? {
+    if let Some(result) = app.operation_results.replay_admin(&cmd).await? {
         return Ok(result);
     }
     let policy = p.policy()?;

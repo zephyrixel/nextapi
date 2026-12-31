@@ -1,4 +1,5 @@
 use super::*;
+use core_types::{AccountId, GroupId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -138,13 +139,106 @@ impl PgStore {
         })
     }
 
+    pub async fn reconcile_sample(
+        &self,
+        cmd: Command,
+        call: i64,
+        invoice: &str,
+        paid: &core_types::Amount,
+    ) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
+        if w.fresh {
+            sqlx::query(
+                "UPDATE cost_samples SET paid=$3,invoice_line=$4
+                WHERE account_id=$1 AND call_id=$2 AND invoice_line IS NULL RETURNING call_id",
+            )
+            .bind(w.id)
+            .bind(call)
+            .bind(numeric(paid))
+            .bind(invoice)
+            .fetch_optional(&mut *w.tx)
+            .await?
+            .ok_or(Error::Conflict)?;
+        }
+        w.commit().await?;
+        Ok(())
+    }
+}
+async fn account_diff(tx: &mut Tx<'_>, a: &ImportAccount) -> Result<String> {
+    Ok(sqlx::query_scalar("SELECT coalesce((
+        SELECT CASE WHEN name=$3 AND platform=$4 AND capacity=$5 AND cost_multiplier=$6::text::numeric
+            AND proxy IS NOT DISTINCT FROM $7 AND groups @> $8::text[] AND groups <@ $8 THEN 'unchanged' ELSE 'conflict' END
+        FROM resource_inventory WHERE source=$1 AND external_id=$2),
+        CASE WHEN EXISTS(SELECT FROM accounts WHERE name=$3) THEN 'conflict'
+        WHEN EXISTS(SELECT FROM unnest($8::text[]) wanted
+            LEFT JOIN groups g ON g.id=wanted::bigint
+            WHERE g.id IS NULL OR NOT(g.composite OR channel_accepts(g.id,$4))) THEN 'invalid_group'
+        ELSE 'create_disabled' END)")
+        .bind(&a.source).bind(&a.external_id).bind(&a.name).bind(&a.platform).bind(a.capacity)
+        .bind(&a.cost_multiplier).bind(&a.proxy).bind(&a.groups).fetch_one(&mut **tx).await?)
+}
+
+async fn link(tx: &mut Tx<'_>, account: i64, groups: &[i64]) -> Result<()> {
+    sqlx::query("UPDATE groups SET revision=revision+1 WHERE id=ANY($1)")
+        .bind(groups)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("INSERT INTO account_groups(account_id,group_id) SELECT $1,unnest($2::bigint[])")
+        .bind(account)
+        .bind(groups)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    pub headers: Value,
+    pub enabled: bool,
+    pub daily_samples: i32,
+    pub upstream_rate: String,
+}
+
+#[derive(Clone)]
+pub struct PgAccountReports {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgAccountReports {
+    pub async fn account_policy(&self, account: AccountId) -> Result<Value> {
+        Ok(sqlx::query_scalar("SELECT jsonb_build_object('headers',a.header_overrides,'revision',a.revision::text,
+          'enabled',coalesce(p.enabled,false),'daily_samples',p.daily_samples,'upstream_rate',p.upstream_rate::text)
+          FROM accounts a LEFT JOIN cost_policies p ON p.account_id=a.id WHERE id=$1").bind(account.get()).fetch_one(&self.ordinary).await?)
+    }
+
+    pub async fn cost_report(&self, group: GroupId) -> Result<Vec<Value>> {
+        Ok(sqlx::query_scalar("SELECT jsonb_build_object('account_id',ag.account_id::text,'enabled',coalesce(p.enabled,false),
+          'upstream_rate',p.upstream_rate::text,'samples',count(c.id),
+          'sample_calls',coalesce(array_agg(c.id::text ORDER BY c.id) FILTER(WHERE c.id IS NOT NULL),'{}'),'revenue',sum(c.amount)::text,
+          'estimated',sum(s.estimated)::text,'paid',sum(s.paid)::text,'paid_samples',count(s.paid),
+          'projected_profit',sum(c.amount-coalesce(s.paid,s.estimated))::text)
+          FROM account_groups ag LEFT JOIN cost_policies p USING(account_id)
+          LEFT JOIN (cost_samples s JOIN calls c ON c.id=s.call_id AND c.group_id=$1)
+           ON s.account_id=ag.account_id AND s.observed_at>now()-interval '24 hours'
+          WHERE ag.group_id=$1 GROUP BY ag.account_id,p.enabled,p.upstream_rate ORDER BY ag.account_id")
+          .bind(group.get()).fetch_all(&self.ordinary).await?)
+    }
+}
+
+#[derive(Clone)]
+pub struct PgGovernance {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgGovernance {
     pub async fn import_resources(
         &self,
         cmd: Command,
         preview: i64,
         batch: Transfer,
     ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("DELETE FROM transfer_previews WHERE actor=$1 AND id=$2 AND fingerprint=$3 AND expires_at>clock_timestamp() RETURNING id")
                 .bind(w.command.actor).bind(preview).bind(&w.command.digest).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
@@ -183,6 +277,7 @@ impl PgStore {
         }
         w.commit().await
     }
+
     pub async fn shadow(
         &self,
         cmd: Command,
@@ -191,7 +286,7 @@ impl PgStore {
         dimension: String,
         groups: &[i64],
     ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("INSERT INTO accounts(id,name,platform,cost_multiplier,enabled,parent_id,quota_dimension,proxy_name,direct)
              SELECT $1,$2,platform,cost_multiplier,false,id,$4,proxy_name,direct FROM accounts WHERE id=$3 AND parent_id IS NULL
@@ -202,13 +297,9 @@ impl PgStore {
         }
         w.commit().await
     }
-    pub async fn account_policy(&self, account: i64) -> Result<Value> {
-        Ok(sqlx::query_scalar("SELECT jsonb_build_object('headers',a.header_overrides,'revision',a.revision::text,
-          'enabled',coalesce(p.enabled,false),'daily_samples',p.daily_samples,'upstream_rate',p.upstream_rate::text)
-          FROM accounts a LEFT JOIN cost_policies p ON p.account_id=a.id WHERE id=$1").bind(account).fetch_one(&self.ordinary).await?)
-    }
+
     pub async fn set_account_policy(&self, cmd: Command, rev: i64, policy: Policy) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE accounts SET header_overrides=$3,revision=revision+1 WHERE id=$1 AND revision=$2 RETURNING id")
               .bind(w.id).bind(rev).bind(policy.headers).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
@@ -217,9 +308,10 @@ impl PgStore {
         }
         w.commit().await
     }
+
     // Passive probes sample real settled usage, never submit a synthetic paid inference.
     pub async fn sample_costs(&self, cmd: Command, group: i64, accounts: &[i64]) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let ids:Vec<i64>=sqlx::query_scalar("SELECT p.account_id FROM cost_policies p JOIN account_groups ag USING(account_id)
                 WHERE p.enabled AND ag.group_id=$1 AND p.account_id=ANY($2) ORDER BY p.account_id FOR UPDATE OF p")
@@ -238,75 +330,4 @@ impl PgStore {
         }
         w.commit().await
     }
-    pub async fn reconcile_sample(
-        &self,
-        cmd: Command,
-        call: i64,
-        invoice: &str,
-        paid: &core_types::Amount,
-    ) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
-        if w.fresh {
-            sqlx::query(
-                "UPDATE cost_samples SET paid=$3,invoice_line=$4
-                WHERE account_id=$1 AND call_id=$2 AND invoice_line IS NULL RETURNING call_id",
-            )
-            .bind(w.id)
-            .bind(call)
-            .bind(numeric(paid))
-            .bind(invoice)
-            .fetch_optional(&mut *w.tx)
-            .await?
-            .ok_or(Error::Conflict)?;
-        }
-        w.commit().await?;
-        Ok(())
-    }
-    pub async fn cost_report(&self, group: i64) -> Result<Vec<Value>> {
-        Ok(sqlx::query_scalar("SELECT jsonb_build_object('account_id',ag.account_id::text,'enabled',coalesce(p.enabled,false),
-          'upstream_rate',p.upstream_rate::text,'samples',count(c.id),
-          'sample_calls',coalesce(array_agg(c.id::text ORDER BY c.id) FILTER(WHERE c.id IS NOT NULL),'{}'),'revenue',sum(c.amount)::text,
-          'estimated',sum(s.estimated)::text,'paid',sum(s.paid)::text,'paid_samples',count(s.paid),
-          'projected_profit',sum(c.amount-coalesce(s.paid,s.estimated))::text)
-          FROM account_groups ag LEFT JOIN cost_policies p USING(account_id)
-          LEFT JOIN (cost_samples s JOIN calls c ON c.id=s.call_id AND c.group_id=$1)
-           ON s.account_id=ag.account_id AND s.observed_at>now()-interval '24 hours'
-          WHERE ag.group_id=$1 GROUP BY ag.account_id,p.enabled,p.upstream_rate ORDER BY ag.account_id")
-          .bind(group).fetch_all(&self.ordinary).await?)
-    }
-}
-async fn account_diff(tx: &mut Tx<'_>, a: &ImportAccount) -> Result<String> {
-    Ok(sqlx::query_scalar("SELECT coalesce((
-        SELECT CASE WHEN name=$3 AND platform=$4 AND capacity=$5 AND cost_multiplier=$6::text::numeric
-            AND proxy IS NOT DISTINCT FROM $7 AND groups @> $8::text[] AND groups <@ $8 THEN 'unchanged' ELSE 'conflict' END
-        FROM resource_inventory WHERE source=$1 AND external_id=$2),
-        CASE WHEN EXISTS(SELECT FROM accounts WHERE name=$3) THEN 'conflict'
-        WHEN EXISTS(SELECT FROM unnest($8::text[]) wanted
-            LEFT JOIN groups g ON g.id=wanted::bigint
-            WHERE g.id IS NULL OR NOT(g.composite OR channel_accepts(g.id,$4))) THEN 'invalid_group'
-        ELSE 'create_disabled' END)")
-        .bind(&a.source).bind(&a.external_id).bind(&a.name).bind(&a.platform).bind(a.capacity)
-        .bind(&a.cost_multiplier).bind(&a.proxy).bind(&a.groups).fetch_one(&mut **tx).await?)
-}
-
-async fn link(tx: &mut Tx<'_>, account: i64, groups: &[i64]) -> Result<()> {
-    sqlx::query("UPDATE groups SET revision=revision+1 WHERE id=ANY($1)")
-        .bind(groups)
-        .execute(&mut **tx)
-        .await?;
-    sqlx::query("INSERT INTO account_groups(account_id,group_id) SELECT $1,unnest($2::bigint[])")
-        .bind(account)
-        .bind(groups)
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Policy {
-    pub headers: Value,
-    pub enabled: bool,
-    pub daily_samples: i32,
-    pub upstream_rate: String,
 }

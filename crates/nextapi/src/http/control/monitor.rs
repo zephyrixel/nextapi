@@ -142,7 +142,7 @@ pub async fn policy(
     // '*' selects a concrete transport once. set_policy rechecks revisions
     // and the complete membership of every target before committing.
     let proxy_name = if body.proxy.as_deref() == Some("*") {
-        if app.store.replay_admin(&cmd).await?.is_some() {
+        if app.operation_results.replay_admin(&cmd).await?.is_some() {
             return Ok(StatusCode::NO_CONTENT);
         }
         let groups = app.store.proxy_groups(&accounts).await?;

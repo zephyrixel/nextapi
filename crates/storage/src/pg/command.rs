@@ -1,4 +1,5 @@
 use super::{Error, PgStore, Result, Tx, mcp};
+use core_types::UserId;
 use sqlx::PgPool;
 
 /// Caller-supplied idempotency key and fingerprint. The use case fixes the
@@ -156,7 +157,17 @@ pub(super) struct Write<'a> {
     pub(super) command: Command,
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgOperationResults {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgOperationResults {
+    pub async fn operation(&self, actor: UserId, operation: &str, identifier: &str) -> Result<i64> {
+        Ok(sqlx::query_scalar("SELECT result_id FROM operations WHERE principal_id=$1 AND operation=$2 AND operation_id=$3")
+            .bind(actor.get()).bind(operation).bind(identifier).fetch_one(&self.ordinary).await?)
+    }
+
     pub async fn replay_admin(&self, command: &Command) -> Result<Option<i64>> {
         let mut tx = self.ordinary.begin().await?;
         command.check(&mut tx, true).await?;
@@ -164,7 +175,9 @@ impl PgStore {
         tx.commit().await?;
         Ok(result)
     }
+}
 
+impl PgStore {
     pub(super) async fn begin_admin(&self, command: Command) -> Result<Write<'static>> {
         begin_admin(&self.ordinary, command).await
     }

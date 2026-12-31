@@ -9,6 +9,7 @@ use sqlx::{Row, postgres::PgRow};
 ///     identity.wallet(1).await.unwrap();
 /// }
 /// ```
+#[derive(Clone)]
 pub struct PgIdentity {
     pub(super) ordinary: PgPool,
 }

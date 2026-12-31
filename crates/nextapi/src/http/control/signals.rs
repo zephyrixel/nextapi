@@ -1,3 +1,4 @@
+use super::state::{Monitoring, SignalCommands, UserSignals};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
@@ -14,10 +15,13 @@ pub struct InboxItem {
 }
 #[utoipa::path(get,path="/api/v2/inbox",operation_id="inbox",
  responses((status=200,body=[InboxItem]),(status="default",body=ErrorEnvelope)))]
-pub async fn inbox(State(app): State<Services>, User(actor): User) -> Result<Json<Vec<InboxItem>>> {
+pub async fn inbox(
+    State(UserSignals(signals)): State<UserSignals>,
+    User(actor): User,
+) -> Result<Json<Vec<InboxItem>>> {
     Ok(Json(
-        app.store
-            .signals(actor.id)
+        signals
+            .signals(actor.id.try_into()?)
             .await?
             .into_iter()
             .map(|s| InboxItem {
@@ -42,13 +46,13 @@ pub struct AvailabilityView {
 #[utoipa::path(get,path="/api/v2/availability",operation_id="availability",
  responses((status=200,body=[AvailabilityView]),(status="default",body=ErrorEnvelope)))]
 pub async fn availability(
-    State(app): State<Services>,
+    State(UserSignals(signals)): State<UserSignals>,
     User(actor): User,
 ) -> Result<Json<Vec<AvailabilityView>>> {
     let cutoff = chrono::Utc::now() - chrono::Duration::minutes(10);
     Ok(Json(
-        app.store
-            .availability(actor.groups)
+        signals
+            .availability(&actor)
             .await?
             .into_iter()
             .map(|s| AvailabilityView {
@@ -113,17 +117,16 @@ pub struct Fault {
 #[utoipa::path(get,path="/api/v2/admin/traffic",operation_id="traffic",params(TrafficQuery),
  responses((status=200,body=TrafficView),(status="default",body=ErrorEnvelope)))]
 pub async fn traffic(
-    State(app): State<Services>,
+    State(Monitoring(monitoring)): State<Monitoring>,
     Admin(_): Admin,
     Query(q): Query<TrafficQuery>,
 ) -> Result<Json<TrafficView>> {
     let as_of = chrono::Utc::now().to_rfc3339();
-    let (hours, calls, errors) = app
-        .store
+    let (hours, calls, errors) = monitoring
         .traffic(
-            q.group_id.as_deref().map(id).transpose()?,
-            q.user_id.as_deref().map(id).transpose()?,
-            q.grant_id.as_deref().map(id).transpose()?,
+            q.group_id.as_deref().map(typed_id).transpose()?,
+            q.user_id.as_deref().map(typed_id).transpose()?,
+            q.grant_id.as_deref().map(typed_id).transpose()?,
         )
         .await?;
     let (total, charged) = calls
@@ -198,8 +201,11 @@ pub struct Alerts {
 }
 #[utoipa::path(get,path="/api/v2/admin/alerts",operation_id="listAlerts",
  responses((status=200,body=Alerts),(status="default",body=ErrorEnvelope)))]
-pub async fn alerts(State(app): State<Services>, Admin(_): Admin) -> Result<Json<Alerts>> {
-    let (rules, events) = app.store.alerts().await?;
+pub async fn alerts(
+    State(Monitoring(monitoring)): State<Monitoring>,
+    Admin(_): Admin,
+) -> Result<Json<Alerts>> {
+    let (rules, events) = monitoring.alerts().await?;
     Ok(Json(Alerts {
         rules: rules
             .into_iter()
@@ -227,7 +233,7 @@ pub async fn alerts(State(app): State<Services>, Admin(_): Admin) -> Result<Json
 #[utoipa::path(put,path="/api/v2/admin/alerts",operation_id="setAlert",request_body=AlertRule,params(("Idempotency-Key"=String,Header)),
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn set(
-    State(app): State<Services>,
+    State(SignalCommands(signals)): State<SignalCommands>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(rule): Json<AlertRule>,
@@ -237,7 +243,7 @@ pub async fn set(
     }
     let target = rule.id.as_deref().map(id).transpose()?;
     let cmd = command(&actor, &headers, "alert_rule", target, &rule)?;
-    app.store
+    signals
         .set_rule(
             cmd,
             storage::pg::signals::Rule {
@@ -267,7 +273,7 @@ pub enum AlertAction {
 #[utoipa::path(post,path="/api/v2/admin/alerts/{id}",operation_id="acknowledgeAlert",request_body=AlertAction,params(("id"=String,Path),("Idempotency-Key"=String,Header)),
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn acknowledge(
-    State(app): State<Services>,
+    State(SignalCommands(signals)): State<SignalCommands>,
     Admin(actor): Admin,
     Path(target): Path<i64>,
     headers: HeaderMap,
@@ -279,7 +285,7 @@ pub async fn acknowledge(
         AlertAction::DeleteRule => "delete_rule",
     };
     let cmd = command(&actor, &headers, kind, Some(target), &action)?;
-    app.store.acknowledge(cmd).await?;
+    signals.acknowledge(cmd).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -294,23 +300,25 @@ pub struct UserFailure {
 #[utoipa::path(get,path="/api/v2/me/errors",operation_id="userFailures",
     responses((status=200,body=[UserFailure]),(status="default",body=ErrorEnvelope)))]
 pub async fn failures(
-    State(app): State<Services>,
+    State(UserSignals(signals)): State<UserSignals>,
     User(actor): User,
 ) -> Result<Json<Vec<UserFailure>>> {
-    let rows = app.store.user_failures(actor.id, None).await?;
+    let rows = signals.user_failures(actor.id.try_into()?, None).await?;
     Ok(Json(rows.into_iter().map(UserFailure::from).collect()))
 }
 
 #[utoipa::path(get,path="/api/v2/me/errors/{id}",operation_id="myFailure",params(("id"=String,Path)),
     responses((status=200,body=UserFailure),(status="default",body=ErrorEnvelope)))]
 pub async fn failure(
-    State(app): State<Services>,
+    State(UserSignals(signals)): State<UserSignals>,
     User(actor): User,
     Path(key): Path<i64>,
 ) -> Result<Json<UserFailure>> {
-    let row = app
-        .store
-        .user_failures(actor.id, Some(key))
+    let row = signals
+        .user_failures(
+            actor.id.try_into()?,
+            Some(key.try_into().map_err(|_| ErrorCode::NotFound)?),
+        )
         .await?
         .pop()
         .ok_or(crate::http::dto::ErrorCode::NotFound)?;

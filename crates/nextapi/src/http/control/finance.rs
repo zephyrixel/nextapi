@@ -1,15 +1,15 @@
-use super::state::HardLimits;
+use super::state::{Entitlements, HardLimits, Rebuild, Reconciliation, UserSignals};
 use crate::http::{common::*, dto::*};
 use storage::pg::entitlements::LimitScope;
 
 #[utoipa::path(get,path="/api/v2/admin/reconciliation",operation_id="reconcile",
  responses((status=200,body=Page<BalanceCheck>),(status="default",body=ErrorEnvelope)))]
 pub async fn reconcile(
-    State(app): State<Services>,
+    State(Reconciliation(checks)): State<Reconciliation>,
     User(actor): User,
 ) -> Result<Json<Page<BalanceCheck>>> {
     actor.require("reconcile")?;
-    let rows = app.store.reconcile(&actor).await?;
+    let rows = checks.reconcile(&actor).await?;
     Ok(page(rows.into_iter().map(|row| BalanceCheck {
         owner_id: row.owner_id.to_string(),
         booked: row.booked,
@@ -25,13 +25,13 @@ pub async fn reconcile(
  params(("id"=String,Path),("Idempotency-Key"=String,Header)),
  responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn rebuild(
-    State(app): State<Services>,
+    State(Rebuild(repairs)): State<Rebuild>,
     Admin(actor): Admin,
     Path(owner): Path<i64>,
     headers: HeaderMap,
 ) -> Result<Json<Reference>> {
     let cmd = command(&actor, &headers, "rebuild", None, &owner)?;
-    let result = app.store.rebuild(cmd, owner).await?;
+    let result = repairs.rebuild(cmd, owner).await?;
     Ok(Json(Reference {
         id: result.to_string(),
         revision: "1".into(),
@@ -42,13 +42,13 @@ pub async fn rebuild(
  params(("Idempotency-Key"=String,Header),("until"=String,Query)),
  responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn archive(
-    State(app): State<Services>,
+    State(Rebuild(repairs)): State<Rebuild>,
     Admin(actor): Admin,
     Query(q): Query<Until>,
     headers: HeaderMap,
 ) -> Result<Json<Reference>> {
     let cmd = command(&actor, &headers, "archive", None, &q.until)?;
-    let result = app.store.archive(cmd, instant(&q.until)?).await?;
+    let result = repairs.archive(cmd, instant(&q.until)?).await?;
     Ok(Json(Reference {
         id: result.to_string(),
         revision: "1".into(),
@@ -61,53 +61,56 @@ pub struct Until {
 
 #[utoipa::path(get,path="/api/v2/notices",operation_id="listNotices",
  responses((status=200,body=Page<Notice>),(status="default",body=ErrorEnvelope)))]
-pub async fn notices(State(app): State<Services>, User(actor): User) -> Result<Json<Page<Notice>>> {
-    Ok(page(app.store.notices(actor.id).await?.into_iter().map(
-        |n| Notice {
-            id: n.id.to_string(),
-            call_id: n.call_id.to_string(),
-            kind: n.kind,
-            created_at: n.created_at.to_rfc3339(),
-        },
-    )))
+pub async fn notices(
+    State(UserSignals(signals)): State<UserSignals>,
+    User(actor): User,
+) -> Result<Json<Page<Notice>>> {
+    Ok(page(
+        signals
+            .notices(actor.id.try_into()?)
+            .await?
+            .into_iter()
+            .map(|n| Notice {
+                id: n.id.to_string(),
+                call_id: n.call_id.to_string(),
+                kind: n.kind,
+                created_at: n.created_at.to_rfc3339(),
+            }),
+    ))
 }
 
 #[utoipa::path(get,path="/api/v2/admin/reconciliation/windows",operation_id="reconcileWindows",
  responses((status=200,body=Page<WindowCheck>),(status="default",body=ErrorEnvelope)))]
 pub async fn windows(
-    State(app): State<Services>,
+    State(Reconciliation(checks)): State<Reconciliation>,
     User(actor): User,
 ) -> Result<Json<Page<WindowCheck>>> {
     actor.require("reconcile")?;
-    Ok(page(
-        app.store
-            .window_checks(&actor)
-            .await?
-            .into_iter()
-            .map(|w| WindowCheck {
-                id: w.id.to_string(),
-                scope: w.scope_kind,
-                dimension: w.dimension,
-                used: w.used,
-                held: w.held,
-                expected_used: w.expected_used,
-                expected_held: w.expected_held,
-                matched: w.matched,
-            }),
-    ))
+    Ok(page(checks.window_checks(&actor).await?.into_iter().map(
+        |w| WindowCheck {
+            id: w.id.to_string(),
+            scope: w.scope_kind,
+            dimension: w.dimension,
+            used: w.used,
+            held: w.held,
+            expected_used: w.expected_used,
+            expected_held: w.expected_held,
+            matched: w.matched,
+        },
+    )))
 }
 
 #[utoipa::path(post,path="/api/v2/admin/windows/{id}/rebuild",operation_id="rebuildWindow",
  params(("id"=String,Path),("Idempotency-Key"=String,Header)),
  responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn rebuild_window(
-    State(app): State<Services>,
+    State(Rebuild(repairs)): State<Rebuild>,
     Admin(actor): Admin,
     Path(window): Path<i64>,
     headers: HeaderMap,
 ) -> Result<Json<Reference>> {
     let cmd = command(&actor, &headers, "rebuild_window", None, &window)?;
-    let id = app.store.rebuild_window(cmd, window).await?;
+    let id = repairs.rebuild_window(cmd, window).await?;
     Ok(Json(Reference {
         id: id.to_string(),
         revision: "1".into(),
@@ -181,12 +184,12 @@ pub struct AccountLimit {
 #[utoipa::path(get,path="/api/v2/admin/accounts/{id}/limits",operation_id="accountLimits",
 params(("id"=String,Path)),responses((status=200,body=Vec<AccountLimit>),(status="default",body=ErrorEnvelope)))]
 pub async fn account_limits(
-    State(app): State<Services>,
+    State(Entitlements(entitlements)): State<Entitlements>,
     Admin(_): Admin,
     Path(account): Path<i64>,
 ) -> Result<Json<Vec<AccountLimit>>> {
     Ok(Json(
-        app.entitlements
+        entitlements
             .account_limits(account.try_into()?)
             .await?
             .into_iter()

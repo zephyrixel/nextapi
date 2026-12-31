@@ -1,48 +1,5 @@
 use super::*;
-
-impl PgStore {
-    /// A projection update never emits a new money entry. Take the source
-    /// mutex before reading the view so that a concurrent C cannot be lost.
-    pub async fn rebuild(&self, cmd: Command, user: i64) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
-        if w.fresh {
-            sqlx::query("SELECT owner_id FROM wallets WHERE owner_id=$1 FOR UPDATE")
-                .bind(user)
-                .fetch_one(&mut *w.tx)
-                .await?;
-            sqlx::query(
-                "WITH repaired AS (INSERT INTO projection_repairs
-                SELECT $1,owner_id,booked,held,expected_booked,expected_held
-                FROM wallet_reconciliation WHERE owner_id=$2 RETURNING new_booked,new_held)
-                UPDATE wallets SET booked=new_booked,held=new_held FROM repaired WHERE owner_id=$2",
-            )
-            .bind(w.id)
-            .bind(user)
-            .execute(&mut *w.tx)
-            .await?;
-        }
-        w.commit().await
-    }
-
-    pub async fn archive(&self, cmd: Command, until: Time) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
-        if w.fresh {
-            sqlx::query(
-                "UPDATE operations SET archived_at=clock_timestamp()
-                WHERE archived_at IS NULL AND completed_at<$1 AND completed_at<now()",
-            )
-            .bind(until)
-            .execute(&mut *w.tx)
-            .await?;
-        }
-        w.commit().await
-    }
-
-    pub async fn operation(&self, actor: i64, operation: &str, identifier: &str) -> Result<i64> {
-        Ok(sqlx::query_scalar("SELECT result_id FROM operations WHERE principal_id=$1 AND operation=$2 AND operation_id=$3")
-            .bind(actor).bind(operation).bind(identifier).fetch_one(&self.ordinary).await?)
-    }
-}
+use core_types::UserId;
 
 #[derive(sqlx::FromRow)]
 pub struct WindowCheck {
@@ -64,17 +21,19 @@ pub struct Notice {
     pub created_at: Time,
 }
 
-impl PgStore {
-    pub async fn notices(&self, owner: i64) -> Result<Vec<Notice>> {
+impl PgUserSignals {
+    pub async fn notices(&self, owner: UserId) -> Result<Vec<Notice>> {
         Ok(sqlx::query_as(
             "SELECT id,call_id,kind,created_at FROM notices
             WHERE owner_id=$1 ORDER BY id DESC LIMIT 100",
         )
-        .bind(owner)
+        .bind(owner.get())
         .fetch_all(&self.ordinary)
         .await?)
     }
+}
 
+impl PgReconciliation {
     pub async fn window_checks(&self, actor: &access::Actor) -> Result<Vec<WindowCheck>> {
         Ok(sqlx::query_as("SELECT w.id,w.scope_kind,w.dimension,w.used::text,w.held::text,
             r.expected_used::text,r.expected_held::text,(w.used=r.expected_used AND w.held=r.expected_held) matched
@@ -85,9 +44,53 @@ impl PgStore {
             WHERE a.site_wide OR coalesce(g.user_id,s.user_id)=ANY(a.owners)
             ORDER BY matched,w.id").bind(actor.id).bind(actor.revision).fetch_all(&self.ordinary).await?)
     }
+}
+
+#[derive(Clone)]
+pub struct PgRebuild {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgRebuild {
+    /// A projection update never emits a new money entry. Take the source
+    /// mutex before reading the view so that a concurrent C cannot be lost.
+    pub async fn rebuild(&self, cmd: Command, user: i64) -> Result<i64> {
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        if w.fresh {
+            sqlx::query("SELECT owner_id FROM wallets WHERE owner_id=$1 FOR UPDATE")
+                .bind(user)
+                .fetch_one(&mut *w.tx)
+                .await?;
+            sqlx::query(
+                "WITH repaired AS (INSERT INTO projection_repairs
+                SELECT $1,owner_id,booked,held,expected_booked,expected_held
+                FROM wallet_reconciliation WHERE owner_id=$2 RETURNING new_booked,new_held)
+                UPDATE wallets SET booked=new_booked,held=new_held FROM repaired WHERE owner_id=$2",
+            )
+            .bind(w.id)
+            .bind(user)
+            .execute(&mut *w.tx)
+            .await?;
+        }
+        w.commit().await
+    }
+
+    pub async fn archive(&self, cmd: Command, until: Time) -> Result<i64> {
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        if w.fresh {
+            sqlx::query(
+                "UPDATE operations SET archived_at=clock_timestamp()
+                WHERE archived_at IS NULL AND completed_at<$1 AND completed_at<now()",
+            )
+            .bind(until)
+            .execute(&mut *w.tx)
+            .await?;
+        }
+        w.commit().await
+    }
 
     pub async fn rebuild_window(&self, cmd: Command, window: i64) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT id FROM quota_windows WHERE id=$1 FOR UPDATE")
                 .bind(window)

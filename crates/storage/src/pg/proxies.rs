@@ -53,9 +53,16 @@ impl PgStore {
             FROM unnest($1::text[]) p(name) LEFT JOIN probe_samples s ON s.proxy_name=p.name AND s.sampled_at>now()-interval '24 hours'
             GROUP BY p.name ORDER BY p.name").bind(names).fetch_all(&self.ordinary).await?)
     }
+}
 
+#[derive(Clone)]
+pub struct PgProxies {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgProxies {
     pub async fn save_proxy(&self, cmd: Command, route: Route, allowed: &[i64]) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("LOCK TABLE proxy_routes IN SHARE ROW EXCLUSIVE MODE")
                 .execute(&mut *w.tx)
@@ -74,8 +81,9 @@ impl PgStore {
         w.commit().await?;
         Ok(())
     }
+
     pub async fn delete_proxy(&self, cmd: Command, rev: i64) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("DELETE FROM proxy_routes p WHERE id=$1 AND revision=$2 AND NOT EXISTS(SELECT FROM accounts WHERE proxy_name=p.name) RETURNING id")
              .bind(w.id).bind(rev).fetch_optional(&mut *w.tx).await?.ok_or(Error::Conflict)?;
@@ -85,7 +93,7 @@ impl PgStore {
     }
 
     pub async fn clear_limit(&self, cmd: Command, model: String) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("DELETE FROM model_pauses WHERE account_id=$1 AND model=$2 AND reason='limited' RETURNING account_id")
                 .bind(w.id).bind(model).fetch_optional(&mut *w.tx).await?.ok_or(Error::Denied)?;

@@ -56,6 +56,8 @@ async fn session_and_adjustment_authority() -> TestResult {
     let PgStorage {
         store,
         identity,
+        reconciliation,
+        operation_results,
         payouts,
         adjustments,
         ..
@@ -101,7 +103,18 @@ async fn session_and_adjustment_authority() -> TestResult {
         adjustments.adjust(operation("credit", 2), different).await,
         Err(Error::Conflict)
     ));
-    let wallets = store.reconcile(&actor).await?;
+    let command = operation("credit", 1).by(&actor, "adjust", None);
+    assert_eq!(
+        operation_results.replay_admin(&command).await?,
+        Some(id.get())
+    );
+    assert!(matches!(
+        operation_results
+            .operation(member.id.try_into()?, "adjust", "credit")
+            .await,
+        Err(Error::Missing)
+    ));
+    let wallets = reconciliation.reconcile(&actor).await?;
     assert_eq!(wallets.len(), 2);
     assert!(wallets.iter().all(|w| w.matched));
     sqlx::query("UPDATE users SET revision=revision+1 WHERE id=$1")
@@ -113,6 +126,10 @@ async fn session_and_adjustment_authority() -> TestResult {
         Err(Error::Authentication)
     ));
     assert!(matches!(credit().await, Err(Error::Stale)));
+    assert!(matches!(
+        operation_results.replay_admin(&command).await,
+        Err(Error::Stale)
+    ));
     let grant = identity::NewGrant {
         group: 10,
         label: "old".into(),
@@ -330,6 +347,47 @@ async fn media_storage(database: &str, platform: &str) -> TestResult<PgStorage> 
             SELECT id,'provider','material','healthy',now()+interval '1 day',now()+interval '1 hour' FROM accounts;"))
         .execute(&storage.store.ordinary).await?;
     Ok(storage)
+}
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
+async fn reports_scope_before_pagination() -> TestResult {
+    let storage = media_storage("reports", "gemini").await?;
+    let db = &storage.store.ordinary;
+    let member: i64 = sqlx::query_scalar(
+        "INSERT INTO inbox(owner_id,kind,resource_id,bucket)
+         SELECT id,'low_balance',id,now() FROM users WHERE name='member' RETURNING owner_id",
+    )
+    .fetch_one(db)
+    .await?;
+    let user = member.try_into()?;
+    let group = 10.try_into()?;
+    sqlx::raw_sql(
+        "INSERT INTO groups(id,name) VALUES(20,'empty');
+         INSERT INTO capacity_samples VALUES(now(),0,0,9,0,2),(now(),10,0,3,0,1);
+         INSERT INTO inbox(owner_id,kind,resource_id,bucket)
+           SELECT id,'low_balance',n,now() FROM users CROSS JOIN generate_series(1,101) n
+           WHERE name='admin';",
+    )
+    .execute(db)
+    .await?;
+
+    let metrics = &storage.monitoring;
+    assert_eq!(metrics.load(None, &[]).await?.accounts, 2);
+    assert_eq!(metrics.load(Some(20.try_into()?), &[]).await?.accounts, 0);
+    assert!(matches!(
+        metrics.load(Some(30.try_into()?), &[]).await,
+        Err(Error::Missing)
+    ));
+    assert_eq!(metrics.samples(Some(group)).await?[0].capacity, 3);
+    assert_eq!(metrics.samples(None).await?[0].capacity, 9);
+    let inbox = storage.user_signals.signals(user).await?;
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].resource_id, member);
+    let channels = storage.members.member_channels(user).await?;
+    assert_eq!(channels[0]["group_id"], "10");
+    assert_eq!(storage.account_reports.cost_report(group).await?.len(), 2);
+    Ok(())
 }
 
 #[tokio::test]

@@ -1,10 +1,12 @@
-use super::state::MemberAdmin;
+use super::state::{MemberAdmin, Overview};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope, Page},
 };
 use chrono::Utc;
+use core_types::UserId;
 use serde::{Deserialize, Serialize};
+use storage::PgOverview;
 use storage::pg::overview::UsageBucket;
 use utoipa::{IntoParams, ToSchema};
 
@@ -123,14 +125,21 @@ pub enum RateChange {
 
 #[utoipa::path(get,path="/api/v2/me/overview",operation_id="getWorkspace",
     responses((status=200,body=Workspace),(status="default",body=ErrorEnvelope)))]
-pub async fn workspace(State(app): State<Services>, User(actor): User) -> Result<Json<Workspace>> {
+pub async fn workspace(
+    State(Overview(overview)): State<Overview>,
+    User(actor): User,
+) -> Result<Json<Workspace>> {
+    Ok(Json(workspace_view(&overview, actor.id.try_into()?).await?))
+}
+
+pub(crate) async fn workspace_view(overview: &PgOverview, user: UserId) -> Result<Workspace> {
     let at = Utc::now();
     let (groups, platform_quotas, usage) = tokio::try_join!(
-        app.overview.user_groups(actor.id),
-        app.store.platform_quotas(actor.id),
-        app.overview.usage_buckets(Some(actor.id), at)
+        overview.user_groups(user.get()),
+        overview.platform_quotas(user),
+        overview.usage_buckets(Some(user.get()), at)
     )?;
-    Ok(Json(Workspace {
+    Ok(Workspace {
         platform_quotas,
         as_of: at.to_rfc3339(),
         groups: groups
@@ -145,19 +154,26 @@ pub async fn workspace(State(app): State<Services>, User(actor): User) -> Result
             })
             .collect(),
         usage: usage.into_iter().map(Into::into).collect(),
-    }))
+    })
 }
 
 #[utoipa::path(get,path="/api/v2/admin/overview",operation_id="getOperations",
     responses((status=200,body=Operations),(status="default",body=ErrorEnvelope)))]
-pub async fn operations(State(app): State<Services>, Admin(_): Admin) -> Result<Json<Operations>> {
+pub async fn operations(
+    State(Overview(overview)): State<Overview>,
+    Admin(_): Admin,
+) -> Result<Json<Operations>> {
+    Ok(Json(operations_view(&overview).await?))
+}
+
+pub(crate) async fn operations_view(overview: &PgOverview) -> Result<Operations> {
     let at = Utc::now();
     let (usage, accounts, cashflow) = tokio::try_join!(
-        app.overview.usage_buckets(None, at),
-        app.overview.activity(at, &[]),
-        app.overview.payment_totals(at)
+        overview.usage_buckets(None, at),
+        overview.activity(at, &[]),
+        overview.payment_totals(at)
     )?;
-    Ok(Json(Operations {
+    Ok(Operations {
         as_of: at.to_rfc3339(),
         usage: usage.into_iter().map(Into::into).collect(),
         accounts: accounts.into_iter().map(AccountActivity::from).collect(),
@@ -170,18 +186,21 @@ pub async fn operations(State(app): State<Services>, Admin(_): Admin) -> Result<
                 refunded_minor: c.refunded,
             })
             .collect(),
-    }))
+    })
 }
 
 #[utoipa::path(get,path="/api/v2/admin/users",operation_id="searchUsers",params(SearchUsers),
     responses((status=200,body=Page<UserRow>),(status="default",body=ErrorEnvelope)))]
 pub async fn users(
-    State(app): State<Services>,
+    State(Overview(overview)): State<Overview>,
     Admin(_): Admin,
     Query(query): Query<SearchUsers>,
 ) -> Result<Json<Page<UserRow>>> {
-    let mut rows = app
-        .overview
+    Ok(Json(user_page(&overview, query).await?))
+}
+
+pub(crate) async fn user_page(overview: &PgOverview, query: SearchUsers) -> Result<Page<UserRow>> {
+    let mut rows = overview
         .users(
             query.group_id.as_deref().map(id).transpose()?,
             query.before.as_deref().map(id).transpose()?,
@@ -194,7 +213,7 @@ pub async fn users(
     } else {
         None
     };
-    Ok(Json(Page {
+    Ok(Page {
         next_cursor,
         as_of: Utc::now().to_rfc3339(),
         items: rows
@@ -209,7 +228,7 @@ pub async fn users(
                 rpm: u.rpm,
             })
             .collect(),
-    }))
+    })
 }
 
 #[utoipa::path(put,path="/api/v2/admin/users/{id}/status",operation_id="setUserStatus",request_body=UserStatus,
@@ -293,7 +312,7 @@ pub struct Accounts {
 #[utoipa::path(get,path="/api/v2/admin/accounts/activity",operation_id="accountActivity",
     params(("ids"=String,Query)),responses((status=200,body=Vec<AccountActivity>),(status="default",body=ErrorEnvelope)))]
 pub async fn activity(
-    State(app): State<Services>,
+    State(Overview(overview)): State<Overview>,
     Admin(_): Admin,
     Query(q): Query<Accounts>,
 ) -> Result<Json<Vec<AccountActivity>>> {
@@ -301,6 +320,6 @@ pub async fn activity(
     if accounts.len() > 100 {
         return Err(ErrorCode::InvalidInput);
     }
-    let rows = app.overview.activity(Utc::now(), &accounts).await?;
+    let rows = overview.activity(Utc::now(), &accounts).await?;
     Ok(Json(rows.into_iter().map(Into::into).collect()))
 }

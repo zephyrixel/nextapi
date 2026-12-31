@@ -1,10 +1,15 @@
+use super::state::{MetricsPolicy, Monitoring};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
 };
+use axum::extract::FromRef;
 use axum::extract::ws::{Message, WebSocketUpgrade};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use storage::pg::metrics::Load;
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 use utoipa::ToSchema;
 
 #[derive(Deserialize)]
@@ -72,38 +77,55 @@ pub struct Metrics {
     models: Vec<Distribution>,
 }
 
-fn realtime_models(app: &Services) -> Vec<(String, String)> {
-    let mut aliases = Vec::new();
-    if let Some(cfg) = app.integrations() {
-        for (name, client) in &cfg.oauth {
-            for model in client.models().keys() {
-                if client.route(model, "realtime").is_some() {
-                    aliases.push((name.clone(), model.clone()));
+pub struct RealtimeModels(Vec<(String, String)>);
+
+impl FromRef<Services> for RealtimeModels {
+    fn from_ref(app: &Services) -> Self {
+        let mut aliases = Vec::new();
+        if let Some(cfg) = app.integrations() {
+            for (name, client) in &cfg.oauth {
+                for model in client.models().keys() {
+                    if client.route(model, "realtime").is_some() {
+                        aliases.push((name.clone(), model.clone()));
+                    }
                 }
             }
         }
+        Self(aliases)
     }
-    aliases
+}
+
+pub struct LiveMetrics {
+    origin: Option<String>,
+    identity: storage::PgIdentity,
+    budget: Arc<Semaphore>,
+    shutdown: CancellationToken,
+}
+
+impl FromRef<Services> for LiveMetrics {
+    fn from_ref(app: &Services) -> Self {
+        Self {
+            origin: app.integrations().map(|c| c.origin.clone()),
+            identity: app.identity.clone(),
+            budget: app.admission_budget.clone(),
+            shutdown: app.shutdown.clone(),
+        }
+    }
 }
 
 #[utoipa::path(get,path="/api/v2/admin/metrics",operation_id="operatingMetrics",params(("group_id"=Option<String>,Query)),
     responses((status=200,body=Metrics),(status="default",body=ErrorEnvelope)))]
 pub async fn metrics(
-    State(app): State<Services>,
+    State(Monitoring(monitoring)): State<Monitoring>,
     Admin(_): Admin,
     Query(query): Query<Scope>,
+    State(RealtimeModels(realtime)): State<RealtimeModels>,
 ) -> Result<Json<Metrics>> {
-    let group = query
-        .group_id
-        .as_deref()
-        .map(id)
-        .transpose()?
-        .unwrap_or_default();
-    let realtime = realtime_models(&app);
+    let group = query.group_id.as_deref().map(typed_id).transpose()?;
     let (load, history, models) = tokio::try_join!(
-        app.store.load(group, &realtime),
-        app.store.samples(group),
-        app.store.distribution(group)
+        monitoring.load(group, &realtime),
+        monitoring.samples(group),
+        monitoring.distribution(group)
     )?;
     Ok(Json(Metrics {
         current: load.into(),
@@ -138,42 +160,35 @@ pub async fn metrics(
 }
 
 pub async fn live(
-    State(app): State<Services>,
+    State(Monitoring(monitoring)): State<Monitoring>,
     Admin(actor): Admin,
     h: HeaderMap,
     Query(query): Query<Scope>,
+    State(RealtimeModels(realtime)): State<RealtimeModels>,
+    State(live): State<LiveMetrics>,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
     use tokio::time::{Duration, timeout};
-    if h.get("origin").and_then(|v| v.to_str().ok())
-        != app.integrations().map(|c| c.origin.as_str())
-    {
+    if h.get("origin").and_then(|v| v.to_str().ok()) != live.origin.as_deref() {
         return Err(ErrorCode::Forbidden);
     }
     let digest = session_digest(&h)?;
-    let group = query
-        .group_id
-        .as_deref()
-        .map(id)
-        .transpose()?
-        .unwrap_or_default();
-    let slot = app
-        .admission_budget
-        .clone()
+    let group = query.group_id.as_deref().map(typed_id).transpose()?;
+    let slot = live
+        .budget
         .try_acquire_owned()
         .map_err(|_| ErrorCode::Capacity)?;
     Ok(ws.max_message_size(1024).on_upgrade(move |mut socket|async move{
         let _permit=slot;
-        let realtime = realtime_models(&app);
         let mut timer=tokio::time::interval(Duration::from_secs(2));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop{
             tokio::select!{
-                _=app.shutdown.cancelled()=>break,
+                _=live.shutdown.cancelled()=>break,
                 frame=socket.recv()=>if !matches!(frame,Some(Ok(Message::Ping(_)|Message::Pong(_)))){break},
                 _=timer.tick()=>{
-                    if !app.identity.load(&digest).await.is_ok_and(|v|v.admin && v.id==actor.id && v.revision==actor.revision){break}
-                    let Ok(load)=app.store.load(group, &realtime).await else{break};
+                    if !live.identity.load(&digest).await.is_ok_and(|v|v.admin && v.id==actor.id && v.revision==actor.revision){break}
+                    let Ok(load)=monitoring.load(group, &realtime).await else{break};
                     let Ok(json)=serde_json::to_string(&Snapshot::from(load)) else{break};
                     if !matches!(timeout(Duration::from_secs(2),socket.send(Message::Text(json.into()))).await,Ok(Ok(()))){break}
                 }
@@ -185,25 +200,25 @@ pub async fn live(
 #[utoipa::path(delete,path="/api/v2/admin/alerts/{id}",operation_id="removeAlertRule",
     params(("id"=String,Path),("Idempotency-Key"=String,Header),("If-Match"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn disable(
-    State(app): State<Services>,
+    State(MetricsPolicy(policy)): State<MetricsPolicy>,
     Admin(actor): Admin,
     Path(key): Path<i64>,
     h: HeaderMap,
 ) -> Result<StatusCode> {
     let cmd = command(&actor, &h, "remove_alert", Some(key), &())?;
-    app.store.disable_rule(cmd, revision(&h)?).await?;
+    policy.disable_rule(cmd, revision(&h)?).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[utoipa::path(put,path="/api/v2/admin/error-visibility",operation_id="showFailures",request_body=bool,
     params(("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn visibility(
-    State(app): State<Services>,
+    State(MetricsPolicy(policy)): State<MetricsPolicy>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(show): Json<bool>,
 ) -> Result<StatusCode> {
     let cmd = command(&actor, &h, "error_visibility", None, &show)?;
-    app.store.show_failures(cmd, show).await?;
+    policy.show_failures(cmd, show).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -231,7 +246,7 @@ pub struct SystemEvents {
  params(("source"=Option<String>,Query),("before"=Option<String>,Query)),
  responses((status=200,body=SystemEvents),(status="default",body=ErrorEnvelope)))]
 pub async fn events(
-    State(app): State<Services>,
+    State(Monitoring(monitoring)): State<Monitoring>,
     Admin(_): Admin,
     Query(q): Query<EventFilter>,
 ) -> Result<Json<SystemEvents>> {
@@ -241,8 +256,7 @@ pub async fn events(
     {
         return Err(ErrorCode::InvalidInput);
     }
-    let (last, rows) = app
-        .store
+    let (last, rows) = monitoring
         .system_events(q.source, q.before.as_deref().map(instant).transpose()?)
         .await?;
     Ok(Json(SystemEvents {

@@ -1,4 +1,5 @@
 use super::*;
+use core_types::GroupId;
 
 #[derive(sqlx::FromRow)]
 pub struct Sample {
@@ -36,8 +37,30 @@ pub struct Distribution {
     pub writes: Option<i64>,
 }
 
-impl PgStore {
-    pub async fn load(&self, group: i64, realtime: &[(String, String)]) -> Result<Load> {
+/// Read-only administrative metrics. A missing group selects the whole fleet.
+///
+/// ```compile_fail,E0308
+/// async fn wrong_scope(metrics: &storage::PgMonitoring, user: core_types::UserId) {
+///     metrics.load(Some(user), &[]).await.unwrap();
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// async fn write(metrics: &storage::PgMonitoring, cmd: storage::pg::Command) {
+///     metrics.disable_rule(cmd, 1).await.unwrap();
+/// }
+/// ```
+#[derive(Clone)]
+pub struct PgMonitoring {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgMonitoring {
+    pub async fn load(
+        &self,
+        group: Option<GroupId>,
+        realtime: &[(String, String)],
+    ) -> Result<Load> {
         let (providers, models): (Vec<_>, Vec<_>) = realtime.iter().cloned().unzip();
         Ok(sqlx::query_as("WITH live AS (
            SELECT DISTINCT capacity_owner(r.id) owner,r.ceiling FROM inference_routes r
@@ -54,13 +77,13 @@ impl PgStore {
            (SELECT count(*)::float8/60 FROM calls WHERE created_at>now()-interval '1 minute' AND ($1=0 OR group_id=$1)) qps
            FROM (SELECT 0::bigint group_id UNION ALL SELECT id FROM groups) scope
            LEFT JOIN fleet_capacity f USING(group_id) WHERE scope.group_id=$1")
-            .bind(group).bind(providers).bind(models).fetch_one(&self.ordinary).await?)
+            .bind(group.map_or(0, GroupId::get)).bind(providers).bind(models).fetch_one(&self.ordinary).await?)
     }
-    pub async fn samples(&self, group: i64) -> Result<Vec<Sample>> {
+    pub async fn samples(&self, group: Option<GroupId>) -> Result<Vec<Sample>> {
         Ok(sqlx::query_as("SELECT * FROM capacity_samples WHERE group_id=$1 AND bucket>=now()-interval '24 hours' ORDER BY bucket DESC LIMIT 288")
-            .bind(group).fetch_all(&self.ordinary).await?)
+            .bind(group.map_or(0, GroupId::get)).fetch_all(&self.ordinary).await?)
     }
-    pub async fn distribution(&self, group: i64) -> Result<Vec<Distribution>> {
+    pub async fn distribution(&self, group: Option<GroupId>) -> Result<Vec<Distribution>> {
         Ok(sqlx::query_as("WITH points AS (
             SELECT ch.platform,c.id,c.model,c.state,c.dimension,c.units,
             extract(epoch FROM a.finished_at-c.created_at)*1000 ms,o.cache_written,
@@ -74,28 +97,7 @@ impl PgStore {
               count(*) FILTER(WHERE ms IS NULL) pending,sum(units) FILTER(WHERE dimension='total_tokens')::bigint tokens,
               sum(cost)::text cost,sum(cache_written)::bigint writes
             FROM points GROUP BY platform,model ORDER BY requests DESC,platform,model LIMIT 100")
-           .bind(group).fetch_all(&self.ordinary).await?)
-    }
-
-    pub async fn disable_rule(&self, cmd: Command, expected: i64) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
-        if w.fresh {
-            sqlx::query("UPDATE alert_rules SET enabled=false,revision=revision+1 WHERE enabled AND id=$1 AND revision=$2 RETURNING id")
-                .bind(w.id).bind(expected).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
-        }
-        w.commit().await?;
-        Ok(())
-    }
-    pub async fn show_failures(&self, cmd: Command, show: bool) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
-        if w.fresh {
-            sqlx::query("UPDATE installation SET show_failures=$1")
-                .bind(show)
-                .execute(&mut *w.tx)
-                .await?;
-        }
-        w.commit().await?;
-        Ok(())
+           .bind(group.map_or(0, GroupId::get)).fetch_all(&self.ordinary).await?)
     }
 }
 
@@ -107,7 +109,7 @@ pub struct LogEntry {
     pub resource: i64,
 }
 
-impl PgStore {
+impl PgMonitoring {
     pub async fn system_events(
         &self,
         source: Option<String>,
@@ -123,5 +125,34 @@ impl PgStore {
         ) e WHERE ($1::text IS NULL OR source=$1) AND at<coalesce($2,clock_timestamp())
           ORDER BY at DESC,source,resource DESC LIMIT 100").bind(source).bind(before).fetch_all(&self.ordinary).await?;
         Ok((last, rows))
+    }
+}
+
+#[derive(Clone)]
+pub struct PgMetrics {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgMetrics {
+    pub async fn disable_rule(&self, cmd: Command, expected: i64) -> Result<()> {
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        if w.fresh {
+            sqlx::query("UPDATE alert_rules SET enabled=false,revision=revision+1 WHERE enabled AND id=$1 AND revision=$2 RETURNING id")
+                .bind(w.id).bind(expected).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+        }
+        w.commit().await?;
+        Ok(())
+    }
+
+    pub async fn show_failures(&self, cmd: Command, show: bool) -> Result<()> {
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        if w.fresh {
+            sqlx::query("UPDATE installation SET show_failures=$1")
+                .bind(show)
+                .execute(&mut *w.tx)
+                .await?;
+        }
+        w.commit().await?;
+        Ok(())
     }
 }

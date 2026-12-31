@@ -93,7 +93,7 @@ pub async fn redeem(
         return Err(ErrorCode::InvalidInput);
     }
     let cmd = command(&actor, &headers, "redeem_reset", None, &(account, &body))?;
-    if let Some(id) = app.store.replay_admin(&cmd).await? {
+    if let Some(id) = app.operation_results.replay_admin(&cmd).await? {
         return Ok(Json(ResetResult {
             outcome: app.store.reset_outcome(id).await?,
         }));

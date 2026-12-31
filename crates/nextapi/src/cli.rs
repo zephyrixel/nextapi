@@ -126,7 +126,22 @@ pub async fn run() -> Result<(), &'static str> {
         grok: storage.grok,
         ledger: storage.ledger,
         members: storage.members,
+        operation_commands: storage.operation_commands,
+        monitoring: storage.monitoring,
+        user_signals: storage.user_signals,
+        traffic_reports: storage.traffic_reports,
+        reconciliation: storage.reconciliation,
+        account_reports: storage.account_reports,
+        operation_results: storage.operation_results,
+        management_reports: storage.management_reports,
         operations: storage.operations,
+        metrics: storage.metrics,
+        rebuild: storage.rebuild,
+        telemetry: storage.telemetry,
+        signals: storage.signals,
+        proxies: storage.proxies,
+        management: storage.management,
+        governance: storage.governance,
         overview: storage.overview,
         identity: storage.identity,
         adjustments: storage.adjustments,
@@ -164,10 +179,13 @@ pub async fn run() -> Result<(), &'static str> {
 
 async fn maintenance(command: &str, args: Vec<String>) -> Result<(), &'static str> {
     let database = std::env::var("NEXTAPI_DATABASE").map_err(|_| "missing database")?;
-    let store = PgStorage::connect(&database)
+    let PgStorage {
+        store,
+        account_reports,
+        ..
+    } = PgStorage::connect(&database)
         .await
-        .map_err(|_| "database unavailable")?
-        .store;
+        .map_err(|_| "database unavailable")?;
     if !matches!(store.preflight().await, Ok(Installation::Ready)) {
         return Err("incompatible installation");
     }
@@ -176,9 +194,9 @@ async fn maintenance(command: &str, args: Vec<String>) -> Result<(), &'static st
             let group = id
                 .parse::<i64>()
                 .ok()
-                .filter(|id| *id > 0)
+                .and_then(|id| id.try_into().ok())
                 .ok_or("invalid group")?;
-            let report = store
+            let report = account_reports
                 .cost_report(group)
                 .await
                 .map_err(|_| "cost report unavailable")?;

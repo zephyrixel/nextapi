@@ -16,12 +16,15 @@ use std::sync::Arc;
 #[cfg(feature = "fixtures")]
 use storage::PgHoldChanges;
 use storage::{
-    PgAdjustments, PgAdmission, PgAffiliateRules, PgAffiliates, PgAnnouncements, PgAudit,
-    PgCatalog, PgCommunity, PgDelegations, PgEntitlements, PgGrok, PgHardLimits, PgIdentity,
-    PgImageStores, PgLeases, PgLedger, PgMailTemplates, PgMediaJobs, PgMemberAdmin, PgMembers,
-    PgOperations, PgOrders, PgOutputBinding, PgOverview, PgPayments, PgPayouts, PgPersonalProfile,
-    PgProfileFields, PgPromotions, PgRecovery, PgRedemptions, PgRefunds, PgReview, PgSettlement,
-    PgStore, PgSubscriptions, PgVoucherAdmin, RedisWaitRoom,
+    PgAccountReports, PgAdjustments, PgAdmission, PgAffiliateRules, PgAffiliates, PgAnnouncements,
+    PgAudit, PgCatalog, PgCommunity, PgDelegations, PgEntitlements, PgGovernance, PgGrok,
+    PgHardLimits, PgIdentity, PgImageStores, PgLeases, PgLedger, PgMailTemplates, PgManagement,
+    PgManagementReports, PgMediaJobs, PgMemberAdmin, PgMembers, PgMetrics, PgMonitoring,
+    PgOperationCommands, PgOperationResults, PgOperations, PgOrders, PgOutputBinding, PgOverview,
+    PgPayments, PgPayouts, PgPersonalProfile, PgProfileFields, PgPromotions, PgProxies, PgRebuild,
+    PgReconciliation, PgRecovery, PgRedemptions, PgRefunds, PgReview, PgSettlement, PgSignals,
+    PgStore, PgSubscriptions, PgTelemetry, PgTrafficReports, PgUserSignals, PgVoucherAdmin,
+    RedisWaitRoom,
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -36,7 +39,7 @@ enum Deployment {
 }
 
 impl Application {
-    fn integrations(&self) -> Option<&integrations::Integrations> {
+    fn integrations(&self) -> Option<&Arc<integrations::Integrations>> {
         match &self.deployment {
             Deployment::Integration(config) => Some(config),
             #[cfg(feature = "fixtures")]
@@ -69,7 +72,22 @@ pub struct Application {
     grok: PgGrok,
     ledger: PgLedger,
     members: PgMembers,
+    operation_commands: PgOperationCommands,
+    monitoring: PgMonitoring,
+    user_signals: PgUserSignals,
+    traffic_reports: PgTrafficReports,
+    reconciliation: PgReconciliation,
+    account_reports: PgAccountReports,
+    operation_results: PgOperationResults,
+    management_reports: PgManagementReports,
     operations: PgOperations,
+    metrics: PgMetrics,
+    rebuild: PgRebuild,
+    telemetry: PgTelemetry,
+    signals: PgSignals,
+    proxies: PgProxies,
+    management: PgManagement,
+    governance: PgGovernance,
     overview: PgOverview,
     identity: PgIdentity,
     adjustments: PgAdjustments,

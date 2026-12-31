@@ -1,6 +1,11 @@
+use super::{
+    proxies::ProxyPolicy,
+    state::{AccountReports, Governance},
+};
 use crate::http::{common::*, dto::ErrorCode};
 use axum::{
     Router,
+    extract::FromRef,
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
@@ -37,16 +42,18 @@ fn identifier(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
-fn platform(app: &Services, p: &str) -> bool {
-    match app.integrations() {
-        Some(config) => config
-            .oauth
-            .values()
-            .any(|client| client.upstream() == Some(p)),
-        None => matches!(p, "simulated" | "compatible"),
+struct Routes(storage::pg::proxies::ProxyRoutes);
+
+impl FromRef<Services> for Routes {
+    fn from_ref(app: &Services) -> Self {
+        Self(app.store.routes.clone())
     }
 }
-async fn validate(app: &Services, b: &Transfer) -> Result<()> {
+async fn validate(
+    policy: &ProxyPolicy,
+    routes: &storage::pg::proxies::ProxyRoutes,
+    b: &Transfer,
+) -> Result<()> {
     let mut names = BTreeSet::new();
     let mut sources = BTreeSet::new();
     let mut proxies = std::collections::BTreeMap::new();
@@ -54,23 +61,12 @@ async fn validate(app: &Services, b: &Transfer) -> Result<()> {
         return Err(ErrorCode::InvalidInput);
     }
     for p in &b.proxies {
-        let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
-        let primary = config
-            .proxies
-            .get(&p.transport)
-            .ok_or(ErrorCode::InvalidInput)?;
+        let allowed = policy.groups(&p.transport, p.fallback.as_deref())?;
         if !p
             .name
             .strip_prefix('@')
             .is_some_and(|n| identifier(n) && !n.contains('.') && n.len() < 40)
-            || proxies.insert(&p.name, primary).is_some()
-            || p.fallback.as_ref().is_some_and(|f| {
-                f == &p.transport
-                    || !config
-                        .proxies
-                        .get(f)
-                        .is_some_and(|p| primary.groups.iter().all(|g| p.groups.contains(g)))
-            })
+            || proxies.insert(&p.name, allowed).is_some()
         {
             return Err(ErrorCode::InvalidInput);
         }
@@ -81,7 +77,7 @@ async fn validate(app: &Services, b: &Transfer) -> Result<()> {
             || !sources.insert((&a.source, &a.external_id))
             || !names.insert(&a.name)
             || a.groups.is_empty()
-            || !platform(app, &a.platform)
+            || !policy.supports(&a.platform)
             || !(0..=10000).contains(&a.capacity)
         {
             return Err(ErrorCode::InvalidInput);
@@ -93,15 +89,12 @@ async fn validate(app: &Services, b: &Transfer) -> Result<()> {
             return Err(ErrorCode::InvalidInput);
         }
         if let Some(proxy) = &a.proxy {
-            let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
-            if let Some(primary) = proxies.get(proxy) {
-                if !groups.iter().all(|g| primary.groups.contains(g)) {
+            if let Some(allowed) = proxies.get(proxy) {
+                if !groups.iter().all(|g| allowed.contains(g)) {
                     return Err(ErrorCode::Forbidden);
                 }
-            } else if proxy.starts_with('@') {
-                config.resolve_route(&app.store.routes.proxy_route(proxy).await?, &groups)?;
             } else {
-                config.proxy(proxy, &groups)?;
+                policy.check(routes, proxy, &groups).await?;
             }
         }
     }
@@ -109,11 +102,13 @@ async fn validate(app: &Services, b: &Transfer) -> Result<()> {
 }
 async fn preview(
     State(app): State<Services>,
+    State(policy): State<ProxyPolicy>,
+    State(Routes(routes)): State<Routes>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(batch): Json<Transfer>,
 ) -> Result<Json<Preview>> {
-    validate(&app, &batch).await?;
+    validate(&policy, &routes, &batch).await?;
     let cmd = command(&actor, &h, "import_resources", None, &batch)?;
     Ok(Json(
         app.store
@@ -128,15 +123,17 @@ struct Apply {
     batch: Transfer,
 }
 async fn import(
-    State(app): State<Services>,
+    State(Governance(governance)): State<Governance>,
+    State(policy): State<ProxyPolicy>,
+    State(Routes(routes)): State<Routes>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(input): Json<Apply>,
 ) -> Result<Json<String>> {
-    validate(&app, &input.batch).await?;
+    validate(&policy, &routes, &input.batch).await?;
     let cmd = command(&actor, &h, "import_resources", None, &input.batch)?;
     Ok(Json(
-        app.store
+        governance
             .import_resources(cmd, id(&input.preview_id)?, input.batch)
             .await?
             .to_string(),
@@ -150,7 +147,7 @@ struct Shadow {
     groups: Vec<String>,
 }
 async fn shadow(
-    State(app): State<Services>,
+    State(Governance(governance)): State<Governance>,
     Admin(actor): Admin,
     Path(parent): Path<i64>,
     h: HeaderMap,
@@ -164,7 +161,7 @@ async fn shadow(
     }
     let cmd = command(&actor, &h, "create_shadow", None, &(parent, &b))?;
     Ok(Json(
-        app.store
+        governance
             .shadow(
                 cmd,
                 parent,
@@ -177,14 +174,18 @@ async fn shadow(
     ))
 }
 async fn account_policy(
-    State(app): State<Services>,
+    State(AccountReports(reports)): State<AccountReports>,
     Admin(_): Admin,
     Path(account): Path<i64>,
 ) -> Result<Json<Value>> {
-    Ok(Json(app.store.account_policy(account).await?))
+    Ok(Json(
+        reports
+            .account_policy(account.try_into().map_err(|_| ErrorCode::NotFound)?)
+            .await?,
+    ))
 }
 async fn save_policy(
-    State(app): State<Services>,
+    State(Governance(governance)): State<Governance>,
     Admin(actor): Admin,
     Path(account): Path<i64>,
     h: HeaderMap,
@@ -193,18 +194,22 @@ async fn save_policy(
     providers::oauth::override_headers(&b.headers, i64::MAX, i64::MAX)?;
     ledger::charge::usd(&b.upstream_rate).map_err(|_| ErrorCode::InvalidInput)?;
     let cmd = command(&actor, &h, "account_policy", Some(account), &b)?;
-    app.store.set_account_policy(cmd, revision(&h)?, b).await?;
+    governance.set_account_policy(cmd, revision(&h)?, b).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn costs(
-    State(app): State<Services>,
+    State(AccountReports(reports)): State<AccountReports>,
     Admin(_): Admin,
     Path(group): Path<i64>,
 ) -> Result<Json<Vec<Value>>> {
-    Ok(Json(app.store.cost_report(group).await?))
+    let Ok(group) = group.try_into() else {
+        return Ok(Json(Vec::new()));
+    };
+    Ok(Json(reports.cost_report(group).await?))
 }
 async fn sample(
-    State(app): State<Services>,
+    State(AccountReports(reports)): State<AccountReports>,
+    State(Governance(governance)): State<Governance>,
     Admin(actor): Admin,
     Path(group): Path<i64>,
     h: HeaderMap,
@@ -214,8 +219,10 @@ async fn sample(
         return Err(ErrorCode::InvalidInput);
     }
     let cmd = command(&actor, &h, "sample_costs", Some(group), &accounts)?;
-    app.store.sample_costs(cmd, group, &ids(&accounts)?).await?;
-    Ok(Json(app.store.cost_report(group).await?))
+    governance
+        .sample_costs(cmd, group, &ids(&accounts)?)
+        .await?;
+    Ok(Json(reports.cost_report(group.try_into()?).await?))
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -253,6 +260,7 @@ async fn group_policy(
 }
 async fn publish(
     State(app): State<Services>,
+    State(policy): State<ProxyPolicy>,
     Admin(actor): Admin,
     Path(group): Path<i64>,
     h: HeaderMap,
@@ -270,7 +278,7 @@ async fn publish(
         if r.endpoint == "images"
             || !keys.insert((&r.endpoint, &r.pattern, r.prefix, r.priority))
             || r.platforms.is_empty()
-            || !r.platforms.iter().all(|p| platform(&app, p))
+            || !r.platforms.iter().all(|p| policy.supports(p))
             || r.platforms.iter().collect::<BTreeSet<_>>().len() != r.platforms.len()
         {
             return Err(ErrorCode::InvalidInput);

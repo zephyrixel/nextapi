@@ -63,24 +63,30 @@ pub use connections::PgStorage;
 pub use entitlements::{PgEntitlements, PgHardLimits, PgSubscriptions};
 pub use finish::PgHoldChanges;
 pub use finish::{PgRecovery, PgReview, PgSettlement};
+pub use governance::{PgAccountReports, PgGovernance};
 pub use grok::PgGrok;
 pub use identity::{PgDelegations, PgIdentity};
 pub use image_stores::PgImageStores;
-pub use ledger::PgAdjustments;
-pub use ledger::PgLedger;
+pub use ledger::{PgAdjustments, PgLedger, PgReconciliation};
+pub use management::{PgManagement, PgManagementReports};
 pub use members::{PgMemberAdmin, PgMembers};
-pub use operations::PgOperations;
+pub use metrics::{PgMetrics, PgMonitoring};
+pub use operations::{PgOperationCommands, PgOperations};
 pub use orders::{PgOrders, PgPayments};
 pub use overview::PgOverview;
 pub use production::PgMediaJobs;
 pub use profiles::PgProfileFields;
 pub use promotions::PgPromotions;
+pub use proxies::PgProxies;
+pub use rebuild::PgRebuild;
 pub use refunds::PgRefunds;
 pub use runs::{PgAdmission, PgOutputBinding};
+pub use signals::{PgSignals, PgUserSignals};
 pub use slots::PgLeases;
 use sqlx::{PgPool, Postgres, Transaction};
+pub use telemetry::{PgTelemetry, PgTrafficReports};
 
-pub use command::{Command, Operation};
+pub use command::{Command, Operation, PgOperationResults};
 
 pub struct PgStore {
     pub routes: proxies::ProxyRoutes,

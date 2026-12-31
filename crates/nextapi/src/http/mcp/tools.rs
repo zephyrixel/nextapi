@@ -176,6 +176,15 @@ fn output(value: impl serde::Serialize) -> Result<Value> {
     serde_json::to_value(value).map_err(|_| ErrorCode::Unavailable)
 }
 
+fn id_field<T: TryFrom<i64, Error = core_types::IdError>>(
+    args: &Value,
+    name: &str,
+) -> Result<Option<T>> {
+    args.get(name)
+        .map(|v| typed_id(v.as_str().ok_or(ErrorCode::InvalidInput)?))
+        .transpose()
+}
+
 pub(super) async fn invoke(
     app: Services,
     access: Access,
@@ -188,17 +197,12 @@ pub(super) async fn invoke(
     let (h, target, args) = tool.parse(args)?;
     let write = WriteRequest::delegated(&actor, &h, binding);
     let resource = || target.ok_or(ErrorCode::InvalidInput);
-    let field = |name: &str| {
-        args.get(name)
-            .map(|v| id(v.as_str().ok_or(ErrorCode::InvalidInput)?))
-            .transpose()
-    };
     let state = State(app.clone());
     use Operation::*;
     let response = match tool.op {
         UserGetProfile => identity::current_user(User(actor)).await,
         UserGetPlatformQuotas => {
-            return output(app.store.platform_quotas(user).await?);
+            return output(app.overview.platform_quotas(user.try_into()?).await?);
         }
         UserListGroups => {
             let groups = app.overview.user_groups(user).await?;
@@ -206,7 +210,7 @@ pub(super) async fn invoke(
         json!({"id":g.id.to_string(),"name":g.name,"platform":g.platform,"rpm":g.rpm,"price_factor":g.price_factor})).collect::<Vec<_>>());
         }
         UserListChannels => {
-            return output(app.store.member_channels(user).await?);
+            return output(app.members.member_channels(user.try_into()?).await?);
         }
         UserListApiKeys => {
             return output(identity::list_keys(state, User(actor)).await?.0);
@@ -239,7 +243,7 @@ pub(super) async fn invoke(
             );
         }
         UserGetDashboard => {
-            return output(overview::workspace(state, User(actor)).await?.0);
+            return output(overview::workspace_view(&app.overview, user.try_into()?).await?);
         }
         UserListSubscriptions => {
             return output(
@@ -249,20 +253,23 @@ pub(super) async fn invoke(
             );
         }
         UserGetSubscriptionSummary => {
-            return output(app.store.subscription_summary(user).await?);
-        }
-        AdminGetDashboard => {
-            return output(overview::operations(state, Admin(actor)).await?.0);
-        }
-        AdminListUsers => {
             return output(
-                overview::users(state, Admin(actor), Query(input(args)?))
-                    .await?
-                    .0,
+                app.entitlements
+                    .subscription_summary(user.try_into()?)
+                    .await?,
             );
         }
+        AdminGetDashboard => {
+            return output(overview::operations_view(&app.overview).await?);
+        }
+        AdminListUsers => {
+            return output(overview::user_page(&app.overview, input(args)?).await?);
+        }
         AdminGetUser => {
-            return Ok(app.store.member_details(resource()?).await?);
+            return Ok(app
+                .management_reports
+                .member_details(resource()?.try_into()?)
+                .await?);
         }
         AdminUpdateUser => {
             let fields = args.as_object().ok_or(ErrorCode::InvalidInput)?;
@@ -308,12 +315,14 @@ pub(super) async fn invoke(
                 .transpose()?;
             let sort = args.get("sort_order").cloned().map(input).transpose()?;
             let cmd = write.command("edit_group", target, &args)?;
-            app.store.edit_group(cmd, revision(&h)?, name, sort).await?;
+            app.management
+                .edit_group(cmd, revision(&h)?, name, sort)
+                .await?;
             return Ok(json!({"id":resource()?.to_string()}));
         }
         AdminDeleteGroup => {
             let cmd = write.command("delete_group", target, &())?;
-            app.store.delete_group(cmd, revision(&h)?).await?;
+            app.management.delete_group(cmd, revision(&h)?).await?;
             return Ok(json!({}));
         }
         AdminListAccounts => {
@@ -325,13 +334,13 @@ pub(super) async fn invoke(
         }
         AdminClearAccountError => {
             let cmd = write.command("clear_account_error", target, &())?;
-            app.store.clear_transient(cmd, revision(&h)?).await?;
+            app.management.clear_transient(cmd, revision(&h)?).await?;
             return Ok(json!({}));
         }
         AdminListUsage => {
             return output(
-                app.store
-                    .management_usage(field("user_id")?, field("before")?)
+                app.management_reports
+                    .management_usage(id_field(&args, "user_id")?, id_field(&args, "before")?)
                     .await?,
             );
         }
@@ -343,7 +352,10 @@ pub(super) async fn invoke(
             );
         }
         AdminGetSubscription => {
-            return Ok(app.store.subscription_detail(resource()?).await?);
+            return Ok(app
+                .management_reports
+                .subscription_detail(resource()?.try_into()?)
+                .await?);
         }
         AdminAssignSubscription => {
             return output(

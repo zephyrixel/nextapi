@@ -1,5 +1,6 @@
 use super::*;
 use access::Actor;
+use core_types::{GrantId, GroupId, UserId};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -29,9 +30,9 @@ pub struct TrafficFilter<'a> {
     pub source: &'a str,
     pub dimension: &'a str,
     pub interval: &'a str,
-    pub group: Option<i64>,
-    pub users: Vec<i64>,
-    pub grants: Vec<i64>,
+    pub group: Option<GroupId>,
+    pub users: Vec<UserId>,
+    pub grants: Vec<GrantId>,
     pub raw: bool,
 }
 #[derive(sqlx::FromRow, Serialize, ToSchema)]
@@ -49,29 +50,32 @@ pub struct CleanupPreview {
     errors: i64,
 }
 
-impl PgStore {
+impl PgOperations {
+    pub async fn cleanup_preview(&self, cutoff: Time) -> Result<CleanupPreview> {
+        sqlx::query_as("SELECT (SELECT count(*) FROM traffic_minutes WHERE bucket<$1) buckets,
+           (SELECT count(*) FROM probe_samples WHERE sampled_at<$1) probes,
+           (SELECT count(*) FROM gateway_errors WHERE observed_at<$1 AND resolved_at IS NOT NULL) errors
+           FROM ops_policy WHERE $1<=now()-make_interval(days=>retention_days)")
+           .bind(cutoff).fetch_optional(&self.ordinary).await?.ok_or(Error::Denied)
+    }
+
+    pub async fn cleanup_tasks(&self) -> Result<Vec<Cleanup>> {
+        Ok(sqlx::query_as("SELECT id::text,cutoff::text,status,removed,created_at::text FROM cleanup_tasks t ORDER BY t.id DESC LIMIT 50")
+         .fetch_all(&self.ordinary).await?)
+    }
+
     pub async fn ops_policy(&self) -> Result<OpsPolicy> {
         Ok(sqlx::query_as("SELECT revision::text,active,passive,retention_days,slow_ms,hidden_models FROM ops_policy")
           .fetch_one(&self.ordinary).await?)
     }
-    pub async fn save_ops(&self, cmd: Command, policy: OpsPolicy) -> Result<i64> {
-        if policy.hidden_models.len() > 100
-            || policy
-                .hidden_models
-                .iter()
-                .any(|m| m.is_empty() || m.len() > 128)
-        {
-            return Err(Error::Invalid);
-        }
-        let mut w = self.begin_admin(cmd).await?;
-        if w.fresh {
-            sqlx::query("UPDATE ops_policy SET active=$1,passive=$2,retention_days=$3,slow_ms=$4,hidden_models=$5,revision=revision+1
-              WHERE revision::text=$6 RETURNING revision")
-              .bind(policy.active).bind(policy.passive).bind(policy.retention_days).bind(policy.slow_ms)
-              .bind(policy.hidden_models).bind(policy.revision).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
-        }
-        w.commit().await
-    }
+}
+
+#[derive(Clone)]
+pub struct PgTrafficReports {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgTrafficReports {
     pub async fn traffic_buckets(
         &self,
         actor: &Actor,
@@ -123,24 +127,14 @@ impl PgStore {
             AND (cardinality($12::bigint[])=0 OR user_id=ANY($12)) AND (cardinality($13::bigint[])=0 OR grant_id=ANY($13)))
           SELECT b bucket,d dimension,sum(requests)::bigint requests,coalesce(sum(requests) FILTER(WHERE outcome<>'ok'),0)::bigint errors,
              sum(units)::text units,sum(billed)::text billed,max(max_ms) max_ms FROM selected GROUP BY b,d ORDER BY b DESC,sum(requests) DESC,d LIMIT 1000")
-          .bind(q.start).bind(q.end).bind(q.interval).bind(q.dimension).bind(q.source).bind(q.group).bind(q.raw)
-          .bind(actor.id).bind(actor.revision).bind(global).bind(scoped).bind(q.users).bind(q.grants)
+          .bind(q.start).bind(q.end).bind(q.interval).bind(q.dimension).bind(q.source).bind(q.group.map(GroupId::get)).bind(q.raw)
+          .bind(actor.id).bind(actor.revision).bind(global).bind(scoped).bind(q.users.into_iter().map(UserId::get).collect::<Vec<_>>())
+          .bind(q.grants.into_iter().map(GrantId::get).collect::<Vec<_>>())
           .fetch_all(&self.ordinary).await?)
     }
-    pub async fn rebuild_minutes(&self, cmd: Command, from: Time, to: Time) -> Result<i64> {
-        if from >= to || to - from > chrono::Duration::days(1) {
-            return Err(Error::Invalid);
-        }
-        let mut w = self.begin_admin(cmd).await?;
-        if w.fresh {
-            sqlx::query("SELECT 1 FROM ops_policy WHERE $1::timestamptz>=now()-make_interval(days=>retention_days)
-             AND $2::timestamptz<=date_trunc('minute',now()) AND $1=date_trunc('minute',$1) AND $2=date_trunc('minute',$2) FOR SHARE")
-              .bind(from).bind(to).fetch_optional(&mut *w.tx).await?.ok_or(Error::Denied)?;
-            sqlx::query("INSERT INTO dirty_minutes SELECT generate_series($1::timestamptz,$2::timestamptz-interval '1 minute',interval '1 minute') ON CONFLICT DO NOTHING")
-             .bind(from).bind(to).execute(&mut *w.tx).await?;
-        }
-        w.commit().await
-    }
+}
+
+impl PgStore {
     pub async fn record_ingress(&self, counts: [i64; 4]) -> Result<()> {
         sqlx::query(
             "INSERT INTO ingress_minutes VALUES(date_trunc('minute',now()),$1,$2,$3,$4)
@@ -201,20 +195,50 @@ impl PgStore {
         tx.commit().await?;
         Ok(())
     }
+}
 
-    pub async fn cleanup_preview(&self, cutoff: Time) -> Result<CleanupPreview> {
-        sqlx::query_as("SELECT (SELECT count(*) FROM traffic_minutes WHERE bucket<$1) buckets,
-           (SELECT count(*) FROM probe_samples WHERE sampled_at<$1) probes,
-           (SELECT count(*) FROM gateway_errors WHERE observed_at<$1 AND resolved_at IS NOT NULL) errors
-           FROM ops_policy WHERE $1<=now()-make_interval(days=>retention_days)")
-           .bind(cutoff).fetch_optional(&self.ordinary).await?.ok_or(Error::Denied)
+#[derive(Clone)]
+pub struct PgTelemetry {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgTelemetry {
+    pub async fn save_ops(&self, cmd: Command, policy: OpsPolicy) -> Result<i64> {
+        if policy.hidden_models.len() > 100
+            || policy
+                .hidden_models
+                .iter()
+                .any(|m| m.is_empty() || m.len() > 128)
+        {
+            return Err(Error::Invalid);
+        }
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        if w.fresh {
+            sqlx::query("UPDATE ops_policy SET active=$1,passive=$2,retention_days=$3,slow_ms=$4,hidden_models=$5,revision=revision+1
+              WHERE revision::text=$6 RETURNING revision")
+              .bind(policy.active).bind(policy.passive).bind(policy.retention_days).bind(policy.slow_ms)
+              .bind(policy.hidden_models).bind(policy.revision).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+        }
+        w.commit().await
     }
-    pub async fn cleanup_tasks(&self) -> Result<Vec<Cleanup>> {
-        Ok(sqlx::query_as("SELECT id::text,cutoff::text,status,removed,created_at::text FROM cleanup_tasks t ORDER BY t.id DESC LIMIT 50")
-         .fetch_all(&self.ordinary).await?)
+
+    pub async fn rebuild_minutes(&self, cmd: Command, from: Time, to: Time) -> Result<i64> {
+        if from >= to || to - from > chrono::Duration::days(1) {
+            return Err(Error::Invalid);
+        }
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        if w.fresh {
+            sqlx::query("SELECT 1 FROM ops_policy WHERE $1::timestamptz>=now()-make_interval(days=>retention_days)
+             AND $2::timestamptz<=date_trunc('minute',now()) AND $1=date_trunc('minute',$1) AND $2=date_trunc('minute',$2) FOR SHARE")
+              .bind(from).bind(to).fetch_optional(&mut *w.tx).await?.ok_or(Error::Denied)?;
+            sqlx::query("INSERT INTO dirty_minutes SELECT generate_series($1::timestamptz,$2::timestamptz-interval '1 minute',interval '1 minute') ON CONFLICT DO NOTHING")
+             .bind(from).bind(to).execute(&mut *w.tx).await?;
+        }
+        w.commit().await
     }
+
     pub async fn clean_usage(&self, cmd: Command, cutoff: Option<Time>) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             if let Some(edge) = cutoff {
                 sqlx::query(
