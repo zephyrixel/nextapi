@@ -183,15 +183,6 @@ pub struct ImageEntry {
     pub model: String,
 }
 
-#[derive(sqlx::FromRow)]
-pub struct Profile {
-    pub id: i64,
-    pub name: String,
-    pub retention_hours: i32,
-    pub active: bool,
-    pub objects: i64,
-}
-
 impl PgStore {
     pub async fn batch(
         &self,
@@ -267,11 +258,6 @@ impl PgStore {
             WHERE j.owner_id=$1 AND j.retain_until>now() AND ($3::bigint IS NULL OR j.batch_id=$3)
             ORDER BY j.call_id DESC LIMIT 100")
             .bind(user).bind(ip.to_canonical().to_string()).bind(batch).fetch_all(&self.ordinary).await?)
-    }
-
-    pub async fn image_stores(&self) -> Result<Vec<Profile>> {
-        Ok(sqlx::query_as("SELECT s.*,(SELECT count(*) FROM image_jobs j WHERE j.storage_profile=s.id AND j.state IN ('completed','sending','queued')) objects
-            FROM image_stores s WHERE retired_at IS NULL ORDER BY id").fetch_all(&self.ordinary).await?)
     }
 
     pub async fn activate_store(

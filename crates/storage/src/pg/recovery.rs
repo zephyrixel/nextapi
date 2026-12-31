@@ -1,5 +1,6 @@
 use super::*;
 use sqlx::postgres::PgListener;
+use std::time::Duration;
 
 impl PgStore {
     /// Subscribe before taking the initial snapshot, then sleep until the

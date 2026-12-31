@@ -2,6 +2,7 @@ use super::*;
 use ::ledger::Dimension;
 use core_types::{AccountId, CallId, GrantId, GroupId, UserId};
 use gateway::chat::{Invocation, Lease, Permit, Plan, Start};
+use sqlx::Connection;
 use tokio::time::Instant;
 
 /// Monotonic boundaries of one admission attempt. Only populated for a

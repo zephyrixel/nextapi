@@ -1,7 +1,7 @@
 mod releases;
 
 use crate::{config::Config, *};
-use storage::pg::identity::Installation;
+use storage::{PgStorage, pg::identity::Installation};
 use tokio::net::TcpListener;
 
 pub async fn run() -> Result<(), &'static str> {
@@ -33,7 +33,10 @@ pub async fn run() -> Result<(), &'static str> {
         _ => return Err("unrecognized command"),
     }
     let config = Config::load()?;
-    let store = PgStore::connect(&config.database)
+    let PgStorage {
+        store,
+        image_stores,
+    } = PgStorage::connect(&config.database)
         .await
         .map_err(|_| "database unavailable")?;
     let waiting = RedisWaitRoom::connect(&config.redis)
@@ -104,6 +107,7 @@ pub async fn run() -> Result<(), &'static str> {
     };
     let app = Arc::new(Application {
         store,
+        image_stores,
         waiting,
         deployment,
         origin,
@@ -125,9 +129,10 @@ pub async fn run() -> Result<(), &'static str> {
 
 async fn maintenance(command: &str, args: Vec<String>) -> Result<(), &'static str> {
     let database = std::env::var("NEXTAPI_DATABASE").map_err(|_| "missing database")?;
-    let store = PgStore::connect(&database)
+    let store = PgStorage::connect(&database)
         .await
-        .map_err(|_| "database unavailable")?;
+        .map_err(|_| "database unavailable")?
+        .store;
     if !matches!(store.preflight().await, Ok(Installation::Ready)) {
         return Err("incompatible installation");
     }

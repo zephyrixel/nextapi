@@ -4,6 +4,7 @@ pub mod audit;
 pub mod batch;
 pub mod catalog;
 pub mod community;
+mod connections;
 pub mod control;
 pub mod dispatch;
 pub mod entitlements;
@@ -12,6 +13,7 @@ mod finish;
 pub mod governance;
 pub mod grok;
 pub mod identity;
+pub mod image_stores;
 mod import;
 pub mod jobs;
 pub mod ledger;
@@ -49,8 +51,9 @@ pub mod voices;
 pub mod work;
 
 use StorageError as Error;
-use sqlx::{Connection, PgPool, Postgres, Transaction, postgres::PgPoolOptions};
-use std::time::Duration;
+pub use connections::PgStorage;
+pub use image_stores::PgImageStores;
+use sqlx::{PgPool, Postgres, Transaction};
 
 pub struct PgStore {
     ordinary: PgPool,
@@ -116,34 +119,6 @@ pub fn numeric(amount: &core_types::Amount) -> sqlx::types::BigDecimal {
 }
 
 impl PgStore {
-    pub async fn connect(endpoint: &str) -> Result<Self> {
-        let pool = |limit| {
-            PgPoolOptions::new()
-                .max_connections(limit)
-                // SQLx checks the connection on return. Avoid a second
-                // round trip on immediate reuse, but probe idle sockets.
-                .test_before_acquire(false)
-                .before_acquire(|conn, meta| {
-                    Box::pin(async move {
-                        if meta.idle_for >= Duration::from_secs(1) {
-                            conn.ping().await?;
-                        }
-                        Ok(true)
-                    })
-                })
-                .acquire_timeout(Duration::from_secs(8))
-                .connect_lazy(endpoint)
-        };
-        let store = Self {
-            ordinary: pool(24)?,
-            renewal: pool(4)?,
-            settlement: pool(8)?,
-            callback: pool(2)?,
-            recovery: pool(2)?,
-        };
-        store.ping().await?;
-        Ok(store)
-    }
     pub async fn ping(&self) -> Result<()> {
         sqlx::query("SELECT 1").execute(&self.ordinary).await?;
         Ok(())

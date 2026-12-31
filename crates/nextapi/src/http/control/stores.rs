@@ -1,6 +1,16 @@
 use crate::http::{common::*, dto::ErrorEnvelope};
+use axum::extract::FromRef;
 use serde::{Deserialize, Serialize};
+use storage::PgImageStores;
 use utoipa::ToSchema;
+
+pub struct ImageStores(PgImageStores);
+
+impl FromRef<Services> for ImageStores {
+    fn from_ref(app: &Services) -> Self {
+        Self(app.image_stores.clone())
+    }
+}
 
 #[derive(Serialize, ToSchema)]
 pub struct ImageStore {
@@ -19,10 +29,13 @@ pub enum StoreChange {
 }
 #[utoipa::path(get,path="/api/v2/admin/image-stores",operation_id="listImageStores",
  responses((status=200,body=[ImageStore]),(status="default",body=ErrorEnvelope)))]
-pub async fn stores(State(app): State<Services>, Admin(_): Admin) -> Result<Json<Vec<ImageStore>>> {
+pub async fn stores(
+    State(ImageStores(stores)): State<ImageStores>,
+    Admin(_): Admin,
+) -> Result<Json<Vec<ImageStore>>> {
     Ok(Json(
-        app.store
-            .image_stores()
+        stores
+            .list()
             .await?
             .into_iter()
             .map(|s| ImageStore {

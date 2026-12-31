@@ -456,12 +456,17 @@ async def subscriptions(admin, buyer, db, user, grant):
 
 async def images(mock, admin, buyer, db, key):
     grant = key["identity"]["id"]
+    stores = "admin/image-stores"
+    await buyer.api(stores, status=403)
     await buyer.api("admin/image-stores/check", {}, status=403)
     await admin.api("admin/image-stores/check",{},status=204)
-    await admin.api("admin/image-stores",dict(action="create",name="daily",retention_hours=4),method="PUT",status=204)
-    daily, = (s for s in await admin.api("admin/image-stores") if s["active"])
+    await admin.api(stores, dict(action="create", name="daily", retention_hours=4), method="PUT", status=204)
+    (original_id,), (daily_id,) = db.execute("SELECT id FROM image_stores ORDER BY id").fetchall()
+    previous = dict(id=str(original_id), name="PostgreSQL", retention_hours=24, active=False, objects=0)
+    daily = dict(id=str(daily_id), name="daily", retention_hours=4, active=True, objects=0)
+    assert await admin.api(stores) == [previous, daily]
     remove=dict(action="delete",id=daily["id"])
-    await admin.api("admin/image-stores",remove,method="PUT",status=409)
+    await admin.api(stores, remove, method="PUT", status=409)
     body = dict(grant_id=grant,request=dict(model="picture",prompt=random(),n=3))
     await buyer.api("images", dict(body, request=dict(body["request"], size="512x512")), status=400)
     assert not mock.image_count and Decimal((await buyer.api("wallet"))["held"]) == 0
@@ -495,16 +500,17 @@ async def images(mock, admin, buyer, db, key):
         with zipfile.ZipFile(io.BytesIO(await res.read())) as z:
             assert z.namelist() == [completed["id"]+".png"] and z.testzip() is None
             archived = z.read(z.namelist()[0])
-    previous, = (s for s in await admin.api("admin/image-stores") if not s["active"])
-    await admin.api("admin/image-stores",dict(action="activate",id=previous["id"]),method="PUT",status=204)
+    # The two cancelled jobs do not count towards the completed object's store.
+    assert await admin.api(stores) == [previous, dict(daily, objects=1)]
+    await admin.api(stores, dict(action="activate", id=previous["id"]), method="PUT", status=204)
     async with buyer.client.get(buyer.origin+"/api/v2/"+item+"/content",cookies=buyer.session) as res:
         assert res.status==200 and res.content_type=="image/png" and (await res.read()) == archived
     await admin.api(item+"/content",status=404)
-    await admin.api("admin/image-stores",remove,method="PUT",status=409)
+    await admin.api(stores, remove, method="PUT", status=409)
     for _ in range(2):
         await buyer.api(path,"delete_batch",status=204)
-    await admin.api("admin/image-stores",remove,method="PUT",status=204)
-    assert len(await admin.api("admin/image-stores"))==1
+    await admin.api(stores, remove, method="PUT", status=204)
+    assert await admin.api(stores) == [dict(previous, active=True)]
     await buyer.api(item,"delete_output",status=204)
     await buyer.api(item+"/content",status=404)
     headers = {"x-api-key":key["delivery"],"Idempotency-Key":random()}

@@ -5,5 +5,5 @@ pub mod pg;
 pub mod read;
 pub mod redis;
 
-pub use pg::{PgStore, StorageError};
+pub use pg::{PgImageStores, PgStorage, PgStore, StorageError};
 pub use redis::RedisWaitRoom;

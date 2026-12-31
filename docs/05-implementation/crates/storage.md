@@ -6,6 +6,8 @@
 
 | 模块 | 实现或签名 | 范围 |
 |---|---|---|
+| `pg/connections` | `PgStorage::connect` | 启动时各建一个普通、续租、结算、回调、恢复池，连接上限依次为 24、4、8、2、2。组合根拆分能力，旧存储复用同一组池 |
+| `pg/image_stores` | `PgImageStores::list` | 仅持有普通池句柄。按编号返回未退役的图片存储，统计已完成、发送中和排队中的对象。退役约束由管理命令独立校验 |
 | `pg/identity`、`pg/catalog` | `PgStore` 实现 IdentityStore、CatalogStore，`publish(cmd) → Result<Revision, WriteError>` | 读当前授权和配置，验证完整改动，版本与失效事件同写 |
 | `pg/runs`、`pg/slots` | 实现 Runs 的 admit、begin_retry、renew、finish | 只接受 gateway 已裁剪命令和计量摘要，使用 [事务锁序](../transactions.md)。状态和锁行映射私有 |
 | `pg/ledger`、`pg/orders` | 实现 LedgerStore 与 Orders，内部 `apply(tx, plan: PostingPlan) → Result<PostingReceipt, StorageError>` | 只写领域计划。跨表操作复用同一 SQLx 事务，不在子过程提交 |

@@ -2,7 +2,7 @@
 use gateway::chat::{Finish, Proof, ServiceTier, Start, Usage};
 use sqlx::PgPool;
 use std::sync::Arc;
-use storage::PgStore;
+use storage::PgStorage;
 use tokio::task::JoinSet;
 
 #[tokio::test]
@@ -13,7 +13,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         std::env::var("M0_PG_PORT")?
     );
     let db = PgPool::connect(&endpoint).await?;
-    let store = Arc::new(PgStore::connect(&endpoint).await?);
+    let store = Arc::new(PgStorage::connect(&endpoint).await?.store);
     store.migrate().await?;
     let material = rand::random::<[u8; 32]>();
     store

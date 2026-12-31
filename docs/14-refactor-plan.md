@@ -1,10 +1,10 @@
 # 14 · 让领域规则进入生产，拆除 PgStore
 
-**实施计划，尚未执行。** 以[已知工程问题](12-known-issues.md)第 1–4 项为主线。先证明一个业务入口只需一项查询能力，再让真实扣款只能经过领域计划，最后逐个移走其余能力。第一笔高风险改动之前必须有可重放的账务基线。
+**实施进度已到图片存储只读试点。** 以[已知工程问题](12-known-issues.md)第 1–4 项为主线。先证明一个业务入口只需一项查询能力，再让真实扣款只能经过领域计划，最后逐个移走其余能力。第一笔高风险改动之前必须有可重放的账务基线。
 
 ## 一、问题与边界
 
-审计基点为 `960b236`。当前 `pg/` 仍有 50 个文件、72 个 `impl PgStore`、335 个实例方法（331 个公开）和 9 个关联函数。审计记录 HTTP 至少 226 个函数直接访问 `app.store`，另有 289 个 `State<Services>` 参数。两种计数不能互换。下文 `pg/` 指 `crates/storage/src/pg/`，`http/` 指 `crates/nextapi/src/http/`。
+审计基点为 `960b236`。当时 `pg/` 有 50 个文件、72 个 `impl PgStore`、335 个实例方法（331 个公开）和 9 个关联函数。审计记录 HTTP 至少 226 个函数直接访问 `app.store`，另有 289 个 `State<Services>` 参数。两种计数不能互换。下文 `pg/` 指 `crates/storage/src/pg/`，`http/` 指 `crates/nextapi/src/http/`。
 
 - **规则绕行。** `pg/catalog.rs` 的 `Rate` 决定费率，`runs.rs` 和 `finish.rs` 自行决定预留与入账。改 `ledger` 的 `HoldPlan`、`PostingPlan` 不会改变这条路径。生产已有阶梯计价、仅计量、扩额和复核语义，照搬旧设计也会改账。
 - **能力泄漏。** `main.rs` 把全部存储能力放进 `Application`。切成更多文件或给同一个对象补七个实现，仍允许调用方绕过命令、状态和事务契约。验收同时检查**哪条规则决定结果**和**调用方能访问哪些操作**。
@@ -31,6 +31,8 @@
 每个编号只交付表中一个可观察结果，含对应调用方、旧入口清除和测试，可以单独合入、验收和撤回。按表序推进，前一项通过后再开始下一项。每步先过下文的通用检查，另交表中证据。**未清除旧路径、比较不一致或用例跳过都不能过关。** 表内 R0–R3 对应第三节的回滚动作。每步只引入该用例需要的类型，禁止先批量建空模块。
 
 ### A · 先证明能拆
+
+证据见 [A0 业务规则归属](14-refactor/rules.md)、[A1 生产依赖](14-refactor/dependencies.md)、[A2 账务重放与变异检查](14-refactor/accounting.md) 和 [A3 图片存储只读试点](14-refactor/dependencies.md#a3-图片存储只读试点)。审计基点保持不变，现存声明和调用者随迁移更新。
 
 | 阶段 | 单项交付 | 独立验收 | 风险与回滚 |
 |---|---|---|---|
@@ -124,13 +126,13 @@ F 清单清零后删除 `Application.store`、`PgStore` 与 `storage/src/lib.rs`
 
 ### 每步的证据
 
-以下均为**未来实施命令**。先记录相同数据、相同负载下的基线，留存聚合结果与失败用例。门槛是业务差异为零、未解释的账差为零、所改路径没有新增连接等待超时。已有已知偏差必须注明编号，不能靠放宽断言过关。
+每一步先记录相同数据、相同负载下的基线，留存聚合结果与失败用例。门槛是业务差异为零、未解释的账差为零、所改路径没有新增连接等待超时。已有已知偏差必须注明编号，不能靠放宽断言过关。
 
 | 适用范围 | 执行与判据 |
 |---|---|
 | 每项 | `python3 tools/m0/workspace.py`、`cargo fmt --all -- --check`、`cargo check --workspace --all-targets`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。附所改边界的正反例、旧方法与直接调用数量变化 |
-| 触及事务 | 设置 `PG_BIN` 指向隔离环境的 PostgreSQL 工具目录，运行 `python3 tools/m0/postgres.py`。确认 `postgres` 和 `contention` 两个默认忽略的测试实际执行。新增交错用例须被同一入口运行 |
-| 触及业务 | 先 `cargo build -p nextapi` 更新调试二进制。账务与订单跑 `python3 tools/m1/finance.py`，媒体跑 `python3 tools/m1/media.py`，MCP、路由与恢复跑 `python3 tools/m1/p2.py`。使用隔离 PostgreSQL 与 Redis，新增场景单列断言 |
+| 触及事务 | 设置 `PG_BIN` 指向隔离环境的 PostgreSQL 工具目录，运行 `python3 tools/m0/postgres.py`。确认 `accounting`、`postgres` 和 `contention` 三个默认忽略的测试实际执行。新增交错用例须被同一入口运行 |
+| 触及业务 | 先 `cargo build -p nextapi`，再按[集成步骤](07-integrations.md)切换调试构建。用 `--features fixtures` 跑 `python3 tools/m1/finance.py`（账务与订单）和 `python3 tools/m1/media.py`（媒体），用 `--features embed-web` 跑 `python3 tools/m1/p1.py`（图片存储管理）和 `python3 tools/m1/p2.py`（MCP、路由与恢复）。使用隔离 PostgreSQL 与 Redis，新增场景单列断言 |
 | 收尾 | 重跑以上全部检查。按仓库流程准备前端依赖，在 `web/` 运行 `bun run build`，回仓库根运行 `cargo build --release -p nextapi --features embed-web`，验证启动和静态入口 |
 
 ### 横向验收矩阵

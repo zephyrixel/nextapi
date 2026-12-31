@@ -11,7 +11,7 @@ mod operations;
 mod workers;
 
 use std::sync::Arc;
-use storage::{PgStore, RedisWaitRoom};
+use storage::{PgImageStores, PgStore, RedisWaitRoom};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 type Services = Arc<Application>;
@@ -37,6 +37,7 @@ impl Application {
 pub struct Application {
     deployment: Deployment,
     store: PgStore,
+    image_stores: PgImageStores,
     waiting: RedisWaitRoom,
     origin: String,
     shutdown: CancellationToken,
