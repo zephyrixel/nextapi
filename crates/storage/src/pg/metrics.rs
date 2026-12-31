@@ -11,6 +11,7 @@ pub struct Sample {
 
 #[derive(sqlx::FromRow)]
 pub struct Load {
+    pub live_capacity: i64,
     pub active: i64,
     pub capacity: i64,
     pub healthy: i64,
@@ -36,14 +37,24 @@ pub struct Distribution {
 }
 
 impl PgStore {
-    pub async fn load(&self, group: i64) -> Result<Load> {
-        Ok(sqlx::query_as("SELECT coalesce(f.active,0) active,coalesce(f.capacity,0) capacity,
+    pub async fn load(&self, group: i64, realtime: &[(String, String)]) -> Result<Load> {
+        let (providers, models): (Vec<_>, Vec<_>) = realtime.iter().cloned().unzip();
+        Ok(sqlx::query_as("WITH live AS (
+           SELECT DISTINCT capacity_owner(r.id) owner,r.ceiling FROM inference_routes r
+           JOIN unnest($2::text[],$3::text[]) enabled(provider,model) USING(provider,model)
+           JOIN prices p USING(group_id,model)
+           WHERE ($1=0 OR r.group_id=$1) AND p.dimension='realtime_audio'
+             AND p.starts_at<=now() AND now()<p.ends_at
+             AND (r.platform<>'grok' OR EXISTS(SELECT FROM grok_access x
+               WHERE x.account_id=capacity_owner(r.id) AND x.authorization_generation=r.generation AND x.media)))
+           SELECT (SELECT coalesce(sum(ceiling),0)::bigint FROM live) live_capacity,
+           coalesce(f.active,0) active,coalesce(f.capacity,0) capacity,
            coalesce(f.healthy,0) healthy,coalesce(f.accounts,0) accounts,
            (SELECT count(DISTINCT user_id) FROM calls WHERE state='running' AND ($1=0 OR group_id=$1)) users,
            (SELECT count(*)::float8/60 FROM calls WHERE created_at>now()-interval '1 minute' AND ($1=0 OR group_id=$1)) qps
            FROM (SELECT 0::bigint group_id UNION ALL SELECT id FROM groups) scope
            LEFT JOIN fleet_capacity f USING(group_id) WHERE scope.group_id=$1")
-            .bind(group).fetch_one(&self.ordinary).await?)
+            .bind(group).bind(providers).bind(models).fetch_one(&self.ordinary).await?)
     }
     pub async fn samples(&self, group: i64) -> Result<Vec<Sample>> {
         Ok(sqlx::query_as("SELECT * FROM capacity_samples WHERE group_id=$1 AND bucket>=now()-interval '24 hours' ORDER BY bucket DESC LIMIT 288")

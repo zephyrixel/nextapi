@@ -66,7 +66,10 @@ try {
   await field('group_ids').selectOption(group.id)
   await field('name').fill('Studio account')
   await write('admin/accounts', submit, 201)
-  await dialog.getByRole('button', { name: 'Authorization' }).waitFor()
+  await dialog.getByRole('button', { name: 'Concurrency limit' }).press('Enter')
+  await dialog.getByText('Local account limits').waitFor()
+  await expect(dialog.getByText('In use', { exact: true })).toBeVisible()
+  await fits()
   await page.keyboard.press('Escape')
   await page.getByRole('row').filter({ hasText: 'Studio account' }).getByRole('checkbox').check()
   await page.getByRole('spinbutton', { name: 'Concurrency limit' }).fill('3')
@@ -102,6 +105,14 @@ try {
   await write('admin/vouchers', () => confirm('Issue voucher'), 201)
   const code = await page.locator('code.select-all').innerText()
   await button('Done').click()
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('link', { name: /Download all voucher records/ }).press('Enter'),
+  ])
+  const records = readFileSync(await download.path(), 'utf8')
+  assert.ok(!records.includes(code))
+  assert.equal(JSON.parse(records.trim()).beneficiary, member)
+  await download.delete()
   await page.context().clearCookies()
   await login(users[1])
   await go('/orders')

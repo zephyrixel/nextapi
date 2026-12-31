@@ -163,12 +163,12 @@ python3 tools/m0/postgres.py
   bun run measure production
 )
 cargo build --locked -p nextapi --features embed-web
-for suite in integrations members p1 continuity inference backup workspace browser; do
+for suite in integrations members p1 continuity inference backup workspace browser p2 adaptation; do
   python3 "tools/m1/$suite.py" || exit 1
 done
 ```
 
-生成前端契约会调用 Cargo 默认构建。先完成 Web 检查，再构建嵌入式服务。运行回环期间不要覆盖同一个 `target/debug/nextapi`。八套回归与[逐项核验](05-implementation/m5/p1.md)对应。`members.py` 跨动态口令时间步核对失效与重放，`p1.py` 等待实际调度和超时，`continuity.py` 核对历史归属与结算。`workspace.py` 和 `browser.py` 驱动嵌入页面，回读独立库核对注册、协议与赠额、工作台、调用凭证、分组账号、价格、订阅和兑换。注册挑战的成功与拒绝由 `integrations.py` 对回环 Siteverify 校验，浏览器另验外部组件不可加载时无法发信。
+生成前端契约会调用 Cargo 默认构建。先完成 Web 检查，再构建嵌入式服务。运行回环期间不要覆盖同一个 `target/debug/nextapi`。前八套对应 [P1](05-implementation/m5/p1.md)，最后两套覆盖 [P2](05-implementation/m5/p2.md)。在可创建临时系统服务的 Linux 测试机另跑 `python3 tools/m1/deployment.py`，需 systemd、OpenSSL、Nginx，可用 `NGINX` 指定程序路径。`members.py` 跨动态口令时间步核对失效与重放，`p1.py` 等待实际调度和超时，`continuity.py` 核对历史归属与结算。`workspace.py` 和 `browser.py` 驱动嵌入页面，回读独立库核对注册、协议与赠额、工作台、调用凭证、分组账号、价格、订阅和兑换。注册挑战的成功与拒绝由 `integrations.py` 对回环 Siteverify 校验，浏览器另验外部组件不可加载时无法发信。
 
 历史回环夹具需要显式 `cargo build -p nextapi --features fixtures`，只在独立测试库使用。默认二进制、生产 OpenAPI 与主页均不提供模拟收款或模型服务。
 

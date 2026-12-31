@@ -139,8 +139,42 @@ pub async fn policy(
         accounts.push(id(&item.id)?);
         revisions.push(id(&item.revision)?);
     }
+    // '*' selects a concrete transport once. set_policy rechecks revisions
+    // and the complete membership of every target before committing.
+    let proxy_name = if body.proxy.as_deref() == Some("*") {
+        if app.store.replay(&cmd).await?.is_some() {
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        let groups = app.store.proxy_groups(&accounts).await?;
+        let names: Vec<_> = config
+            .proxies
+            .keys()
+            .filter(|name| {
+                config
+                    .proxy(name, &groups)
+                    .is_ok_and(|(active, _)| active == *name)
+            })
+            .cloned()
+            .collect();
+        let best = app
+            .store
+            .proxy_quality(&names)
+            .await?
+            .into_iter()
+            .filter(|q| q.succeeded > 0)
+            .min_by(|a, b| {
+                (i128::from(b.succeeded) * i128::from(a.samples))
+                    .cmp(&(i128::from(a.succeeded) * i128::from(b.samples)))
+                    .then_with(|| a.p95.cmp(&b.p95))
+                    .then_with(|| a.name.cmp(&b.name))
+            })
+            .ok_or(ErrorCode::Unsatisfied)?;
+        Some(best.name)
+    } else {
+        body.proxy
+    };
     let mut allowed = &[][..];
-    if let Some(name) = &body.proxy {
+    if let Some(name) = &proxy_name {
         if name.starts_with('@') {
             let route = app.store.proxy_route(name).await?;
             let primary = config
@@ -163,7 +197,7 @@ pub async fn policy(
             storage::pg::monitor::Policy {
                 accounts: &accounts,
                 revisions: &revisions,
-                proxy: body.proxy.as_deref(),
+                proxy: proxy_name.as_deref(),
                 allowed,
                 seconds: body.seconds,
                 paused_until,

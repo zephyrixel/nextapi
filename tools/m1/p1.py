@@ -149,6 +149,40 @@ async def templates(admin, buyer):
     assert restored["template"]["title"] == restored["defaults"]["title"]
 
 
+async def proxy_selection(admin, account, group, db):
+    peer = await admin.api("admin/accounts", dict(name="standby", platform="openai", access_mode="oauth",
+                           group_ids=[group], capacity=1, enabled=False, cost_multiplier="1"), status=201)
+    page = await admin.api("admin/accounts")
+    assert not page["next_cursor"] and {r["id"] for r in page["items"]} == {account, peer["id"]}
+    items = [dict(id=r["id"], revision=r["revision"]) for r in page["items"]]
+    update = dict(accounts=items, seconds=120, proxy="*")
+    path = "admin/accounts/policy"
+    # Both transports have successful probes. Make the backup observation stale.
+    db.execute("UPDATE probe_samples SET sampled_at=now()-interval '25 hours' WHERE proxy_name='backup'")
+    stale = dict(items[1], revision=str(int(items[1]["revision"])+1))
+    await admin.api(path, dict(update, accounts=[items[0], stale]), method="PUT", status=412)
+    op = random()
+    for _ in range(2):
+        await admin.api(path, update, method="PUT", operation=op, status=204)
+    for item in items:
+        current = await admin.api("admin/accounts/"+item["id"]+"/monitor")
+        assert current["proxy"] == "primary" and current["seconds"] == 120
+        item["revision"] = current["revision"]
+    assert len(await admin.api("admin/accounts/activity?ids="+account+","+peer["id"])) == 2
+    # Change only the source, then copy its published plan onto the standby.
+    source, target = sorted(items, key=lambda row: row["id"] != account)
+    await admin.api(path, dict(accounts=[source], seconds=300, proxy="backup"), method="PUT", status=204)
+    view = "admin/accounts/"+account+"/monitor"
+    plan = await admin.api(view)
+    copied = {k: plan[k] for k in ("seconds", "proxy", "paused_until")}
+    await admin.api(path, dict(accounts=[target], **copied), method="PUT", status=204)
+    standby = await admin.api("admin/accounts/"+target["id"]+"/monitor")
+    assert (standby["seconds"], standby["proxy"], standby["samples"]) == (300, "backup", [])
+    assert (await admin.api(view))["revision"] == plan["revision"]
+    source["revision"], target["revision"] = plan["revision"], standby["revision"]
+    await admin.api(path, dict(accounts=items, seconds=None, proxy=None), method="PUT", status=204)
+
+
 async def operations(mock, admin, buyer, db, user):
     group = str(PUBLIC_GROUP)
     account = (await admin.api("admin/accounts", dict(name="provider", platform="openai", access_mode="oauth",
@@ -208,6 +242,9 @@ async def operations(mock, admin, buyer, db, user):
     await admin.api(path+"/health", {})
     monitor = await admin.api(path+"/monitor")
     assert monitor["seconds"] is None and monitor["proxy"] is None
+    await proxy_selection(admin, account, group, db)
+    await admin.api(path+"/health", {})
+    monitor = await admin.api(path+"/monitor")
     db.execute("UPDATE accounts SET enabled=false WHERE id=%s", (account,))
     await admin.api(path+"/health", {}, status=409)
     db.execute("UPDATE accounts SET enabled=true WHERE id=%s", (account,))
@@ -243,6 +280,11 @@ async def operations(mock, admin, buyer, db, user):
     db.execute("SELECT refresh_candidates(false)")
     assert db.execute("SELECT revision FROM candidate_snapshots WHERE account_id=%s",(account,)).fetchone()[0] == old
     await admin.api("admin/adjustments", dict(owner_id=user, change=dict(currency="USD", amount="200"),reason="operations"),status=201)
+    platform, = db.execute("SELECT id::text FROM platforms WHERE name='openai'").fetchone()
+    for scope, resource in (("platform", platform), ("account", account)):
+        account_limit = await admin.api("admin/limits", dict(scope_kind=scope, scope_id=resource, period="day",
+                               ceiling=dict(amount="500", currency="USD")), status=201)
+    assert not (await admin.api("me/overview"))["platform_quotas"]
     for model,dimension,unit in [("public","total_tokens","token"),("picture","images","image")]:
         price = dict(group_id=group, model=model, model_basis="upstream", source="explicit", dimension=dimension,
                      unit=unit, denominator="1", price=dict(amount="1", currency="USD"), units_from="0",
@@ -300,6 +342,26 @@ async def operations(mock, admin, buyer, db, user):
     traffic = await admin.api("admin/traffic?group_id="+group)
     assert Decimal(traffic["charged"]) == Decimal("12.8") and traffic["errors"][0]["cause"]=="upstream_limit"
     assert mock.access not in str(traffic)
+    quota, = (await buyer.api("me/overview"))["platform_quotas"]
+    assert quota["platform"] == "openai" and quota["period"] == "day"
+    assert [Decimal(quota[k]) for k in ("used", "held", "ceiling")] == [Decimal("12.8"), 0, 500]
+    query = "admin/accounts/activity?ids="+account
+    await buyer.api(query, status=403)
+    activity, = await admin.api(query)
+    assert activity["id"] == account and activity["tokens"] == "16" and activity["attempts"] == 3
+    assert Decimal(activity["cost_usd"]) == db.execute("SELECT sum(cost) FROM attempts WHERE account_id=%s",
+                                                       (account,)).fetchone()[0]
+    reset = path+"/limits/"+account_limit["id"]+"/reset"
+    await buyer.api(reset, {}, status=403)
+    operation = random()
+    replacement = await admin.api(reset, {}, operation=operation)
+    assert replacement == await admin.api(reset, {}, operation=operation)
+    await admin.api(reset, {}, status=412)
+    assert replacement["id"] != account_limit["id"]
+    assert db.execute("SELECT used FROM quota_windows WHERE generation=%s AND scope_kind='account'",
+                      (account_limit["id"],)).fetchone() == (Decimal("12.8"),)
+    assert db.execute("SELECT count(*) FROM audit WHERE action='account_quota_reset' AND subject=%s",
+                      (account,)).fetchone() == (1,)
     detail = "admin/calls/" + traffic["errors"][0]["call_id"]
     await buyer.api(detail, status=403)
     diagnostic = await admin.api(detail)

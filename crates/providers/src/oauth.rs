@@ -24,6 +24,9 @@ pub enum Platform {
     Minimax,
     OpencodeGo,
     OllamaCloud,
+    Typesafe,
+    CommandCode,
+    Cline,
     Bedrock,
     Github,
     Google,
@@ -334,7 +337,20 @@ impl Provider {
     }
 
     // Scope persisted subjects and sealed material to this issuer and application.
+    pub fn setup_only(&self) -> bool {
+        self.config.platform == Platform::Claude && self.config.scope == "user:inference"
+    }
+
     pub fn namespace(&self) -> String {
+        // Do not accept a setup callback or decrypt a setup binding under
+        // broader permissions after a configuration change.
+        if self.setup_only() {
+            let c = &self.config;
+            return URL_SAFE_NO_PAD.encode(Sha256::digest(format!(
+                "setup\n{}\n{}\n{}\n{}\n{:?}",
+                c.authorize_url, c.token_url, c.resource_url, c.client_id, c.api_url
+            )));
+        }
         let c = &self.config;
         if let Some(issuer) = &c.issuer {
             return URL_SAFE_NO_PAD
@@ -494,6 +510,13 @@ impl Provider {
             } else {
                 Error::Denied
             });
+        }
+        if self.setup_only()
+            && json
+                .get("scope")
+                .is_some_and(|scope| scope != "user:inference")
+        {
+            return Err(Error::Denied);
         }
         let t: Exchange = serde_json::from_value(json).map_err(|_| Error::Invalid)?;
         if t.access_token.trim().is_empty()

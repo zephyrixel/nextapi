@@ -122,5 +122,24 @@
   "changeFilters": "更换筛选条件",
   "newTemplate": "新建模板",
   "applyTemplate": "应用模板",
-  "confirmTemplate": "将模板 {{name}} 应用到账号 #{{id}}，每 {{seconds}} 秒检查一次？"
+  "confirmTemplate": "将模板 {{name}} 应用到账号 #{{id}}，每 {{seconds}} 秒检查一次？",
+  "setupOnly": "仅限推理授权 · {{name}}",
+  "checkCredit": "查询 Claude 重置权益",
+  "availableCredit": "当前可用重置次数 {{count}}",
+  "useCredit": "使用一次外部重置权益",
+  "creditConfirm": "账号 #{{id}} 将消耗一次 Claude 重置权益。本站额度不会重置，是否继续？",
+  "creditChecked": "已收到兑换状态",
+  "creditResult": {
+    "reset": "上游已重置。",
+    "review": "结果未确认，请与供应商核对，勿重复提交。",
+    "ineligible": "当前不满足兑换条件。",
+    "not_limited": "未达到上游限额。",
+    "cooldown": "上游仍在冷却期。",
+    "already_used": "本次权益已使用。"
+  },
+  "inUse": "当前占用",
+  "attempts": "尝试次数",
+  "localLimit": "本站账号限额",
+  "resetLocal": "重置本站限额",
+  "confirmLocal": "重置账号 #{{id}} 的 {{period}} 窗口，限额 {{amount}} USD。上游权益不受影响。"
 }

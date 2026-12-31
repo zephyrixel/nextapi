@@ -7,6 +7,9 @@ pub async fn run() -> Result<(), &'static str> {
     let command = args
         .next()
         .ok_or("expected version, preflight, init, serve or export-contract")?;
+    if matches!(command.as_str(), "profit-preview" | "cleanup-ingress") {
+        return maintenance(&command, args.collect()).await;
+    }
     if args.next().is_some() {
         return Err("unexpected arguments");
     }
@@ -127,4 +130,38 @@ pub async fn run() -> Result<(), &'static str> {
         .await
         .map_err(|_| "listen failed")?;
     workers::serve(app, listener).await
+}
+
+async fn maintenance(command: &str, args: Vec<String>) -> Result<(), &'static str> {
+    let database = std::env::var("NEXTAPI_DATABASE").map_err(|_| "missing database")?;
+    let store = PgStore::connect(&database)
+        .await
+        .map_err(|_| "database unavailable")?;
+    if !matches!(store.preflight().await, Ok(Installation::Ready)) {
+        return Err("incompatible installation");
+    }
+    match (command, args.as_slice()) {
+        ("profit-preview", [id]) => {
+            let group = id
+                .parse::<i64>()
+                .ok()
+                .filter(|id| *id > 0)
+                .ok_or("invalid group")?;
+            let report = store
+                .cost_report(group)
+                .await
+                .map_err(|_| "cost report unavailable")?;
+            println!("{}", serde_json::Value::Array(report));
+        }
+        ("cleanup-ingress", [] | [_]) if args.first().is_none_or(|s| s == "--apply") => {
+            let apply = !args.is_empty();
+            let buckets = store
+                .expired_ingress(apply)
+                .await
+                .map_err(|_| "cleanup unavailable")?;
+            println!("{}", serde_json::json!({"applied":apply,"buckets":buckets}));
+        }
+        _ => return Err("expected profit-preview GROUP or cleanup-ingress [--apply]"),
+    }
+    Ok(())
 }

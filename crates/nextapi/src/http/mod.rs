@@ -32,6 +32,7 @@ pub fn contract() -> openapi::OpenApi {
         "responses",
         "messages",
         "embeddings",
+        "systemone",
         "generateContent",
         "images",
         "live",
@@ -98,6 +99,7 @@ pub fn routes(app: Services) -> Router {
         .route("/me/errors", get(control::signals::failures))
         .route("/admin/vouchers/batch", put(community::batch))
         .route("/admin/vouchers/stats", get(community::stats))
+        .route("/admin/vouchers/export", get(community::export_vouchers))
         .route("/admin/vouchers/{id}", delete(community::revoke))
         .route("/vouchers/redeem", post(community::redeem))
         .route("/me/overview", get(overview::workspace))
@@ -116,6 +118,7 @@ pub fn routes(app: Services) -> Router {
             post(control::proxies::clear),
         )
         .route("/admin/overview", get(overview::operations))
+        .route("/admin/accounts/activity", get(overview::activity))
         .route(
             "/admin/users",
             get(overview::users).post(control::members::create),
@@ -232,6 +235,14 @@ pub fn routes(app: Services) -> Router {
                 .put(federation::checks::bind_direct)
                 .delete(federation::checks::disconnect),
         )
+        .route(
+            "/public/documents/{id}/image",
+            get(control::publication::document_image),
+        )
+        .route(
+            "/admin/accounts/{id}/reset-credit",
+            get(federation::resets::get).post(federation::resets::redeem),
+        )
         .route("/public/content", get(control::publication::content))
         .route("/public/site", get(identity::public_site))
         .route(
@@ -285,7 +296,15 @@ pub fn routes(app: Services) -> Router {
             "/admin/orders/{id}/fulfill",
             post(commerce::retry_fulfillment),
         )
+        .route(
+            "/admin/accounts/{id}/limits",
+            get(control::finance::account_limits),
+        )
         .route("/admin/limits", post(control::finance::create_limit))
+        .route(
+            "/admin/accounts/{id}/limits/{limit}/reset",
+            post(control::finance::reset_account_limit),
+        )
         .route(
             "/admin/users/{id}/permissions",
             axum::routing::put(identity::set_permissions),
@@ -303,6 +322,7 @@ pub fn routes(app: Services) -> Router {
             "/orders/{id}/refund-requests",
             post(commerce::request_refund),
         )
+        .route("/admin/orders/{id}/refunds", get(commerce::pending_refunds))
         .route("/admin/refunds", post(commerce::approve_refund))
         .route("/orders", post(commerce::create_order))
         .route("/orders/{id}/wechat", post(payment::wechat_start))
@@ -414,6 +434,7 @@ pub fn routes(app: Services) -> Router {
             "/antigravity/v1beta/models/{model}",
             get(inference::models::get).post(inference::models::generate),
         )
+        .route("/v1/systemone", post(inference::system_one))
         .route("/v1beta/interactions", post(inference::objects::interact))
         .route(
             "/v1beta/cachedContents",

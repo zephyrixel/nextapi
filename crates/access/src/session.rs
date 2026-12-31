@@ -82,7 +82,3 @@ pub enum AuthError {
     Throttled,
     Unavailable,
 }
-
-pub fn authenticate(_proof: Presented, _context: AuthContext) -> Result<Principal, AuthError> {
-    todo!()
-}

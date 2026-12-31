@@ -45,6 +45,7 @@ pub fn record(id: u64, status: u16, start: Instant) {
 }
 
 pub async fn maintain(app: Services) {
+    let mut reported = [0; 4];
     let mut tick = tokio::time::interval(Duration::from_secs(10));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -57,6 +58,16 @@ pub async fn maintain(app: Services) {
         }
         if app.store.expire_moderation().await.is_err() {
             eprintln!("moderation expiry failed")
+        }
+        let current = app.rejections.snapshot();
+        if current != reported {
+            let counts = std::array::from_fn(|i| current[i].wrapping_sub(reported[i]) as i64);
+            // Keep the request path independent of storage. These are telemetry
+            // counts, so a failed write must never trigger an ambiguous replay.
+            reported = current;
+            if app.store.record_ingress(counts).await.is_err() {
+                eprintln!("ingress reporting failed");
+            }
         }
         if app.store.maintain_minutes().await.is_err() {
             eprintln!("minute aggregation failed")

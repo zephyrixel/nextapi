@@ -1,0 +1,74 @@
+use super::*;
+
+#[derive(sqlx::FromRow)]
+pub struct ResetAuthorization {
+    #[sqlx(flatten)]
+    pub auth: oauth::Authorization,
+    pub binding_id: i64,
+}
+
+impl PgStore {
+    pub async fn reset_authorization(&self, account: i64) -> Result<ResetAuthorization> {
+        sqlx::query_as(
+            "SELECT account_id,provider,sealed,generation,expires_at,binding_id
+            FROM account_authorizations g JOIN accounts a ON g.account_id=a.id
+            WHERE account_id=$1 AND a.enabled AND NOT a.direct AND a.platform='claude'
+            AND expires_at>now()",
+        )
+        .bind(account)
+        .fetch_optional(&self.ordinary)
+        .await?
+        .ok_or(Error::Denied)
+    }
+
+    pub async fn claim_reset(
+        &self,
+        cmd: Command,
+        revision: i64,
+        auth: &oauth::Authorization,
+        ticket: &str,
+    ) -> Result<(i64, bool)> {
+        let mut write = self.begin_admin(cmd, revision).await?;
+        let fresh = write.fresh;
+        if fresh {
+            sqlx::query(
+                "SELECT 1 FROM account_authorizations g JOIN accounts a ON a.id=g.account_id
+                WHERE a.id=$1 AND a.enabled AND g.generation=$2 AND g.expires_at>now() FOR SHARE",
+            )
+            .bind(auth.account_id)
+            .bind(auth.generation)
+            .fetch_optional(&mut *write.tx)
+            .await?
+            .ok_or(Error::Stale)?;
+            sqlx::query(
+                "INSERT INTO manual_resets(id,account_id,ticket) VALUES($1,$2,$3)
+                ON CONFLICT DO NOTHING RETURNING id",
+            )
+            .bind(write.id)
+            .bind(auth.account_id)
+            .bind(ticket)
+            .fetch_optional(&mut *write.tx)
+            .await?
+            .ok_or(Error::Conflict)?;
+        }
+        Ok((write.commit().await?, fresh))
+    }
+
+    pub async fn reset_outcome(&self, id: i64) -> Result<String> {
+        Ok(
+            sqlx::query_scalar("SELECT outcome FROM manual_resets WHERE id=$1")
+                .bind(id)
+                .fetch_one(&self.ordinary)
+                .await?,
+        )
+    }
+
+    pub async fn finish_reset(&self, id: i64, outcome: &str) -> Result<()> {
+        sqlx::query("UPDATE manual_resets SET outcome=$2 WHERE id=$1 AND outcome='review'")
+            .bind(id)
+            .bind(outcome)
+            .execute(&self.ordinary)
+            .await?;
+        Ok(())
+    }
+}

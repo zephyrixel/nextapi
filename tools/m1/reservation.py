@@ -12,6 +12,13 @@ from lab import ROOT
 from legacy import quantiles
 
 
+def funding_scans(node):
+    if node.get("Function Name") == "reserve_funds":
+        yield node
+    for child in node.get("Plans", ()):
+        yield from funding_scans(child)
+
+
 def profile(db, scenario):
     with db.transaction(force_rollback=True), ClientCursor(db) as cursor:
         limits = scenario != "baseline"
@@ -44,10 +51,10 @@ def profile(db, scenario):
             rtt = perf_counter() - started
             root = cursor.execute("""explain (analyze, buffers, wal, format json) execute reserve(
                 nextval('entity_id'),%s,0.00003,%s,1,'{}',%s,%s,%s,%s,true,
-                now()+interval '30 seconds',%s,'total_tokens',%s)""",
+                now()+interval '30 seconds',%s,'total_tokens',%s,'1',1,NULL,false,0,true)""",
                 (price,route,user,grant,group,model,window,account)).fetchone()[0][0]
             plan = root["Plan"]
-            scan, = [p for p in plan["Plans"] if p.get("Function Name") == "reserve_funds"]
+            scan, = funding_scans(plan)
             assert scan["Actual Rows"] == scan["Plan Rows"] == 1
             samples["subscription" if sub else "wallet"].append(dict(
                 roundtrip=rtt, planning=root["Planning Time"]/1000, execution=root["Execution Time"]/1000,

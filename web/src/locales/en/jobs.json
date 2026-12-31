@@ -51,5 +51,9 @@
   "call": "Call details",
   "scope": "Grouped by batch, up to 100 recent visible items. Open a batch for all available results.",
   "updated": "Updated",
-  "missing": "No visible items for this batch. Check access and retention."
+  "missing": "No visible items for this batch. Check access and retention.",
+  "missingSection": "Section unavailable",
+  "publishedLimits": "Up to {{max}} images per batch and {{bytes}} bytes per prompt.",
+  "publishedModels": "Published image models",
+  "checkGroup": "Sign in to check your group’s models"
 }

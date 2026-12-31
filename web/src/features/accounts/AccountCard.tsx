@@ -7,6 +7,7 @@ import { Field } from '@/shared/ui/Field'
 import { Input } from '@/shared/ui/primitives/input'
 
 const Authorization = lazy(() => import('./Authorization'))
+const AccountUsage = lazy(() => import('./AccountUsage'))
 const Monitor = lazy(() => import('./Monitor'))
 
 export default function AccountDetails({ id }: { id: string }) {
@@ -24,6 +25,7 @@ export default function AccountDetails({ id }: { id: string }) {
         [t('group'), account.group_ids.join(', ')], [t('revision'), account.revision]]} />
       {(tab === 'basic' || tab === 'capacity') && <Edit key={tab} account={account} etag={query.etag} capacity={tab === 'capacity'} />}
       <Suspense fallback={t('app:loading')}>
+        {tab === 'capacity' && <AccountUsage id={id} />}
         {tab === 'auth' && (account.access_mode === 'oauth' ? <Authorization account={account} /> : <p>{t('managed')}</p>)}
         {tab === 'models' && <>
           <Monitor id={id} modelsOnly />

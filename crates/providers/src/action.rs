@@ -44,7 +44,8 @@ impl Provider {
     ) -> Result<Exchange, Failure> {
         let resource;
         let (method, path) = match a.kind {
-            Kind::Tts | Kind::Stt | Kind::Video | Kind::Realtime => return Err(Failure::NotSent),
+            Kind::Tts | Kind::Stt | Kind::Realtime => return Err(Failure::NotSent),
+            Kind::SystemOne => (Method::POST, "/v1/systemone"),
             Kind::Interaction => (Method::POST, "/v1beta/interactions"),
             Kind::Cache(Cache::Create) => (Method::POST, "/v1beta/cachedContents"),
             Kind::Cache(op) => {

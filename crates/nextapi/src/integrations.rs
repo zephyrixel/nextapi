@@ -15,6 +15,7 @@ use std::{collections::BTreeMap, fs};
 struct File {
     #[serde(default)]
     client_adaptation: Limits,
+    openai_bridge: Option<Bridge>,
     protocol: Option<ProtocolPolicy>,
     #[serde(default)]
     detectors: BTreeMap<String, crate::http::moderation::DetectorConfig>,
@@ -33,6 +34,13 @@ struct File {
     oauth: BTreeMap<String, oauth::Config>,
     #[serde(default)]
     payments: Vec<payments::Config>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bridge {
+    transport: String,
+    percent: u8,
 }
 
 #[derive(Deserialize)]
@@ -72,6 +80,7 @@ pub struct ProtocolPolicy {
     pub required: bool,
 }
 pub struct Integrations {
+    openai_bridge: Option<Bridge>,
     pub protocol: Option<ProtocolPolicy>,
     pub detectors: BTreeMap<String, crate::http::moderation::Detector>,
     pub publication: crate::http::control::publication::Publication,
@@ -92,7 +101,7 @@ impl Integrations {
         let path =
             std::env::var_os("NEXTAPI_INTEGRATIONS").ok_or("integration configuration missing")?;
         let data = fs::read(path).map_err(|_| "integration configuration unreadable")?;
-        let file: File =
+        let mut file: File =
             serde_json::from_slice(&data).map_err(|_| "invalid integration configuration")?;
         if file
             .compliance_notice
@@ -101,7 +110,7 @@ impl Integrations {
         {
             return Err("invalid compliance notice");
         }
-        if !file.publication.valid() {
+        if !file.publication.prepare() {
             return Err("invalid public content");
         }
         let local = file.origin.starts_with("http://");
@@ -154,6 +163,13 @@ impl Integrations {
                     fallback: spec.fallback,
                 },
             );
+        }
+        if file
+            .openai_bridge
+            .as_ref()
+            .is_some_and(|b| b.percent > 100 || !proxies.contains_key(&b.transport))
+        {
+            return Err("invalid OpenAI bridge");
         }
         for (name, proxy) in &proxies {
             if let Some(other) = &proxy.fallback
@@ -219,6 +235,7 @@ impl Integrations {
             rails.push(rail);
         }
         Ok(Self {
+            openai_bridge: file.openai_bridge,
             protocol: file.protocol,
             publication: file.publication,
             detectors: file
@@ -316,10 +333,20 @@ impl Integrations {
     ) -> Result<(Provider, oauth::Tokens, AttemptFacts), oauth::Error> {
         let client = self.oauth.get(provider).ok_or(oauth::Error::Unavailable)?;
         let generation = plan.authorization(account).ok_or(oauth::Error::Denied)?;
-        let (root, sealed, egress, headers) = store
+        let (root, sealed, mut egress, headers) = store
             .inference_material(account.get(), plan, generation, provider)
             .await
             .map_err(|_| oauth::Error::Unavailable)?;
+        // Explicit account routes take precedence. All shadows of a physical
+        // OAuth account stay in the same cohort, including after a refresh.
+        if egress.proxy.is_none()
+            && client.upstream() == Some("openai")
+            && !client.direct()
+            && let Some(bridge) = &self.openai_bridge
+            && root.rem_euclid(100) < i64::from(bridge.percent)
+        {
+            egress.proxy = Some(bridge.transport.clone());
+        }
         let tokens = self.tokens(root, client, sealed)?;
         if tokens.expires_at.is_none_or(|at| at <= chrono::Utc::now()) {
             return Err(oauth::Error::Denied);

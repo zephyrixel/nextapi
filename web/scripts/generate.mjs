@@ -27,9 +27,11 @@ ${entries.sort().join('\n')}
 `
 
 const supported = new Set(['model','messages','input','max_tokens','contents','prompt','setup.model','requestId',
-  'clientContent','event_id','type','response'])
+  'clientContent','event_id','type','response','state','questions'])
 const operations = spec['x-input-profiles']
-if (!operations || Object.keys(operations).length !== 7) throw new Error('Incomplete input profiles')
+for (const name of ['chat', 'embeddings', 'generateContent', 'images', 'live', 'messages', 'responses', 'systemone']) {
+  if (!operations?.[name]?.length) throw new Error('Missing input profiles for ' + name)
+}
 for (const [name, entries] of Object.entries(operations)) {
   if (!entries.length || entries.some(entry => !entry.transports.length ||
       !entry.required.length || entry.required.some(field => !supported.has(field)))) {

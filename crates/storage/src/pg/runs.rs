@@ -339,10 +339,13 @@ impl PgStore {
                 ON CONFLICT(kind,resource_id,holder) DO UPDATE SET generation=$2,expires_at=$6
                 WHERE slot.generation=$2-1 AND slot.expires_at>clock_timestamp() RETURNING 1
             )
-            INSERT INTO attempts(call_id,ordinal,account_id,multiplier,acceptance)
-            SELECT $1,$2,a.id,a.cost_multiplier,'intent' FROM accounts a
+            INSERT INTO attempts(call_id,ordinal,account_id,multiplier,acceptance,binding_id)
+            SELECT $1,$2,a.id,a.cost_multiplier,'intent',h.binding_id FROM accounts a
+            LEFT JOIN account_authorizations h ON h.account_id=coalesce(a.parent_id,a.id)
+                AND h.generation=$8
             JOIN account_groups ag ON ag.account_id=a.id
             WHERE a.id=$3 AND a.enabled AND ag.group_id=$5 AND (SELECT count(*) FROM owned)=2
+              AND ($8 IS NULL OR h.binding_id IS NOT NULL)
               AND clock_timestamp()<$4 RETURNING id",
         )
         .bind(id)
@@ -352,6 +355,7 @@ impl PgStore {
         .bind(i.group.get())
         .bind(until)
         .bind(user)
+        .bind(plan.authorization(account))
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(Error::Stale)?;

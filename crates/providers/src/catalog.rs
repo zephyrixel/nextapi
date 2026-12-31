@@ -49,6 +49,9 @@ pub fn specs() -> PlatformCatalog {
         Minimax,
         OpencodeGo,
         OllamaCloud,
+        Typesafe,
+        CommandCode,
+        Cline,
         Bedrock,
     ] {
         let Some(platform) = p.upstream().and_then(|s| s.parse().ok()) else {
@@ -56,7 +59,8 @@ pub fn specs() -> PlatformCatalog {
         };
         let access = match p {
             Bedrock => AccessMode::Bedrock,
-            Kimi | Zhipu | Deepseek | Minimax | OpencodeGo | OllamaCloud => AccessMode::Direct,
+            Kimi | Zhipu | Deepseek | Minimax | OpencodeGo | OllamaCloud | Typesafe
+            | CommandCode | Cline => AccessMode::Direct,
             _ => AccessMode::Delegated,
         };
         let mut offers = Vec::new();
@@ -67,6 +71,7 @@ pub fn specs() -> PlatformCatalog {
             ("generateContent", Op::Generate, Wire::Gemini),
             ("embeddings", Op::Embed, Wire::Chat),
             ("images", Op::Media, Wire::Media),
+            ("systemone", Op::Generate, Wire::SystemOne),
             ("interactions", Op::Generate, Wire::Gemini),
             ("cachedContents", Op::Resource, Wire::Gemini),
             ("alpha_search", Op::Search, Wire::Responses),

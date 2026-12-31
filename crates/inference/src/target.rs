@@ -1,4 +1,4 @@
-use crate::{Bridge, Gap, Input, Limits, Protocol, Transport};
+use crate::{Bridge, Input, Limits, Protocol, Transport};
 use core_types::{AccountId, CapacityId, GroupId};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -14,6 +14,9 @@ pub enum Platform {
     Minimax,
     OpencodeGo,
     OllamaCloud,
+    Typesafe,
+    CommandCode,
+    Cline,
     Bedrock,
     Simulated,
     Compatible,
@@ -33,6 +36,9 @@ impl Platform {
             Self::Minimax => "minimax",
             Self::OpencodeGo => "opencode_go",
             Self::OllamaCloud => "ollama_cloud",
+            Self::Typesafe => "typesafe",
+            Self::CommandCode => "command_code",
+            Self::Cline => "cline",
             Self::Bedrock => "bedrock",
             Self::Simulated => "simulated",
             Self::Compatible => "compatible",
@@ -55,6 +61,9 @@ impl std::str::FromStr for Platform {
             "minimax" => Ok(Self::Minimax),
             "opencode_go" => Ok(Self::OpencodeGo),
             "ollama_cloud" => Ok(Self::OllamaCloud),
+            "typesafe" => Ok(Self::Typesafe),
+            "command_code" => Ok(Self::CommandCode),
+            "cline" => Ok(Self::Cline),
             "bedrock" => Ok(Self::Bedrock),
             "simulated" => Ok(Self::Simulated),
             "compatible" => Ok(Self::Compatible),
@@ -107,8 +116,4 @@ pub struct Prepared {
     pub bridge: Bridge,
     pub budget: Limits,
     pub permitted_extensions: Vec<String>,
-}
-
-pub fn prepare(_input: &Input, _target: &Target, _bridge: Bridge) -> Result<Prepared, Gap> {
-    todo!()
 }

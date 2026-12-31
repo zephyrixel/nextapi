@@ -129,5 +129,18 @@ export const profiles = {
         "ws"
       ]
     }
+  ],
+  "systemone": [
+    {
+      "optional": [],
+      "required": [
+        "model",
+        "state",
+        "questions"
+      ],
+      "transports": [
+        "json"
+      ]
+    }
   ]
 } as const

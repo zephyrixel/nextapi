@@ -598,6 +598,10 @@ async def community(admin, buyer, db):
         entry, = (await client.api(path))["items"]
         assert entry["id"] == voucher["id"] and entry["state"] == "redeemed"
         assert voucher["delivery"] not in str(entry)
+    await buyer.api("admin/vouchers/export", status=403)
+    async with admin.client.get(admin.origin+"/api/v2/admin/vouchers/export", cookies=admin.session) as export:
+        assert export.status == 200 and "attachment" in export.headers["Content-Disposition"]
+        assert [json.loads(line) for line in (await export.read()).splitlines()] == [entry]
     await admin.api("admin/vouchers/"+voucher["id"],method="DELETE",status=409)
     for extra in (dict(concurrency=2),dict(group_id=group,days=2)):
         item=await admin.api("admin/vouchers",dict(issue,amount=dict(amount="2",currency="USD"),**extra),status=201)

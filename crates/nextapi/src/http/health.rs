@@ -32,6 +32,16 @@ pub(crate) struct Rejections {
 }
 
 impl Rejections {
+    pub(crate) fn snapshot(&self) -> [u64; 4] {
+        [
+            &self.unauthorized,
+            &self.forbidden,
+            &self.throttled,
+            &self.other,
+        ]
+        .map(|n| n.load(Relaxed))
+    }
+
     pub(super) fn record(&self, status: StatusCode) {
         let count = match status {
             StatusCode::UNAUTHORIZED => &self.unauthorized,

@@ -109,6 +109,8 @@ async def exercise():
                 return dict(order_id=order, request_id=row["id"], reason="verified")
 
             inside, outside = await request("stripe"), await request("airwallex")
+            queue = "admin/orders/"+inside["order_id"]+"/refunds"
+            await clerk.api(queue, status=403)
             await clerk.api("admin/refunds",inside,status=403)
             rights["setting_sections"] = ["billing"]
             rights["actions"].append("approve_refund")
@@ -117,11 +119,15 @@ async def exercise():
             await clerk.api("admin/settings/site",edit,method="PATCH",rev="1",operation=setting_op,status=403)
             assert (await clerk.api("admin/settings/billing"))["revision"] == "1"
             assert db.execute("select section,revision from setting_changes").fetchall() == [("site",2)]
+            pending, = await clerk.api(queue)
+            assert pending["id"] == inside["request_id"] and pending["amount"]["minor_units"] == "25"
+            assert await clerk.api("admin/orders/"+outside["order_id"]+"/refunds") == []
             await clerk.api("admin/refunds",outside,status=404)
             assert db.execute("select count(*) from refunds where action_id is not null").fetchone()==(0,)
             assert db.execute("select sum(held) from wallets").fetchone()==(0,)
             op = secrets.token_hex()
             await clerk.api("admin/refunds",inside,operation=op,status=202)
+            assert await clerk.api(queue) == []
             rights["order_instance_ids"] = scope[:1]
             grant = await admin.api(path,rights,method="PUT",rev=grant["revision"])
             await clerk.api("admin/orders",status=401)

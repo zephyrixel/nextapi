@@ -20,6 +20,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/admin/accounts/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["accountActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/admin/accounts/batch-preview": {
         parameters: {
             query?: never;
@@ -148,6 +164,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/admin/accounts/{id}/limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["accountLimits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/accounts/{id}/limits/{limit}/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["resetAccountLimit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/admin/accounts/{id}/models": {
         parameters: {
             query?: never;
@@ -190,6 +238,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["refreshAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/accounts/{id}/reset-credit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getResetCredit"];
+        put?: never;
+        post: operations["redeemResetCredit"];
         delete?: never;
         options?: never;
         head?: never;
@@ -836,6 +900,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/admin/orders/{id}/refunds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["pendingRefunds"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/admin/overview": {
         parameters: {
             query?: never;
@@ -1437,6 +1517,23 @@ export interface paths {
         };
         get?: never;
         put: operations["editVouchers"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/admin/vouchers/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export the same redacted projection as the list, one bounded page at a time. */
+        get: operations["exportVouchers"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -2272,6 +2369,7 @@ export interface components {
             /** Format: int32 */
             capacity: number;
             checked_at?: string | null;
+            cost_usd: string;
             health?: string | null;
             id: string;
             name: string;
@@ -2294,6 +2392,11 @@ export interface components {
             parent_id?: string | null;
             platform: string;
             proxy_id?: string | null;
+        };
+        AccountLimit: {
+            ceiling: components["schemas"]["Money"];
+            id: string;
+            period: string;
         };
         AccountPatch: {
             /** Format: int32 */
@@ -2680,6 +2783,8 @@ export interface components {
         };
         Document: {
             body: string;
+            has_image?: boolean;
+            id?: string;
             published: boolean;
             title: string;
         };
@@ -2949,6 +3054,7 @@ export interface components {
             name: string;
             platform?: string | null;
             registration: boolean;
+            setup_only: boolean;
         };
         MailProbe: {
             deliver: boolean;
@@ -3438,6 +3544,11 @@ export interface components {
             receipt: string;
             user_id: string;
         };
+        PendingRefund: {
+            amount: components["schemas"]["Tender"];
+            id: string;
+            reason: string;
+        };
         Period: {
             /** Format: int32 */
             end_minute: number;
@@ -3623,12 +3734,16 @@ export interface components {
         };
         PublicContent: {
             admin_only: boolean;
+            /** Format: int32 */
+            batch_limit: number;
             contact?: string | null;
             documents: components["schemas"]["Document"][];
             icon?: string | null;
             login_revision?: string | null;
             login_terms?: string | null;
             prices: components["schemas"]["PublicPrice"][];
+            /** Format: int32 */
+            prompt_bytes: number;
         };
         PublicPrice: {
             cached?: string | null;
@@ -3713,6 +3828,18 @@ export interface components {
             configured: boolean;
             deliveries: components["schemas"]["ReportDelivery"][];
             settings: components["schemas"]["Preference"];
+        };
+        ResetConfirmation: {
+            confirm: boolean;
+            ticket: string;
+        };
+        ResetOffer: {
+            /** Format: int32 */
+            remaining: number;
+            ticket?: string | null;
+        };
+        ResetResult: {
+            outcome: string;
         };
         RestoreTemplate: {
             revision: string;
@@ -3855,6 +3982,8 @@ export interface components {
             health_percent?: number | null;
             /** Format: int64 */
             healthy: number;
+            /** Format: int64 */
+            live_capacity: number;
             /** Format: double */
             qps: number;
             /** Format: int64 */
@@ -4089,6 +4218,7 @@ export interface components {
         Workspace: {
             as_of: string;
             groups: components["schemas"]["Membership"][];
+            platform_quotas: unknown[];
             /** @description UTC today and six preceding days. Null day and model denotes the total. */
             usage: components["schemas"]["Bucket"][];
         };
@@ -4165,6 +4295,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    accountActivity: {
+        parameters: {
+            query: {
+                ids: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountActivity"][];
                 };
             };
             default: {
@@ -4518,6 +4677,67 @@ export interface operations {
             };
         };
     };
+    accountLimits: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountLimit"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    resetAccountLimit: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+                limit: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reference"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     applyModelDirectory: {
         parameters: {
             query?: never;
@@ -4597,6 +4817,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Health"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getResetCredit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResetOffer"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    redeemResetCredit: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResetConfirmation"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResetResult"];
                 };
             };
             default: {
@@ -6312,6 +6596,35 @@ export interface operations {
             };
         };
     };
+    pendingRefunds: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingRefund"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     getOperations: {
         parameters: {
             query?: never;
@@ -7913,6 +8226,33 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    exportVouchers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-ndjson": string;
+                };
             };
             default: {
                 headers: {

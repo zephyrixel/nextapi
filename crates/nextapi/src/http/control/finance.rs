@@ -118,6 +118,32 @@ pub async fn rebuild_window(
     }))
 }
 
+#[utoipa::path(post,path="/api/v2/admin/accounts/{id}/limits/{limit}/reset",operation_id="resetAccountLimit",
+ params(("id"=String,Path),("limit"=String,Path),("Idempotency-Key"=String,Header)),
+ responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
+pub async fn reset_account_limit(
+    State(app): State<Services>,
+    Admin(actor): Admin,
+    headers: HeaderMap,
+    Path((account, previous)): Path<(i64, i64)>,
+) -> Result<Json<Reference>> {
+    let cmd = command(
+        actor.id,
+        &headers,
+        "reset_account_limit",
+        None,
+        &(account, previous),
+    )?;
+    let next = app
+        .store
+        .reset_account_limit(cmd, actor.revision, account, previous)
+        .await?;
+    Ok(Json(Reference {
+        id: next.to_string(),
+        revision: "1".into(),
+    }))
+}
+
 #[utoipa::path(post,path="/api/v2/admin/limits",operation_id="createLimit",
  params(("Idempotency-Key"=String,Header)),request_body=HardLimit,
  responses((status=201,body=Reference),(status="default",body=ErrorEnvelope)))]
@@ -145,5 +171,33 @@ pub async fn create_limit(
             id: limit.to_string(),
             revision: "1".into(),
         }),
+    ))
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct AccountLimit {
+    id: String,
+    period: String,
+    ceiling: Money,
+}
+
+#[utoipa::path(get,path="/api/v2/admin/accounts/{id}/limits",operation_id="accountLimits",
+params(("id"=String,Path)),responses((status=200,body=Vec<AccountLimit>),(status="default",body=ErrorEnvelope)))]
+pub async fn account_limits(
+    State(app): State<Services>,
+    Admin(_): Admin,
+    Path(account): Path<i64>,
+) -> Result<Json<Vec<AccountLimit>>> {
+    Ok(Json(
+        app.store
+            .account_limits(account)
+            .await?
+            .into_iter()
+            .map(|(id, period, ceiling)| AccountLimit {
+                id: id.to_string(),
+                period,
+                ceiling: money(ceiling),
+            })
+            .collect(),
     ))
 }

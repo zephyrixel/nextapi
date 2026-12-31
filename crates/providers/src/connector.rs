@@ -8,7 +8,10 @@ use crate::{
     transport::{Decoder, Exchange},
 };
 use core_types::CallId;
-use inference::chat::{Chat, Message};
+use inference::chat::{
+    Chat, Message, ServiceTier,
+    native::{Effort, Thinking},
+};
 use reqwest::{Response, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -40,6 +43,9 @@ pub struct Model {
     /// Hard upper bound on total billable tokens for this model, including
     /// input. The gateway reserves this ceiling before opening the exchange.
     pub context_tokens: u32,
+    service_tiers: Option<Vec<ServiceTier>>,
+    max_reasoning_effort: Option<Effort>,
+    max_thinking_tokens: Option<u32>,
 }
 
 impl Model {
@@ -47,6 +53,7 @@ impl Model {
         Protocol::resolve(platform, operation).is_some()
             && self.operations.as_ref().map_or(
                 matches!(operation, "chat" | "responses" | "messages")
+                    || platform == Platform::Typesafe && operation == "systemone"
                     || platform == Platform::Antigravity && operation == "generateContent",
                 |ops| ops.contains(operation),
             )
@@ -71,18 +78,56 @@ impl Model {
             .get_or_insert_with(|| [operation.to_owned()].into());
     }
 
+    fn admits(&self, input: &Input) -> bool {
+        let Input::Conversation(chat, _) = input else {
+            return true;
+        };
+        self.service_tiers
+            .as_ref()
+            .is_none_or(|tiers| tiers.contains(&chat.service_tier.unwrap_or(ServiceTier::Default)))
+            && self.max_reasoning_effort.is_none_or(|limit| {
+                chat.native
+                    .reasoning
+                    .as_ref()
+                    .is_none_or(|r| r.effort <= limit)
+            })
+            && self.max_thinking_tokens.is_none_or(|limit| {
+                !matches!(chat.native.thinking,
+                Some(Thinking::Enabled {budget_tokens}) if budget_tokens>limit)
+            })
+    }
+
     pub(crate) fn valid(&self, alias: &str, platform: Platform) -> bool {
-        (!self.allow_ai_credits || platform == Platform::Antigravity)
+        self.service_tiers.as_ref().is_none_or(|tiers| {
+            !tiers.is_empty()
+                && tiers.len() <= 3
+                && tiers
+                    .iter()
+                    .enumerate()
+                    .all(|(i, t)| !tiers[..i].contains(t))
+        }) && self
+            .max_thinking_tokens
+            .is_none_or(|max| max <= self.context_tokens)
+            && (!self.allow_ai_credits || platform == Platform::Antigravity)
             && (self.response_model.is_none() || platform == Platform::Bedrock)
-            && [alias, self.upstream.as_str()]
-                .into_iter()
-                .chain(self.response_model.as_deref())
-                .all(|name| {
-                    (1..=128).contains(&name.len())
-                        && name
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
-                })
+            && [
+                alias,
+                if platform == Platform::Cline {
+                    self.upstream
+                        .strip_prefix("cline-pass/")
+                        .unwrap_or(&self.upstream)
+                } else {
+                    &self.upstream
+                },
+            ]
+            .into_iter()
+            .chain(self.response_model.as_deref())
+            .all(|name| {
+                (1..=128).contains(&name.len())
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+            })
             && (1..=i32::MAX as u32).contains(&self.context_tokens)
             && (platform != Platform::OpencodeGo
                 || self.operations.as_ref().is_some_and(|ops| ops.len() == 1))
@@ -112,6 +157,11 @@ pub enum Protocol {
 impl Protocol {
     pub(crate) fn resolve(platform: Platform, operation: &str) -> Option<Self> {
         match (platform, operation) {
+            (Platform::Typesafe | Platform::OllamaCloud, "systemone") => Some(Self::Action),
+            (Platform::Typesafe, _) => None,
+            (Platform::CommandCode | Platform::Cline, "chat") => Some(Self::CompatibleChat),
+            (Platform::CommandCode, "messages") => Some(Self::Messages),
+            (Platform::CommandCode, "responses") => Some(Self::Responses),
             (
                 Platform::Kimi
                 | Platform::Zhipu
@@ -173,6 +223,9 @@ impl Protocol {
         intent: &Intent,
         purpose: Purpose,
     ) -> Result<Request, AdaptationError> {
+        if !model.admits(input) {
+            return Err(AdaptationError::Capability);
+        }
         let plan = self.plan(
             RequestFacts {
                 input,
@@ -348,7 +401,6 @@ pub struct Request {
 #[derive(Debug)]
 pub enum Failure {
     Content,
-    JobFailed,
     NotSent,
     Rejected,
     Forbidden,
@@ -397,6 +449,23 @@ pub struct BoundRequest<'a> {
 }
 
 impl Provider {
+    // Cline uses one authorization and two wallets. Never let an alias of the
+    // same wallet bypass a provider cooldown, or pause the other wallet.
+    pub fn limited_models(&self, alias: &str) -> Vec<String> {
+        if self.config.platform == Platform::Cline
+            && let Some(model) = self.models().get(alias)
+        {
+            let pass = model.upstream.starts_with("cline-pass/");
+            return self
+                .models()
+                .iter()
+                .filter(|(_, m)| m.upstream.starts_with("cline-pass/") == pass)
+                .map(|(name, _)| name.clone())
+                .collect();
+        }
+        vec![alias.to_owned()]
+    }
+
     pub fn models(&self) -> &std::collections::BTreeMap<String, Model> {
         &self.config.models
     }

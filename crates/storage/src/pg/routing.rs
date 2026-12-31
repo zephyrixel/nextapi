@@ -39,6 +39,9 @@ pub struct Publication {
     pub mixed: bool,
     pub sort_order: i32,
     pub rules: Vec<Rule>,
+    /// Omission keeps the current presentation policy. An empty list restores public names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_upstream: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -75,6 +78,7 @@ impl PgStore {
     }
     pub async fn group_policy(&self, group: i64) -> Result<Value> {
         Ok(sqlx::query_scalar("SELECT jsonb_build_object('mixed',composite,'rules',route_rules,'sort_order',sort_order,'revision',revision::text,
+            'display_upstream',ARRAY(SELECT model FROM routes WHERE group_id=$1 AND display_upstream ORDER BY model),
             'grants',ARRAY(SELECT jsonb_build_object('id',id::text,'label',label,'owner',user_id::text,'active',active)
              FROM grants WHERE group_id=$1 AND NOT revoked ORDER BY id)) FROM groups WHERE id=$1")
             .bind(group).fetch_one(&self.ordinary).await?)
@@ -103,6 +107,12 @@ impl PgStore {
             .fetch_optional(&mut *w.tx)
             .await?
             .ok_or(Error::Stale)?;
+            if let Some(names) = policy.display_upstream {
+                sqlx::query("UPDATE routes SET display_upstream=(model=ANY($2))
+                    WHERE group_id=$1 AND $2::text[] <@ ARRAY(SELECT model FROM routes WHERE group_id=$1)
+                    RETURNING id")
+                    .bind(w.id).bind(names).fetch_optional(&mut *w.tx).await?.ok_or(Error::Invalid)?;
+            }
         }
         w.commit().await
     }

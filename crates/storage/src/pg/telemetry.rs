@@ -147,6 +147,44 @@ impl PgStore {
         }
         w.commit().await
     }
+    pub async fn record_ingress(&self, counts: [i64; 4]) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO ingress_minutes VALUES(date_trunc('minute',now()),$1,$2,$3,$4)
+           ON CONFLICT(bucket) DO UPDATE SET
+           unauthorized=ingress_minutes.unauthorized+excluded.unauthorized,
+           forbidden=ingress_minutes.forbidden+excluded.forbidden,
+           throttled=ingress_minutes.throttled+excluded.throttled,
+           other=ingress_minutes.other+excluded.other",
+        )
+        .bind(counts[0])
+        .bind(counts[1])
+        .bind(counts[2])
+        .bind(counts[3])
+        .execute(&self.ordinary)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn expired_ingress(&self, apply: bool) -> Result<i64> {
+        let prefix = if apply { "DELETE" } else { "SELECT count(*)" };
+        let statement = format!(
+            "{prefix} FROM ingress_minutes WHERE bucket+interval '1 minute'
+            <= now()-(SELECT make_interval(days=>retention_days) FROM ops_policy)"
+        );
+        if !apply {
+            return Ok(sqlx::query_scalar(&statement)
+                .fetch_one(&self.ordinary)
+                .await?);
+        }
+        let mut tx = self.ordinary.begin().await?;
+        let rows = sqlx::query(&statement)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected() as i64;
+        tx.commit().await?;
+        Ok(rows)
+    }
+
     pub async fn maintain_minutes(&self) -> Result<()> {
         let mut tx = self.ordinary.begin().await?;
         if !sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock(829146)")

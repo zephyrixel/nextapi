@@ -28,6 +28,9 @@ impl Platform {
             Self::Minimax => Some("minimax"),
             Self::OpencodeGo => Some("opencode_go"),
             Self::OllamaCloud => Some("ollama_cloud"),
+            Self::Typesafe => Some("typesafe"),
+            Self::CommandCode => Some("command_code"),
+            Self::Cline => Some("cline"),
             Self::Bedrock => Some("bedrock"),
             _ => None,
         }
@@ -41,6 +44,7 @@ impl Config {
             Kimi | Zhipu | Minimax => {
                 self.direct && matches!(self.mode, Some(Mode::Payg | Mode::Coding))
             }
+            Typesafe | CommandCode | Cline => self.direct && self.mode.is_none(),
             Deepseek => self.direct && matches!(self.mode, None | Some(Mode::Payg)),
             OpencodeGo => self.direct && matches!(self.mode, Some(Mode::Go | Mode::Zen)),
             OllamaCloud => self.direct && matches!(self.mode, Some(Mode::Legacy | Mode::Credits)),
@@ -82,6 +86,9 @@ impl Config {
             (Zhipu, _, _) => "/api/paas/v4",
             (Kimi | Deepseek | Minimax, _, "messages") => "/anthropic/v1",
             (Deepseek, _, _) => "",
+            (CommandCode, _, "messages") => "/provider",
+            (CommandCode, _, _) => "/provider/v1",
+            (Cline, _, _) => "/api/v1",
             (OpencodeGo, Some(Mode::Go), _) => "/zen/go/v1",
             (OpencodeGo, _, _) => "/zen/v1",
             _ => "/v1",

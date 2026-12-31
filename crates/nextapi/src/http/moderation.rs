@@ -177,6 +177,9 @@ impl Material<'_> {
             }
             Self::Prompt(Input::Action(action)) => {
                 let body = &action.body;
+                if action.kind == wire::native::action::Kind::SystemOne {
+                    return (body.to_string(), None);
+                }
                 let mut texts: Vec<_> = [
                     "query",
                     "input",

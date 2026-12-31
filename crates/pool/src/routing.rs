@@ -1,4 +1,4 @@
-use crate::{Revision, Snapshot};
+use crate::Revision;
 use core_types::{AccountId, GrantId, GroupId, InstantUtc, UserId};
 use inference::{OperationKind, Platform, Protocol, Requirements, ResourceKind, Target};
 
@@ -63,8 +63,4 @@ pub enum NoRoute {
     InvalidBinding,
     NoCapability,
     ReauthorizeFallback(GroupId),
-}
-
-pub fn resolve(_request: &RouteRequest, _view: &Snapshot) -> Result<Route, NoRoute> {
-    todo!()
 }

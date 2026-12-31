@@ -33,6 +33,11 @@ pub(crate) fn meter(operation: &str) -> (ledger::Dimension, &'static str, &'stat
 pub(crate) fn profiles(operation: &str) -> Result<&'static [InputProfile]> {
     const HTTP: &[&str] = &["json", "sse"];
     Ok(match operation {
+        "systemone" => &[InputProfile {
+            transports: &["json"],
+            required: &["model", "state", "questions"],
+            optional: &[],
+        }],
         "interactions" => &[InputProfile {
             transports: &["json"],
             required: &["model", "input"],

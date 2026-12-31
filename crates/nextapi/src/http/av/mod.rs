@@ -159,21 +159,30 @@ async fn begin(app: &Services, i: &Invocation, mut cmd: Command, r: Request<'_>)
         .admission
         .try_acquire()
         .map_err(|_| ErrorCode::Capacity)?;
-    let op = capability(r.operation);
+    let grok_video = r.dimension == Dimension::VideoDuration;
+    let op = if grok_video {
+        "video"
+    } else {
+        capability(r.operation)
+    };
     let (provider, model) = app
         .integrations()
         .and_then(|c| {
             c.oauth.iter().find_map(|(name, p)| {
                 p.route(r.model, op)
                     .filter(|(protocol, _)| {
-                        matches!(protocol, providers::connector::Protocol::Media)
+                        if grok_video {
+                            p.upstream() == Some("grok")
+                        } else {
+                            matches!(protocol, providers::connector::Protocol::Media)
+                        }
                     })
                     .map(|(_, m)| (name, m))
             })
         })
         .ok_or(ErrorCode::Unsatisfied)?;
     let bound = r.bound.unwrap_or(model.context_tokens);
-    if bound == 0 || bound > model.context_tokens {
+    if bound == 0 || (!grok_video && bound > model.context_tokens) {
         return Err(ErrorCode::InvalidInput);
     }
     let mut catalog = app

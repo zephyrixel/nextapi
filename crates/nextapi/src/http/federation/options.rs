@@ -21,6 +21,7 @@ pub struct IntegrationOptions {
 
 #[derive(Serialize, ToSchema)]
 pub struct LoginOption {
+    setup_only: bool,
     name: String,
     platform: Option<String>,
     registration: bool,
@@ -50,6 +51,7 @@ pub async fn list(State(app): State<Services>) -> Result<Json<IntegrationOptions
                 continue;
             }
             providers.push(LoginOption {
+                setup_only: provider.setup_only(),
                 name: name.clone(),
                 platform: provider.upstream().map(String::from),
                 registration: provider.registration()

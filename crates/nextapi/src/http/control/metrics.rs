@@ -18,6 +18,7 @@ pub struct Snapshot {
     at: String,
     active: i64,
     capacity: i64,
+    live_capacity: i64,
     accounts: i64,
     healthy: i64,
     health_percent: Option<i64>,
@@ -31,6 +32,7 @@ impl From<Load> for Snapshot {
             at: chrono::Utc::now().to_rfc3339(),
             active: s.active,
             capacity: s.capacity,
+            live_capacity: s.live_capacity,
             accounts: s.accounts,
             healthy: s.healthy,
             health_percent: (100 * s.healthy).checked_div(s.accounts),
@@ -70,6 +72,20 @@ pub struct Metrics {
     models: Vec<Distribution>,
 }
 
+fn realtime_models(app: &Services) -> Vec<(String, String)> {
+    let mut aliases = Vec::new();
+    if let Some(cfg) = app.integrations() {
+        for (name, client) in &cfg.oauth {
+            for model in client.models().keys() {
+                if client.route(model, "realtime").is_some() {
+                    aliases.push((name.clone(), model.clone()));
+                }
+            }
+        }
+    }
+    aliases
+}
+
 #[utoipa::path(get,path="/api/v2/admin/metrics",operation_id="operatingMetrics",params(("group_id"=Option<String>,Query)),
     responses((status=200,body=Metrics),(status="default",body=ErrorEnvelope)))]
 pub async fn metrics(
@@ -83,8 +99,9 @@ pub async fn metrics(
         .map(id)
         .transpose()?
         .unwrap_or_default();
+    let realtime = realtime_models(&app);
     let (load, history, models) = tokio::try_join!(
-        app.store.load(group),
+        app.store.load(group, &realtime),
         app.store.samples(group),
         app.store.distribution(group)
     )?;
@@ -147,6 +164,7 @@ pub async fn live(
         .map_err(|_| ErrorCode::Capacity)?;
     Ok(ws.max_message_size(1024).on_upgrade(move |mut socket|async move{
         let _permit=slot;
+        let realtime = realtime_models(&app);
         let mut timer=tokio::time::interval(Duration::from_secs(2));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop{
@@ -155,7 +173,7 @@ pub async fn live(
                 frame=socket.recv()=>if !matches!(frame,Some(Ok(Message::Ping(_)|Message::Pong(_)))){break},
                 _=timer.tick()=>{
                     if !app.store.session(&digest).await.is_ok_and(|v|v.admin && v.id==actor.id && v.revision==actor.revision){break}
-                    let Ok(load)=app.store.load(group).await else{break};
+                    let Ok(load)=app.store.load(group, &realtime).await else{break};
                     let Ok(json)=serde_json::to_string(&Snapshot::from(load)) else{break};
                     if !matches!(timeout(Duration::from_secs(2),socket.send(Message::Text(json.into()))).await,Ok(Ok(()))){break}
                 }

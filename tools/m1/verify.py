@@ -107,7 +107,11 @@ async def verify():
             assert not db.execute("select 1 from calls union all select 1 from slot").fetchone()
             db.execute("delete from rpm_buckets")
             path = "admin/accounts/"+accounts[0]["id"]
-            await admin.api(path, dict(enabled=False), method="PATCH", rev="1")
+            await admin.api(path, dict(cost_multiplier="0.75"), method="PATCH", rev="1")
+            preview = await admin.api("admin/routes/preview", dict(group_id=accounts[0]["group_ids"][0],
+                                      model="local", operation="chat", transport="json", required_features=[]))
+            assert [a["account_id"] for a in preview["candidates"]] == [a["id"] for a in reversed(accounts)]
+            await admin.api(path, dict(enabled=False), method="PATCH", rev="2")
             await admin.api(path, dict(enabled=True), method="PATCH", rev="1", status=412)
             async with chat(client, member.origin, grant) as res:
                 assert res.status == 200, res.status

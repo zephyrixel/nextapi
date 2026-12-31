@@ -293,6 +293,42 @@ pub async fn redemptions(
     records(&app, Some(actor.id), query.cursor).await
 }
 
+/// Export the same redacted projection as the list, one bounded page at a time.
+#[utoipa::path(get,path="/api/v2/admin/vouchers/export",operation_id="exportVouchers",
+    responses((status=200,content_type="application/x-ndjson",body=String),(status="default",body=ErrorEnvelope)))]
+pub async fn export_vouchers(State(app): State<Services>, Admin(_): Admin) -> Response {
+    use axum::body::Body;
+    let stream = futures_util::stream::try_unfold(Some((app, None)), |page| async move {
+        let Some((app, cursor)) = page else {
+            return Ok::<_, std::io::Error>(None);
+        };
+        let Json(page) = records(&app, None, cursor)
+            .await
+            .map_err(|_| std::io::Error::other("voucher export failed"))?;
+        let mut bytes = Vec::new();
+        for row in page.items {
+            serde_json::to_writer(&mut bytes, &row)?;
+            bytes.push(b'\n');
+        }
+        Ok(Some((
+            bytes,
+            page.next_cursor.map(|next| (app, Some(next))),
+        )))
+    });
+    (
+        [
+            ("content-type", "application/x-ndjson"),
+            (
+                "content-disposition",
+                "attachment; filename=redemptions.ndjson",
+            ),
+            ("cache-control", "no-store"),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response()
+}
+
 async fn records(
     app: &Services,
     owner: Option<i64>,

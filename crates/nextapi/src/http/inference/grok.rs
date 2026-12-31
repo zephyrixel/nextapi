@@ -121,36 +121,6 @@ pub async fn transcription(
     run_authenticated(app, headers, material, invocation, a.input()).await
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Video {
-    model: String,
-    prompt: String,
-    duration: u32,
-}
-
-pub async fn video(
-    app: Services,
-    material: Credential,
-    invocation: chat::Invocation,
-    headers: HeaderMap,
-    input: Video,
-) -> Result<Response> {
-    if input.prompt.trim().is_empty()
-        || input.prompt.len() > 8192
-        || !(1..=15).contains(&input.duration)
-    {
-        return Err(ErrorCode::InvalidInput);
-    }
-    let mut a = Action::new(
-        Kind::Video,
-        input.model,
-        json!({"prompt":input.prompt,"duration":input.duration}),
-    );
-    a.seconds = input.duration;
-    run_authenticated(app, headers, material, invocation, a.input()).await
-}
-
 pub async fn voice(
     app: Services,
     material: Credential,

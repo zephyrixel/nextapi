@@ -35,6 +35,7 @@ pub struct ProviderActivity {
     pub health: Option<String>,
     pub checked_at: Option<Time>,
     pub units: String,
+    pub cost: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -86,9 +87,9 @@ impl PgStore {
 
     /// Aggregate attempts once per account, independently of how many
     /// groups expose it. Percentiles use only completed upstream attempts.
-    pub async fn activity(&self, at: Time) -> Result<Vec<ProviderActivity>> {
+    pub async fn activity(&self, at: Time, accounts: &[i64]) -> Result<Vec<ProviderActivity>> {
         Ok(sqlx::query_as("WITH stats AS (
-            SELECT a.account_id,count(*) attempts,
+            SELECT a.account_id,count(*) attempts,sum(a.cost) cost,
                 count(*) FILTER (WHERE a.acceptance='rejected') rejected,
                 count(*) FILTER (WHERE a.acceptance='unknown') unknown,
                 percentile_disc(0.95) WITHIN GROUP
@@ -96,7 +97,8 @@ impl PgStore {
                 sum(c.units) FILTER (WHERE c.state='settled' AND c.dimension='total_tokens'
                   AND a.ordinal=c.generation) units
             FROM attempts a JOIN calls c ON c.id=a.call_id
-            WHERE a.started_at>=date_trunc('day',$1::timestamptz,'UTC') AND a.started_at<=$1 GROUP BY a.account_id
+            WHERE a.started_at>=date_trunc('day',$1::timestamptz,'UTC') AND a.started_at<=$1
+                AND (cardinality($2::bigint[])=0 OR a.account_id=ANY($2)) GROUP BY a.account_id
         ), busy AS (
             SELECT resource_id,count(*) active FROM slot WHERE kind='account'
                 AND (hold_until_confirmed OR expires_at>$1) GROUP BY resource_id
@@ -104,12 +106,13 @@ impl PgStore {
             coalesce(s.attempts,0) attempts,coalesce(s.rejected,0) rejected,coalesce(s.unknown,0) unknown,s.p95_ms,
             CASE WHEN NOT a.enabled THEN 'disabled' WHEN h.next_check>$1 AND h.expires_at>$1
                 AND h.leased_until IS NULL THEN h.health END health,h.checked_at,
-            coalesce(s.units,0)::text units
+            coalesce(s.units,0)::text units,coalesce(s.cost,0)::text cost
             FROM accounts a JOIN capacity c ON c.resource_id=coalesce(a.parent_id,a.id) AND c.kind='account'
             LEFT JOIN stats s ON s.account_id=a.id LEFT JOIN busy b ON b.resource_id=coalesce(a.parent_id,a.id)
-            LEFT JOIN account_authorizations h ON h.account_id=a.id
+            LEFT JOIN account_authorizations h ON h.account_id=coalesce(a.parent_id,a.id)
+            WHERE cardinality($2)=0 OR a.id=ANY($2)
             ORDER BY active DESC,attempts DESC,a.id LIMIT 100")
-            .bind(at).fetch_all(&self.ordinary).await?)
+            .bind(at).bind(accounts).fetch_all(&self.ordinary).await?)
     }
 
     /// Attribute receipts and refund settlements to their own UTC days.

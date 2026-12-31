@@ -21,6 +21,7 @@ export function OrderManagement() {
 
 function OrderList({ admin }: { admin: boolean }) {
   const { t } = useTranslation('billing')
+  const { can } = useMember()
   const [filters, setFilters] = useState<NonNullable<Params<'listAdminOrders'>['query']>>({ limit: 50 })
   const [cursor, setCursor] = useState('')
   const [detail, setDetail] = useState('')
@@ -65,7 +66,8 @@ function OrderList({ admin }: { admin: boolean }) {
         ]} />
       </>}>
         {current && <Section title={t('order') + ' #' + current.id}>
-          <Details items={[[t('product'), current.product_id], [t('amount'), tender(current.total)], [t('expires'), <Clock value={current.expires_at} />]]} />
+          <Details items={[[t('status'), t(current.status, { defaultValue: current.status })], [t('product'), current.product_id], [t('amount'), tender(current.total)], [t('expires'), <Clock value={current.expires_at} />]]} />
+          {['paid', 'late'].includes(current.status) && can('approve_refund') && <Refunds key={current.id} order={current.id} />}
           {admin && current.status === 'paid' && current.fulfillment === 'failed' && <Command key={current.id} op="retryFulfillment" action="fulfill"
             invalidate={['listAdminOrders']} confirm={t('retryOrder') + ' · #' + current.id + ' · ' + tender(current.total)}
             label={t('retryOrder')} params={(_, header) => ({ header, path: { id: current.id } })} />}
@@ -73,6 +75,28 @@ function OrderList({ admin }: { admin: boolean }) {
       </ListDetail>
       <LoadMore cursor={orders.data.next_cursor} next={setCursor} back={cursor ? () => setCursor('') : undefined} />
     </>}
+  </>
+}
+
+function Refunds({ order }: { order: string }) {
+  const { t } = useTranslation('billing')
+  const [submitted, setSubmitted] = useState(false)
+  const pending = useResource('pendingRefunds', { path: { id: order } })
+  return <>
+    <h3 className="font-semibold">{t('pendingRefunds')}</h3>
+    <ReadState query={pending} />
+    {submitted && <p role="status">{t('submittedRefund')}</p>}
+    {pending.data?.length === 0 && !submitted && <p>{t('app:empty')}</p>}
+    {pending.data?.map(r => <Command key={r.id} op="approveRefund" danger label={t('approve_refund')}
+      invalidate={['pendingRefunds', 'listAdminOrders']} onDone={() => setSubmitted(true)}
+      confirm={t('refundConfirm', { order, request: r.id, amount: tender(r.amount) })}
+      params={(data, header) => {
+        const reason = String(data.get('reason')).trim()
+        return reason ? { header, body: { order_id: order, request_id: r.id, reason } } : null
+      }}>
+      <p>#{r.id} · {tender(r.amount)} · <bdi>{r.reason}</bdi></p>
+      <Field label={t('approvalReason')} control={<Input name="reason" required maxLength={128} />} />
+    </Command>)}
   </>
 }
 

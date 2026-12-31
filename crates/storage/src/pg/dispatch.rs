@@ -3,15 +3,11 @@ use gateway::chat::Invocation;
 
 impl catalog::Catalog {
     pub fn apply_margin(&mut self, factor: &str) -> Result<()> {
-        let atoms = |s: &str| {
-            ::ledger::charge::usd(s)
-                .map(|n| n.atoms())
-                .map_err(|_| Error::Invalid)
-        };
-        let max = atoms(factor)? * i128::from(10000 - self.margin);
+        let factor = ::ledger::charge::usd(factor).map_err(|_| Error::Invalid)?;
+        let max = factor.atoms() * i128::from(10000 - self.margin);
         let mut allowed = Vec::new();
         for &account in &self.selection.candidates {
-            if atoms(self.costs.get(&account).ok_or(Error::Denied)?)? * 10000 <= max {
+            if self.costs.get(&account).ok_or(Error::Denied)?.atoms() * 10000 <= max {
                 allowed.push(account)
             } else {
                 self.selection.excluded.push(account)
@@ -103,6 +99,9 @@ impl PgStore {
     }
     pub async fn conversation(&self, i: &Invocation, call: i64, model: &str) -> Result<Vec<u8>> {
         sqlx::query_scalar("SELECT h.sealed FROM conversation_history h JOIN calls c ON c.id=h.call_id
+          JOIN attempts a ON a.id=c.output_attempt
+          JOIN account_authorizations auth ON auth.account_id=capacity_owner(a.account_id)
+            AND auth.binding_id=a.binding_id
           JOIN quotes q ON q.id=c.id WHERE c.id=$1 AND c.user_id=$2 AND c.grant_id=$3 AND c.group_id=$4
             AND c.model=$5 AND q.grant_revision=$6 AND c.state='settled' AND h.expires_at>clock_timestamp()")
             .bind(call).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(model).bind(i.revision)

@@ -114,6 +114,7 @@ impl PgStore {
 #[derive(sqlx::FromRow)]
 pub struct GrantUsage {
     pub rates: Vec<GrantRate>,
+    pub tariff: serde_json::Value,
     pub price_factor: String,
     pub rpm: i32,
     pub grant_id: i64,
@@ -151,6 +152,12 @@ impl PgStore {
                     p.output_unit_price::text,p.cached_input_unit_price::text,p.basis)
                   FROM prices p WHERE p.group_id=g.group_id AND p.starts_at<=now() AND p.ends_at>now()
                   ORDER BY p.model,p.dimension) rates,
+                jsonb_build_object('revision',coalesce(t.revision,0)::text,'factor',t.factor::text,
+                    'usage_only',t.usage_only,'enforce_grant_window',t.enforce_grant_window,
+                    'periods',ARRAY(SELECT jsonb_build_object('layer',p.layer,'zone',p.zone,'weekdays',p.weekdays,
+                        'start_minute',p.start_minute,'end_minute',p.end_minute,'factor',p.factor::text)
+                        FROM tariff_periods p WHERE p.group_id=g.group_id AND p.revision=t.revision
+                        ORDER BY p.layer,p.start_minute)) tariff,
                 g.id AS grant_id,now() AS as_of,date_trunc('day',now(),'UTC') AS since,
                 totals.calls,totals.amount,coalesce(m.price_factor,1)::text price_factor,coalesce(m.rpm_override,m.rpm) rpm,
                 ARRAY(SELECT ROW(dimension,ceiling::text,used::text,held::text,
@@ -159,7 +166,7 @@ impl PgStore {
                 SELECT count(*) AS calls,coalesce(sum(amount),0)::text AS amount
                 FROM calls WHERE grant_id=g.id AND state='settled'
                   AND created_at>=date_trunc('day',now(),'UTC') AND created_at<=now()
-            ) totals",
+            ) totals CROSS JOIN LATERAL tariff_at(g.group_id,now()) t",
         )
         .bind(digest)
         .bind(source.to_canonical().to_string())

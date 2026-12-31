@@ -309,3 +309,53 @@ test('returning from a call restores the filtered review page and row', async ({
   await expect(search).toHaveValue('Meter')
   await expect(call).toBeFocused()
 })
+
+test('a local reset confirms the displayed window and reloads its replacement', async ({ page }) => {
+  const item = account('9', 'Studio')
+  const path = '**/api/v2/admin/accounts'
+  let current = '21'
+  await page.route(path, route => route.fulfill({ json: { items: [item] } }))
+  await page.route(path + '/9', route => route.fulfill({ json: item }))
+  await page.route(path + '/activity?*', route => route.fulfill({ json: [] }))
+  await page.route(path + '/9/limits', route => route.fulfill({
+    json: [{ id: current, period: 'day', ceiling: { currency: 'USD', amount: current } }],
+  }))
+  await page.route(path + '/9/limits/21/reset', route => {
+    current = '22'
+    return route.fulfill({ json: { id: current, revision: '1' } })
+  })
+  await page.goto(base + 'admin/accounts?lang=en')
+  await page.getByRole('button', { name: 'Studio', exact: true }).click()
+  await page.getByRole('button', { name: 'Concurrency limit', exact: true }).press('Enter')
+  await page.getByRole('button', { name: 'Reset local limit' }).click()
+  const dialog = page.getByRole('dialog').last()
+  await expect(dialog).toContainText('Day window for account #9')
+  expect(current).toBe('21')
+  await dialog.getByRole('button', { name: 'Reset local limit' }).click()
+  await expect(page.getByText('Day · 22 USD')).toBeVisible()
+})
+
+test('another reviewer winning a late-payment refund removes the stale approval', async ({ page }) => {
+  const amount = { currency: 'USD', scale: 2, minor_units: '150' }
+  const order = { ...paidOrder(pendingOrder('12', amount)), status: 'late' }
+  let pending = true
+  await page.route('**/api/v2/admin/orders?*', route => route.fulfill({ json: { items: [order] } }))
+  await page.route('**/api/v2/admin/orders/12/refunds', route =>
+    route.fulfill({ json: pending ? [{ id: '15', amount, reason: 'Duplicate' }] : [] }))
+  await page.route('**/api/v2/admin/refunds', route => {
+    expect(route.request().postDataJSON()).toEqual({ order_id: '12', request_id: '15', reason: 'Checked' })
+    pending = false
+    return route.fulfill({ status: 409, json: { error: { code: 'conflict' } } })
+  })
+  await page.goto(base + 'admin/orders?lang=en')
+  await page.getByRole('button', { name: '#12' }).click()
+  await page.getByLabel('Approval reason').fill('Checked')
+  const approve = page.getByRole('button', { name: 'Approve refund' })
+  await approve.click()
+  const dialog = page.getByRole('dialog').last()
+  await expect(dialog).toContainText('#15 for 1.50 USD on order #12')
+  expect(pending).toBe(true)
+  await dialog.getByRole('button', { name: 'Approve refund' }).click()
+  await expect(approve).toHaveCount(0)
+  expect(pending).toBe(false)
+})

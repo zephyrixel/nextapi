@@ -1,5 +1,5 @@
-use crate::{Health, Revision, Route};
-use core_types::{AccountId, Amount, CallId, InstantUtc};
+use crate::{Health, Revision};
+use core_types::{AccountId, Amount, InstantUtc};
 use inference::{Gap, Target};
 
 pub enum Margin {
@@ -58,12 +58,4 @@ pub struct Decision {
     pub revision: Revision,
     pub candidates: Candidates,
     pub exclusions: Vec<(AccountId, Exclusion)>,
-}
-
-pub fn check(_target: &Target, _facts: &Facts, _margin: Margin) -> Result<(), Exclusion> {
-    todo!()
-}
-
-pub fn rank(_route: &Route, _eligible: Eligible, _load: &Samples, _call: CallId) -> Candidates {
-    todo!()
 }

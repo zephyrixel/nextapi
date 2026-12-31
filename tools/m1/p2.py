@@ -16,6 +16,8 @@ from p2_providers import Gateway, batches, multimedia, objects, post, price, pro
 from integrations import authorize, instance, random
 from lab import HOST, ROOT
 from p2_mcp import tools
+from p2_routing import composite, direct_search, shared_capacity, delegated
+from p2_recovery import recovery
 from verify import Console
 
 
@@ -30,6 +32,16 @@ def deployment(binary, env, db):
     assert version["embedded_web"] and version["version"]
     schema = db.execute("SELECT max(version) FROM _sqlx_migrations").fetchone()[0]
     assert version["schema"] == schema
+    config = Path(env["NEXTAPI_INTEGRATIONS"])
+    original = config.read_text()
+    invalid = json.loads(original)
+    invalid["oauth"]["openai"]["search"]["url"] = "file:///invalid"
+    try:
+        config.write_text(json.dumps(invalid))
+        rejected = subprocess.run([candidate, "serve"], env=env, capture_output=True, timeout=8)
+        assert rejected.returncode and b"invalid authorization provider" in rejected.stderr
+    finally:
+        config.write_text(original)
     # Simulate a newer release in the disposable database before workers start.
     db.execute("""INSERT INTO _sqlx_migrations(version, description, success, checksum, execution_time)
                   VALUES (%s, 'future', true, %s, 0)""", (schema+1, bytes(48)))
@@ -212,10 +224,19 @@ async def probes(admin, *accounts):
     await admin.api(path+"/apply", change, status=412)
     item, = await admin.api(path)
     assert set(item["references"]) == set(accounts)
-    await admin.api(path, dict(id=template, revision="1", seconds=300, remove=True), method="PUT", status=409)
+    remove = dict(id=template, revision="1", seconds=300, remove=True)
+    await admin.api(path, remove, method="PUT", status=409)
+    rows = [dict(id=t["id"], revision=t["revision"]) for t in await admin.api(impact)]
+    await admin.api("admin/accounts/policy", dict(accounts=rows, seconds=None, proxy=None, paused_until=None),
+                    method="PUT", status=204)
+    assert not (await admin.api(path))[0]["references"]
+    await admin.api(path, remove, method="PUT")
+    assert await admin.api(path) == []
+    for account in accounts:
+        assert (await admin.api("admin/accounts/"+account+"/health", {}))["status"] == "healthy"
 
 
-async def mailbox(mock, admin, buyer):
+async def mailbox(mock, admin, buyer, user):
     path = "me/notifications"
     address = random()[:12]+"@example.org"
     await buyer.api(path, dict(address=address), status=204)
@@ -231,6 +252,31 @@ async def mailbox(mock, admin, buyer):
     for enabled in (False, True):
         await buyer.api(target, enabled, method="PUT", status=204)
         assert (await buyer.api(path))[0]["enabled"] == enabled
+    balance = Decimal((await buyer.api("wallet"))["booked"])
+    async def adjust(amount):
+        await admin.api("admin/adjustments", dict(owner_id=user, reason="notice",
+                        change=dict(currency="USD", amount=str(amount))), status=201)
+
+    await adjust(Decimal("0.5")-balance)
+    async with asyncio.timeout(50):
+        while not mock.deliveries:
+            await asyncio.sleep(0.3)
+    await adjust(balance-Decimal("0.5"))
+    message, = next(iter(mock.deliveries.values()))
+    assert message["to"] == [address]
+    link = message["text"].splitlines()[-1].split("：")[-1]
+    assert link.startswith(buyer.origin+"/api/v2/notifications/unsubscribe?proof=")
+    async with buyer.client.get(link) as res:
+        assert res.status == 200 and "method=post" in await res.text()
+    origin = {"Origin": buyer.origin}
+    async with buyer.client.post(link+"!", headers=origin) as res:
+        assert res.status == 400, res.status
+    assert (await buyer.api(path)) == [row]
+    for _ in range(2):
+        async with buyer.client.post(link, headers=origin) as res:
+            assert res.status == 200, res.status
+        stopped, = await buyer.api(path)
+        assert stopped["unsubscribed"] and not stopped["enabled"]
     await buyer.api(target, method="DELETE", status=204)
     assert await buyer.api(path) == []
 
@@ -292,9 +338,7 @@ async def moderation(mock, admin, buyer, group, grant, account, db):
             assert (await admin.api(view))["policy"] == current
     assert (await admin.api(view))["policy"]["keyword_count"] == 0
     assert await admin.api(path+"/preview", dict(group_id=group, sample=term)) == []
-    for _ in range(2):
-        assert await admin.api(path+"/test", probe) == 1250
-    await admin.api(path+"/test", probe, status=429)
+    assert await admin.api(path+"/test", probe) == 1250
     headers = {"x-api-key": grant["delivery"], "x-nextapi-affinity": random()}
     body["messages"][0]["content"] = "flag"
     chat = "/v1/chat/completions"
@@ -317,8 +361,34 @@ async def moderation(mock, admin, buyer, group, grant, account, db):
         ("image", "blocked", 7500), ("text", "pass", 2500)}
     ids = [r["id"] for r in pair]
     assert len(await admin.api(path+"/events", dict(events, ids=ids))) == 2
-    await admin.api(path+"/actions", dict(action, events=ids, action="purge"))
+    first = min(datetime.fromisoformat(row["created_at"]) for row in pair)
+    scope = dict(events, ids=ids)
+    assert not await admin.api(path+"/events", dict(scope, before=first.isoformat()))
+    selected = await admin.api(path+"/events", dict(scope, before=datetime.now(timezone.utc).isoformat()))
+    assert [row["id"] for row in selected] == ids
+    change = await admin.api(path+"/actions", dict(action, events=ids, action="purge"))
+    assert db.execute("SELECT unnest(event_ids) FROM moderation_actions WHERE id=%s AND action='purge'",
+                      (change,)).fetchall() == [(int(key),) for key in ids]
     assert await admin.api(path+"/events", dict(events, ids=ids)) == []
+    current = (await admin.api(view))["policy"]
+    await admin.api(path, dict(policy=dict(current, mode="observe", scan_images=False)), method="PUT")
+    await admin.api(path+"/test", probe, status=429)
+    capacity = (await admin.api(view))["available"]
+    mock.scanning.clear()
+    plain = {"x-api-key": grant["delivery"]}
+    try:
+        for _ in range(capacity):
+            await post(buyer, plain, chat, body)
+        assert (await admin.api(view))["available"] == 0
+        await post(buyer, plain, chat, body)
+        overload, = await admin.api(path+"/events", dict(events, outcome="error"))
+        assert overload["kind"] == "overload"
+    finally:
+        mock.scanning.set()
+    async with asyncio.timeout(8):
+        while (await admin.api(view))["available"] != capacity:
+            await asyncio.sleep(0.1)
+    assert len(await admin.api(path+"/events", dict(events, outcome="observed"))) == capacity
     current = (await admin.api(view))["policy"]
     await admin.api(path, dict(policy=dict(current, mode="off")), method="PUT")
 
@@ -392,7 +462,20 @@ async def shadows(mock, admin, buyer, group, account, grant):
     assert mock.client_name == "worker-"+account
     costs = "admin/groups/"+group+"/costs"
     await admin.api(costs, [child], status=422)
-    assert await admin.api(costs, [account]) == await admin.api(costs)
+    report = await admin.api(costs, [account])
+    assert report == await admin.api(costs)
+    entry = next(row for row in report if row["account_id"] == account)
+    assert entry["samples"] == 2 and Decimal(entry["projected_profit"]) == 0
+    await post(buyer, {"x-api-key": grant["delivery"]}, "/v1/chat/completions",
+               dict(model="public", max_tokens=16, messages=[dict(role="user", content="hello")]))
+    assert await admin.api(costs, [account]) == report
+    receipt = dict(call_id=entry["sample_calls"][0], invoice_line=random(), paid="0.001")
+    await admin.api(path+"/costs", receipt, status=204)
+    await admin.api(path+"/costs", receipt, status=409)
+    reconciled = next(row for row in await admin.api(costs) if row["account_id"] == account)
+    assert reconciled["paid_samples"] == 1 and Decimal(reconciled["paid"]) == Decimal(receipt["paid"])
+    assert Decimal(reconciled["projected_profit"]) != 0
+    return child
 
 
 async def protocol(buyer, grant):
@@ -425,16 +508,31 @@ async def social(mock, admin, buyer, user):
                                       cookies={"flow": console.session["flow"]}) as response:
             assert response.status == status, (response.status, status)
             if status == 201:
-                assert (await response.json())["user"]["id"] == user
+                console.session.update({k: v.value for k, v in response.cookies.items()})
+                return (await response.json())["user"]["id"]
 
     channels = ("wechat_open", "wechat_official", "wechat_mobile", "dingtalk")
     for name in channels:
         await callback(buyer, name, "bind", 204)
-        await callback(Console(buyer.client, buyer.origin), name, "login", 201)
+        assert await callback(Console(buyer.client, buyer.origin), name, "login", 201) == user
     assert sorted(await buyer.api("me/identities")) == sorted(channels)
     await callback(admin, "wechat_open", "bind", 409)
     info, = (await buyer.api("me/organizations"))["organizations"]
     assert info["organization"] == mock.corp and info["attributes"] == {"title": "editor"}
+    assert not (await buyer.api("me/organizations"))["complete_email"]
+    mock.subject = random()
+    fresh = Console(buyer.client, buyer.origin)
+    new = await callback(fresh, "dingtalk", "register", 201)
+    assert new != user and (await fresh.api("me/organizations"))["complete_email"]
+    address = random()[:12]+"@example.org"
+    await fresh.api("me/email", dict(action="request", address=address, password=""), status=204)
+    confirm = dict(action="confirm", address=address, code=await asyncio.wait_for(mock.mail.get(), 10))
+    await fresh.api("me/email", dict(confirm, code=random()), status=400)
+    await fresh.api("me/email", confirm, status=204)
+    fresh = Console(buyer.client, buyer.origin)
+    assert await callback(fresh, "dingtalk", "login", 201) == new
+    assert not (await fresh.api("me/organizations"))["complete_email"]
+    assert (await admin.api("admin/email-domains/example.org"))["users"] == 1
     mock.corp = "outside"
     await callback(Console(buyer.client, buyer.origin), "dingtalk", "login", 403)
     assert (await buyer.api("me/organizations"))["organizations"] == [info]
@@ -481,6 +579,12 @@ async def tariffs(admin, buyer, group, grant, db):
     night = dict(period, zone="America/New_York", weekdays=True, start_minute=1380, end_minute=60)
     await admin.api(path, dict(original, revision="1", periods=[night, dict(period, layer="channel", factor="3")]),
                     method="PUT")
+    headers = {"x-api-key": grant["delivery"]}
+    current = await post(buyer, headers, "/v1/usage", None, method="GET")
+    schedule = current["tariff"]
+    assert schedule["revision"] == "2" and schedule["periods"] == (await admin.api(path))["periods"]
+    assert Decimal(schedule["factor"]) == db.execute("SELECT factor FROM tariff_at(%s,%s)",
+                                                    (group, current["as_of"])).fetchone()[0]
     # Replay both sides of a weekday midnight and the repeated local hour in November.
     for stamp, expected in (("2100-01-02 05:30Z", 6), ("2100-01-02 06:00Z", 3),
                             ("2100-11-07 05:30Z", 3), ("2100-11-07 06:30Z", 3)):
@@ -512,11 +616,15 @@ async def traffic(admin, buyer, db, user, grant):
         for dimension in ("model", "group", "latency", "matrix"):
             buckets = await admin.api(path+urlencode(dict(query, interval="minute", dimension=dimension)))
             assert sum(b["requests"] for b in buckets) == row["requests"]
-    assert volumes["active"] == db.execute("SELECT count(*) FROM probe_samples").fetchone()[0]
+    # Stale probe fixtures fall outside the requested interval. Reconcile raw
+    # facts against the very same half-open time range as the public summary.
+    assert volumes["active"] == db.execute("""SELECT count(*) FROM probe_samples
+        WHERE sampled_at >= %(from)s AND sampled_at < %(to)s""", span).fetchone()[0]
     assert volumes["passive"] == db.execute("""
         SELECT (SELECT count(*) FROM calls c JOIN attempts a ON a.call_id=c.id AND a.ordinal=c.generation
-                WHERE c.state IN ('settled','released','review'))
-             + (SELECT count(*) FROM gateway_errors x WHERE NOT EXISTS(SELECT FROM calls c WHERE c.id=x.call_id))""").fetchone()[0]
+                WHERE c.state IN ('settled','released','review') AND c.created_at >= %(from)s AND c.created_at < %(to)s)
+             + (SELECT count(*) FROM gateway_errors x WHERE x.observed_at >= %(from)s AND x.observed_at < %(to)s
+                AND NOT EXISTS(SELECT FROM calls c WHERE c.id=x.call_id))""", span).fetchone()[0]
     for dimension in ("grant", "user", "error"):
         rows = await admin.api(path+urlencode(dict(params, dimension=dimension)))
         counts = [row["requests"] for row in rows]
@@ -545,7 +653,7 @@ async def reports(mock, admin, buyer, group, grant, account, db):
     path = "admin/ops/reports"
     await buyer.api(path, status=403)
     assert (await admin.api(path))["configured"]
-    settings = dict(enabled=True, hour_utc=12)
+    settings = dict(enabled=True, hour_utc=0)
     await admin.api(path, settings, method="PUT", status=422)
     owner = (await admin.api("me"))["id"]
     db.execute("UPDATE users SET verified_email=%s WHERE id=%s", ("ops@example.org", owner))
@@ -558,21 +666,31 @@ async def reports(mock, admin, buyer, group, grant, account, db):
     await moderation(mock, admin, buyer, group, grant, account, db)
     delivery, = db.execute("SELECT id::text FROM ops_mail WHERE owner_id=%s AND kind='test' AND source=%s",
                            (owner, source)).fetchall()
-    async with asyncio.timeout(16):
+    async with asyncio.timeout(35):
         while True:
             result = await admin.api(path)
             assert settings == result["settings"]
             row, = (item for item in result["deliveries"] if item["kind"] == "test")
-            assert row["id"] == delivery[0] and row["attempts"] <= 1
+            assert row["id"] == delivery[0] and row["attempts"] <= 2
+            delivered = mock.deliveries.get("notice/"+row["id"], [])
+            if len(delivered) == 1:
+                db.execute("UPDATE ops_mail SET next_attempt=now() WHERE id=%s AND attempts=1", delivery)
+            daily = [item for item in result["deliveries"] if item["kind"] == "daily"]
             notices = [item for item in result["deliveries"] if item["kind"] == "moderation"]
-            if row["state"] == "sent" and len(notices) == 2 and all(n["state"] == "sent" for n in notices):
+            if (row["state"] == "sent" and len(notices) == 2 and len(daily) == 1
+                    and all(n["state"] == "sent" for n in notices+daily)):
+                assert len(delivered) == 2 and delivered[0] == delivered[1]
+                for sent in notices+daily:
+                    letter, = mock.deliveries["notice/"+sent["id"]]
+                    assert letter["to"] == ["ops@example.org"]
+                assert "Previous UTC day" in letter["text"]
                 break
             await asyncio.sleep(0.25)
     await admin.api(path, dict(settings, enabled=False), method="PUT")
     await admin.api(path, {}, status=422)
 
 
-async def defaults(admin, buyer, group):
+async def defaults(admin, buyer, group, db):
     path = "admin/routing/defaults"
     current = await admin.api(path)
     grant = dict(label="default", group_ids=[], address_policy=[])
@@ -581,6 +699,13 @@ async def defaults(admin, buyer, group):
     await admin.api(path, dict(group_id=group, fallback_model="public"), method="PUT", rev=current["revision"], status=204)
     created = await buyer.api("keys", grant, status=201)
     assert created["identity"]["group_ids"] == [group]
+    headers = {"x-api-key": created["delivery"]}
+    alias = await post(buyer, headers, "/v1/models/default", None, method="GET")
+    assert alias["pricing_model"] == "public"
+    await post(buyer, headers, "/v1/chat/completions", dict(model="default", max_tokens=16,
+               messages=[dict(role="user", content="hello")]))
+    assert db.execute("""SELECT model,units,amount FROM calls WHERE grant_id=%s""",
+                      (created["identity"]["id"],)).fetchone() == ("public", 8, Decimal("0.08"))
     await admin.api("keys", grant, status=403)
 
 
@@ -592,6 +717,15 @@ async def main():
     await runner.setup()
     await web.TCPSite(runner, HOST, upstream.port).start()
     try:
+        await recovery(upstream)
+        with instance(upstream, host="localhost") as (origin, users, _, _):
+            async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as client:
+                admin, buyer = Console(client, origin), Console(client, origin)
+                await admin.login(users[0])
+                user = await buyer.login(users[1])
+                await social(upstream, admin, buyer, user)
+                group, account, _ = await setup(upstream, admin, buyer, user)
+                await delegated(admin, buyer, user, users[1], group, account)
         with instance(upstream, host="localhost", before_serve=deployment) as (origin, users, db, _):
             async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as client:
                 admin, buyer = Console(client, origin), Console(client, origin)
@@ -603,26 +737,28 @@ async def main():
                 await operations(admin, buyer)
                 group, account, grant = await setup(upstream, admin, buyer, user)
                 await passkeys(origin, users[1], user)
-                await social(upstream, admin, buyer, user)
                 await refund(admin, buyer, db)
                 await tariffs(admin, buyer, group, grant, db)
-                await search(admin, buyer, group, grant, db)
+                await search(upstream, admin, buyer, group, account, grant, db)
                 await resources(admin, buyer, group)
                 await routing(admin, group, grant)
-                await shadows(upstream, admin, buyer, group, account, grant)
+                child = await shadows(upstream, admin, buyer, group, account, grant)
                 await protocol(buyer, grant)
                 await batches(upstream, admin, buyer, user, db)
                 await objects(upstream, admin, buyer, user, db)
                 grok = await multimedia(upstream, admin, buyer, user, db)
                 await probes(admin, account, grok)
                 await providers(upstream, admin, buyer, user, db)
-                await mailbox(upstream, admin, buyer)
+                await mailbox(upstream, admin, buyer, user)
                 await reports(upstream, admin, buyer, group, grant, account, db)
                 await traffic(admin, buyer, db, user, grant)
                 await retention(admin, buyer, db)
-                await defaults(admin, buyer, group)
+                await defaults(admin, buyer, group, db)
                 await voices(upstream, buyer, group, grant)
                 await videos(upstream, admin, buyer, group, grant, db)
+                await composite(upstream, admin, buyer, user, db)
+                await direct_search(upstream, admin, buyer, user, db)
+                await shared_capacity(upstream, admin, buyer, group, account, child, grant, db)
                 await tools(admin, buyer, db, users, group, account, user)
     finally:
         await runner.cleanup()

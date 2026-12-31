@@ -227,7 +227,7 @@ pub struct Catalog {
     pub group: i64,
     pub basis_name: Option<String>,
     pub basis: String,
-    pub costs: std::collections::BTreeMap<AccountId, String>,
+    pub costs: std::collections::BTreeMap<AccountId, Amount>,
     pub(super) margin: i32,
     authorizations: std::collections::BTreeMap<AccountId, (String, i64)>,
     pub route: Route,
@@ -519,7 +519,9 @@ impl PgStore {
             .iter()
             .map(|r| {
                 let account = AccountId::try_from(r.id)?;
-                costs.insert(account, r.cost.clone());
+                let cost = ::ledger::charge::usd(&r.cost).map_err(|_| Error::Invalid)?;
+                let atoms = cost.atoms();
+                costs.insert(account, cost);
                 if let (Some(name), Some(generation)) = (&r.provider, r.generation) {
                     authorizations.insert(account, (name.clone(), generation));
                 }
@@ -528,6 +530,7 @@ impl PgStore {
                     enabled: r.enabled,
                     ceiling: r.ceiling as u32,
                     in_use: r.used as u32,
+                    cost: atoms,
                 })
             })
             .collect::<Result<Vec<_>>>()?;

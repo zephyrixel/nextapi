@@ -30,6 +30,15 @@ impl PgStore {
             .fetch_all(&self.ordinary)
             .await?)
     }
+    pub async fn proxy_groups(&self, accounts: &[i64]) -> Result<Vec<i64>> {
+        Ok(sqlx::query_scalar(
+            "SELECT DISTINCT group_id FROM account_groups WHERE account_id=ANY($1)",
+        )
+        .bind(accounts)
+        .fetch_all(&self.ordinary)
+        .await?)
+    }
+
     pub async fn proxy_quality(&self, names: &[String]) -> Result<Vec<Quality>> {
         Ok(sqlx::query_as("SELECT p.name,count(s.id) samples,count(s.id) FILTER(WHERE s.status='healthy') succeeded,
             percentile_disc(0.95) WITHIN GROUP(ORDER BY duration_ms) p95,

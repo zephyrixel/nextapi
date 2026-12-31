@@ -23,6 +23,19 @@ try {
   const home = await page.goto(origin + '/home')
   assert.equal(home?.status(), 200, 'Build nextapi with --features embed-web after building web/')
   await page.locator('main a[href="/register"]').waitFor()
+  await page.locator('a[href="/pages/guide"]').click()
+  await page.getByRole('heading', { name: 'Introduction' }).waitFor()
+  await page.goto(origin + '/pages/draft')
+  await page.getByText('This page is unavailable or no longer published.').waitFor()
+  assert.equal(await page.getByText('Unreleased').count(), 0)
+  for (const path of ['/batch-image', '/docs/batch-image']) {
+    await page.goto(origin + path)
+    await page.getByText('Up to 4 images per batch and 4096 bytes per prompt.').waitFor()
+    await fits()
+  }
+  await page.goto(origin + '/batch-image?section=absent')
+  await page.getByRole('heading', { name: 'Section unavailable' }).waitFor()
+  await page.goto(origin + '/home')
   await fits()
   await login(users[0])
   const write = async (path, body) => {
@@ -72,7 +85,11 @@ try {
   await page.getByText(/^(已读|Read)$/).waitFor()
   await fits()
   await page.goto(origin + '/keys')
-  const download = page.locator('a[download]')
+  const csv = page.locator('a[download="endpoints.csv"]')
+  await csv.waitFor()
+  assert.equal(decodeURIComponent((await csv.getAttribute('href')).split(',')[1]),
+    ['client,base_url', 'OpenAI,' + origin + '/v1', 'Codex,' + origin + '/backend-api/codex'].join('\r\n'))
+  const download = page.locator('a[download^="endpoint."]')
   await download.waitFor()
   assert.equal(await download.getAttribute('download'), 'endpoint.sh')
   assert.equal(decodeURIComponent((await download.getAttribute('href')).split(',')[1]),

@@ -30,8 +30,13 @@ impl Client {
         if !path.starts_with('/') || path.starts_with("//") || path.contains(['\\', '?', '#']) {
             return Err(NotSent);
         }
-        let url = self.provider.resource.join(path).map_err(|_| NotSent)?;
-        if url.origin() != self.provider.resource.origin() {
+        let base = if self.provider.config.platform == crate::oauth::Platform::Grok {
+            &self.provider.api
+        } else {
+            &self.provider.resource
+        };
+        let url = base.join(path).map_err(|_| NotSent)?;
+        if url.origin() != base.origin() {
             return Err(NotSent);
         }
         Ok(self.authorize(self.provider.client.request(method, url)))
@@ -71,9 +76,9 @@ impl Client {
         if response.status() != StatusCode::OK {
             return Err(Unknown);
         }
-        let video = read(response, VIDEO_LIMIT).await?;
-        video_seconds(&video).ok_or(Unknown)?;
-        Ok(video)
+        // A completed download with missing duration is a metering mismatch.
+        // The job owner records it for review instead of polling it again.
+        read(response, VIDEO_LIMIT).await
     }
 }
 

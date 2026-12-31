@@ -53,5 +53,9 @@
   "configure": "Configure the endpoint in your client. Store the key separately in a secure credential store. The download contains only the endpoint.",
   "pending": "Submitting or checking the original operation…",
   "createHelp": "Select a group and optional limits. The new key is shown only once, after creation.",
-  "updated": "As of"
+  "updated": "As of",
+  "stepEndpoint": "Choose a client and check its base URL.",
+  "stepEnv": "Copy or download the command for your operating system.",
+  "stepCheck": "Set your credential separately in the client, then check which models are available.",
+  "downloadEndpoints": "Download public endpoints (CSV)"
 }

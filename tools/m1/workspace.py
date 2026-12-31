@@ -9,8 +9,18 @@ from integrations import Providers, instance
 from lab import HOST, ROOT
 
 
+class Workspace(Providers):
+    def config(self, origin):
+        config = super().config(origin)
+        config["publication"] = dict(documents=[
+            dict(id="guide", title="Quick start", body="## Introduction", published=True),
+            dict(id="draft", title="Draft page", body="Unreleased", published=False),
+        ])
+        return config
+
+
 async def exercise():
-    provider = Providers()
+    provider = Workspace()
     provider.email_policy = dict(require_invitation=True, registration_terms="Workspace agreement")
 
     # Deliver the one-time email directly to the test browser's private input pipe.

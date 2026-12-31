@@ -262,7 +262,9 @@ impl Call {
         }
         let mut doc: Value = serde_json::from_slice(body).map_err(|_| ErrorCode::Upstream)?;
         let change = match a.kind {
-            Kind::Tts | Kind::Stt | Kind::Video | Kind::Realtime | Kind::Search(_) => return Ok(()),
+            Kind::SystemOne | Kind::Tts | Kind::Stt | Kind::Realtime | Kind::Search(_) => {
+                return Ok(());
+            }
             Kind::Cache(Cache::Delete) => Change::Delete {
                 id: a.reference.ok_or(ErrorCode::InvalidInput)?,
             },

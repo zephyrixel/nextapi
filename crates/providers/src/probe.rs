@@ -1,5 +1,5 @@
 use core_types::{AccountId, InstantUtc};
-use inference::Target;
+
 use std::time::Duration;
 
 pub enum ProbePurpose {
@@ -33,12 +33,4 @@ pub enum ProbeError {
     Denied,
     Unavailable,
     Timeout,
-}
-
-pub async fn observe(
-    _target: &Target,
-    _purpose: ProbePurpose,
-    _budget: ProbeBudget,
-) -> Result<Sample, ProbeError> {
-    todo!()
 }

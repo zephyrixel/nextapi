@@ -1,4 +1,4 @@
-use crate::{Principal, PrincipalKind, UserStatus};
+use crate::{PrincipalKind, UserStatus};
 use core_types::{
     AccountId, CallId, GrantId, GroupId, InstantUtc, JobId, OrderId, RefundId, SubscriptionId,
     UserId,
@@ -101,20 +101,4 @@ pub enum Denial {
     Expired,
     StepUpRequired,
     ComplianceRequired,
-}
-
-pub fn authorize(
-    _subject: &Principal,
-    _action: Action,
-    _resource: &Resource,
-) -> Result<Grant, Denial> {
-    todo!()
-}
-
-pub fn recheck(_grant: &Grant, _facts: &Authority, _at: InstantUtc) -> Result<(), Denial> {
-    todo!()
-}
-
-pub fn read_scope(_grant: Grant) -> Result<ReadScope, Denial> {
-    todo!()
 }

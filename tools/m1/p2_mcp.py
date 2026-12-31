@@ -48,7 +48,7 @@ async def connect(admin, meta, resource, client_id, redirect, names, password=No
     return rpc, catalog, headers, auth
 
 
-async def tools(admin, buyer, db, users, group, account, user):
+async def register(admin):
     client = admin.client
     discovery = admin.origin+"/.well-known/oauth-"
     async with client.get(discovery+"authorization-server") as res:
@@ -65,8 +65,15 @@ async def tools(admin, buyer, db, users, group, account, user):
             assert reply.status == expected, reply.status
             registration = await reply.json()
     client_id = registration["client_id"]
+    return meta, resource, client_id, redirect
+
+
+async def tools(admin, buyer, db, users, group, account, user):
+    client = admin.client
+    args = await register(admin)
+    meta, resource, client_id, _ = args
+    names = meta["scopes_supported"]
     assert all(s.startswith("user_") for s in (await buyer.api("me/mcp"))["scopes"])
-    args = meta, resource, client_id, redirect
     read = ["user_get_profile"]
     limited, _, headers, auth = await connect(buyer, *args, read)
     for name in names:

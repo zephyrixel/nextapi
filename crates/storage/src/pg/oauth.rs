@@ -3,7 +3,7 @@ use super::*;
 pub enum Pause {
     Permission,
     Limited(u32),
-    Unavailable,
+    Unavailable(u32),
 }
 
 #[derive(sqlx::FromRow)]
@@ -271,32 +271,32 @@ impl PgStore {
         Ok((status, pauses))
     }
 
-    pub async fn pause_model(
+    pub async fn pause_models(
         &self,
         account: i64,
         generation: i64,
-        model: &str,
+        models: &[String],
         pause: Pause,
     ) -> Result<()> {
         let (reason, seconds) = match pause {
             Pause::Permission => ("permission", None),
             Pause::Limited(seconds) => ("limited", Some(seconds)),
-            Pause::Unavailable => ("unavailable", Some(30)),
+            Pause::Unavailable(seconds) => ("unavailable", Some(seconds)),
         };
         // Lock the grant before recording the failure. A late result cannot
         // disable a successor or shorten a longer concurrent exclusion.
         sqlx::query("INSERT INTO model_pauses(account_id,model,reason,retry_at)
-            SELECT CASE WHEN h.account_id=capacity_owner($1) THEN $1 ELSE h.account_id END,$3,$4,now()+make_interval(secs=>$5)
-            FROM account_authorizations h WHERE EXISTS (
+            SELECT CASE WHEN h.account_id=capacity_owner($1) THEN $1 ELSE h.account_id END,alias,$4,now()+make_interval(secs=>$5)
+            FROM account_authorizations h CROSS JOIN unnest($3::text[]) AS names(alias) WHERE EXISTS (
                 SELECT FROM account_authorizations src WHERE src.account_id=capacity_owner($1) AND src.generation=$2)
             AND (h.account_id=capacity_owner($1) OR ($4='limited' AND EXISTS (
                 SELECT FROM grok_access a JOIN grok_access b ON b.team=a.team
                 WHERE a.account_id=capacity_owner($1) AND a.authorization_generation=$2 AND b.account_id=h.account_id AND b.authorization_generation=h.generation)))
-            ORDER BY h.account_id FOR UPDATE
+            ORDER BY h.account_id,alias FOR UPDATE OF h
             ON CONFLICT(account_id,model) DO UPDATE SET reason=excluded.reason,retry_at=excluded.retry_at
             WHERE model_pauses.retry_at IS NOT NULL
               AND (excluded.retry_at IS NULL OR excluded.retry_at>model_pauses.retry_at)")
-            .bind(account).bind(generation).bind(model).bind(reason).bind(seconds.map(f64::from))
+            .bind(account).bind(generation).bind(models).bind(reason).bind(seconds.map(f64::from))
             .execute(&self.renewal).await?;
         Ok(())
     }

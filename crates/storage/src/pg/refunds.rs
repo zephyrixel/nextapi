@@ -2,6 +2,25 @@ use super::*;
 use core_types::{Amount, Currency};
 
 impl PgStore {
+    pub async fn pending_refunds(
+        &self,
+        actor: &identity::Actor,
+        order: i64,
+    ) -> Result<Vec<(i64, i64, String)>> {
+        Ok(sqlx::query_as(
+            "SELECT r.id,r.minor_units,r.reason FROM refunds r
+            JOIN orders o ON o.id=r.order_id
+            WHERE o.id=$1 AND o.paid_at IS NOT NULL AND r.action_id IS NULL
+            AND r.declined_at IS NULL AND r.settlement_id IS NULL
+            AND o.instance_id IN (SELECT visible_order_instances($2,$3)) ORDER BY r.id",
+        )
+        .bind(order)
+        .bind(actor.id)
+        .bind(actor.revision)
+        .fetch_all(&self.ordinary)
+        .await?)
+    }
+
     pub async fn request_refund(
         &self,
         cmd: Command,
@@ -72,7 +91,7 @@ impl PgStore {
         if w.fresh {
             let minor: i64 = sqlx::query_scalar(
                 "UPDATE refunds SET action_id=$3,approver_id=$4,approval_reason=$5
-                 WHERE order_id=$1 AND id=$2 AND action_id IS NULL AND settlement_id IS NULL
+                 WHERE order_id=$1 AND id=$2 AND action_id IS NULL AND settlement_id IS NULL AND declined_at IS NULL
                  RETURNING minor_units",
             )
             .bind(order)

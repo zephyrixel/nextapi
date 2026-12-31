@@ -51,5 +51,9 @@
   "call": "调用详情",
   "scope": "按批次显示最近 100 个可见单项。进入详情查看该批次全部可用结果。",
   "updated": "更新于",
-  "missing": "此批次暂无可见结果，请核对访问权限和保留期。"
+  "missing": "此批次暂无可见结果，请核对访问权限和保留期。",
+  "missingSection": "未找到该章节",
+  "publishedLimits": "每批最多 {{max}} 张，描述最多 {{bytes}} 字节。",
+  "publishedModels": "公开图片模型",
+  "checkGroup": "登录后按分组查看可用模型"
 }

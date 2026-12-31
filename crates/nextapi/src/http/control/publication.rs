@@ -2,6 +2,7 @@ use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -20,13 +21,58 @@ pub struct Publication {
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Document {
+    #[serde(default)]
+    id: String,
+    #[serde(default, skip_serializing, deserialize_with = "image")]
+    #[schema(ignore)]
+    png: Option<std::sync::Arc<[u8]>>,
+    #[serde(default)]
+    has_image: bool,
     title: String,
     body: String,
     published: bool,
 }
 
+fn image<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<std::sync::Arc<[u8]>>, D::Error> {
+    let encoded = String::deserialize(d)?;
+    STANDARD
+        .decode(encoded)
+        .ok()
+        .and_then(providers::images::clean_png)
+        .map(|bytes| Some(bytes.into()))
+        .ok_or_else(|| serde::de::Error::custom("invalid document PNG"))
+}
+
 impl Publication {
-    pub fn valid(&self) -> bool {
+    pub fn prepare(&mut self) -> bool {
+        let mut ids = std::collections::BTreeSet::new();
+        for doc in &mut self.documents {
+            if doc.id.is_empty() {
+                doc.id = hex::encode(digest(&doc.title));
+            }
+            doc.has_image = doc.png.is_some();
+            if doc.id.len() > 64
+                || !doc
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                || !ids.insert(&doc.id)
+            {
+                return false;
+            }
+        }
+        self.valid()
+    }
+
+    fn published(&self) -> impl Iterator<Item = &Document> {
+        self.documents
+            .iter()
+            .filter(|d| !self.admin_only && d.published)
+    }
+
+    fn valid(&self) -> bool {
         self.login_terms
             .as_deref()
             .is_none_or(|s| !s.trim().is_empty() && s.len() <= 32768)
@@ -63,6 +109,8 @@ pub struct PublicContent {
     login_terms: Option<String>,
     login_revision: Option<String>,
     prices: Vec<PublicPrice>,
+    batch_limit: u8,
+    prompt_bytes: u32,
 }
 #[derive(Serialize, ToSchema)]
 pub struct PublicPrice {
@@ -78,25 +126,25 @@ pub struct PublicPrice {
 #[utoipa::path(get,path="/api/v2/public/content",operation_id="publicContent",
     responses((status=200,body=PublicContent),(status="default",body=ErrorEnvelope)))]
 pub async fn content(State(app): State<Services>) -> Result<Json<PublicContent>> {
+    let limits = PublicContent {
+        batch_limit: crate::http::images::MAX_IMAGES,
+        prompt_bytes: crate::http::images::MAX_PROMPT_BYTES as u32,
+        ..Default::default()
+    };
     let Some(config) = app.integrations() else {
-        return Ok(Json(PublicContent::default()));
+        return Ok(Json(limits));
     };
     let p = &config.publication;
     let mut public = PublicContent {
         admin_only: p.admin_only,
         login_terms: p.login_terms.clone(),
         login_revision: p.revision(),
-        ..Default::default()
+        ..limits
     };
     if !p.admin_only {
         public.contact = p.contact.clone();
         public.icon = p.icon.clone();
-        public.documents = p
-            .documents
-            .iter()
-            .filter(|d| d.published)
-            .cloned()
-            .collect();
+        public.documents = p.published().cloned().collect();
         if !p.public_groups.is_empty() {
             for row in app.store.public_prices(&p.public_groups).await? {
                 let ops: &[&str] = match row.dimension.as_str() {
@@ -108,6 +156,7 @@ pub async fn content(State(app): State<Services>) -> Result<Json<PublicContent>>
                         "generateContent",
                         "embeddings",
                         "interactions",
+                        "systemone",
                     ],
                     "search_success" => &["web_search", "alpha_search", "x_search", "proxy_search"],
                     "cache_storage" => &["cachedContents"],
@@ -137,4 +186,24 @@ pub async fn content(State(app): State<Services>) -> Result<Json<PublicContent>>
         }
     }
     Ok(Json(public))
+}
+
+pub async fn document_image(
+    State(app): State<Services>,
+    Path(id): Path<String>,
+) -> Result<Response> {
+    let bytes = app
+        .integrations()
+        .and_then(|c| c.publication.published().find(|d| d.id == id))
+        .and_then(|doc| doc.png.as_ref())
+        .ok_or(ErrorCode::NotFound)?;
+    Ok((
+        [
+            ("content-type", "image/png"),
+            ("cache-control", "no-store"),
+            ("x-content-type-options", "nosniff"),
+        ],
+        bytes.to_vec(),
+    )
+        .into_response())
 }

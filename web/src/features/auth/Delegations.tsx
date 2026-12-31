@@ -14,6 +14,10 @@ export function Delegations() {
     mutationFn: (id: string) => access('me/mcp/' + encodeURIComponent(id), { method: 'DELETE' }),
     onSettled: () => grants.refetch(),
   })
+  const purge = useMutation({
+    mutationFn: () => access('me/mcp/revoked', { method: 'DELETE' }),
+    onSettled: () => grants.refetch(),
+  })
   return <section className="mx-auto grid max-w-3xl gap-4">
     <h1 className="page-title">{t('mcp')}</h1>
     <p className="text-muted-foreground">{t('mcpHelp')}</p>
@@ -32,6 +36,10 @@ export function Delegations() {
       </article>)}
     </>}
     <RequestStatus state={revoke} />
+    <Confirm label={t('purgeRevoked')} description={t('purgeRevokedHelp')}
+      busy={purge.isPending || grants.isFetching} onConfirm={() => purge.mutate()} />
+    <RequestStatus state={purge} />
+    {purge.isSuccess && <p role="status">{t('purgeDone')}</p>}
     <Link to="/security">{t('security')}</Link>
   </section>
 }

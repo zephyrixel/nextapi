@@ -266,7 +266,7 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
         .candidates
         .first()
         .and_then(|id| c.costs.get(id))
-        .cloned();
+        .map(ToString::to_string);
     let selected = |id| routes.iter().find(|r| r.accepts(c.provider(id)));
     let upstream = c
         .selection

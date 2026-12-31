@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { ArrowRight, Images, Layers, Gauge } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { Link, Navigate, useLocation } from 'react-router'
+import { Link, Navigate, useLocation, useParams } from 'react-router'
 import { api, type Schema } from '@/api/http'
 import { useRead } from '@/api/useRead'
 import { Button } from '@/shared/ui/Button'
@@ -20,10 +20,10 @@ function Documents({ documents }: { documents: Schema['Document'][] }) {
   return <section className="grid gap-3">
     <h2 className="text-lg font-semibold">{t('documents')}</h2>
     <div className="divide-y rounded-panel border bg-card px-4">
-      {published.map(doc => <details key={doc.title} className="py-2">
-        <summary className="min-h-touch cursor-pointer py-2 font-medium">{doc.title}</summary>
-        <p className="max-w-prose whitespace-pre-wrap pb-4 leading-7">{doc.body}</p>
-      </details>)}
+      {published.map(doc => <Link key={doc.id} to={`/pages/${doc.id}`}
+        className="flex min-h-touch items-center justify-between gap-3 break-words py-3 font-medium">
+        {doc.title}<ArrowRight aria-hidden className="size-4 shrink-0" />
+      </Link>)}
     </div>
   </section>
 }
@@ -67,14 +67,21 @@ export function SiteHome() {
 export function PublicPage() {
   const { t } = useTranslation('auth')
   const { state } = useLocation()
+  const { id } = useParams()
   const content = useRead('publicContent', {})
   if (content.data?.admin_only) return <Navigate to="/login" replace />
-  // Public documents have no stable ID. Never interpret :id as an array offset.
+  const page = content.data?.documents.find(doc => doc.published && doc.id === id)
   return <article className="mx-auto grid max-w-prose gap-4">
-    <h1 className="page-title">{t('documents')}</h1>
-    <p className="text-muted-foreground">{t('noDocumentId')}</p>
+    <h1 className="page-title">{page?.title ?? t('documents')}</h1>
     <RequestStatus state={content} />
-    {content.isSuccess && <Documents documents={content.data.documents} />}
+    {content.isSuccess && !page && <p role="status">{t('pageMissing')}</p>}
+    {page && <>
+      {page.body.split(/\n{2,}/).map((block, index) => block.startsWith('## ')
+        ? <h2 key={index} className="text-xl font-semibold">{block.slice(3)}</h2>
+        : <p key={index} className="whitespace-pre-wrap break-words leading-7">{block}</p>)}
+      {page.has_image && <img className="h-auto w-full rounded-panel" loading="lazy" alt={page.title}
+        src={`/api/v2/public/documents/${page.id}/image`} />}
+    </> }
     {state?.from === '/login' ? <Link to="/login">{t('back')}</Link> : <Link to="/home">{t('app:backToHome')}</Link>}
   </article>
 }

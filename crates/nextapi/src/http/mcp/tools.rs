@@ -408,7 +408,7 @@ pub(super) async fn invoke(
             return Ok(json!({}));
         }
         AdminGetOpsOverview => {
-            let activity = app.store.activity(chrono::Utc::now()).await?;
+            let activity = app.store.activity(chrono::Utc::now(), &[]).await?;
             return output(activity.into_iter().map(|a|
         json!({"id":a.id.to_string(),"health":a.health,"active":a.active,"capacity":a.capacity,"attempts":a.attempts,"rejected":a.rejected,"p95_ms":a.p95_ms})).collect::<Vec<_>>());
         }

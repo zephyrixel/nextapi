@@ -2,6 +2,8 @@
 import type { operations } from './schema'
 
 export const endpoints = {
+  "accountActivity": { method: 'GET', path: "/api/v2/admin/accounts/activity" },
+  "accountLimits": { method: 'GET', path: "/api/v2/admin/accounts/{id}/limits" },
   "accountMonitor": { method: 'GET', path: "/api/v2/admin/accounts/{id}/monitor" },
   "acknowledgeAlert": { method: 'POST', path: "/api/v2/admin/alerts/{id}" },
   "adjustBalance": { method: 'POST', path: "/api/v2/admin/adjustments" },
@@ -56,6 +58,7 @@ export const endpoints = {
   "emailDomain": { method: 'GET', path: "/api/v2/admin/email-domains/{domain}" },
   "endAllSessions": { method: 'DELETE', path: "/api/v2/sessions" },
   "endSession": { method: 'DELETE', path: "/api/v2/sessions/current" },
+  "exportVouchers": { method: 'GET', path: "/api/v2/admin/vouchers/export" },
   "getAccount": { method: 'GET', path: "/api/v2/admin/accounts/{id}" },
   "getAudit": { method: 'GET', path: "/api/v2/admin/audit/{id}" },
   "getCall": { method: 'GET', path: "/api/v2/calls/{id}" },
@@ -67,6 +70,7 @@ export const endpoints = {
   "getOperations": { method: 'GET', path: "/api/v2/admin/overview" },
   "getOrder": { method: 'GET', path: "/api/v2/orders/{id}" },
   "getPromotion": { method: 'GET', path: "/api/v2/admin/promotions/{id}" },
+  "getResetCredit": { method: 'GET', path: "/api/v2/admin/accounts/{id}/reset-credit" },
   "getSettings": { method: 'GET', path: "/api/v2/admin/settings/{section}" },
   "getTariff": { method: 'GET', path: "/api/v2/admin/groups/{id}/tariff" },
   "getWallet": { method: 'GET', path: "/api/v2/wallet" },
@@ -101,6 +105,7 @@ export const endpoints = {
   "myReferrals": { method: 'GET', path: "/api/v2/me/referrals" },
   "operatingMetrics": { method: 'GET', path: "/api/v2/admin/metrics" },
   "opsPolicy": { method: 'GET', path: "/api/v2/admin/ops/policy" },
+  "pendingRefunds": { method: 'GET', path: "/api/v2/admin/orders/{id}/refunds" },
   "previewAccounts": { method: 'POST', path: "/api/v2/admin/accounts/batch-preview" },
   "previewCleanup": { method: 'GET', path: "/api/v2/admin/ops/cleanup/preview" },
   "previewKeywords": { method: 'POST', path: "/api/v2/admin/moderation/preview" },
@@ -126,6 +131,7 @@ export const endpoints = {
   "reconcile": { method: 'GET', path: "/api/v2/admin/reconciliation" },
   "reconcileWindows": { method: 'GET', path: "/api/v2/admin/reconciliation/windows" },
   "recordPayout": { method: 'POST', path: "/api/v2/admin/affiliates/payout" },
+  "redeemResetCredit": { method: 'POST', path: "/api/v2/admin/accounts/{id}/reset-credit" },
   "redeemVoucher": { method: 'POST', path: "/api/v2/vouchers/redeem" },
   "refreshAccount": { method: 'POST', path: "/api/v2/admin/accounts/{id}/refresh" },
   "refreshAccounts": { method: 'POST', path: "/api/v2/admin/accounts/refresh" },
@@ -136,6 +142,7 @@ export const endpoints = {
   "reports": { method: 'GET', path: "/api/v2/admin/ops/reports" },
   "requestEmail": { method: 'POST', path: "/api/v2/email/requests" },
   "requestRefund": { method: 'POST', path: "/api/v2/orders/{id}/refund-requests" },
+  "resetAccountLimit": { method: 'POST', path: "/api/v2/admin/accounts/{id}/limits/{limit}/reset" },
   "resolveReview": { method: 'POST', path: "/api/v2/admin/reviews/{id}/resolve" },
   "restoreTemplate": { method: 'POST', path: "/api/v2/admin/templates/{event}/{locale}/restore" },
   "retirePromotion": { method: 'DELETE', path: "/api/v2/admin/promotions/{id}" },

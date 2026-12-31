@@ -213,6 +213,16 @@ impl Credential {
     }
 }
 
+pub async fn system_one(
+    State(app): State<Services>,
+    material: Credential,
+    headers: HeaderMap,
+    Json(request): Json<wire::native::system_one::Request>,
+) -> Result<Response> {
+    let input = request.input().ok_or(ErrorCode::InvalidInput)?;
+    run(app, headers, material, input).await
+}
+
 pub async fn infer(
     State(app): State<Services>,
     headers: HeaderMap,
@@ -678,6 +688,7 @@ pub async fn usage(
     Ok(Json(json!({
         "as_of": usage.as_of, "since": usage.since, "currency": "USD",
         "settled_calls": usage.calls, "amount": usage.amount, "limits": limits,
-        "rates":rates,"price_factor": usage.price_factor, "group_rpm": usage.rpm, "timezone": "UTC"
+        "rates": rates, "price_factor": usage.price_factor, "group_rpm": usage.rpm,
+        "timezone": "UTC", "tariff": usage.tariff
     })))
 }

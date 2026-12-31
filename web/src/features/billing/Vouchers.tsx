@@ -1,5 +1,6 @@
 import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { endpoints } from '@/api/generated/endpoints'
 import type { Schema } from '@/api/http'
 import { Choices, Clock, Command, LoadMore, Metric, PageHeader, ReadState, Records, useResource } from '@/features/ops/admin'
 import { Button } from '@/shared/ui/Button'
@@ -36,6 +37,9 @@ function Directory() {
   const active = list.data?.items.filter(v => v.state === 'active' && selected.includes(v.id)) ?? []
   const page = (key: string) => { setCursor(key); setSelected([]) }
   return <>
+    <a className="inline-flex min-h-touch items-center underline" download href={endpoints.exportVouchers.path}>
+      {t('downloadRecords')} ↓
+    </a>
     <ReadState query={counts} />
     {counts.data && <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
       {(['total','used','expired','revoked'] as const).map(k => <Metric key={k} label={t(k)}>{counts.data?.[k]}</Metric>)}

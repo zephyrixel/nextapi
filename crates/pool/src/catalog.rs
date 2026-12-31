@@ -91,10 +91,6 @@ pub enum CatalogError {
     Unavailable,
 }
 
-pub fn validate(_change: Change, _current: &Snapshot) -> Result<RevisionPlan, Violations> {
-    todo!()
-}
-
 pub trait CatalogStore: Send + Sync {
     fn snapshot(
         &self,

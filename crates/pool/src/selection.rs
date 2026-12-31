@@ -7,6 +7,7 @@ pub struct OptionState {
     pub enabled: bool,
     pub ceiling: u32,
     pub in_use: u32,
+    pub cost: i128,
 }
 
 pub struct Selection {
@@ -34,10 +35,12 @@ impl Selection {
 }
 
 pub fn select(resources: &mut [OptionState], binding: Option<AccountId>) -> Selection {
-    // Compare rational utilization exactly. A full account can still be queued.
+    // Load comes first. Break equal utilization by quoted cost, then by
+    // stable identity. A full account can still be queued.
     resources.sort_unstable_by(|a, b| {
         (u64::from(a.in_use) * u64::from(b.ceiling.max(1)))
             .cmp(&(u64::from(b.in_use) * u64::from(a.ceiling.max(1))))
+            .then(a.cost.cmp(&b.cost))
             .then(a.account.cmp(&b.account))
     });
     let mut result = Selection {
@@ -64,12 +67,21 @@ mod tests {
             enabled,
             ceiling: 2,
             in_use: 1,
+            cost: 10,
         };
         let mut accounts = [make(3, false), make(2, true), make(1, true)];
         let first = select(&mut accounts, None).candidates;
         accounts.reverse();
         assert_eq!(first, select(&mut accounts, None).candidates);
         assert_eq!(first[0].get(), 1);
+        let cheaper = OptionState {
+            cost: 1,
+            ..make(2, true)
+        };
+        let mut choices = [make(1, true), cheaper];
+        assert_eq!(select(&mut choices, None).candidates[0].get(), 2);
+        choices[0].in_use = 2;
+        assert_eq!(select(&mut choices, None).candidates[0].get(), 1);
         assert!(
             select(&mut accounts, Some(make(3, false).account))
                 .candidates

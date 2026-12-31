@@ -1,6 +1,4 @@
-use inference::{
-    Event, Input, MediaAction, Protocol, ResourceKind, SearchEngine, Terminal, Transport,
-};
+use inference::{Event, MediaAction, Protocol, ResourceKind, SearchEngine, Transport};
 
 /// Path information that cannot be recovered from the request body.
 pub enum EndpointAction {
@@ -65,10 +63,6 @@ pub enum DecodeError {
     InvalidTool,
 }
 
-pub fn decode(_head: RequestHead, _body: BoundedBody) -> Result<Input, DecodeError> {
-    todo!()
-}
-
 pub struct Events {
     pub items: Vec<Event>,
     pub heartbeat: bool,
@@ -79,18 +73,4 @@ pub enum Decoder {
     Responses(crate::responses::Parser),
     Messages(crate::messages::Parser),
     Gemini(crate::gemini::Parser),
-}
-
-impl Decoder {
-    pub fn new(_protocol: Protocol, _budget: DecodeBudget) -> Result<Self, DecodeError> {
-        todo!()
-    }
-
-    pub fn push(&mut self, _bytes: &[u8]) -> Result<Events, DecodeError> {
-        todo!()
-    }
-
-    pub fn finish(self) -> Result<Terminal, DecodeError> {
-        todo!()
-    }
 }

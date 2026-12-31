@@ -34,6 +34,7 @@ pub fn routes() -> Router<Services> {
 pub fn control() -> Router<Services> {
     Router::new()
         .route("/me/mcp", get(oauth::connections))
+        .route("/me/mcp/revoked", delete(oauth::purge))
         .route("/me/mcp/{id}", delete(oauth::remove))
         .route("/me/mcp/consent", post(oauth::consent))
 }

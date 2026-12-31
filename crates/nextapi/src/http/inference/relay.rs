@@ -35,7 +35,6 @@ impl From<Failure> for Interrupted {
     fn from(error: Failure) -> Self {
         match error {
             Failure::Content => Self::new(Proof::Rejected, "content", ErrorCode::Forbidden),
-            Failure::JobFailed => Self::new(Proof::Rejected, "media_rejected", ErrorCode::Upstream),
             Failure::NotSent => Self::new(Proof::NotSent, "connect", ErrorCode::Unavailable),
             Failure::Forbidden => {
                 Self::new(Proof::Rejected, "model_permission", ErrorCode::Upstream)
@@ -198,12 +197,10 @@ impl Call {
                 *sent = true;
                 use wire::native::action::Kind;
                 let result = match &self.input {
-                    Input::Action(a) if matches!(a.kind, Kind::Tts | Kind::Stt | Kind::Video) => {
-                        client
-                            .media(&tokens, request, a)
-                            .await
-                            .map(|(body, n)| Source::Product(body, n))
-                    }
+                    Input::Action(a) if matches!(a.kind, Kind::Tts | Kind::Stt) => client
+                        .media(&tokens, request, a)
+                        .await
+                        .map(|(body, n)| Source::Product(body, n)),
                     Input::Action(a) if a.kind == Kind::Realtime => client
                         .realtime(&tokens, request.upstream())
                         .await
@@ -222,7 +219,10 @@ impl Call {
                         Failure::RateLimited(seconds) => {
                             Some(Pause::Limited(seconds.unwrap_or(30)))
                         }
-                        Failure::Unavailable(_) | Failure::Timeout => Some(Pause::Unavailable),
+                        Failure::Unavailable(seconds) => {
+                            Some(Pause::Unavailable(seconds.unwrap_or(30)))
+                        }
+                        Failure::Timeout => Some(Pause::Unavailable(30)),
                         Failure::Rejected => {
                             let _ = self
                                 .app
@@ -234,10 +234,16 @@ impl Call {
                         _ => None,
                     };
                     if let Some(pause) = pause {
+                        let model = &self.plan.route().model;
+                        let affected = if matches!(pause, Pause::Limited(_)) {
+                            client.limited_models(model)
+                        } else {
+                            vec![model.clone()]
+                        };
                         let _ = self
                             .app
                             .store
-                            .pause_model(account.get(), generation, &self.plan.route().model, pause)
+                            .pause_models(account.get(), generation, &affected, pause)
                             .await;
                     }
                 }
@@ -272,27 +278,42 @@ impl Call {
         sent: &mut bool,
     ) -> Result<(Vec<u8>, chat::Usage), Interrupted> {
         let lease = permit.lease();
-        let mut source = self.open(permit, sent).await?;
+        // A streaming response must produce an actual protocol frame. Headers
+        // and empty keepalives alone cannot renew the first-output deadline.
+        let end = self.started + Duration::from_secs(120);
+        let first = if self.input.stream() || self.audio.is_some() {
+            (Instant::now() + Duration::from_secs(60)).min(end)
+        } else {
+            end
+        };
+        let mut source = timeout_at(first, self.open(permit, sent))
+            .await
+            .map_err(|_| Interrupted::from(Failure::Timeout))??;
         if let Some(t) = &self.timing {
             t.upstream_open.get_or_init(Instant::now);
         }
+        // Sending microphone frames does not count as upstream activity.
+        let mut deadline = first;
         loop {
             let part = match &mut source {
-                Source::Exchange(exchange) => exchange.next(&self.input).await.map_err(|_| {
-                    if exchange.refused() {
-                        Interrupted::new(
-                            if *bound {
-                                Proof::Unknown
-                            } else {
-                                Proof::Rejected
-                            },
-                            "content",
-                            ErrorCode::Forbidden,
-                        )
-                    } else {
-                        Interrupted::unknown("incomplete")
-                    }
-                })?,
+                Source::Exchange(exchange) => timeout_at(deadline, exchange.next(&self.input))
+                    .await
+                    .map_err(|_| Interrupted::from(Failure::Timeout))?
+                    .map_err(|_| {
+                        if exchange.refused() {
+                            Interrupted::new(
+                                if *bound {
+                                    Proof::Unknown
+                                } else {
+                                    Proof::Rejected
+                                },
+                                "content",
+                                ErrorCode::Forbidden,
+                            )
+                        } else {
+                            Interrupted::unknown("incomplete")
+                        }
+                    })?,
                 Source::Product(body, n) => Part::Final {
                     body: std::mem::take(body),
                     units: wire::native::action::units(*n),
@@ -305,8 +326,11 @@ impl Call {
                         .lock()
                         .await;
                     tokio::select! {
-                        frame=input.recv()=>{
-                            voice.send(frame.ok_or_else(||Interrupted::unknown("client_gone"))?).await?;
+                        _ = sleep_until(deadline) => return Err(Failure::Timeout.into()),
+                        frame = input.recv() => {
+                            let frame = frame.ok_or_else(|| Interrupted::unknown("client_gone"))?;
+                            timeout_at(deadline, voice.send(frame))
+                                .await.map_err(|_| Interrupted::from(Failure::Timeout))??;
                             continue
                         }
                         result=voice.next()=>{
@@ -334,6 +358,7 @@ impl Call {
             }
             match part {
                 Part::Data(bytes) => {
+                    deadline = (Instant::now() + Duration::from_secs(50)).min(end);
                     if !matches!(
                         timeout(Duration::from_secs(5), self.output.send(Ok(bytes))).await,
                         Ok(Ok(()))

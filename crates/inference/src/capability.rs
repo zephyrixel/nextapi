@@ -1,4 +1,4 @@
-use crate::{AccessMode, Dimension, Input, OperationKind, Protocol, Transport, Unit};
+use crate::{AccessMode, Dimension, OperationKind, Protocol, Transport, Unit};
 
 use std::sync::Arc;
 
@@ -87,12 +87,4 @@ pub enum InvalidInput {
     InvalidMedia,
     InvalidLimit,
     Empty,
-}
-
-pub fn requirements(_input: &Input) -> Result<Requirements, InvalidInput> {
-    todo!()
-}
-
-pub fn negotiate(_need: &Requirements, _offers: &Capabilities) -> Result<Bridge, Gap> {
-    todo!()
 }

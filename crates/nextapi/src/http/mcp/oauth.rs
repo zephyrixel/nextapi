@@ -250,6 +250,12 @@ pub(super) async fn connections(
         json!({"endpoint":format!("{}/api/v2/mcp",app.origin),"connections":app.store.connections(actor.id).await?,"scopes":tools::names().into_iter().filter(|s|actor.admin||!s.starts_with("admin_")).collect::<Vec<_>>()}),
     ))
 }
+pub(super) async fn purge(State(app): State<Services>, User(actor): User) -> Result<Json<Value>> {
+    Ok(Json(
+        json!({"removed":app.store.purge_mcp(actor.id).await?}),
+    ))
+}
+
 pub(super) async fn remove(
     State(app): State<Services>,
     User(actor): User,

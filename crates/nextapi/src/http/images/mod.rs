@@ -21,6 +21,9 @@ pub struct Generation {
     source: Option<Vec<u8>>,
 }
 
+pub(crate) const MAX_IMAGES: u8 = 4;
+pub(crate) const MAX_PROMPT_BYTES: usize = 4096;
+
 async fn submit(
     app: &Services,
     headers: &HeaderMap,
@@ -28,9 +31,9 @@ async fn submit(
     body: Generation,
 ) -> Result<i64> {
     let count = body.n.unwrap_or(1);
-    if !(1..=4).contains(&count)
+    if !(1..=MAX_IMAGES).contains(&count)
         || body.prompt.trim().is_empty()
-        || body.prompt.len() > 4096
+        || body.prompt.len() > MAX_PROMPT_BYTES
         || body.prompt.chars().any(char::is_control)
         || body.size.as_deref().is_some_and(|s| s != "1024x1024")
     {

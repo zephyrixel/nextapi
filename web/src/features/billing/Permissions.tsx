@@ -9,7 +9,7 @@ const scopes = [
   ['read_orders', 'order_instance_ids'], ['reconcile', 'reconciliation_owner_ids'],
 ] as const
 
-const extraScopes = ['affiliates', 'payout', 'profiles', 'moderation', 'purge_events', 'operations', 'analytics']
+const extraScopes = ['approve_refund', 'affiliates', 'payout', 'profiles', 'moderation', 'purge_events', 'operations', 'analytics']
 
 export function Permissions({ user }: { user: Schema['UserRow'] }) {
   const { t } = useTranslation('billing')
@@ -22,6 +22,7 @@ export function Permissions({ user }: { user: Schema['UserRow'] }) {
         if (ids.some(id => !/^[1-9]\d*$/.test(id))) return null
         if (ids.length) { body.actions.push(action); body[field] = ids }
       }
+      if (data.has('approve_refund') && !body.order_instance_ids) return null
       if (data.has('review')) {
         if (!body.review_group_ids) return null
         body.actions.push('review')

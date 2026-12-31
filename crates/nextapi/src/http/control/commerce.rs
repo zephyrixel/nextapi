@@ -398,3 +398,37 @@ pub async fn wallet(State(app): State<Services>, User(actor): User) -> Result<Js
         currency: "USD".into(),
     }))
 }
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct PendingRefund {
+    id: String,
+    amount: Tender,
+    reason: String,
+}
+
+#[utoipa::path(get,path="/api/v2/admin/orders/{id}/refunds",operation_id="pendingRefunds",
+params(("id"=String,Path)),responses((status=200,body=Vec<PendingRefund>),(status="default",body=ErrorEnvelope)))]
+pub async fn pending_refunds(
+    State(app): State<Services>,
+    User(actor): User,
+    Path(order): Path<i64>,
+) -> Result<Json<Vec<PendingRefund>>> {
+    actor.require("read_orders")?;
+    actor.require("approve_refund")?;
+    Ok(Json(
+        app.store
+            .pending_refunds(&actor, order)
+            .await?
+            .into_iter()
+            .map(|(id, minor, reason)| PendingRefund {
+                id: id.to_string(),
+                amount: Tender {
+                    minor_units: minor.to_string(),
+                    currency: "USD".into(),
+                    scale: 2,
+                },
+                reason,
+            })
+            .collect(),
+    ))
+}

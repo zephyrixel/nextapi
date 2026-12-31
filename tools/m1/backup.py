@@ -39,6 +39,18 @@ def exercise():
 
         assert json.loads(run("health")) == dict(healthy=True, schema=db.execute(
             "SELECT max(version) FROM _sqlx_migrations").fetchone()[0])
+        # Switch actual libpq service profiles without changing the archive directory.
+        db.execute("CREATE DATABASE secondary")
+        configs = work/"services"
+        configs.write_text("[primary]\ndbname=postgres\n[alternate]\ndbname=secondary\n")
+        configs.chmod(0o644)
+        env.update(PGSERVICEFILE=str(configs), PGSERVICE="alternate")
+        del env["PGDATABASE"]
+        run("health", ok=False)
+        env["PGSERVICE"] = "primary"
+        assert json.loads(run("health"))["healthy"]
+        del env["PGSERVICE"]
+        env["PGDATABASE"] = "postgres"
         root.chmod(0o755)
         run("health", ok=False)
         root.chmod(0o700)

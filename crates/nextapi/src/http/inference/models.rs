@@ -54,7 +54,7 @@ async fn discovery(
     } else if codex {
         &["responses"]
     } else {
-        &["chat", "responses", "messages", "embeddings"]
+        &["chat", "responses", "messages", "embeddings", "systemone"]
     };
     let mut data = Vec::new();
     for row in models {

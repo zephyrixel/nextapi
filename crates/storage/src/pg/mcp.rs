@@ -136,6 +136,23 @@ impl PgStore {
         WHERE g.user_id=$1 AND g.revision=u.revision AND g.generation=u.password_generation AND g.revoked_at IS NULL AND g.expires_at>now()
           AND (access_hash IS NOT NULL OR code_until>now()) ORDER BY g.id DESC").bind(user).fetch_all(&self.ordinary).await?)
     }
+    // Revocation and audit are permanent. Remove only expired display material
+    // and the associated rotation/session data, scoped to this principal.
+    pub async fn purge_mcp(&self, owner: i64) -> Result<i64> {
+        Ok(sqlx::query_scalar(
+            "WITH removed AS (
+              DELETE FROM mcp_grants WHERE user_id=$1 AND revoked_at <
+              now()-(SELECT make_interval(days=>retention_days) FROM ops_policy)
+              RETURNING id
+            ), logged AS (
+              INSERT INTO audit(actor,action,subject) SELECT $1,'mcp_purge',id FROM removed
+            ) SELECT count(*) FROM removed",
+        )
+        .bind(owner)
+        .fetch_one(&self.ordinary)
+        .await?)
+    }
+
     pub async fn revoke_mcp(
         &self,
         owner: Option<(i64, i64)>,

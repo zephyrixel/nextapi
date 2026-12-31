@@ -286,7 +286,11 @@ async def check(upstream, admin, buyer, db, platform):
         compressed = {**headers, "Content-Encoding": "gzip", "Content-Type": "application/json"}
         async with client.post(endpoint, headers=compressed, data=gzip.compress(b" " * 262145)) as res:
             assert res.status == 413
-        async with client.post(endpoint, headers=compressed, data=gzip.compress(json.dumps(dict(body, model="absent")).encode())) as res:
+        packed = gzip.compress(json.dumps(dict(body, model="absent")).encode())
+        async def fragments():
+            for offset in range(0, len(packed), 7):
+                yield packed[offset:offset+7]
+        async with client.post(endpoint, headers=compressed, data=fragments()) as res:
             assert res.status == 422
         for extra, modified, expected in [
             ({"Origin": "https://other.invalid"}, body, 403),
@@ -419,6 +423,12 @@ async def shutdown(upstream, admin, buyer, db, pid, credentials):
         active = db.execute("""SELECT c.id,g.id,g.revision FROM calls c JOIN grants g ON g.id=c.grant_id
                              WHERE c.state='running'""").fetchall()
         assert len(active) == 2
+        for account, _ in credentials.values():
+            path = "admin/accounts/"+account
+            current = await admin.api(path)
+            disabled = await admin.api(path, dict(enabled=False), method="PATCH", rev=current["revision"])
+            assert not disabled["enabled"]
+            await admin.api(path+"/authorization", method="DELETE", status=204)
         for _, grant, revision in active:
             await buyer.api("keys/"+str(grant), method="DELETE", rev=str(revision), status=204)
         async with client.get(origin+"/v1/usage", headers=headers) as response:

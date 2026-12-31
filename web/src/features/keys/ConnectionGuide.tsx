@@ -9,9 +9,13 @@ export function ConnectionGuide() {
   const endpoint = new URL(path, location.origin).href
   const command = platform === 'windows' ? `$env:OPENAI_BASE_URL = "${endpoint}"` : `export OPENAI_BASE_URL="${endpoint}"`
   const filename = platform === 'windows' ? 'endpoint.ps1' : 'endpoint.sh'
+  const table = ['client,base_url', 'OpenAI,' + location.origin + '/v1', 'Codex,' + location.origin + '/backend-api/codex'].join('\r\n')
   return <section className="panel grid min-w-0 gap-3">
     <h2 className="text-lg font-semibold">{t('guide')}</h2>
     <p className="text-sm text-muted-foreground">{t('configure')}</p>
+    <ol className="list-decimal space-y-1 pl-5 text-sm">
+      <li>{t('stepEndpoint')}</li><li>{t('stepEnv')}</li><li>{t('stepCheck')}</li>
+    </ol>
     <Field label={t('endpoint')} control={<select className="control" value={path} onChange={e => setPath(e.target.value)}>
       <option value="/v1">OpenAI</option>
       <option value="/backend-api/codex">Codex</option>
@@ -23,5 +27,7 @@ export function ConnectionGuide() {
     <code className="select-all break-all">{command}</code>
     <a download={filename} href={'data:text/plain;charset=utf-8,' + encodeURIComponent(command + '\n')}
       className="w-fit">{filename} ↓</a>
+    <a className="w-fit" href={'data:text/csv;charset=utf-8,' + encodeURIComponent(table)}
+      download="endpoints.csv">{t('downloadEndpoints')} ↓</a>
   </section>
 }

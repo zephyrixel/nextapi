@@ -189,6 +189,50 @@ impl PgStore {
 }
 
 impl PgStore {
+    /// Start a new generation. Old windows, pending holds and settlement
+    /// references remain attached to the generation that admitted the call.
+    pub async fn account_limits(&self, account: i64) -> Result<Vec<(i64, String, String)>> {
+        Ok(sqlx::query_as(
+            "SELECT id,dimension,ceiling::text FROM hard_limits
+             WHERE scope_kind='account' AND scope_id=$1 ORDER BY dimension",
+        )
+        .bind(account)
+        .fetch_all(&self.ordinary)
+        .await?)
+    }
+
+    pub async fn reset_account_limit(
+        &self,
+        cmd: Command,
+        revision: i64,
+        account: i64,
+        previous: i64,
+    ) -> Result<i64> {
+        let mut w = self.begin_admin(cmd, revision).await?;
+        if w.fresh {
+            sqlx::query("SELECT resource_id FROM capacity WHERE kind='account' AND resource_id=capacity_owner($1) FOR UPDATE")
+                .bind(account).fetch_one(&mut *w.tx).await?;
+            sqlx::query(
+                "UPDATE hard_limits SET id=$3,anchor=clock_timestamp()
+                WHERE id=$1 AND scope_kind='account' AND scope_id=$2 RETURNING id",
+            )
+            .bind(previous)
+            .bind(account)
+            .bind(w.id)
+            .fetch_optional(&mut *w.tx)
+            .await?
+            .ok_or(Error::Stale)?;
+            sqlx::query(
+                "INSERT INTO audit(actor,action,subject) VALUES($1,'account_quota_reset',$2)",
+            )
+            .bind(w.command.actor)
+            .bind(account)
+            .execute(&mut *w.tx)
+            .await?;
+        }
+        w.commit().await
+    }
+
     pub async fn add_limit(
         &self,
         cmd: Command,

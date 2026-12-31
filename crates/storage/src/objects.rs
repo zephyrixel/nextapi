@@ -47,26 +47,3 @@ pub enum ObjectError {
     Unavailable,
     TooLarge,
 }
-
-impl crate::PgStore {
-    pub async fn authorize_object(
-        &self,
-        _grant: access::Grant,
-        _id: u64,
-        _purpose: Purpose,
-    ) -> Result<AuthorizedObject, ObjectError> {
-        todo!()
-    }
-}
-
-impl ObjectStore {
-    pub async fn open(&self, _object: AuthorizedObject) -> Result<BoundedStream, ObjectError> {
-        todo!()
-    }
-}
-
-impl BoundedStream {
-    pub async fn next(&mut self) -> Result<Option<Box<[u8]>>, ObjectError> {
-        todo!()
-    }
-}

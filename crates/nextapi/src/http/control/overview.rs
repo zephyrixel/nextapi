@@ -48,6 +48,7 @@ pub struct Membership {
 pub struct Workspace {
     as_of: String,
     groups: Vec<Membership>,
+    platform_quotas: Vec<serde_json::Value>,
     /// UTC today and six preceding days. Null day and model denotes the total.
     usage: Vec<Bucket>,
 }
@@ -62,6 +63,7 @@ pub struct AccountActivity {
     rejected: i64,
     unknown: i64,
     tokens: String,
+    cost_usd: String,
     p95_ms: Option<i64>,
     health: Option<String>,
     checked_at: Option<String>,
@@ -122,11 +124,13 @@ pub enum RateChange {
     responses((status=200,body=Workspace),(status="default",body=ErrorEnvelope)))]
 pub async fn workspace(State(app): State<Services>, User(actor): User) -> Result<Json<Workspace>> {
     let at = Utc::now();
-    let (groups, usage) = tokio::try_join!(
+    let (groups, platform_quotas, usage) = tokio::try_join!(
         app.store.user_groups(actor.id),
+        app.store.platform_quotas(actor.id),
         app.store.usage_buckets(Some(actor.id), at)
     )?;
     Ok(Json(Workspace {
+        platform_quotas,
         as_of: at.to_rfc3339(),
         groups: groups
             .into_iter()
@@ -149,28 +153,13 @@ pub async fn operations(State(app): State<Services>, Admin(_): Admin) -> Result<
     let at = Utc::now();
     let (usage, accounts, cashflow) = tokio::try_join!(
         app.store.usage_buckets(None, at),
-        app.store.activity(at),
+        app.store.activity(at, &[]),
         app.store.payment_totals(at)
     )?;
     Ok(Json(Operations {
         as_of: at.to_rfc3339(),
         usage: usage.into_iter().map(Into::into).collect(),
-        accounts: accounts
-            .into_iter()
-            .map(|a| AccountActivity {
-                id: a.id.to_string(),
-                name: a.name,
-                active: a.active,
-                capacity: a.capacity,
-                attempts: a.attempts,
-                rejected: a.rejected,
-                unknown: a.unknown,
-                p95_ms: a.p95_ms,
-                health: a.health,
-                checked_at: a.checked_at.map(|t| t.to_rfc3339()),
-                tokens: a.units,
-            })
-            .collect(),
+        accounts: accounts.into_iter().map(AccountActivity::from).collect(),
         cashflow: cashflow
             .into_iter()
             .map(|c| Cashflow {
@@ -259,4 +248,43 @@ pub async fn set_rpm(
         .change_rpm(cmd, actor.revision, group, rpm)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+impl From<storage::pg::overview::ProviderActivity> for AccountActivity {
+    fn from(a: storage::pg::overview::ProviderActivity) -> Self {
+        Self {
+            id: a.id.to_string(),
+            name: a.name,
+            active: a.active,
+            capacity: a.capacity,
+            attempts: a.attempts,
+            rejected: a.rejected,
+            unknown: a.unknown,
+            p95_ms: a.p95_ms,
+            health: a.health,
+            checked_at: a.checked_at.map(|t| t.to_rfc3339()),
+            tokens: a.units,
+            cost_usd: a.cost,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Accounts {
+    ids: String,
+}
+
+#[utoipa::path(get,path="/api/v2/admin/accounts/activity",operation_id="accountActivity",
+    params(("ids"=String,Query)),responses((status=200,body=Vec<AccountActivity>),(status="default",body=ErrorEnvelope)))]
+pub async fn activity(
+    State(app): State<Services>,
+    Admin(_): Admin,
+    Query(q): Query<Accounts>,
+) -> Result<Json<Vec<AccountActivity>>> {
+    let accounts = q.ids.split(',').map(id).collect::<Result<Vec<_>>>()?;
+    if accounts.len() > 100 {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let rows = app.store.activity(Utc::now(), &accounts).await?;
+    Ok(Json(rows.into_iter().map(Into::into).collect()))
 }

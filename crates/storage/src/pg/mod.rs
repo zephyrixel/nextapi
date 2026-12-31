@@ -36,6 +36,7 @@ pub mod proxies;
 pub mod rebuild;
 mod recovery;
 mod refunds;
+pub mod resets;
 pub mod routing;
 pub mod runs;
 pub mod search;

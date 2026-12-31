@@ -1,4 +1,4 @@
-use inference::{Event, Prepared, Protocol, Target, Transport};
+use inference::{Protocol, Transport};
 
 pub struct Payload {
     pub operation: inference::OperationKind,
@@ -31,12 +31,4 @@ pub enum EncodeError {
     InvalidEvent,
     InvalidExtension,
     AlreadyEnded,
-}
-
-pub fn encode_request(_target: &Target, _input: &Prepared) -> Result<Payload, EncodeError> {
-    todo!()
-}
-
-pub fn encode(_plan: &ReplyPlan, _event: &Event) -> Result<Frames, EncodeError> {
-    todo!()
 }

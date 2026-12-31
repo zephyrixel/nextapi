@@ -208,5 +208,11 @@
   "confirmValues": "保存用户 #{{id}} 的资料变更？",
   "clearValue": "清空已有内容并保存将删除该值。",
   "recordPayout": "登记线下付款",
-  "fieldName": "字段名称"
+  "fieldName": "字段名称",
+  "downloadRecords": "下载全部兑换记录（NDJSON）",
+  "approve_refund": "审批退款",
+  "pendingRefunds": "待审批退款",
+  "approvalReason": "审批理由",
+  "submittedRefund": "已提交退款，请核对渠道结果。",
+  "refundConfirm": "订单 #{{order}} 的申请 #{{request}} 将退还 {{amount}}，确认提交？"
 }

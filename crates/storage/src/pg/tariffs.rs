@@ -126,10 +126,8 @@ impl PgStore {
                 .await?
                 .ok_or(Error::Invalid)?;
             }
-            sqlx::query("UPDATE groups SET revision=revision+1 WHERE id=$1")
-                .bind(group)
-                .execute(&mut *w.tx)
-                .await?;
+            // Tariffs have their own revision. Changing the routing revision
+            // here would invalidate an in-flight retry with a frozen quote.
         }
         w.commit().await
     }

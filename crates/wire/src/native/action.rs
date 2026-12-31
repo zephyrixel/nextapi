@@ -24,9 +24,9 @@ pub enum Search {
 pub enum Kind {
     Tts,
     Stt,
-    Video,
     Realtime,
     Interaction,
+    SystemOne,
     Cache(Cache),
     Search(Search),
 }
@@ -35,8 +35,8 @@ impl Kind {
         match self {
             Self::Tts => "tts",
             Self::Stt => "stt",
-            Self::Video => "video",
             Self::Realtime => "realtime",
+            Self::SystemOne => "systemone",
             Self::Interaction => "interactions",
             Self::Cache(_) => "cachedContents",
             Self::Search(Search::Alpha) => "alpha_search",
@@ -87,9 +87,8 @@ impl Action {
                 .ok()
                 .filter(|n| (1..=10000).contains(n)),
             Kind::Stt => Some(600000),
-            Kind::Video => self.seconds.checked_mul(1000),
             Kind::Realtime => Some(120000),
-            Kind::Interaction => Some(context),
+            Kind::Interaction | Kind::SystemOne => Some(context),
             Kind::Cache(_) => Some(
                 self.stored_tokens
                     .unwrap_or(context)
@@ -102,7 +101,6 @@ impl Action {
     pub fn request(&self, upstream: &str) -> Option<Value> {
         let mut body = self.body.clone();
         match self.kind {
-            Kind::Video => body["model"] = upstream.into(),
             Kind::Realtime | Kind::Stt | Kind::Tts => {}
             Kind::Interaction => {
                 body["model"] = upstream.into();
@@ -112,7 +110,7 @@ impl Action {
             }
             Kind::Cache(Cache::Create) => body["model"] = format!("models/{upstream}").into(),
             Kind::Cache(_) => {}
-            Kind::Search(Search::Alpha) => body["model"] = upstream.into(),
+            Kind::SystemOne | Kind::Search(Search::Alpha) => body["model"] = upstream.into(),
             Kind::Search(kind) if !self.proxy => {
                 let tool = if kind == Search::X {
                     "x_search"
@@ -209,7 +207,14 @@ impl Parser {
             return Err(Error::Malformed);
         }
         let usage = match a.kind {
-            Kind::Stt | Kind::Video | Kind::Tts | Kind::Realtime => return Err(Error::Unsupported),
+            Kind::Stt | Kind::Tts | Kind::Realtime => return Err(Error::Unsupported),
+            Kind::SystemOne => {
+                if doc["model"] != self.upstream {
+                    return Err(Error::ModelConflict);
+                }
+                doc["model"] = a.model.clone().into();
+                super::system_one::usage(&a.body, &doc).ok_or(Error::Malformed)?
+            }
             Kind::Interaction => {
                 if doc["model"] != self.upstream {
                     return Err(Error::ModelConflict);

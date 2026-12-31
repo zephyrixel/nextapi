@@ -122,5 +122,24 @@
   "changeFilters": "Change filters",
   "newTemplate": "Create template",
   "applyTemplate": "Apply template",
-  "confirmTemplate": "Apply {{name}} to account #{{id}} and check it every {{seconds}} seconds?"
+  "confirmTemplate": "Apply {{name}} to account #{{id}} and check it every {{seconds}} seconds?",
+  "setupOnly": "Inference-only authorization · {{name}}",
+  "checkCredit": "Check Claude reset credits",
+  "availableCredit": "Available resets · {{count}}",
+  "useCredit": "Use one provider reset",
+  "creditConfirm": "Spend one Claude reset on account #{{id}}? Local limits will stay unchanged.",
+  "creditChecked": "Redemption status received",
+  "creditResult": {
+    "reset": "Provider limits reset.",
+    "review": "Unconfirmed. Check with the provider before taking further action.",
+    "ineligible": "This account is ineligible.",
+    "not_limited": "The provider limit has not been reached.",
+    "cooldown": "The provider cooldown is active.",
+    "already_used": "This credit has already been used."
+  },
+  "inUse": "In use",
+  "attempts": "Attempts",
+  "localLimit": "Local account limits",
+  "resetLocal": "Reset local limit",
+  "confirmLocal": "Reset the {{period}} window for account #{{id}} with a limit of {{amount}} USD? Provider credits stay unchanged."
 }

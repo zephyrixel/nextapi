@@ -1,6 +1,7 @@
 //! One-time authorization flows and identity callbacks.
 pub(crate) mod checks;
 pub(super) mod options;
+pub(crate) mod resets;
 use super::{
     common::*,
     control::identity,

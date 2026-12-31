@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub mod action;
 pub mod embeddings;
 pub mod generate;
+pub mod system_one;
 
 pub enum Input {
     Action(Box<action::Action>),

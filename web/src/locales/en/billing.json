@@ -208,5 +208,11 @@
   "confirmValues": "Save profile changes for user #{{id}}?",
   "clearValue": "Clear a value and save to delete it.",
   "recordPayout": "Record offline payout",
-  "fieldName": "Field name"
+  "fieldName": "Field name",
+  "downloadRecords": "Download all voucher records (NDJSON)",
+  "approve_refund": "Approve refund",
+  "pendingRefunds": "Pending refund requests",
+  "approvalReason": "Approval reason",
+  "submittedRefund": "Refund submitted. Check the processor result.",
+  "refundConfirm": "Approve refund #{{request}} for {{amount}} on order #{{order}}?"
 }

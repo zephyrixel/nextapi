@@ -110,11 +110,27 @@ async def exercise(provider, platform, db, admin, buyer, user):
                          WHERE p.group_id=%s""",(group,)).fetchall() == [(basis,"internal")]
     sealed,=db.execute("SELECT sealed FROM conversation_history WHERE call_id=%s",(first["id"],)).fetchone()
     assert provider.signature.encode() not in sealed and provider.sealed.encode() not in sealed
-    db.execute("UPDATE conversation_history SET expires_at=now() WHERE call_id=%s",(first["id"],))
-    if platform=="openai":
-        await send("responses/compact",compact,422)
-    else:
-        await send("messages",later,422)
+    # A probe renews the lease, while a new grant changes the upstream owner.
+    def identity():
+        return db.execute("SELECT binding_id,generation FROM account_authorizations WHERE account_id=%s",
+                          (account,)).fetchone()
+
+    path, continuation = ("responses/compact", compact) if platform == "openai" else ("messages", later)
+    binding, generation = identity()
+    await admin.api("admin/accounts/"+account+"/health", {})
+    current, renewed = identity()
+    assert current == binding and renewed != generation
+    await send(path, continuation)
+    count = len(provider.sent)
+    db.execute("UPDATE conversation_history SET expires_at=now() WHERE call_id=%s", (first["id"],))
+    await send(path, continuation, 422)
+    db.execute("UPDATE conversation_history SET expires_at=now()+interval '5 minutes' WHERE call_id=%s",
+               (first["id"],))
+    await authorize(provider, admin, platform, "account", account=account)
+    await admin.api("admin/accounts/"+account+"/health", {})
+    assert identity()[0] != binding
+    await send(path, continuation, 422)
+    assert len(provider.sent) == count
 
 
 async def main():
@@ -134,9 +150,9 @@ async def main():
                                 reason="context"),status=201)
                 for platform in ("openai","claude"):
                     await exercise(provider,platform,db,admin,buyer,user)
-                assert db.execute("SELECT count(*),sum(units) FROM calls WHERE state='settled'").fetchone()==(6,48)
-                assert Decimal((await buyer.api("wallet"))["booked"])==9952
-                print("Context ownership, native compact, signed thinking, cache accounting and expiry passed")
+                assert db.execute("SELECT count(*),sum(units) FROM calls WHERE state='settled'").fetchone()==(8,64)
+                assert Decimal((await buyer.api("wallet"))["booked"])==9936
+                print("Context ownership across probes and reauthorization, native compact, signed thinking, cache accounting and expiry passed")
     finally:
         await runner.cleanup()
 
