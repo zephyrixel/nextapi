@@ -12,15 +12,9 @@
 
 `storage/src/pg/` 的 50 个文件为同一 `PgStore` 定义了 72 个 `impl` 块，共 335 个带 `self` 的方法（331 个公开）和 9 个关联函数。拆文件没有缩小依赖面，订单、调度、媒体等调用方仍依赖同一具体类型。见 `pg/mod.rs:55`、`nextapi/src/main.rs:37`。
 
-### 2. 七个领域接口没有生产实现（推测性通用）
+### 2. 七个领域接口没有生产实现（C8、D1–D6 已收敛）
 
-[存储设计](05-implementation/crates/storage.md#具体类型与端口)列出的 `IdentityStore`、`LedgerStore`、`CatalogStore`、`WaitRoom`、`Orders`、`MediaJobs`、`Runs` 均无生产实现。业务入口直接调用具体方法，领域命令变更时这些调用仍可通过编译。
-
-| 领域契约 | 实际调用 |
-| --- | --- |
-| `Orders::place(Place)` | `PgStore::place_order` 接收通用命令、支付方式和报价列表。见 `pg/orders.rs:27` |
-| `Runs::admit(Admission)` | `PgStore::admit` 接收计划、旧租约和计时对象。见 `pg/runs.rs:182` |
-| `WaitRoom::join(WaitPlan)` | `RedisWaitRoom::join` 接收资源号、调用号和时长。见 `storage/src/redis.rs:142` |
+[存储设计](05-implementation/crates/storage.md#具体类型与端口)原列的七个接口中，仅保留排队端口 `pool::WaitRoom`，由 Redis 实现。运行、身份、目录、调账、下单和媒体交接由[实际能力](14-refactor/dependencies.md)承接。支付与媒体完整生命周期的编排仍在 D7、D8 范围内。
 
 ### 3. 预留和结算另有一套生产实现（领域逻辑分叉）
 
@@ -52,7 +46,7 @@
 
 ### 10. 调度决策分散在多个模块（模块边界）
 
-`pg/catalog.rs:560` 排序候选，`http/inference/routing.rs:241` 按路由重排，`pg/dispatch.rs:115` 再处理利润和亲和性。最终顺序依赖 `http/inference.rs:409` 的调用次序，单看 `pool` 的选择逻辑无法确定实际首选账号。
+C10、D1 已将账号排序、路由优先级、利润过滤和亲和选择收敛到 [pool](../crates/pool/src/selection.rs)。[混合平台用例](../tools/m1/p2_routing.py) 对照预览顺序和实际执行账号。规则匹配、部署可用性和准入复核仍分属不同模块。
 
 ### 11. 分组调度约束跨层重复（领域建模）
 
@@ -94,7 +88,7 @@
 
 ### 20. 路由过滤对候选列表反复线性查找（算法复杂度）
 
-`resolve` 先按路由收集可用账号，再逐个调用 `allowed.contains` 判定排除项。即使只有一条路由且全部账号可用，排除阶段仍需O(n²) 次 ID 比较。见 `http/inference/routing.rs:241`。
+[路由解析](../crates/nextapi/src/routing.rs) 用账号到路由优先级的映射替代对候选列表的逐项扫描。`Selection::route_order` 按映射过滤和稳定排序。每个账号仍需匹配可用路由。
 
 ### 21. 准入事务可超过调度期限（超时传播）
 
@@ -150,7 +144,7 @@ Responses 和 Live 有握手限速、帧大小限制及 90 秒单次接收超时
 
 ### 33. 图片入队事务重复借用同一连接池（资源争用）
 
-`enqueue_batch` 持有普通池事务时，`catalog_for` 和 `personalize` 又分别从普通池查询。并发事务可能各持一条连接，耗尽池后同时等待第二条，直至超时。见 `pg/media.rs:33`、`pg/catalog.rs:512`、`pg/dispatch.rs:130`。
+D1 已处理。`enqueue_batch` 在同一个命令事务中读取目录、个性化、预留并入队。[隔离用例](../crates/storage/src/pg/tests.rs)只留一条可用连接，验证第二项失败全退和原操作重试成功。
 
 ### 34. 图片发送与在线推理分开计算并发（容量口径）
 

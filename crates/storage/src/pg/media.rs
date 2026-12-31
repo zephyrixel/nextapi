@@ -35,14 +35,14 @@ impl PgStore {
             Image::load(&mut w.tx, &inv, w.id, false).await?;
             return w.commit().await;
         }
-        let mut catalog = self
-            .catalog_for(
-                inv.group.get(),
-                batch.alias,
-                None,
-                gateway::meter::spec(gateway::meter::CallOperation::Image),
-            )
-            .await?;
+        let mut catalog = catalog::catalog_for(
+            &mut *w.tx,
+            inv.group,
+            batch.alias,
+            None,
+            gateway::meter::spec(gateway::meter::CallOperation::Image),
+        )
+        .await?;
         if catalog
             .basis_name
             .as_deref()
@@ -51,7 +51,7 @@ impl PgStore {
             return Err(Error::Denied);
         }
         catalog.require_provider(batch.provider);
-        self.personalize(&mut catalog, &inv, None, None).await?;
+        catalog::personalize(&mut *w.tx, &mut catalog, &inv, None, None).await?;
         let mut plan = catalog.into_plan(inv.clone(), false, 1, None)?;
         for n in 0..batch.count {
             inv.id = if n == 0 {

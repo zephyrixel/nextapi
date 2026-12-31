@@ -172,7 +172,7 @@ pub async fn live(
                 _=app.shutdown.cancelled()=>break,
                 frame=socket.recv()=>if !matches!(frame,Some(Ok(Message::Ping(_)|Message::Pong(_)))){break},
                 _=timer.tick()=>{
-                    if !app.store.session(&digest).await.is_ok_and(|v|v.admin && v.id==actor.id && v.revision==actor.revision){break}
+                    if !app.identity.load(&digest).await.is_ok_and(|v|v.admin && v.id==actor.id && v.revision==actor.revision){break}
                     let Ok(load)=app.store.load(group, &realtime).await else{break};
                     let Ok(json)=serde_json::to_string(&Snapshot::from(load)) else{break};
                     if !matches!(timeout(Duration::from_secs(2),socket.send(Message::Text(json.into()))).await,Ok(Ok(()))){break}

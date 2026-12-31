@@ -11,14 +11,14 @@
 | 编号 | 规则与现状证据 | 唯一决策者 | 唯一写入者与原子边界 | 重复语义及反例 |
 |---|---|---|---|---|
 | X1 | 命令身份、版本、作用域和同义重放，`mod::{replay,begin,begin_admin}`、`mcp::guard` | access 主体授权 | storage 命令事务 Write，查重、主体复核、业务写入、审计同提交 | 两入口同义同号只得一个结果，异义冲突，撤销委托后重放也拒绝 |
-| X2 | 主体与会话有效性，`identity::{login,session,require}`、`accounts`、`presence` | access 主体校验 | PgIdentity 的相应主体命令，凭据消费与主体变更同事务，读取无写 | 旧版本主体不得改新资料，已消费挑战不得再生效 |
+| X2 | 主体与会话有效性，`PgIdentity::load`、`access::Actor::require`、`accounts`、`presence` | access 主体校验 | PgIdentity 只读会话。凭据消费与主体变更由各写命令同事务提交 | 旧版本主体不得改新资料，已消费挑战不得再生效 |
 | A1 | 请求绑定用户、授权和分组，`runs::{authenticate,revalidate}` | access 调用资格 | PgAdmission 借 stage 在资源锁后复核，失败回滚整个准入 | 首次认证通过后撤销授权，旧计划不应获许可 |
 | A2 | 首次准入、会话轮次去重、限速，`PgAdmission::admit`、`runs::stage`、`reserve.sql`、`grok::admit` | `gateway::chat::Admit` | stage 借事务写轮次、RPM、调用、报价、预留、双槽、首尝试 | 提交未确认不签发许可。重复轮次冲突，钱不足时任何一项都不能留下 |
 | A3 | 资源所有者与并发上限，`slots::{lock,snapshot,release}`、`capacity_owner` | pool 容量判定 | slots 在准入或收尾事务按用户、升序账号锁定，同代占还 | 两子账号共用最后一槽时最多一方成功，旧代不能归还新槽 |
 | A4 | 续租时效，`PgLeases::renew` | gateway 租约规则 | PgLeases 仅用续租池，同代调用和槽一起续期 | 等锁后过期不得复活，缺槽时不得只延长调用 |
-| S1 | 模型、渠道、分组约束及候选，`catalog::catalog_for`、`routing::matching`、`inference_accounts`、`http/control/dispatch` | pool 候选资格 | PgCatalog 只读，发布约束由 update_dispatch 的版本事务写入 | 请求、策略、表列的同义限制只解释一次。未设置名单不限，空名单无候选（11） |
-| S2 | 路由优先级、倍率利润和亲和性，`catalog`、`http/inference/routing::choices`、`dispatch::personalize` | pool 候选排序 | 只读，由 gateway::Invoke 消费同一序列 | 固定精确匹配、亲和账号与亏损候选，按现有三段顺序核对首选及备选，不能各自再排（10） |
-| S3 | 满载后登记、复查与通知，`http/inference/wait`、`storage/src/redis.rs`、`http/inference::after_commit` | pool 等待计划 | RedisWaitRoom 独占票据，数据库提交后才唤醒 | 父号排队、子号通知可能只靠复查（17）。次选先空闲仍重试原计划（18），重复通知不能直接授予槽 |
+| S1 | 模型、渠道、分组约束及候选，`PgCatalog::{catalog_for,personalize}`、`routing::matching`、`inference_accounts`、`http/control/dispatch` | pool 候选资格 | PgCatalog 只读，发布约束由 update_dispatch 的版本事务写入 | 请求、策略、表列的同义限制只解释一次。未设置名单不限，空名单无候选（11） |
+| S2 | 路由优先级、倍率利润和亲和性，`PgCatalog::personalize`、`routing::Deployment::choices`、`pool::selection` | pool 候选排序 | 只读，由 gateway::Invoke 消费同一序列 | 固定精确匹配、亲和账号与亏损候选，按现有三段顺序核对首选及备选，不能各自再排（10） |
+| S3 | 满载后登记、复查与通知，`http/inference/wait`、`storage/src/redis.rs`、`http/inference::after_commit` | pool::WaitPlan | RedisWaitRoom 实现 WaitRoom 并独占票据，数据库提交后才唤醒 | 父号排队、子号通知可能只靠复查（17）。次选先空闲仍重试原计划（18），重复通知不能直接授予槽 |
 | S4 | 是否允许换号及等待，`gateway::chat::retry`、`runs::stage`、`dispatch::record_retry` | gateway::chat 重试规则 | stage 换号事务封旧尝试、还旧账号槽，满载转等待，成功时换占用并增代 | 已输出或第二代不得再换。等待重入不得重复扣 RPM 或再发首尝试 |
 | S5 | 调度事实的发布、刷新与隔离，`dispatch::refresh_candidates`、`oauth`、`monitor`、`proxies` | pool 账号可用性 | 账号维护命令按版本写事实，刷新投影不授予许可 | 旧探测结果不能覆盖新配置，缓存命中仍须准入复核 |
 
@@ -35,13 +35,13 @@
 | M3 | 钱包、有效订阅、仅计量与窗口选择，`runs::reserve`、`reserve.sql` | ledger::reserve 的 HoldPlan | reserve_funds 或 reserve_usage 按模式互斥，借 stage 锁内落实际来源、窗口与占用 | 领域预留与生产路径重叠（3）。刚好够可准入，差一单位不留占用，仅计量不冻结钱包 |
 | M4 | 增量扩额、换号和检查点，`PgHoldChanges::extend_hold`、`runs::stage` | ledger 预留变更计划 | adjust_hold 借调用锁内事务更换明细，扩额与证据同提交 | 降价不缩额，同界重放增量零，换号失败原明细仍全，终值低于已确认值拒绝 |
 | M5 | 对客金额、账号成本、资金核销，`finish::apply`、`ledger::post`、`finalize_funds` | ledger::settle 的 PostingPlan | apply 借事务按原明细核销，分录、余额及 I3 结果同提交 | 领域结算与生产路径重叠（3）。会员倍率不可算入账号成本，订阅无钱包扣款，仅计量仍有成本，同证据不得重扣 |
-| M6 | 钱包调账、对账与额度维护，`ledger::{adjust,reconcile}`、`rebuild`、`entitlements` | ledger 账务调整规则 | PgAdjustments 以 Write 记操作与分录，核对只读，窗口重建由 rebuild_window 单事务替换 | 同号异额不得覆盖，已占用额度不得被当成可用款 |
+| M6 | 钱包调账、对账与额度维护，`PgAdjustments::adjust`、`ledger::reconcile`、`rebuild`、`entitlements` | ledger 账务调整规则 | PgAdjustments 以 Write 记操作与分录，核对只读，窗口重建由 rebuild_window 单事务替换 | 同号异额不得覆盖，已占用额度不得被当成可用款 |
 
 ## 订单、支付和权益
 
 | 编号 | 规则与现状证据 | 唯一决策者 | 唯一写入者与原子边界 | 重复语义及反例 |
 |---|---|---|---|---|
-| O1 | 商品快照、方式、报价与额度，`orders::{place,place_order}`、`payments::publish_product` | commerce::PlaceOrder | PgOrders 在支付方式锁内以 Write 创建本地订单 | Orders::place 的约束由此消费。同义重放返回原单，不能重选新报价 |
+| O1 | 商品快照、方式、报价与额度，`PgOrders::place`、`payments::publish_product` | `commerce::Quote::published`、`Place::select` | PgOrders 在支付方式锁内以 Write 创建本地订单 | 同义重放返回原单，异义冲突，支付方式并发不超限 |
 | O2 | 付款、取消、过期、迟付的投影，`orders::orders`、`http/control/commerce` 与 `commerce/src/receipt.rs` | commerce::OrderState | 只读，以同一观察时刻过滤和返回 | 现状未付筛选含取消和过期，已付含迟付（4、30）。以到期瞬间和取消后付款区分 |
 | O3 | 允许取消的主体与时机，`orders::cancel_order` | commerce 订单取消规则 | PgOrders 条件写取消时间，与确认争同一订单 | 跨用户取消失败，重复取消不能抹去收款事实 |
 | O4 | 履约、赠送、佣金及撤销，`orders::{post_order,restore_fulfillment}`、`affiliates::{accrue,reverse}` | commerce 履约计划 | 订单履约执行函数借确认或恢复事务写权益和对应账项 | 一笔收款只能履约一次，重复恢复不得多发赠送或佣金 |
@@ -57,11 +57,11 @@
 
 | 编号 | 规则与现状证据 | 唯一决策者 | 唯一写入者与原子边界 | 重复语义及反例 |
 |---|---|---|---|---|
-| V1 | 图片与批次准入，`jobs::enqueue_image`、`media::enqueue_batch` | gateway::MediaJobs 入队 | 图片入队 Write 借 stage，占用、任务、还槽同提交 | 批次中途超限应整批回滚。现状持事务再调 catalog_for 和 personalize 可耗尽普通池（33） |
+| V1 | 图片与批次准入，`jobs::enqueue_image`、`media::enqueue_batch` | gateway::MediaJobs 入队 | 图片入队 Write 借 stage，占用、任务、还槽同提交 | 批次中途超限应整批回滚。目录和个性化查询共用入队事务（33） |
 | V2 | 图片领取、发送容量与发布，`media::{claim_image,publish_image}`、`nextapi/src/media.rs` | gateway::MediaJobs 图片状态机 | claim_image 先提交领取，publish_image 用结算池写结果与 I3 | 同一容量所有者发送互斥，但可与在线槽并存（34）。领取错误与空队列当前都休眠（36） |
 | V3 | 图片读取、取消、删除，`jobs::{image,act,load}`、`media::batch` | gateway::MediaJobs 图片操作 | act 借单图或批次事务，取消与调用释放同提交 | 取消已取消任务不再释放，发送中不可当排队取消，跨授权不可读 |
 | V4 | 存储可见数、启用和退役，`image_stores::PgImageStores::list`、`media::{activate_store,retire_store}` | gateway 图片存储保留规则 | PgImageStores 只读，管理命令锁定配置并检查引用后退役 | 仅剩待复核任务时列表数为零而退役冲突（35），查询不得有退役权 |
-| V5 | 视频等媒体首次提交，`production::{start_media,submitted}` | gateway::MediaJobs 提交决策 | start_media 借 stage 建任务，外部提交后仅 submitted 条件绑定远端编号 | MediaJobs::handoff 的约束在此落地。重复绑定、非运行状态均不得改号 |
+| V5 | 视频等媒体首次提交，`production::start_media`、`PgMediaJobs::handoff` | gateway::AcceptedJob | start_media 借 stage 建任务，外部接受后由 handoff 首次绑定远端编号 | 重复绑定、非运行状态均不得改号，提交未知只核实 |
 | V6 | 媒体轮询、延期及完成，`production::{poll_media,defer_media,finish_media}` | gateway::MediaJobs 轮询决策 | poll_media 原子递增领取代次，finish_media 在结算池同写结果与 I3 | 过期领取不能完成，用量不符转未知，重复轮询不得再扣 |
 | V7 | 批处理文件、远端绑定、轮询与清理，`batch::{submitted_batch,remote_batch,cleaned_batch}` | gateway::MediaJobs 批次状态机 | submitted_batch 同改调用与任务期限、远端号，文件动作锁外，结果走 V2 | 已过期不可续命，重绑失败，现状轮询失败与无任务同被忽略（36） |
 | V8 | 媒体素材、语音和原生对象归属，`production::artifact`、`voices::voice_access`、`provider_objects::lock_object` | gateway 对象访问用例 | 读无写，修改意图由对象命令占用，结果只经 I4 收尾 | 跨授权访问拒绝，重入不得覆盖另一次修改意图 |
@@ -86,7 +86,7 @@
 | 问题 | 归属与拆除条件 |
 |---|---|
 | 1 | 所有行按用例拆出，A1 对照每个方法和调用者，不能给根对象加接口后继续透传 |
-| 2 | IdentityStore → X2，LedgerStore → M6，CatalogStore → S1，WaitRoom → S3，Orders → O1，MediaJobs → V5，Runs → A2、S4、I2、I3。仅保留收窄的 WaitRoom，其余先迁反例再删 |
+| 2 | IdentityStore → X2，LedgerStore → M6，CatalogStore → S1，WaitRoom → S3，Orders → O1，MediaJobs → V5，Runs → A2、S4、I2、I3。仅保留 WaitRoom，其余约束归入实际命令和查询 |
 | 3、4 | M2–M5 的生产报价、占用和结算，I3 的持久状态及 O2 的订单投影 |
 | 10、11、17、18 | 分别见 S2、S1、S3、S3。换号的不同分支见 S4 |
 | 28、29、30、31、32 | 分别见 P1、P4/P5、O2、P3、O5 |

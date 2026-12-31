@@ -1,7 +1,7 @@
 //! Audit history and its independent retention policy. Never join command
 //! bodies, provider responses, sessions or evidence into audit responses.
 use super::*;
-use identity::Actor;
+use access::Actor;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 

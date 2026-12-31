@@ -1,31 +1,39 @@
 use super::*;
-use commerce::Receipt;
+use commerce::{Publication, Quote, Receipt};
+use sqlx::{Row, postgres::PgRow};
 
-#[derive(sqlx::FromRow, PartialEq, Eq)]
-pub struct Quote {
-    pub product_id: String,
-    pub product_revision: String,
-    pub title: String,
-    pub principal_minor: i64,
-    pub bonus_minor: i64,
-    pub rate_ppm: i64,
-    pub fee_bps: i32,
-    pub timeout_minutes: i32,
-    pub instance_id: i64,
-    pub merchant: String,
-    pub revision: i64,
-    pub currency: String,
-    pub minor: i64,
-}
-
-#[derive(sqlx::FromRow)]
 pub struct Checkout {
-    #[sqlx(flatten)]
     pub quote: Quote,
     pub remote: Option<String>,
     pub sealed_action: Option<Vec<u8>>,
     pub transaction_ref: Option<String>,
     pub prepay_dispatched_at: Option<Time>,
+}
+
+impl sqlx::FromRow<'_, PgRow> for Checkout {
+    fn from_row(row: &PgRow) -> sqlx::Result<Self> {
+        Ok(Self {
+            quote: Quote {
+                product_id: row.try_get("product_id")?,
+                product_revision: row.try_get("product_revision")?,
+                title: row.try_get("title")?,
+                principal_minor: row.try_get("principal_minor")?,
+                bonus_minor: row.try_get("bonus_minor")?,
+                rate_ppm: row.try_get("rate_ppm")?,
+                fee_bps: row.try_get("fee_bps")?,
+                timeout_minutes: row.try_get("timeout_minutes")?,
+                instance_id: row.try_get("instance_id")?,
+                merchant: row.try_get("merchant")?,
+                revision: row.try_get("revision")?,
+                currency: row.try_get("currency")?,
+                minor: row.try_get("minor")?,
+            },
+            remote: row.try_get("remote")?,
+            sealed_action: row.try_get("sealed_action")?,
+            transaction_ref: row.try_get("transaction_ref")?,
+            prepay_dispatched_at: row.try_get("prepay_dispatched_at")?,
+        })
+    }
 }
 
 pub struct RefundDispatch {
@@ -226,19 +234,22 @@ impl PgStore {
     }
 }
 
-#[derive(sqlx::FromRow)]
-pub struct Publication {
-    pub method: String,
-    pub product: String,
-    pub base_revision: String,
-    pub revision: i64,
-    pub title: String,
-    pub bonus_minor: i64,
-    pub enabled: bool,
+pub(super) fn publication(row: PgRow) -> sqlx::Result<Publication> {
+    Ok(Publication {
+        method: row.try_get("method")?,
+        product: row.try_get("product")?,
+        base_revision: row.try_get("base_revision")?,
+        revision: row.try_get("revision")?,
+        title: row.try_get("title")?,
+        bonus_minor: row.try_get("bonus_minor")?,
+        enabled: row.try_get("enabled")?,
+    })
 }
+
 impl PgStore {
     pub async fn publications(&self) -> Result<Vec<Publication>> {
-        Ok(sqlx::query_as("SELECT * FROM product_publications")
+        Ok(sqlx::query("SELECT * FROM product_publications")
+            .try_map(publication)
             .fetch_all(&self.ordinary)
             .await?)
     }

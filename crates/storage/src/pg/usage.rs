@@ -67,12 +67,12 @@ impl PgStore {
             .bind(user).bind(id).bind(f.from).bind(f.until).bind(f.group).bind(f.model).bind(f.state)
             .bind(f.before.map(|v|v.0)).bind(f.before.map(|v|v.1)).bind(f.limit).fetch_all(&self.ordinary).await?)
     }
-    pub async fn reviews(&self, actor: &identity::Actor) -> Result<Vec<Review>> {
+    pub async fn reviews(&self, actor: &access::Actor) -> Result<Vec<Review>> {
         Ok(sqlx::query_as("SELECT * FROM review_details
             WHERE NOT resolved AND review_in_scope($1,$2,call_id) ORDER BY created_at DESC,call_id DESC")
             .bind(actor.id).bind(actor.revision).fetch_all(&self.ordinary).await?)
     }
-    pub async fn diagnostic(&self, actor: &identity::Actor, id: i64) -> Result<Diagnostic> {
+    pub async fn diagnostic(&self, actor: &access::Actor, id: i64) -> Result<Diagnostic> {
         let mut tx = self.ordinary.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx)

@@ -246,13 +246,18 @@ async fn count_input(
         .map_err(|_| ErrorCode::Capacity)?;
     let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
     let mut catalog = app
-        .store
-        .catalog(invocation.group.get(), input.model(), None)
+        .catalog
+        .catalog_for(
+            invocation.group,
+            input.model(),
+            None,
+            gateway::meter::spec(inference::CallOperation::Generate),
+        )
         .await?;
     let routes = app
         .deployment
         .resolve(&mut catalog, input.operation(), material.dedicated)?;
-    app.store
+    app.catalog
         .personalize(
             &mut catalog,
             &invocation,

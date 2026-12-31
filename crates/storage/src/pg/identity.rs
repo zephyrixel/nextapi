@@ -1,21 +1,53 @@
 use super::*;
+use access::Actor;
+use sqlx::{Row, postgres::PgRow};
 
-#[derive(sqlx::FromRow)]
-pub struct Actor {
-    pub avatar: Option<String>,
-    pub id: i64,
-    pub name: String,
-    pub display_name: Option<String>,
-    pub password_generation: i64,
-    pub revision: i64,
-    pub admin: bool,
-    pub scopes: Vec<String>,
-    pub batch_groups: Vec<i64>,
-    pub review_groups: Vec<i64>,
-    pub order_instances: Vec<i64>,
-    pub reconciliation_owners: Vec<i64>,
-    pub setting_sections: Vec<String>,
-    pub groups: Vec<i64>,
+/// Session reads do not confer access to the wallet or identity writes.
+///
+/// ```compile_fail,E0599
+/// async fn read_wallet(identity: &storage::PgIdentity) {
+///     identity.wallet(1).await.unwrap();
+/// }
+/// ```
+pub struct PgIdentity {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgIdentity {
+    pub async fn load(&self, digest: &[u8]) -> Result<Actor> {
+        session(&self.ordinary, digest).await
+    }
+}
+
+async fn session(pool: &PgPool, digest: &[u8]) -> Result<Actor> {
+    sqlx::query(&format!(
+        "{ACTOR_COLUMNS} FROM sessions s JOIN users u ON u.id=s.user_id
+        WHERE digest=$1 AND s.expires_at>clock_timestamp() AND u.enabled AND s.revision=u.revision"
+    ))
+    .bind(digest)
+    .try_map(|row| actor(&row))
+    .fetch_optional(pool)
+    .await?
+    .ok_or(Error::Authentication)
+}
+
+pub(super) fn actor(row: &PgRow) -> sqlx::Result<Actor> {
+    Ok(Actor {
+        avatar: row.try_get("avatar")?,
+        id: row.try_get("id")?,
+        name: row.try_get("name")?,
+        display_name: row.try_get("display_name")?,
+        password_generation: row.try_get("password_generation")?,
+        revision: row.try_get("revision")?,
+        admin: row.try_get("admin")?,
+        scopes: row.try_get("scopes")?,
+        batch_groups: row.try_get("batch_groups")?,
+        review_groups: row.try_get("review_groups")?,
+        order_instances: row.try_get("order_instances")?,
+        reconciliation_owners: row.try_get("reconciliation_owners")?,
+        setting_sections: row.try_get("setting_sections")?,
+        groups: row.try_get("groups")?,
+    })
 }
 
 #[derive(sqlx::FromRow)]
@@ -157,11 +189,6 @@ impl PgStore {
             .ok_or(Error::Authentication)
     }
 
-    pub async fn session(&self, digest: &[u8]) -> Result<Actor> {
-        sqlx::query_as(&format!("{}            FROM sessions s JOIN users u ON u.id=s.user_id WHERE digest=$1 AND s.expires_at>clock_timestamp() AND u.enabled AND s.revision=u.revision",ACTOR_COLUMNS))
-            .bind(digest).fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)
-    }
-
     pub async fn issue(
         &self,
         user: i64,
@@ -193,7 +220,7 @@ impl PgStore {
             SELECT $1,id,revision,now()+interval '8 hours',CASE WHEN $4 THEN now() END FROM users WHERE id=$2 AND revision=$3 AND enabled")
             .bind(digest).bind(user).bind(revision).bind(old.is_none()).execute(&mut *tx).await?;
         tx.commit().await?;
-        self.session(digest).await
+        session(&self.ordinary, digest).await
     }
 
     pub async fn logout(&self, digest: &[u8]) -> Result<()> {
@@ -258,16 +285,6 @@ impl PgStore {
                 .bind(change.expiry.flatten()).bind(change.revoke).bind(change.address_policy).execute(&mut *w.tx).await?;
         }
         w.commit().await
-    }
-}
-
-impl Actor {
-    pub fn require(&self, action: &str) -> Result<()> {
-        if self.admin || self.scopes.iter().any(|s| s == action) {
-            Ok(())
-        } else {
-            Err(Error::Forbidden)
-        }
     }
 }
 

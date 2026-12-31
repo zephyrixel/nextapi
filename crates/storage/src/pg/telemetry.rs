@@ -1,5 +1,5 @@
 use super::*;
-use identity::Actor;
+use access::Actor;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -77,7 +77,7 @@ impl PgStore {
         actor: &Actor,
         q: TrafficFilter<'_>,
     ) -> Result<Vec<TrafficBucket>> {
-        let global = actor.admin || actor.require("analytics").is_ok();
+        let global = actor.require("analytics").is_ok();
         let scoped = !global && actor.require("batch").is_ok();
         if !matches!(q.source, "active" | "passive")
             || !matches!(q.interval, "minute" | "hour" | "day" | "total")

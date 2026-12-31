@@ -300,12 +300,7 @@ pub(super) async fn invoke(
             }
         }
         AdminUpdateUserBalance => {
-            return output(
-                commerce::adjust_balance(state, Admin(actor), h, Json(input(args)?))
-                    .await?
-                    .1
-                    .0,
-            );
+            return output(commerce::adjust(&app.adjustments, &actor, &h, input(args)?).await?);
         }
         AdminListGroups => {
             return output(catalog::list_groups(state, Admin(actor)).await?.0);

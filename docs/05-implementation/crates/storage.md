@@ -8,14 +8,16 @@
 |---|---|---|
 | `pg/connections` | `PgStorage::connect` | 启动时各建一个普通、续租、结算、回调、恢复池，连接上限依次为 24、4、8、2、2。组合根拆分能力，旧存储复用同一组池 |
 | `pg/image_stores` | `PgImageStores::list` | 仅持有普通池句柄。按编号返回未退役的图片存储，统计已完成、发送中和排队中的对象。退役约束由管理命令独立校验 |
-| `pg/identity`、`pg/catalog` | `PgStore` 实现 IdentityStore、CatalogStore，`publish(cmd) → Result<Revision, WriteError>` | 读当前授权和配置，验证完整改动，版本与失效事件同写 |
+| `pg/identity` | `PgIdentity::load` | 只读普通池。会话未过期、用户启用且版本一致才返回 `access::Actor` |
+| `pg/catalog` | `PgCatalog` | 按组、模型、计量规范和时点读取目录。个性化沿用会员倍率与亲和记录。批次入队的两项查询均借用命令事务 |
 | `pg/runs` | `PgAdmission`、`PgOutputBinding` | 准入在普通池按[事务锁序](../transactions.md)执行，确认提交后才发许可。图片和视频入队借外层事务执行同一阶段。流式绑定在结算池原子选定本代输出来源 |
 | `pg/slots` | `PgLeases` | 仅借续租池，等锁后复核调用及所有持有槽的期限，换号等待期间只续用户槽 |
-| `pg/finish` | `PgHoldChanges` | 在普通池锁定运行中的本代调用，复用换号的预留决策，扩额和检查点证据同提交。收尾仍由 `PgStore` 主调 |
-| `pg/ledger`、`pg/orders` | 实现 LedgerStore 与 Orders，内部 `apply(tx, plan: PostingPlan) → Result<PostingReceipt, StorageError>` | 只写领域计划。跨表操作复用同一 SQLx 事务，不在子过程提交 |
-| `pg/jobs`、`pg/work` | 实现 MediaJobs，`claim(queue, limit, owner) → Result<Vec<Claim>, WorkError>`，`complete(claim, result) → Result<(), WorkError>` | 领取、交接与终态各自短事务。过期或代次不符作为 `WorkError`，外部结果未知只生成核实工作 |
+| `pg/finish` | `PgHoldChanges`、`PgSettlement`、`PgReview`、`PgRecovery` | 扩额和复核使用普通池，在线收尾与交付确认使用结算池，到期恢复使用恢复池 |
+| `pg/ledger` | `PgAdjustments::adjust` | 复用管理命令事务，锁定授权版本，核对原流水归属。调账、分录、余额与审计同提交 |
+| `pg/orders` | `PgOrders::place` | 在普通池核对主体和重放结果。新单锁支付方式后读取发布和额度，冻结报价。确认、履约、退款各自提交 |
+| `pg/production` | `PgMediaJobs::handoff` | 在结算池按调用、任务顺序锁定，仅为运行中的调用首次绑定远端编号。轮询完成另验领取代次 |
 | `read` | `calls(scope: ReadScope, filter, cursor) → Result<Page<CallView>, ReadError>` | 先按授权限制可见数据，再分页、汇总、导出。本人和管理视图显式选列 |
-| `redis` | `RedisWaitRoom` 实现 WaitRoom，另提供 `invalidate(scope, revision)` | 等待、短时防滥用、普通亲和和快照。任何结果均不得授予执行权 |
+| `redis` | `RedisWaitRoom` 实现 `pool::WaitRoom` | 票据封装通知和退队清理。唤醒只触发重新准入 |
 | `objects`、`migration` | `open(object: AuthorizedObject) → Result<BoundedStream, ObjectError>`，`import_batch(run, batch) → Result<Counts, ImportError>` | 文件按用途隔离，数据库保留关联和校验结果。导入按来源唯一映射与版本复核 |
 
 授权材料的读取和刷新仅提供按身份、目的、版本收窄的操作，由组合根接到 providers。模型和支付 SDK 不进入存储层。SQLx 行映射、连接池、迁移和重试分类不穿出领域签名。

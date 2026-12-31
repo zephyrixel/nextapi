@@ -105,6 +105,11 @@ pub async fn run() -> Result<(), &'static str> {
     };
     let app = Arc::new(Application {
         store,
+        catalog: storage.catalog,
+        identity: storage.identity,
+        adjustments: storage.adjustments,
+        orders: storage.orders,
+        media_jobs: storage.media_jobs,
         image_stores: storage.image_stores,
         admission: storage.admission,
         leases: storage.leases,

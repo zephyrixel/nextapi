@@ -40,11 +40,11 @@ fn number(value: &str) -> Result<i64> {
 impl PgStore {
     pub async fn scoped_candidates(
         &self,
-        actor: &identity::Actor,
+        actor: &access::Actor,
         group: i64,
         model: String,
     ) -> Result<Vec<ScopedCandidate>> {
-        actor.require("batch")?;
+        actor.require("batch").map_err(|_| Error::Forbidden)?;
         Ok(
             sqlx::query_as("SELECT * FROM scoped_candidates($1,$2,$3,$4)")
                 .bind(actor.id)

@@ -1,10 +1,9 @@
 use super::dto::CheckoutAction;
 use axum::{body::Bytes, extract::RawQuery, http::Method};
 use commerce::{
-    BoundedNotice, NoticeEvidence, NoticeMethod, NoticeOutcome, PaymentRail, VerifiedFact,
+    BoundedNotice, NoticeEvidence, NoticeMethod, NoticeOutcome, PaymentRail, Quote, VerifiedFact,
 };
 use payments::Rail;
-use storage::pg::payments::Quote;
 
 use super::{common::*, dto::ErrorCode};
 
@@ -308,7 +307,7 @@ pub async fn wechat_callback(
         .store
         .take_wechat(&digest(query.state), &digest(browser), current.as_deref())
         .await?;
-    let actor = app.store.session(&session).await?;
+    let actor = app.identity.load(&session).await?;
     app.store.order(actor.id, id).await?;
     let redirect = axum::response::Redirect::to(&format!("/checkout/{id}"));
     let Some(code) = query

@@ -135,6 +135,7 @@ async fn admit(
     let options = admin.connect_options().as_ref().clone().database(&name);
     let PgStorage {
         store,
+        catalog: directory,
         admission,
         settlement,
         review,
@@ -161,15 +162,15 @@ async fn admit(
     let invocation = store
         .authenticate(&material, Ipv4Addr::LOCALHOST.into(), false)
         .await?;
-    let mut catalog = store
+    let mut catalog = directory
         .catalog_for(
-            10,
+            invocation.group,
             "chat",
             None,
             gateway::meter::spec(gateway::meter::CallOperation::Generate),
         )
         .await?;
-    store
+    directory
         .personalize(&mut catalog, &invocation, None, None)
         .await?;
     let plan = catalog.into_plan(invocation, false, 10, None)?;

@@ -1,6 +1,6 @@
 # 14 · 让领域规则进入生产，拆除 PgStore
 
-**实施进度已到图片存储只读试点。** 以[已知工程问题](12-known-issues.md)第 1–4 项为主线。先证明一个业务入口只需一项查询能力，再让真实扣款只能经过领域计划，最后逐个移走其余能力。第一笔高风险改动之前必须有可重放的账务基线。
+**D1–D6 的调用与验收记录见[生产依赖清单](14-refactor/dependencies.md)。** 以[已知工程问题](12-known-issues.md)第 1–4 项为主线。先证明一个业务入口只需一项查询能力，再让真实扣款只能经过领域计划，最后逐个移走其余能力。第一笔高风险改动之前必须有可重放的账务基线。
 
 ## 一、问题与边界
 
@@ -131,7 +131,7 @@ F 清单清零后删除 `Application.store`、`PgStore` 与 `storage/src/lib.rs`
 | 适用范围 | 执行与判据 |
 |---|---|
 | 每项 | `python3 tools/m0/workspace.py`、`cargo fmt --all -- --check`、`cargo check --workspace --all-targets`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。附所改边界的正反例、旧方法与直接调用数量变化 |
-| 触及事务 | 设置 `PG_BIN` 指向隔离环境的 PostgreSQL 工具目录，运行 `python3 tools/m0/postgres.py`。确认 `accounting`、`postgres` 和 `contention` 三个默认忽略的测试实际执行。新增交错用例须被同一入口运行 |
+| 触及事务 | 设置 `PG_BIN` 指向 PostgreSQL 工具目录，`REDIS_BIN` 指向 Redis 可执行文件，运行 `python3 tools/m0/postgres.py`。确认 `accounting`、`postgres` 和 `contention` 三个默认忽略的测试实际执行。新增交错用例须被同一入口运行 |
 | 触及业务 | 先 `cargo build -p nextapi`，再按[集成步骤](07-integrations.md)切换调试构建。用 `--features fixtures` 跑 `python3 tools/m1/finance.py`（账务与订单）和 `python3 tools/m1/media.py`（媒体），用 `--features embed-web` 跑 `python3 tools/m1/p1.py`（图片存储管理）和 `python3 tools/m1/p2.py`（MCP、路由与恢复）。使用隔离 PostgreSQL 与 Redis，新增场景单列断言 |
 | 收尾 | 重跑以上全部检查。按仓库流程准备前端依赖，在 `web/` 运行 `bun run build`，回仓库根运行 `cargo build --release -p nextapi --features embed-web`，验证启动和静态入口 |
 

@@ -1,5 +1,32 @@
-use crate::{AuditIntent, Authority};
-use core_types::{GrantId, GroupId, InstantUtc, SessionId, UserId};
+use crate::Denial;
+use core_types::UserId;
+
+pub struct Actor {
+    pub avatar: Option<String>,
+    pub id: i64,
+    pub name: String,
+    pub display_name: Option<String>,
+    pub password_generation: i64,
+    pub revision: i64,
+    pub admin: bool,
+    pub scopes: Vec<String>,
+    pub batch_groups: Vec<i64>,
+    pub review_groups: Vec<i64>,
+    pub order_instances: Vec<i64>,
+    pub reconciliation_owners: Vec<i64>,
+    pub setting_sections: Vec<String>,
+    pub groups: Vec<i64>,
+}
+
+impl Actor {
+    pub fn require(&self, action: &str) -> Result<(), Denial> {
+        if self.admin || self.scopes.iter().any(|s| s == action) {
+            Ok(())
+        } else {
+            Err(Denial::OutsideScope)
+        }
+    }
+}
 
 pub struct User {
     pub id: UserId,
@@ -51,66 +78,4 @@ pub enum PendingIdentity {
     },
     Create(ExternalSubject),
     Expired,
-}
-
-pub enum IdentityRef {
-    User(UserId),
-    Session(SessionId),
-    Grant(GrantId),
-    External(ExternalSubject),
-}
-
-pub enum Change {
-    Register(ExternalSubject),
-    Bind(ExternalSubject),
-    Unbind(ExternalSubject),
-    RevokeSession(SessionId),
-    RevokeGrant(GrantId),
-    ChangeMembership { group: GroupId, active: bool },
-    Suspend,
-    Restore,
-}
-
-pub struct IdentityChange {
-    pub subject: UserId,
-    pub expected_revision: u64,
-    pub change: Change,
-    pub audit: AuditIntent,
-}
-
-pub struct DefaultGrantIntent {
-    pub source_id: u64,
-    pub user: UserId,
-    pub group: GroupId,
-    pub issued_at: InstantUtc,
-}
-
-pub struct IdentityResult {
-    pub revision: u64,
-    pub default_grant: Option<DefaultGrantIntent>,
-}
-
-pub enum ChangeError {
-    Conflict,
-    AlreadyBound,
-    LastRecoveryMethod,
-    Denied,
-    CommitUnknown,
-    Unavailable,
-}
-
-pub enum LookupError {
-    NotFound,
-    Unavailable,
-}
-
-pub trait IdentityStore: Send + Sync {
-    fn apply(
-        &self,
-        change: IdentityChange,
-    ) -> impl Future<Output = Result<IdentityResult, ChangeError>> + Send;
-    fn load(
-        &self,
-        selector: IdentityRef,
-    ) -> impl Future<Output = Result<Authority, LookupError>> + Send;
 }

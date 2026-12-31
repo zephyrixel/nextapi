@@ -5,7 +5,7 @@ use crate::{
 };
 use providers::adaptation::{Intent, Purpose};
 use providers::connector::{Model, Protocol, Request};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use storage::pg::catalog::Catalog;
 #[cfg(feature = "fixtures")]
 use wire::chat::Format;
@@ -24,7 +24,7 @@ pub(crate) enum Route<'a> {
 }
 
 pub(super) enum Target {
-    Pool(std::collections::BTreeMap<core_types::AccountId, Target>),
+    Pool(BTreeMap<core_types::AccountId, Target>),
     Remote {
         provider: String,
         request: Request,
@@ -240,7 +240,7 @@ impl Deployment {
         dedicated: bool,
     ) -> Result<Vec<Route<'_>>> {
         let mut routes = self.choices(
-            c.group,
+            c.group.get(),
             c.route.platform.as_str(),
             &c.route.model,
             operation,
@@ -255,18 +255,19 @@ impl Deployment {
         if routes.is_empty() {
             return Err(ErrorCode::Unsatisfied);
         }
-        let accepted = c
+        let ranks = c
             .selection
             .candidates
             .iter()
-            .copied()
-            .filter(|account| {
+            .filter_map(|&account| {
+                let provider = c.provider(account);
                 routes
                     .iter()
-                    .any(|route| route.accepts(c.provider(*account)))
+                    .position(|route| route.accepts(provider))
+                    .map(|rank| (account, rank))
             })
-            .collect::<BTreeSet<_>>();
-        c.selection.retain(|account| accepted.contains(&account));
+            .collect();
+        c.selection.route_order(&ranks);
         Ok(routes)
     }
 }

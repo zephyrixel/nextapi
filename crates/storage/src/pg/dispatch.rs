@@ -1,15 +1,6 @@
 use super::*;
 use gateway::chat::Invocation;
 
-impl catalog::Catalog {
-    pub fn apply_margin(&mut self, factor: &str) -> Result<()> {
-        let factor = ::ledger::charge::usd(factor).map_err(|_| Error::Invalid)?;
-        self.selection
-            .retain_profitable(&self.costs, &factor, self.margin)
-            .map_err(|_| Error::Denied)
-    }
-}
-
 #[derive(sqlx::FromRow)]
 pub struct DispatchPolicy {
     pub oauth_only: bool,
@@ -102,31 +93,6 @@ impl PgStore {
             AND c.model=$5 AND q.grant_revision=$6 AND c.state='settled' AND h.expires_at>clock_timestamp()")
             .bind(call).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(model).bind(i.revision)
             .fetch_optional(&self.ordinary).await?.ok_or(Error::Denied)
-    }
-
-    pub async fn personalize(
-        &self,
-        c: &mut catalog::Catalog,
-        i: &Invocation,
-        previous: Option<i64>,
-        affinity: Option<&[u8]>,
-    ) -> Result<()> {
-        let (factor,account):(String,Option<i64>)=sqlx::query_as("SELECT (coalesce(m.price_factor,1)*(SELECT factor FROM tariff_at($2,now())))::ledger_amount::text,
-            (SELECT a.account_id FROM calls c JOIN quotes q ON q.id=c.id JOIN attempts a ON a.id=c.output_attempt
-             WHERE c.user_id=$1 AND c.grant_id=$3 AND c.group_id=$2 AND c.model=$4 AND q.grant_revision=$5
-               AND c.state='settled' AND (c.id=$6 OR ($6 IS NULL AND q.affinity=$7 AND q.created_at>now()-interval '1 hour'))
-             ORDER BY q.created_at DESC LIMIT 1)
-            FROM memberships m WHERE m.user_id=$1 AND m.group_id=$2")
-            .bind(i.user.get()).bind(i.group.get()).bind(i.grant.get()).bind(&c.route.model)
-            .bind(i.revision).bind(previous).bind(affinity)
-            .fetch_one(&self.ordinary).await?;
-        c.apply_margin(&factor)?;
-        if let Some(id) = account {
-            c.selection.prefer(id.try_into()?, previous.is_some())
-        } else if previous.is_some() {
-            return Err(Error::Denied);
-        }
-        Ok(())
     }
 }
 

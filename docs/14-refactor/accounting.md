@@ -4,9 +4,9 @@
 
 ## 重放
 
-在仓库根设置 `PG_BIN` 指向本地 PostgreSQL 工具目录，运行 `python3 tools/m0/postgres.py`。入口创建临时集群，执行 accounting、contention、postgres 三个默认忽略的集成测试，随后销毁集群。核对三个测试各执行一次且均无跳过。
+在仓库根设置 `PG_BIN` 指向 PostgreSQL 工具目录，`REDIS_BIN` 指向 Redis 可执行文件（默认 `redis-server`）。运行 `python3 tools/m0/postgres.py`，确认 accounting、contention、postgres 和存储边界用例都已执行。临时集群和等待队列随入口退出销毁。
 
-[测试入口](../../crates/nextapi/tests/accounting.rs) 为每种资金模式独立创建两座空库，从 template0 执行实际迁移和初始化。普通路径经 authenticate、catalog_for、personalize、admit 和 finish_native，不经过测试专用的 plan、finish 包装方法。每次结算后用相同证据重放，再把缓存输入从 2 改为 1，要求冲突且账面保持不变。
+[测试入口](../../crates/nextapi/tests/accounting.rs) 为每种资金模式独立创建两座空库，从 template0 执行实际迁移和初始化。认证后通过 `PgCatalog` 查询并个性化目录，再用 `PgAdmission` 准入、`PgSettlement` 结算。每次结算后用相同证据重放，再把缓存输入从 2 改为 1，要求冲突且账面保持不变。
 
 [固定输入](../../crates/nextapi/tests/accounting/seed.sql) 按每 10 单位计价，普通输入 2、缓存输入 0.5、输出 3。会员倍率 1.25，账号倍率 0.5。上限 10，预留 3.75。完成证据为总量 8、输入 6、命中缓存 2、写入缓存 1、Flex 倍率 0.8。计费基数为 4 个普通输入、2 个缓存输入和 2 个输出。账号成本 0.60，会员价 1.50。期望值独立给定，不复算生产公式。
 

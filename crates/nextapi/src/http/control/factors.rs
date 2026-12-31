@@ -162,7 +162,7 @@ pub(crate) async fn challenge(
 
 pub(crate) async fn reauthenticate(
     app: &Services,
-    actor: &storage::pg::identity::Actor,
+    actor: &access::Actor,
     password: String,
 ) -> Result<()> {
     app.waiting.throttle_subject("reauth", actor.id, 5).await?;

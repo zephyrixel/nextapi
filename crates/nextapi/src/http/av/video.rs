@@ -348,8 +348,11 @@ async fn submit(app: &Services, job: &Job, client: Client, mut input: Value) -> 
     }
     match media::handle(&reply[remote]) {
         Ok(handle) => app
-            .store
-            .submitted(job.id, handle)
+            .media_jobs
+            .handoff(gateway::AcceptedJob {
+                call: job.id.try_into()?,
+                remote: handle,
+            })
             .await
             .map_err(Into::into),
         Err(error) => failed(app, job.id, error).await,

@@ -259,23 +259,6 @@ impl PgStore {
             dedicated,
         })
     }
-
-    pub async fn plan(
-        &self,
-        invocation: Invocation,
-        model: String,
-        stream: bool,
-        bound: u32,
-    ) -> Result<Plan> {
-        let catalog = self.catalog(invocation.group.get(), &model, None).await?;
-        if !matches!(
-            catalog.route.platform,
-            gateway::chat::Platform::Simulated | gateway::chat::Platform::Compatible
-        ) {
-            return Err(Error::Denied);
-        }
-        catalog.into_plan(invocation, stream, bound, None)
-    }
 }
 
 /// Online attempts and queued media share the same lock order.
@@ -365,7 +348,7 @@ pub(super) async fn stage(
                 .await?;
         }
         return Ok(Staged::Full {
-            resource: full.resource_id,
+            resource: full.resource_id.try_into()?,
             retry_ms: full.retry_ms(),
         });
     }
@@ -441,6 +424,9 @@ impl From<core_types::IdError> for Error {
 }
 
 pub(super) enum Staged {
-    Full { resource: i64, retry_ms: u64 },
+    Full {
+        resource: core_types::CapacityId,
+        retry_ms: u64,
+    },
     Ready(Lease, std::time::Instant),
 }

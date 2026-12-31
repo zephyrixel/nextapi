@@ -4,7 +4,7 @@ use core_types::{Amount, Currency};
 impl PgStore {
     pub async fn pending_refunds(
         &self,
-        actor: &identity::Actor,
+        actor: &access::Actor,
         order: i64,
     ) -> Result<Vec<(i64, i64, String)>> {
         Ok(sqlx::query_as(

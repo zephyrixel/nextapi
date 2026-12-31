@@ -1,5 +1,6 @@
 use super::dto::*;
 pub(crate) use crate::Services;
+use access::Actor;
 pub(crate) use axum::{
     Json,
     extract::{Path, Query, State},
@@ -18,7 +19,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use storage::{
     StorageError,
-    pg::{Command, identity::Actor},
+    pg::{Command, Operation},
 };
 
 pub type Result<T, E = ErrorCode> = std::result::Result<T, E>;
@@ -118,6 +119,18 @@ pub async fn origin(State(app): State<Services>, req: Request, next: Next) -> Re
         return Err(ErrorCode::Forbidden);
     }
     Ok(next.run(req).await)
+}
+
+impl From<access::Denial> for ErrorCode {
+    fn from(_: access::Denial) -> Self {
+        Self::Forbidden
+    }
+}
+
+impl From<core_types::IdError> for ErrorCode {
+    fn from(_: core_types::IdError) -> Self {
+        Self::InvalidInput
+    }
 }
 
 impl From<StorageError> for ErrorCode {
@@ -220,7 +233,7 @@ pub struct Admin(pub Actor);
 impl FromRequestParts<Services> for User {
     type Rejection = ErrorCode;
     async fn from_request_parts(parts: &mut Parts, app: &Services) -> Result<Self> {
-        let actor = app.store.session(&session_digest(&parts.headers)?).await?;
+        let actor = app.identity.load(&session_digest(&parts.headers)?).await?;
         if !actor.admin && app.integrations().is_some_and(|c| c.publication.admin_only) {
             return Err(ErrorCode::Forbidden);
         }
@@ -256,7 +269,22 @@ pub fn command(
     target: Option<i64>,
     body: &impl Serialize,
 ) -> Result<Command> {
-    let operation = headers
+    let Operation { key, digest } = operation(headers, target, body)?;
+    Ok(Command {
+        actor,
+        action,
+        operation: key,
+        digest,
+        target,
+    })
+}
+
+pub fn operation(
+    headers: &HeaderMap,
+    target: Option<i64>,
+    body: &impl Serialize,
+) -> Result<Operation> {
+    let key = headers
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
         .filter(|s| !s.trim().is_empty() && s.len() <= 128)
@@ -266,13 +294,7 @@ pub fn command(
     let digest = digest(
         serde_json::to_vec(&(target, precondition, body)).map_err(|_| ErrorCode::InvalidInput)?,
     );
-    Ok(Command {
-        actor,
-        action,
-        operation,
-        digest,
-        target,
-    })
+    Ok(Operation { key, digest })
 }
 pub fn revision(headers: &HeaderMap) -> Result<i64> {
     let tag = headers

@@ -14,7 +14,7 @@
 |---|---|
 | `Moderation::assess(scope, input, policy) → Verdict` | 放行、阻断、观察、不可判定。强制不可判定即拒绝。付费审核先登记独立内部费用责任 |
 | `Invoke::run(runtime, candidates)` | 统一执行准入、重试、收尾与提交后交付。Runtime 只提供当前调用的适配端口 |
-| `MediaJobs::handoff(cmd: AcceptedJob) → Result<JobRef, JobError>` | 持久化句柄、确认归属、交接预留并结束本次尝试。后续由任务负责 |
+| `AcceptedJob` | 调用编号与远端任务编号交给 `PgMediaJobs::handoff` 首次绑定。重放已提交的意图不再派发，结果未知转复核 |
 | `Sink::send(event: Event) → Result<WriteProgress, SinkError>` | 回报已写头、已写业务事件或已关闭。背压期间仍可取消与续租 |
 
 ### 准入与租约

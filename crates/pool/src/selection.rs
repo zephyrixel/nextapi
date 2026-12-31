@@ -25,29 +25,26 @@ impl Selection {
     /// rejected account is retained for diagnostics and never reinserted by a
     /// later adapter.
     pub fn retain(&mut self, mut accepted: impl FnMut(AccountId) -> bool) {
-        let mut kept = Vec::with_capacity(self.candidates.len());
-        for account in self.candidates.drain(..) {
-            if accepted(account) {
-                kept.push(account);
-            } else {
+        self.candidates.retain(|&account| {
+            let keep = accepted(account);
+            if !keep {
                 self.excluded.push(account);
             }
-        }
-        self.candidates = kept;
+            keep
+        });
+    }
+
+    /// Route priority precedes load and cost. Keep the existing order within each route.
+    pub fn route_order(&mut self, ranks: &BTreeMap<AccountId, usize>) {
+        self.retain(|account| ranks.contains_key(&account));
+        self.candidates.sort_by_cached_key(|account| ranks[account]);
     }
 
     /// Hard continuation has exactly one possible owner. A preference may
     /// reorder eligible accounts, never insert an unavailable account.
     pub fn prefer(&mut self, account: AccountId, strict: bool) {
         if strict {
-            self.candidates.retain(|&id| {
-                if id != account {
-                    self.excluded.push(id);
-                    false
-                } else {
-                    true
-                }
-            });
+            self.retain(|id| id == account);
         } else if let Some(index) = self.candidates.iter().position(|&id| id == account) {
             self.candidates[..=index].rotate_right(1);
         }
@@ -133,17 +130,15 @@ mod tests {
     }
 
     #[test]
-    fn filtering_keeps_order_and_records_exclusions() {
+    fn route_priority_preserves_intra_route_order_and_exclusions() {
+        let [a, b, c, d] = [1, 2, 3, 4].map(|id| AccountId::try_from(id).unwrap());
         let mut selection = Selection {
-            candidates: vec![
-                AccountId::try_from(1).unwrap(),
-                AccountId::try_from(2).unwrap(),
-            ],
+            candidates: vec![a, d, c, b],
             excluded: vec![],
         };
-        selection.retain(|account| account.get() == 2);
-        assert_eq!(selection.candidates[0].get(), 2);
-        assert_eq!(selection.excluded[0].get(), 1);
+        selection.route_order(&BTreeMap::from([(a, 1), (b, 0), (d, 0)]));
+        assert_eq!(selection.candidates, [d, b, a]);
+        assert_eq!(selection.excluded, [c]);
     }
 
     #[test]

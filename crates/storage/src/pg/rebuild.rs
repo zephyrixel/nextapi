@@ -75,7 +75,7 @@ impl PgStore {
         .await?)
     }
 
-    pub async fn window_checks(&self, actor: &identity::Actor) -> Result<Vec<WindowCheck>> {
+    pub async fn window_checks(&self, actor: &access::Actor) -> Result<Vec<WindowCheck>> {
         Ok(sqlx::query_as("SELECT w.id,w.scope_kind,w.dimension,w.used::text,w.held::text,
             r.expected_used::text,r.expected_held::text,(w.used=r.expected_used AND w.held=r.expected_held) matched
             FROM quota_reconciliation r JOIN quota_windows w USING(id)

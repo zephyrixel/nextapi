@@ -2,6 +2,17 @@ use super::ListQuery;
 use crate::http::common::*;
 use crate::http::dto::*;
 use crate::http::payment;
+use axum::extract::FromRef;
+use commerce::Offers;
+use storage::PgAdjustments;
+
+pub struct Adjustments(PgAdjustments);
+
+impl FromRef<Services> for Adjustments {
+    fn from_ref(app: &Services) -> Self {
+        Self(app.adjustments.clone())
+    }
+}
 
 #[utoipa::path(
     post, path = "/api/v2/orders", operation_id = "createOrder",
@@ -20,33 +31,39 @@ pub async fn create_order(
     headers: HeaderMap,
     Json(body): Json<OrderCreate>,
 ) -> Result<(StatusCode, Json<OrderView>)> {
-    let cmd = command(actor.id, &headers, "place", None, &body)?;
+    let op = operation(&headers, None, &body)?;
     let method = serde_json::to_value(body.method).map_err(|_| ErrorCode::InvalidInput)?;
     let method = method.as_str().ok_or(ErrorCode::InvalidInput)?;
-    let id = if let Some(config) = app.integrations() {
-        let publications = app.store.publications().await?;
-        let (rails, offers): (Vec<_>, Vec<_>) = config
+    let place = commerce::Place {
+        buyer: actor.id.try_into()?,
+        authority_revision: actor.revision,
+        method,
+        product_id: &body.product_id,
+        product_revision: &body.product_revision,
+    };
+    let (rails, offers) = if let Some(config) = app.integrations() {
+        let (rails, quotes): (Vec<_>, Vec<_>) = config
             .rails
             .iter()
-            .filter(|r| r.method == method && r.product.id == body.product_id)
-            .filter_map(|r| {
-                super::products::offer(r, &publications)
-                    .filter(|q| q.product_revision == body.product_revision)
-                    .map(|q| (r, (q, r.daily_limit_minor)))
+            .filter(|r| {
+                r.method == method && r.product.id == body.product_id && r.instance.accepts_new
             })
+            .map(|r| (r, (payment::quote(r), r.daily_limit_minor)))
             .unzip();
-        let (id, selected) = app.store.place_order(cmd, method, Some(&offers)).await?;
-        if let Some(index) = selected
-            && method != "wxpay_jsapi"
-        {
-            payment::create(&app, actor.id, id, rails[index]).await?;
-        }
-        id
+        (rails, Offers::Published(quotes))
     } else {
-        if body.product_id != commerce::top_up::PRODUCT || body.product_revision != "1" {
-            return Err(ErrorCode::Unsatisfied);
+        (Vec::new(), Offers::Simulated)
+    };
+    let id = match app.orders.place(op, place, offers).await? {
+        commerce::Placed::Existing(id) => id.get(),
+        commerce::Placed::New { order, offer } => {
+            if let Some(index) = offer
+                && method != "wxpay_jsapi"
+            {
+                payment::create(&app, actor.id, order.get(), rails[index]).await?;
+            }
+            order.get()
         }
-        app.store.place(cmd, method).await?
     };
     let view = read_order(&app, actor.id, id).await?;
     let status = if app.integrations().is_some()
@@ -87,29 +104,38 @@ pub async fn get_order(
     )
 )]
 pub async fn adjust_balance(
-    State(app): State<Services>,
+    State(Adjustments(adjustments)): State<Adjustments>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<Adjustment>,
 ) -> Result<(StatusCode, Json<Reference>)> {
-    let cmd = command(actor.id, &headers, "adjust", None, &body)?;
-    let result = app
-        .store
-        .adjust(
-            cmd,
-            id(&body.owner_id)?,
-            body.original_id.as_deref().map(id).transpose()?,
-            amount(body.change)?,
-            text(body.reason)?,
-        )
-        .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(Reference {
-            id: result.to_string(),
-            revision: "1".into(),
-        }),
-    ))
+    let result = adjust(&adjustments, &actor, &headers, body).await?;
+    Ok((StatusCode::CREATED, Json(result)))
+}
+
+pub(crate) async fn adjust(
+    adjustments: &PgAdjustments,
+    actor: &access::Actor,
+    headers: &HeaderMap,
+    body: Adjustment,
+) -> Result<Reference> {
+    let op = operation(headers, None, &body)?;
+    let adjustment = ledger::Adjustment {
+        actor: actor.id.try_into()?,
+        authority_revision: actor.revision,
+        owner: id(&body.owner_id)?.try_into()?,
+        original: match body.original_id {
+            Some(value) => Some(id(&value)?.try_into()?),
+            None => None,
+        },
+        change: amount(body.change)?,
+        reason: text(body.reason)?,
+    };
+    let result = adjustments.adjust(op, adjustment).await?;
+    Ok(Reference {
+        id: result.get().to_string(),
+        revision: "1".into(),
+    })
 }
 
 #[utoipa::path(

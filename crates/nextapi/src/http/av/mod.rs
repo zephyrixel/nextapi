@@ -187,8 +187,8 @@ async fn begin(app: &Services, i: &Invocation, mut cmd: Command, r: Request<'_>)
         return Err(ErrorCode::InvalidInput);
     }
     let mut catalog = app
-        .store
-        .catalog_for(i.group.get(), r.model, None, r.meter)
+        .catalog
+        .catalog_for(i.group, r.model, None, r.meter)
         .await?;
     if catalog
         .basis_name
@@ -204,7 +204,7 @@ async fn begin(app: &Services, i: &Invocation, mut cmd: Command, r: Request<'_>)
             .candidates
             .retain(|a| a.get() == v.account_id);
     }
-    app.store.personalize(&mut catalog, i, None, None).await?;
+    app.catalog.personalize(&mut catalog, i, None, None).await?;
     let plan = catalog.into_plan(i.clone(), op == "realtime", bound, None)?;
     if let Some(prompt) = r.prompt {
         moderation::inspect(

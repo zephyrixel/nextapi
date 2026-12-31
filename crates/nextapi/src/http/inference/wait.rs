@@ -1,6 +1,7 @@
 use super::*;
 use core_types::AccountId;
 use gateway::chat::Start;
+use pool::{WaitError, WaitPlan, WaitRoom};
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::Semaphore;
 use tokio::time::sleep_until;
@@ -55,50 +56,45 @@ impl Call {
         {
             return Err(ErrorCode::Timeout);
         }
-        let result = self.admit(previous, deadline).await?;
+        let mut result = self.admit(previous, deadline).await?;
         if let Some(old) = previous {
             self.app.waiting.wake(old.account.get()).await
         }
-        let mut resource = match result {
-            Start::Granted(permit) => return Ok(permit),
-            Start::Full { resource, .. } => resource,
-        };
+        let room = &self.app.waiting;
         let mut next_renew = Instant::now() + Duration::from_secs(10);
         loop {
-            let ticket = self
-                .app
-                .waiting
-                .join(
-                    resource,
-                    self.plan.invocation().id.get(),
-                    deadline.saturating_duration_since(Instant::now()),
-                )
-                .await?;
-            let result = self
-                .queued(previous, &ticket, deadline, &mut next_renew)
-                .await;
-            self.app.waiting.leave(ticket).await;
-            match result? {
+            let capacity = match result {
                 Start::Granted(permit) => return Ok(permit),
-                Start::Full {
-                    resource: other, ..
-                } => resource = other,
-            }
+                Start::Full { resource, .. } => resource,
+            };
+            let plan = WaitPlan {
+                call: self.plan.invocation().id,
+                capacity,
+                deadline: deadline.into(),
+            };
+            let mut ticket = room.join(plan).await?;
+            let retry = self
+                .queued(room, &mut ticket, plan, previous, &mut next_renew)
+                .await;
+            room.leave(ticket).await;
+            result = retry?;
         }
     }
 
-    async fn queued(
+    async fn queued<W: WaitRoom>(
         &self,
+        room: &W,
+        ticket: &mut W::Ticket,
+        plan: WaitPlan,
         previous: Option<Lease>,
-        ticket: &storage::redis::Ticket,
-        deadline: Instant,
         next_renew: &mut Instant,
     ) -> Result<Start> {
+        let deadline = plan.deadline.into();
         // Registration precedes one race-closing recheck. Subsequent checks
         // require a release signal or the next observed member expiry.
         loop {
             let retry_ms = match self.admit(previous, deadline).await? {
-                Start::Full { resource, retry_ms } if resource == ticket.resource => retry_ms,
+                Start::Full { resource, retry_ms } if resource == plan.capacity => retry_ms,
                 result => return Ok(result),
             };
             let wake = Instant::now() + Duration::from_millis(retry_ms);
@@ -114,10 +110,19 @@ impl Call {
                             *next_renew=Instant::now()+Duration::from_secs(10);
                         }
                     }
-                    _=ticket.signal.notified()=>break,
-                    _=sleep_until(wake)=>break,
+                    event=room.wait(ticket, wake.into())=>{ event?; break; },
                 }
             }
+        }
+    }
+}
+
+impl From<WaitError> for ErrorCode {
+    fn from(error: WaitError) -> Self {
+        match error {
+            WaitError::Full => Self::RateLimited,
+            WaitError::Expired => Self::Capacity,
+            WaitError::Unavailable => Self::Unavailable,
         }
     }
 }

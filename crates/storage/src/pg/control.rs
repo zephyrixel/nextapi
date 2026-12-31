@@ -8,11 +8,7 @@ pub struct Settings {
 }
 
 impl PgStore {
-    pub async fn settings(
-        &self,
-        section: &str,
-        actor: Option<&identity::Actor>,
-    ) -> Result<Settings> {
+    pub async fn settings(&self, section: &str, actor: Option<&access::Actor>) -> Result<Settings> {
         sqlx::query_as(
             "SELECT revision,title,enabled FROM operator_settings WHERE section=$1
             AND (($2::bigint IS NULL AND section='site')
@@ -84,7 +80,7 @@ pub struct Scheduling {
 impl PgStore {
     pub async fn preview_schedule(
         &self,
-        actor: &identity::Actor,
+        actor: &access::Actor,
         ids: &[i64],
         revisions: &[i64],
         edit: Scheduling,

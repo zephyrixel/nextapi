@@ -408,19 +408,19 @@ async fn start_invocation(
                 inference::CallOperation::named(operation).ok_or(ErrorCode::Unsatisfied)?,
             );
             let mut catalog = services
-                .store
-                .catalog_for(invocation.group.get(), input.model(), None, meter)
+                .catalog
+                .catalog_for(invocation.group, input.model(), None, meter)
                 .await?;
             let routes = services
                 .deployment
                 .resolve(&mut catalog, operation, dedicated)?;
             let pinned = history::pinned(&input, previous)?;
             services
-                .store
+                .catalog
                 .personalize(&mut catalog, &invocation, pinned, affinity.as_deref())
                 .await?;
             if let Some(object) = &object {
-                if pinned.is_some_and(|id| id != object.call_id) {
+                if pinned.is_some_and(|id| id.get() != object.call_id) {
                     return Err(ErrorCode::Unsatisfied.into());
                 }
                 catalog.pin(object.account_id, object.authorization_generation)?;

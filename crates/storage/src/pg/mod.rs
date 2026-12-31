@@ -47,20 +47,27 @@ pub mod signals;
 mod slots;
 pub mod tariffs;
 pub mod telemetry;
+#[cfg(test)]
+mod tests;
 pub mod usage;
 pub mod voices;
 pub mod work;
 
 use StorageError as Error;
+pub use catalog::PgCatalog;
 pub use connections::PgStorage;
 pub use finish::PgHoldChanges;
 pub use finish::{PgRecovery, PgReview, PgSettlement};
+pub use identity::PgIdentity;
 pub use image_stores::PgImageStores;
+pub use ledger::PgAdjustments;
+pub use orders::PgOrders;
+pub use production::PgMediaJobs;
 pub use runs::{PgAdmission, PgOutputBinding};
 pub use slots::PgLeases;
 use sqlx::{PgPool, Postgres, Transaction};
 
-pub use command::Command;
+pub use command::{Command, Operation};
 
 pub struct PgStore {
     ordinary: PgPool,

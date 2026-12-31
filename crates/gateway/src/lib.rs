@@ -20,3 +20,9 @@ pub trait Clock: Send + Sync {
     fn utc(&self) -> core_types::InstantUtc;
     fn monotonic(&self) -> Instant;
 }
+
+/// The provider accepted a specific call. Polling claims are issued separately.
+pub struct AcceptedJob<'a> {
+    pub call: core_types::CallId,
+    pub remote: &'a str,
+}

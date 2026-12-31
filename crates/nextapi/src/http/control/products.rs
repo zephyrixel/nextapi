@@ -4,8 +4,8 @@ use crate::http::{
     dto::{ErrorCode, ErrorEnvelope},
     payment,
 };
+use commerce::{Publication, Quote};
 use serde::{Deserialize, Serialize};
-use storage::pg::payments::{Publication, Quote};
 use utoipa::ToSchema;
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -94,7 +94,7 @@ pub async fn list(
                 bonus_minor: p
                     .map_or(r.product.bonus_minor, |o| o.bonus_minor)
                     .to_string(),
-                enabled: p.is_none_or(|o| o.enabled && o.base_revision == r.product_revision),
+                enabled: p.is_none_or(|o| o.applies_to(&r.product_revision)),
             },
         );
     }
@@ -105,17 +105,8 @@ pub(crate) fn offer(rail: &payments::Rail, publications: &[Publication]) -> Opti
     if !rail.instance.accepts_new {
         return None;
     }
-    let mut q = payment::quote(rail);
-    if let Some(p) = publications
+    let publication = publications
         .iter()
-        .find(|p| p.method == rail.method && p.product == q.product_id)
-    {
-        if !p.enabled || p.base_revision != q.product_revision {
-            return None;
-        }
-        q.bonus_minor = p.bonus_minor;
-        q.title.clone_from(&p.title);
-        q.product_revision = format!("{}:{}", p.revision, p.base_revision);
-    }
-    Some(q)
+        .find(|p| p.method == rail.method && p.product == rail.product.id);
+    payment::quote(rail).published(publication)
 }

@@ -112,12 +112,12 @@ pub async fn start(
         }
         (Start::Bind, None) => {
             let session = session_digest(&headers)?;
-            app.store.session(&session).await?;
+            app.identity.load(&session).await?;
             (Some(session), None)
         }
         (Start::Account { account_id }, Some(platform)) => {
             let session = session_digest(&headers)?;
-            if !app.store.session(&session).await?.admin {
+            if !app.identity.load(&session).await?.admin {
                 return Err(ErrorCode::Forbidden);
             }
             let account = id(&account_id)?;
@@ -202,7 +202,7 @@ pub async fn callback(
         {
             return Err(ErrorCode::Unauthenticated);
         }
-        let actor = app.store.session(session).await?;
+        let actor = app.identity.load(session).await?;
         if flow.account_id.is_some() && !actor.admin {
             return Err(ErrorCode::Forbidden);
         }

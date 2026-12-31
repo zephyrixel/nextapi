@@ -13,11 +13,11 @@
 | `reserve(snapshot: &Entitlements, demand: Demand) → Result<HoldPlan, Limit>` | 锁后余额或订阅、调用身份、平台与账号硬窗口，预估上界和既有占用 | 新增占用与原窗口引用。补占只返回差量。多个限制必须同时满足 |
 | `settle(quote: &Quote, meter: &Meter) → Result<PostingPlan, ReviewReason>` | 只接可信、单位明确的终态计量。按冻结的价源、真实产量和可信降档重算 | 按费用口径生成带符号的入账行、额度变化和舍入差。缺证据或硬封顶异常转核对 |
 | `grant(source: GrantSource, benefit: Benefit) → Result<PostingPlan, GrantError>`，`reverse(original, action, share) → Result<PostingPlan, ReverseError>` | 每项本金、赠送、订阅、返利、兑换、调整都有来源，冲正引用原项 | 只追加新行，原授予保留。累计回收不超过原可回收量 |
-| `LedgerStore::adjust(cmd: Adjustment) → Result<PostingReceipt, LedgerError>` | 独立动作、授权版本、原因、原事实和目标 | 调整与审计一起提交。准入、结算和履约由各自发起方定义原子端口 |
+| `Adjustment` | 操作者、授权版本、目标用户、非零金额、原因及可选原流水 | `PgAdjustments` 核对原流水归属，按操作键查重并与审计同提交 |
 
 ## 规则落地
 
-注册、兑换、返利、调账、纠错操作在 `posting` 中各有独立编号类型。调账命令、权益来源和流水业务引用共用 `AdjustmentId`。版本、代次和计数仍使用整数。
+注册、兑换、返利、调账、纠错各有独立编号。首次调账由命令事务分配 `AdjustmentId`，重放返回同一编号。原流水使用 `SettlementId`。
 
 1. 1C 用一个版本的输入、输出单价与余额。价格按组、渠道、目录、批准的内置项依次查找。显式免费有独立规则，缺价拒绝。2A 先查档位与半开区间，再应用替换项和有明确顺序的乘数。按响应名收费需预先封闭允许集合及各自上界。不可证实或越界转核对。
 2. `Meter` 按维度标记单位和计价分母。缓存写入与读取、存储时长、图像规格、视频秒、搜索成功次数、语音字符与时长各自累计。网关先拆除已含分量，账本拒绝重复维度和错误单位。服务档位只能按已批准的可信降档降低收费。

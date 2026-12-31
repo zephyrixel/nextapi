@@ -1,7 +1,8 @@
 //! Public clients have no shared secret. All bearer material is persisted as digests.
 use super::*;
-use identity::Actor;
+use access::Actor;
 use serde_json::Value;
+use sqlx::Row;
 #[derive(sqlx::FromRow)]
 pub struct Client {
     pub name: String,
@@ -21,9 +22,7 @@ pub enum Exchange<'a> {
     },
     Refresh,
 }
-#[derive(sqlx::FromRow)]
 pub struct Access {
-    #[sqlx(flatten)]
     pub actor: Actor,
     pub delegation: i64,
     pub tools: Vec<String>,
@@ -34,8 +33,7 @@ pub struct Binding {
     pub tool: &'static str,
     pub access: Vec<u8>,
 }
-// Every existing control write starts at PgStore::begin. Keep delegation and
-// actor locked through that same transaction, including on a retry.
+// command::begin locks the delegation and actor through commit, including on replay.
 tokio::task_local! {static TOOL:Binding;}
 pub async fn dispatch<T>(b: Binding, f: impl Future<Output = T>) -> T {
     TOOL.scope(b, f).await
@@ -168,8 +166,14 @@ impl PgStore {
         Ok(())
     }
     pub async fn mcp_access(&self, hash: &[u8]) -> Result<Access> {
-        sqlx::query_as(&format!("{}, g.id delegation,g.scopes tools FROM active_mcp_grants g JOIN users u ON u.id=g.user_id WHERE g.access_hash=$1",identity::ACTOR_COLUMNS))
-       .bind(hash).fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)
+        sqlx::query(&format!("{}, g.id delegation,g.scopes tools FROM active_mcp_grants g JOIN users u ON u.id=g.user_id WHERE g.access_hash=$1",identity::ACTOR_COLUMNS))
+            .bind(hash)
+            .try_map(|row| Ok(Access {
+                actor: identity::actor(&row)?,
+                delegation: row.try_get("delegation")?,
+                tools: row.try_get("tools")?,
+            }))
+            .fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)
     }
     pub async fn open_mcp(
         &self,

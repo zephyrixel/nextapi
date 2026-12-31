@@ -56,6 +56,28 @@ pub enum ResultData<'a> {
     },
 }
 
+pub struct PgMediaJobs {
+    pub(super) settlement: PgPool,
+}
+
+impl PgMediaJobs {
+    pub async fn handoff(&self, job: gateway::AcceptedJob<'_>) -> Result<()> {
+        // Serialize with finish_media in call -> job order.
+        sqlx::query(
+            "WITH running AS (
+                SELECT id FROM calls WHERE id=$1 AND state='running' FOR UPDATE
+            )
+            UPDATE media_jobs j SET remote_id=$2,next_poll=clock_timestamp()
+            FROM running c WHERE j.call_id=c.id AND j.remote_id IS NULL RETURNING j.call_id",
+        )
+        .bind(job.call.get())
+        .bind(job.remote)
+        .fetch_one(&self.settlement)
+        .await?;
+        Ok(())
+    }
+}
+
 impl PgStore {
     pub async fn stage_video(&self, cmd: Command, i: &Invocation, sealed: Vec<u8>) -> Result<i64> {
         let mut w = self.begin(cmd).await?;
@@ -145,12 +167,6 @@ impl PgStore {
             .bind(id).fetch_one(&self.ordinary).await?)
     }
 
-    pub async fn submitted(&self, id: i64, remote: &str) -> Result<()> {
-        sqlx::query("UPDATE media_jobs j SET remote_id=$2,next_poll=clock_timestamp()
-            FROM calls c WHERE c.id=j.call_id AND c.state='running' AND j.call_id=$1 AND j.remote_id IS NULL RETURNING j.call_id")
-            .bind(id).bind(remote).fetch_one(&self.settlement).await?;
-        Ok(())
-    }
     pub async fn poll_media(&self, id: Option<i64>) -> Result<Option<(i64, i64)>> {
         Ok(sqlx::query_as("WITH due AS (SELECT call_id FROM media_jobs WHERE next_poll<=clock_timestamp()
              AND ($1::bigint IS NULL OR call_id=$1) ORDER BY next_poll LIMIT 1 FOR UPDATE SKIP LOCKED)

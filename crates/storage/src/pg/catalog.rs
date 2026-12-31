@@ -1,6 +1,6 @@
 use super::*;
 use ::ledger::MeterSpec;
-use core_types::{AccountId, Amount};
+use core_types::{AccountId, Amount, CallId, GroupId};
 use gateway::chat::{Invocation, Plan, Route};
 use pool::selection::{OptionState, Selection, select};
 
@@ -127,11 +127,11 @@ pub struct Catalog {
     pub composite: bool,
     pub rules: Vec<routing::Rule>,
     pub platforms: Vec<String>,
-    pub group: i64,
+    pub group: GroupId,
     pub basis_name: Option<String>,
     pub basis: String,
     pub costs: std::collections::BTreeMap<AccountId, Amount>,
-    pub(super) margin: i32,
+    margin: i32,
     authorizations: std::collections::BTreeMap<AccountId, (String, i64)>,
     pub route: Route,
     pub rate: ::ledger::Rate,
@@ -146,7 +146,7 @@ impl Catalog {
         bound: u32,
         turn_digest: Option<Vec<u8>>,
     ) -> Result<Plan> {
-        if invocation.group.get() != self.group {
+        if invocation.group != self.group {
             return Err(Error::Denied);
         }
         Plan::new(
@@ -162,6 +162,13 @@ impl Catalog {
                 .collect(),
         )
         .ok_or(Error::Denied)
+    }
+
+    pub fn apply_margin(&mut self, factor: &str) -> Result<()> {
+        let factor = ::ledger::charge::usd(factor).map_err(|_| Error::Invalid)?;
+        self.selection
+            .retain_profitable(&self.costs, &factor, self.margin)
+            .map_err(|_| Error::Denied)
     }
 
     pub fn pin(&mut self, account: i64, generation: i64) -> Result<()> {
@@ -367,103 +374,174 @@ impl PgStore {
             WHERE g.id=ANY($1) ORDER BY g.id,r.model")
             .bind(groups).bind(meter.name()).bind(user).fetch_all(&self.ordinary).await?)
     }
-    pub async fn catalog(&self, group: i64, model: &str, at: Option<Time>) -> Result<Catalog> {
-        self.catalog_for(
-            group,
-            model,
-            at,
-            gateway::meter::spec(gateway::meter::CallOperation::Generate),
-        )
-        .await
-    }
+}
+
+#[derive(Clone)]
+pub struct PgCatalog {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgCatalog {
     pub async fn catalog_for(
         &self,
-        group: i64,
+        group: GroupId,
         model: &str,
         at: Option<Time>,
         meter: MeterSpec,
     ) -> Result<Catalog> {
-        #[derive(sqlx::FromRow)]
-        struct Row {
-            composite: bool,
-            rules: sqlx::types::Json<Vec<routing::Rule>>,
-            claim: String,
-            public_model: String,
-            platform: String,
-            display_upstream: bool,
-            revision: i64,
-            route: i64,
-            price: i64,
-            basis_name: Option<String>,
-            basis: String,
-            margin: i32,
-            cost: String,
-            #[sqlx(flatten)]
-            rate: RateRow,
-            id: i64,
-            enabled: bool,
-            provider: Option<String>,
-            generation: Option<i64>,
-            ceiling: i32,
-            used: i64,
-        }
-        let rows:Vec<Row>=sqlx::query_as("SELECT coalesce(r.adapter,ch.platform) platform,r.display_upstream,g.composite,g.route_rules rules,a.platform claim,r.model public_model,g.revision,r.id route,p.id price,p.basis,p.basis_name,(g.min_margin_bps+g.buffer_bps) margin,a.cost_multiplier::text cost,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,a.id,ia.id IS NOT NULL enabled,ia.provider,ia.generation,c.ceiling,
-            (SELECT count(*) FROM slot s WHERE s.kind='account' AND s.resource_id=coalesce(a.parent_id,a.id) AND (s.expires_at>now() OR s.hold_until_confirmed)) used
-            FROM groups g JOIN channels ch ON ch.group_id=g.id JOIN routes r ON r.group_id=g.id
-            JOIN LATERAL (SELECT id,basis,basis_name,unit_price,output_unit_price,cached_input_unit_price,flex_multiplier,denominator,factors,steps FROM prices WHERE group_id=g.id AND model=r.model AND dimension=$4
-                 AND starts_at<=coalesce($3,now()) AND ends_at>coalesce($3,now()) ORDER BY priority,id DESC LIMIT 1) p ON true
-            JOIN account_groups ag ON ag.group_id=g.id JOIN accounts a ON a.id=ag.account_id
-            JOIN capacity c ON c.kind='account' AND c.resource_id=coalesce(a.parent_id,a.id)
-            LEFT JOIN inference_routes ia ON ia.id=a.id AND ia.group_id=g.id AND ia.model=r.model
-            WHERE g.id=$1 AND r.model=declared_model($1,$2,$4)").bind(group).bind(model).bind(at).bind(meter.name()).fetch_all(&self.ordinary).await?;
-        let info = rows.first().ok_or(Error::Denied)?;
-        let mut costs = std::collections::BTreeMap::new();
-        let mut authorizations = std::collections::BTreeMap::new();
-        let mut options = rows
-            .iter()
-            .map(|r| {
-                let account = AccountId::try_from(r.id)?;
-                let cost = ::ledger::charge::usd(&r.cost).map_err(|_| Error::Invalid)?;
-                let atoms = cost.atoms();
-                costs.insert(account, cost);
-                if let (Some(name), Some(generation)) = (&r.provider, r.generation) {
-                    authorizations.insert(account, (name.clone(), generation));
-                }
-                Ok(OptionState {
-                    account,
-                    enabled: r.enabled,
-                    ceiling: r.ceiling as u32,
-                    in_use: r.used as u32,
-                    cost: atoms,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Catalog {
-            display_upstream: info.display_upstream,
-            composite: info.composite,
-            rules: info.rules.0.clone(),
-            platforms: rows
-                .iter()
-                .map(|r| r.claim.clone())
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .collect(),
-            costs,
-            margin: info.margin,
-            basis_name: info.basis_name.clone(),
-            basis: info.basis.clone(),
-            authorizations,
-            group,
-            route: Route {
-                platform: info.platform.parse().map_err(|_| Error::Denied)?,
-                model: info.public_model.clone(),
-                revision: info.revision,
-                route_id: info.route.try_into()?,
-                price_id: info.price.try_into()?,
-                meter,
-            },
-            rate: info.rate.clone().into(),
-            selection: select(&mut options, None),
-        })
+        catalog_for(&self.ordinary, group, model, at, meter).await
     }
+
+    pub async fn personalize(
+        &self,
+        catalog: &mut Catalog,
+        invocation: &Invocation,
+        previous: Option<CallId>,
+        affinity: Option<&[u8]>,
+    ) -> Result<()> {
+        personalize(&self.ordinary, catalog, invocation, previous, affinity).await
+    }
+}
+
+pub(super) async fn catalog_for<'a>(
+    db: impl sqlx::PgExecutor<'a>,
+    group: GroupId,
+    model: &str,
+    at: Option<Time>,
+    meter: MeterSpec,
+) -> Result<Catalog> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        composite: bool,
+        rules: sqlx::types::Json<Vec<routing::Rule>>,
+        claim: String,
+        public_model: String,
+        platform: String,
+        display_upstream: bool,
+        revision: i64,
+        route: i64,
+        price: i64,
+        basis_name: Option<String>,
+        basis: String,
+        margin: i32,
+        cost: String,
+        #[sqlx(flatten)]
+        rate: RateRow,
+        id: i64,
+        enabled: bool,
+        provider: Option<String>,
+        generation: Option<i64>,
+        ceiling: i32,
+        used: i64,
+    }
+    let rows = sqlx::query_as::<_, Row>(
+        "SELECT coalesce(r.adapter,ch.platform) platform,r.display_upstream,g.composite,
+            g.route_rules rules,a.platform claim,r.model public_model,g.revision,r.id route,
+            p.id price,p.basis,p.basis_name,(g.min_margin_bps+g.buffer_bps) margin,
+            a.cost_multiplier::text cost,p.unit_price::text unit,p.output_unit_price::text output_unit,
+            p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,
+            p.denominator,p.factors,p.steps,a.id,ia.id IS NOT NULL enabled,ia.provider,ia.generation,c.ceiling,
+            (SELECT count(*) FROM slot s WHERE s.kind='account' AND s.resource_id=coalesce(a.parent_id,a.id)
+              AND (s.expires_at>now() OR s.hold_until_confirmed)) used
+         FROM groups g JOIN channels ch ON ch.group_id=g.id JOIN routes r ON r.group_id=g.id
+         JOIN LATERAL (
+            SELECT id,basis,basis_name,unit_price,output_unit_price,cached_input_unit_price,
+                   flex_multiplier,denominator,factors,steps
+            FROM prices WHERE group_id=g.id AND model=r.model AND dimension=$4
+              AND starts_at<=coalesce($3,now()) AND ends_at>coalesce($3,now())
+            ORDER BY priority,id DESC LIMIT 1
+         ) p ON true
+         JOIN account_groups ag ON ag.group_id=g.id JOIN accounts a ON a.id=ag.account_id
+         JOIN capacity c ON c.kind='account' AND c.resource_id=coalesce(a.parent_id,a.id)
+         LEFT JOIN inference_routes ia ON ia.id=a.id AND ia.group_id=g.id AND ia.model=r.model
+         WHERE g.id=$1 AND r.model=declared_model($1,$2,$4)",
+    )
+    .bind(group.get())
+    .bind(model)
+    .bind(at)
+    .bind(meter.name())
+    .fetch_all(db)
+    .await?;
+    let info = rows.first().ok_or(Error::Denied)?;
+    let mut costs = std::collections::BTreeMap::new();
+    let mut authorizations = std::collections::BTreeMap::new();
+    let mut options = rows
+        .iter()
+        .map(|r| {
+            let account = AccountId::try_from(r.id)?;
+            let cost = ::ledger::charge::usd(&r.cost).map_err(|_| Error::Invalid)?;
+            let atoms = cost.atoms();
+            costs.insert(account, cost);
+            if let (Some(name), Some(generation)) = (&r.provider, r.generation) {
+                authorizations.insert(account, (name.clone(), generation));
+            }
+            Ok(OptionState {
+                account,
+                enabled: r.enabled,
+                ceiling: r.ceiling as u32,
+                in_use: r.used as u32,
+                cost: atoms,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Catalog {
+        display_upstream: info.display_upstream,
+        composite: info.composite,
+        rules: info.rules.0.clone(),
+        platforms: rows
+            .iter()
+            .map(|r| r.claim.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        costs,
+        margin: info.margin,
+        basis_name: info.basis_name.clone(),
+        basis: info.basis.clone(),
+        authorizations,
+        group,
+        route: Route {
+            platform: info.platform.parse().map_err(|_| Error::Denied)?,
+            model: info.public_model.clone(),
+            revision: info.revision,
+            route_id: info.route.try_into()?,
+            price_id: info.price.try_into()?,
+            meter,
+        },
+        rate: info.rate.clone().into(),
+        selection: select(&mut options, None),
+    })
+}
+
+pub(super) async fn personalize<'a>(
+    db: impl sqlx::PgExecutor<'a>,
+    catalog: &mut Catalog,
+    invocation: &Invocation,
+    previous: Option<CallId>,
+    affinity: Option<&[u8]>,
+) -> Result<()> {
+    let (factor, account): (String, Option<i64>) = sqlx::query_as(
+        "SELECT (coalesce(m.price_factor,1)*(SELECT factor FROM tariff_at($2,now())))::ledger_amount::text,
+            (SELECT a.account_id FROM calls c JOIN quotes q ON q.id=c.id JOIN attempts a ON a.id=c.output_attempt
+             WHERE c.user_id=$1 AND c.grant_id=$3 AND c.group_id=$2 AND c.model=$4 AND q.grant_revision=$5
+               AND c.state='settled' AND (c.id=$6 OR ($6 IS NULL AND q.affinity=$7 AND q.created_at>now()-interval '1 hour'))
+             ORDER BY q.created_at DESC LIMIT 1)
+         FROM memberships m WHERE m.user_id=$1 AND m.group_id=$2",
+    )
+    .bind(invocation.user.get())
+    .bind(invocation.group.get())
+    .bind(invocation.grant.get())
+    .bind(&catalog.route.model)
+    .bind(invocation.revision)
+    .bind(previous.map(CallId::get))
+    .bind(affinity)
+    .fetch_one(db)
+    .await?;
+    catalog.apply_margin(&factor)?;
+    if let Some(id) = account {
+        catalog.selection.prefer(id.try_into()?, previous.is_some())
+    } else if previous.is_some() {
+        return Err(Error::Denied);
+    }
+    Ok(())
 }

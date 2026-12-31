@@ -1,6 +1,25 @@
 use super::{Error, PgStore, Result, Tx, mcp};
 use sqlx::PgPool;
 
+/// Caller-supplied idempotency key and fingerprint. The use case fixes the
+/// action and the database allocates the result id.
+pub struct Operation {
+    pub key: String,
+    pub digest: Vec<u8>,
+}
+
+impl Operation {
+    pub(super) fn command(self, actor: core_types::UserId, action: &'static str) -> Command {
+        Command {
+            actor: actor.get(),
+            action,
+            operation: self.key,
+            digest: self.digest,
+            target: None,
+        }
+    }
+}
+
 /// A command and its result reference one commit. A competing insert waits
 /// for the first writer before the separate fingerprint read.
 pub struct Command {

@@ -1,8 +1,5 @@
-use crate::{
-    Confirm, Confirmation, Fulfill, FulfillError, Fulfilled, OrderPlan, PrepareRefund, RefundError,
-    RefundPlan, RefundState, ResolveRefund,
-};
-use core_types::{InstantUtc, OrderId};
+use crate::OrderPlan;
+use core_types::{InstantUtc, OrderId, UserId};
 
 pub enum OrderState {
     Pending,
@@ -20,41 +17,109 @@ pub struct Order {
     pub generation: u64,
 }
 
-pub struct Place {
-    pub operation: u64,
-    pub plan: OrderPlan,
-    pub authority_revision: u64,
+#[derive(Clone, Copy)]
+pub struct Place<'a> {
+    pub buyer: UserId,
+    pub authority_revision: i64,
+    pub product_id: &'a str,
+    pub product_revision: &'a str,
+    pub method: &'a str,
 }
 
+pub struct Publication {
+    pub method: String,
+    pub product: String,
+    pub base_revision: String,
+    pub revision: i64,
+    pub title: String,
+    pub bonus_minor: i64,
+    pub enabled: bool,
+}
+
+impl Publication {
+    pub fn applies_to(&self, base: &str) -> bool {
+        self.enabled && self.base_revision == base
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub struct Quote {
+    pub product_id: String,
+    pub product_revision: String,
+    pub title: String,
+    pub principal_minor: i64,
+    pub bonus_minor: i64,
+    pub rate_ppm: i64,
+    pub fee_bps: i32,
+    pub timeout_minutes: i32,
+    pub instance_id: i64,
+    pub merchant: String,
+    pub revision: i64,
+    pub currency: String,
+    pub minor: i64,
+}
+
+impl Quote {
+    pub fn published(mut self, publication: Option<&Publication>) -> Option<Self> {
+        if let Some(p) = publication {
+            if !p.applies_to(&self.product_revision) {
+                return None;
+            }
+            self.bonus_minor = p.bonus_minor;
+            self.title.clone_from(&p.title);
+            self.product_revision = format!("{}:{}", p.revision, p.base_revision);
+        }
+        Some(self)
+    }
+}
+
+pub enum Offers {
+    Simulated,
+    Published(Vec<(Quote, Option<i64>)>),
+}
+
+impl Place<'_> {
+    pub fn accepts(&self, product: &str, revision: &str) -> bool {
+        self.product_id == product && self.product_revision == revision
+    }
+
+    /// Cancelled checkouts can still be paid. Count them in the issued amount.
+    /// Prefer the least issued amount, breaking ties by rail revision.
+    pub fn select(
+        &self,
+        instance: i64,
+        offers: Vec<(Quote, Option<i64>)>,
+        publication: Option<&Publication>,
+        issued: &[(i64, i64)],
+    ) -> Option<(usize, Quote)> {
+        offers
+            .into_iter()
+            .enumerate()
+            .filter(|(_, (quote, _))| quote.instance_id == instance)
+            .filter_map(|(index, (quote, limit))| {
+                let quote = quote.published(publication)?;
+                if !self.accepts(&quote.product_id, &quote.product_revision) {
+                    return None;
+                }
+                let used = issued
+                    .iter()
+                    .find(|(rev, _)| *rev == quote.revision)
+                    .map_or(0, |(_, amount)| *amount);
+                let total = used.checked_add(quote.minor)?;
+                limit
+                    .is_none_or(|max| total <= max)
+                    .then_some((index, quote, used))
+            })
+            .min_by_key(|(_, quote, used)| (*used, quote.revision))
+            .map(|(index, quote, _)| (index, quote))
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
 pub enum Placed {
-    New(Box<Order>),
+    New {
+        order: OrderId,
+        offer: Option<usize>,
+    },
     Existing(OrderId),
-    PendingConfirmation(OrderId),
-}
-
-pub enum OrderError {
-    Denied,
-    Conflict,
-    Stale,
-    Limit,
-    Unavailable,
-    CommitUnknown,
-}
-
-pub trait Orders: Send + Sync {
-    fn place(&self, cmd: Place) -> impl Future<Output = Result<Placed, OrderError>> + Send;
-    fn confirm(
-        &self,
-        cmd: Confirm,
-    ) -> impl Future<Output = Result<Confirmation, OrderError>> + Send;
-    fn fulfill(&self, cmd: Fulfill)
-    -> impl Future<Output = Result<Fulfilled, FulfillError>> + Send;
-    fn prepare_refund(
-        &self,
-        cmd: PrepareRefund,
-    ) -> impl Future<Output = Result<RefundPlan, RefundError>> + Send;
-    fn resolve_refund(
-        &self,
-        cmd: ResolveRefund,
-    ) -> impl Future<Output = Result<RefundState, RefundError>> + Send;
 }

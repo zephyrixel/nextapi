@@ -16,8 +16,8 @@
 | `authenticate(proof: Presented, context: AuthContext) → Result<Principal, AuthError>` | 根据入口选择标准验证器。检查主体状态、有效期、地址策略、绑定与撤销。先完成适用的短时限流 |
 | `authorize(subject: &Principal, action: Action, resource: &Resource) → Result<Grant, Denial>` | 核对所有者、资源范围、委托上限、合规版本和复验时效。自查、取回、删除、消费是独立动作 |
 | `recheck(grant: &Grant, facts: &Authority, at: InstantUtc) → Result<(), Denial>` | 授权或组范围变化令旧许可失效，由写事务持共享版本锁复核。消费资格交给 ledger |
-| `IdentityStore::apply(change: IdentityChange) → Result<IdentityResult, ChangeError>` | 锁主体和绑定，核对前态，同写版本、审计、失效事件及一次性默认授予意图 |
-| `IdentityStore::load(selector: IdentityRef) → Result<Authority, LookupError>` | 只返回此次验证或授权所需事实。缓存仅用于定位和预检 |
+| 主体变更 | 登录、续期、授权等写命令各自锁定前态并复核版本 |
+| `PgIdentity::load` | 按会话摘要返回当前 `Actor`。会话过期、用户停用或版本不符均拒绝。管理提取器另验管理员身份，委托权限按动作和范围判断 |
 
 1A 实现管理员、本人会话、组成员和受限访问。4A 加注册域名与配额、绑定与找回、通行密钥、再验证、具名管理授权、MCP 同意与撤销。默认权益只产生带来源编号的意图，由组合根调用账本用例防重。站点身份改变前须验证重新登记与恢复。通知邮箱与可恢复身份分开。
 

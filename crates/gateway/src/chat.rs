@@ -1,7 +1,7 @@
 //! The consumer of execution rights. A retry is only legal before binding
 //! output, on explicit proof of non-execution and with the original budget.
 pub mod execution;
-use core_types::{AccountId, CallId, GrantId, GroupId, PriceId, RouteId, UserId};
+use core_types::{AccountId, CallId, CapacityId, GrantId, GroupId, PriceId, RouteId, UserId};
 pub use execution::Runtime;
 pub use inference::chat::{Proof, ServiceTier, Usage};
 
@@ -154,7 +154,7 @@ impl Permit {
 }
 pub enum Start {
     Granted(Permit),
-    Full { resource: i64, retry_ms: u64 },
+    Full { resource: CapacityId, retry_ms: u64 },
 }
 
 #[derive(Clone, Copy, Debug)]

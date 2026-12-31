@@ -1,5 +1,5 @@
 use crate::RouteRule;
-use core_types::{AccountId, CapacityId, GroupId, UserId};
+use core_types::{AccountId, CapacityId, GroupId};
 use inference::{AccessMode, Capabilities, MaterialRef, Platform, Protocol, ProxyPolicy};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,21 +47,6 @@ pub struct Proxy {
     pub enabled: bool,
 }
 
-pub struct CatalogScope {
-    pub authority_revision: u64,
-    pub actor: UserId,
-    pub groups: Vec<GroupId>,
-}
-
-pub struct Snapshot {
-    pub revision: Revision,
-    pub groups: Vec<Group>,
-    pub channels: Vec<Channel>,
-    pub accounts: Vec<Account>,
-    pub capacities: Vec<Capacity>,
-    pub proxies: Vec<Proxy>,
-}
-
 pub enum Change {
     Group(Group),
     Channel(Channel),
@@ -85,16 +70,3 @@ pub enum Violation {
 }
 
 pub struct Violations(pub Vec<Violation>);
-pub enum CatalogError {
-    Denied,
-    RevisionMismatch,
-    Unavailable,
-}
-
-pub trait CatalogStore: Send + Sync {
-    fn snapshot(
-        &self,
-        scope: CatalogScope,
-        revision: Option<Revision>,
-    ) -> impl Future<Output = Result<Snapshot, CatalogError>> + Send;
-}

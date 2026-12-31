@@ -1,9 +1,20 @@
 //! Last-slot and settlement races against the same disposable database as D0.
-use gateway::chat::{Finish, Lease, Proof, ServiceTier, Start, Usage};
+use gateway::chat::{Finish, Invocation, Lease, Plan, Proof, ServiceTier, Start, Usage};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
-use storage::{PgLeases, PgOutputBinding, PgStorage, PgStore, StorageError};
+use storage::{PgCatalog, PgLeases, PgOutputBinding, PgStorage, PgStore, StorageError};
 use tokio::task::JoinSet;
+
+async fn chat_plan(
+    catalog: &PgCatalog,
+    invocation: Invocation,
+    bound: u32,
+) -> Result<Plan, StorageError> {
+    catalog
+        .catalog_for(invocation.group, "chat", None, ledger::MeterSpec::TOKENS)
+        .await?
+        .into_plan(invocation, false, bound, None)
+}
 
 #[tokio::test]
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
@@ -15,6 +26,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     let db = PgPool::connect(&endpoint).await?;
     let PgStorage {
         store,
+        catalog,
         admission,
         leases,
         output_binding,
@@ -73,14 +85,16 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     let identity = store
         .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
         .await?;
-    let mut mismatched = store.catalog(10, "chat", None).await?;
+    let mut mismatched = catalog
+        .catalog_for(identity.group, "chat", None, ledger::MeterSpec::TOKENS)
+        .await?;
     mismatched.route.meter = ledger::MeterSpec::VIDEO_TOKENS;
     let wrong = mismatched.into_plan(identity.clone(), false, 30, None)?;
     assert!(matches!(
         admission.admit(wrong.attempt(None), None).await,
         Err(StorageError::Stale)
     ));
-    let stale = store.plan(identity, "chat".into(), false, 30).await?;
+    let stale = chat_plan(&catalog, identity, 30).await?;
     // Invalidate eligibility after planning, even without a group revision change.
     sqlx::query("UPDATE groups SET privacy_providers='{}' WHERE id=10")
         .execute(&db)
@@ -117,11 +131,12 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     for _ in 0..16 {
         let store = store.clone();
         let admission = admission.clone();
+        let catalog = catalog.clone();
         starts.spawn(async move {
             let identity = store
                 .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
                 .await?;
-            let plan = store.plan(identity, "chat".into(), false, 30).await?;
+            let plan = chat_plan(&catalog, identity, 30).await?;
             admission.admit(plan.attempt(None), None).await
         });
     }
@@ -134,12 +149,15 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     assert_eq!(granted.len(), 1);
     // A socket turn is claimed before the capacity check. Even that write
     // must roll back when the account is full.
-    let queued = store.catalog(10, "chat", None).await?.into_plan(
-        stale.invocation().clone(),
-        true,
-        30,
-        Some(vec![1; 32]),
-    )?;
+    let queued = catalog
+        .catalog_for(
+            stale.invocation().group,
+            "chat",
+            None,
+            ledger::MeterSpec::TOKENS,
+        )
+        .await?
+        .into_plan(stale.invocation().clone(), true, 30, Some(vec![1; 32]))?;
     assert!(matches!(
         admission.admit(queued.attempt(None), None).await?,
         Start::Full { .. }
@@ -389,7 +407,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     let identity = store
         .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
         .await?;
-    let plan = store.plan(identity, "chat".into(), false, 30).await?;
+    let plan = chat_plan(&catalog, identity, 30).await?;
     let Start::Granted(permit) = admission.admit(plan.attempt(None), None).await? else {
         panic!("slot was not freed")
     };
@@ -443,16 +461,14 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     assert!(hold_changes.extend_hold(lease, 42, None).await.is_err());
 
     // Expiring a hold does not erase an unanswered liability.
-    let pending = store
-        .plan(
-            store
-                .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
-                .await?,
-            "chat".into(),
-            false,
-            24,
-        )
-        .await?;
+    let pending = chat_plan(
+        &catalog,
+        store
+            .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
+            .await?,
+        24,
+    )
+    .await?;
     assert!(matches!(
         admission.admit(pending.attempt(None), None).await,
         Err(StorageError::Denied)
@@ -502,13 +518,9 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     let invocation = store
         .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
         .await?;
-    let plan = store
-        .plan(invocation.clone(), "chat".into(), false, 24)
-        .await?;
-    let oversized = store
-        .plan(invocation.clone(), "chat".into(), false, 31)
-        .await?;
-    let retry = store.plan(invocation, "chat".into(), false, 30).await?;
+    let plan = chat_plan(&catalog, invocation.clone(), 24).await?;
+    let oversized = chat_plan(&catalog, invocation.clone(), 31).await?;
+    let retry = chat_plan(&catalog, invocation, 30).await?;
     let Start::Granted(first) = admission.admit(plan.attempt(None), None).await? else {
         panic!("initial claim")
     };
@@ -535,7 +547,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     let other = store
         .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
         .await?;
-    let other = store.plan(other, "chat".into(), false, 1).await?;
+    let other = chat_plan(&catalog, other, 1).await?;
     let Start::Granted(busy) = admission.admit(other.attempt(None), None).await? else {
         panic!("second account was free")
     };
@@ -545,7 +557,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
             .admit(retry.attempt(Some(first.lease())), None)
             .await?;
         assert!(
-            matches!(queued, Start::Full { resource, .. } if resource == busy.lease().account.get())
+            matches!(queued, Start::Full { resource, .. } if resource.get() == busy.lease().account.get())
         );
     }
     assert_eq!(buckets().await?, before);

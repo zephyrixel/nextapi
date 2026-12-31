@@ -1,6 +1,6 @@
 use super::{
-    PgAdmission, PgHoldChanges, PgImageStores, PgLeases, PgOutputBinding, PgRecovery, PgReview,
-    PgSettlement, PgStore, Result,
+    PgAdjustments, PgAdmission, PgCatalog, PgHoldChanges, PgIdentity, PgImageStores, PgLeases,
+    PgMediaJobs, PgOrders, PgOutputBinding, PgRecovery, PgReview, PgSettlement, PgStore, Result,
 };
 use sqlx::{
     Connection,
@@ -11,6 +11,11 @@ use std::time::Duration;
 /// Split these capabilities at startup. Only the composition root needs the whole set.
 pub struct PgStorage {
     pub store: PgStore,
+    pub catalog: PgCatalog,
+    pub identity: PgIdentity,
+    pub adjustments: PgAdjustments,
+    pub orders: PgOrders,
+    pub media_jobs: PgMediaJobs,
     pub image_stores: PgImageStores,
     pub admission: PgAdmission,
     pub leases: PgLeases,
@@ -52,6 +57,21 @@ impl PgStorage {
         let callback = pool(2);
         let recovery = pool(2);
         Self {
+            catalog: PgCatalog {
+                ordinary: ordinary.clone(),
+            },
+            identity: PgIdentity {
+                ordinary: ordinary.clone(),
+            },
+            adjustments: PgAdjustments {
+                ordinary: ordinary.clone(),
+            },
+            orders: PgOrders {
+                ordinary: ordinary.clone(),
+            },
+            media_jobs: PgMediaJobs {
+                settlement: settlement.clone(),
+            },
             image_stores: PgImageStores {
                 ordinary: ordinary.clone(),
             },
@@ -95,6 +115,11 @@ mod tests {
     async fn capabilities_share_their_assigned_pools() {
         let PgStorage {
             store,
+            catalog,
+            identity,
+            adjustments,
+            orders,
+            media_jobs,
             image_stores,
             admission,
             leases,
@@ -116,6 +141,10 @@ mod tests {
             [24, 4, 8, 2, 2]
         );
         store.ordinary.close().await;
+        assert!(catalog.ordinary.is_closed());
+        assert!(identity.ordinary.is_closed());
+        assert!(adjustments.ordinary.is_closed());
+        assert!(orders.ordinary.is_closed());
         assert!(image_stores.ordinary.is_closed());
         assert!(admission.ordinary.is_closed());
         assert!(hold_changes.ordinary.is_closed());
@@ -129,5 +158,6 @@ mod tests {
         assert!(!output_binding.settlement.is_closed());
         store.settlement.close().await;
         assert!(output_binding.settlement.is_closed());
+        assert!(media_jobs.settlement.is_closed());
     }
 }

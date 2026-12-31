@@ -1,7 +1,8 @@
 use super::ListQuery;
 use crate::http::common::*;
 use crate::http::dto::*;
-use storage::pg::identity::{Actor, Grant, GrantChange, NewGrant, Permissions};
+use access::Actor;
+use storage::pg::identity::{Grant, GrantChange, NewGrant, Permissions};
 
 #[utoipa::path(
     get, path = "/api/v2/public/site", operation_id = "publicSite",

@@ -1,5 +1,6 @@
 use super::*;
 use commerce::top_up::{self, Decision, Payment};
+use commerce::{Offers, Place, Placed, Quote};
 use core_types::OrderId;
 
 #[derive(sqlx::FromRow)]
@@ -16,23 +17,35 @@ pub struct Order {
     pub cancelled_at: Option<Time>,
 }
 
-impl PgStore {
-    pub async fn place(&self, cmd: Command, method: &str) -> Result<i64> {
-        Ok(self.place_order(cmd, method, None).await?.0)
-    }
+/// Placement has no authority to confirm payments or issue refunds.
+///
+/// ```compile_fail,E0599
+/// async fn confirm(orders: &storage::PgOrders, payment: commerce::top_up::Payment) {
+///     orders.confirm(payment).await.unwrap();
+/// }
+/// ```
+pub struct PgOrders {
+    pub(super) ordinary: PgPool,
+}
 
-    /// Serialize capacity selection per method, across all serving replicas.
-    /// Count issued quotes, including cancelled ones that can still be paid.
-    /// A replay is resolved before consulting the currently published offers.
-    pub async fn place_order(
+impl PgOrders {
+    /// Resolve replays before entering the payment-method lock shared with publish_product.
+    pub async fn place(
         &self,
-        cmd: Command,
-        method: &str,
-        offers: Option<&[(payments::Quote, Option<i64>)]>,
-    ) -> Result<(i64, Option<usize>)> {
-        let mut w = self.begin(cmd).await?;
+        operation: Operation,
+        place: Place<'_>,
+        offers: Offers,
+    ) -> Result<Placed> {
+        let cmd = operation.command(place.buyer, "place");
+        let mut w = command::begin(&self.ordinary, cmd).await?;
+        sqlx::query("SELECT 1 FROM users WHERE id=$1 AND revision=$2 AND enabled FOR SHARE")
+            .bind(place.buyer.get())
+            .bind(place.authority_revision)
+            .fetch_optional(&mut *w.tx)
+            .await?
+            .ok_or(Error::Stale)?;
         if !w.fresh {
-            return Ok((w.commit().await?, None));
+            return Ok(Placed::Existing(w.commit().await?.try_into()?));
         }
         sqlx::query(
             "SELECT 1 FROM operator_settings WHERE section='billing' AND enabled FOR SHARE",
@@ -42,58 +55,25 @@ impl PgStore {
         .ok_or(Error::Denied)?;
         let instance: i64 =
             sqlx::query_scalar("SELECT id FROM simulated_instances WHERE method=$1 FOR UPDATE")
-                .bind(method)
+                .bind(place.method)
                 .fetch_optional(&mut *w.tx)
                 .await?
                 .ok_or(Error::Invalid)?;
-        let selected = if let Some(options) = offers {
-            let requested = options.first().ok_or(Error::Denied)?.0.product_id.as_str();
-            let version: Option<(bool, String)> = sqlx::query_as(
-                "SELECT enabled,revision::text||':'||base_revision
-                FROM product_publications WHERE method=$1 AND product=$2",
-            )
-            .bind(method)
-            .bind(requested)
-            .fetch_optional(&mut *w.tx)
-            .await?;
-            if version.is_some_and(|(active, v)| !active || v != options[0].0.product_revision) {
-                return Err(Error::Denied);
+        let selected = match offers {
+            Offers::Published(options) => {
+                Some(select_quote(&mut w.tx, &place, instance, options).await?)
             }
-            let loads: Vec<(i64, i64)> = sqlx::query_as(
-                "SELECT revision,sum(minor)::bigint FROM external_checkouts
-                 WHERE instance_id=$1 AND issued_on=(now() AT TIME ZONE 'UTC')::date
-                 GROUP BY revision",
-            )
-            .bind(instance)
-            .fetch_all(&mut *w.tx)
-            .await?;
-            let (index, _) = options
-                .iter()
-                .enumerate()
-                .filter_map(|(index, (q, cap))| {
-                    let used = loads
-                        .iter()
-                        .find(|(rev, _)| *rev == q.revision)
-                        .map_or(0, |(_, n)| *n);
-                    (q.instance_id == instance
-                        && used.checked_add(q.minor)? <= cap.unwrap_or(i64::MAX))
-                    .then_some((index, (used, q.revision)))
-                })
-                .min_by_key(|(_, rank)| *rank)
-                .ok_or(Error::Denied)?;
-            Some((index, &options[index].0))
-        } else {
-            None
+            Offers::Simulated if place.accepts(top_up::PRODUCT, "1") => None,
+            Offers::Simulated => return Err(Error::Denied),
         };
-        let (product, credit, minutes) = match selected {
+        let (credit, minutes) = match &selected {
             Some((_, q)) => (
-                q.product_id.as_str(),
                 q.principal_minor
                     .checked_add(q.bonus_minor)
                     .ok_or(Error::Invalid)?,
                 q.timeout_minutes,
             ),
-            None => (top_up::PRODUCT, top_up::PRICE_MINOR, 30),
+            None => (top_up::PRICE_MINOR, 30),
         };
         sqlx::query(
             "INSERT INTO orders(id,owner_id,instance_id,product,minor_units,currency,expires_at)
@@ -102,12 +82,12 @@ impl PgStore {
         .bind(w.id)
         .bind(w.command.actor)
         .bind(instance)
-        .bind(product)
+        .bind(place.product_id)
         .bind(credit)
         .bind(minutes)
         .execute(&mut *w.tx)
         .await?;
-        if let Some((_, q)) = selected {
+        if let Some((_, q)) = &selected {
             sqlx::query("INSERT INTO external_checkouts(order_id,instance_id,merchant,revision,currency,minor,
                 product_id,product_revision,title,principal_minor,bonus_minor,rate_ppm,fee_bps,timeout_minutes,issued_on)
                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,(now() AT TIME ZONE 'UTC')::date)")
@@ -116,9 +96,40 @@ impl PgStore {
                 .bind(q.bonus_minor).bind(q.rate_ppm).bind(q.fee_bps).bind(q.timeout_minutes)
                 .execute(&mut *w.tx).await?;
         }
-        Ok((w.commit().await?, selected.map(|(index, _)| index)))
+        Ok(Placed::New {
+            order: w.commit().await?.try_into()?,
+            offer: selected.map(|(index, _)| index),
+        })
     }
+}
 
+async fn select_quote(
+    tx: &mut Tx<'_>,
+    place: &Place<'_>,
+    instance: i64,
+    options: Vec<(Quote, Option<i64>)>,
+) -> Result<(usize, Quote)> {
+    let publication =
+        sqlx::query("SELECT * FROM product_publications WHERE method=$1 AND product=$2")
+            .bind(place.method)
+            .bind(place.product_id)
+            .try_map(payments::publication)
+            .fetch_optional(&mut **tx)
+            .await?;
+    let issued: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT revision,sum(minor)::bigint FROM external_checkouts
+         WHERE instance_id=$1 AND issued_on=(now() AT TIME ZONE 'UTC')::date
+         GROUP BY revision",
+    )
+    .bind(instance)
+    .fetch_all(&mut **tx)
+    .await?;
+    place
+        .select(instance, options, publication.as_ref(), &issued)
+        .ok_or(Error::Denied)
+}
+
+impl PgStore {
     pub async fn order(&self, owner: i64, id: i64) -> Result<Order> {
         Ok(sqlx::query_as("SELECT id,owner_id,orders.instance_id,product,coalesce(e.minor,minor_units) minor_units,
              coalesce(e.currency,orders.currency)::text currency,created_at,expires_at,paid_at,cancelled_at
@@ -237,7 +248,7 @@ impl PgStore {
 impl PgStore {
     pub async fn orders(
         &self,
-        actor: &identity::Actor,
+        actor: &access::Actor,
         cursor: (Option<i64>, Time),
         from: Option<Time>,
         to: Option<Time>,

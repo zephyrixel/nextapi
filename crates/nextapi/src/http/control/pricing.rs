@@ -229,14 +229,11 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
     }) {
         return Err(ErrorCode::Unsatisfied);
     }
+    let group = id(&body.group_id)?;
+    let at = body.at.as_deref().map(instant).transpose()?;
     let mut c = app
-        .store
-        .catalog_for(
-            id(&body.group_id)?,
-            &body.model,
-            body.at.as_deref().map(instant).transpose()?,
-            meter,
-        )
+        .catalog
+        .catalog_for(group.try_into()?, &body.model, at, meter)
         .await?;
     let routes = app.deployment.resolve(&mut c, &body.operation, false)?;
     let matched =
@@ -249,13 +246,7 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
                 r.priority
             )
         });
-    let (time_factor, usage_only) = app
-        .store
-        .time_price(
-            id(&body.group_id)?,
-            body.at.as_deref().map(instant).transpose()?,
-        )
-        .await?;
+    let (time_factor, usage_only) = app.store.time_price(group, at).await?;
     c.apply_margin(&time_factor)?;
     let cost_factor = c
         .selection

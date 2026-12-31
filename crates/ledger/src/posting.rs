@@ -1,9 +1,7 @@
 mod call;
 pub use call::*;
 
-use core_types::{
-    Amount, AttemptId, CallId, GroupId, InstantUtc, ItemId, OrderId, RefundId, SettlementId, UserId,
-};
+use core_types::{Amount, GroupId, InstantUtc, ItemId, OrderId, RefundId, SettlementId, UserId};
 
 core_types::define_ids!(
     RegistrationId,
@@ -12,15 +10,6 @@ core_types::define_ids!(
     AdjustmentId,
     CorrectionId
 );
-
-pub enum BusinessRef {
-    Call(CallId),
-    Attempt(AttemptId),
-    Item(ItemId),
-    Order(OrderId),
-    Refund(RefundId),
-    Adjustment(AdjustmentId),
-}
 
 pub enum FeeKind {
     Consumption,
@@ -89,21 +78,19 @@ pub struct BenefitPlan {
     pub source: Option<GrantSource>,
 }
 
-pub struct PostingReceipt {
-    pub id: SettlementId,
-    pub business: BusinessRef,
-    pub at: InstantUtc,
-    pub net: Option<Amount>,
-}
-
 pub struct Adjustment {
-    pub operation: AdjustmentId,
     pub actor: UserId,
-    pub authority_revision: u64,
+    pub authority_revision: i64,
     pub owner: UserId,
     pub reason: String,
     pub original: Option<SettlementId>,
     pub change: Amount,
+}
+
+impl Adjustment {
+    pub fn validate(&self) -> Result<(), GrantError> {
+        FeeKind::Adjustment.validate_amount(&self.change)
+    }
 }
 
 pub enum ReviewReason {
@@ -135,16 +122,14 @@ pub enum ReverseError {
     MissingEvidence,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum LedgerError {
-    #[error("posting denied")]
-    Denied,
-    #[error("conflicting posting")]
-    Conflict,
-    #[error("ledger unavailable")]
-    Unavailable,
-    #[error("posting commit outcome unknown")]
-    CommitUnknown,
+impl FeeKind {
+    fn validate_amount(&self, amount: &Amount) -> Result<(), GrantError> {
+        if amount.atoms() == 0 || (amount.atoms() < 0 && !matches!(self, Self::Adjustment)) {
+            Err(GrantError::InvalidBenefit)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 impl Benefit {
@@ -181,9 +166,7 @@ pub fn grant(source: GrantSource, benefit: Benefit) -> Result<BenefitPlan, Grant
     }
     let mut entries = Vec::new();
     if let Some((amount, kind)) = benefit.money() {
-        if amount.atoms() == 0 || (amount.atoms() < 0 && !matches!(kind, FeeKind::Adjustment)) {
-            return Err(GrantError::InvalidBenefit);
-        }
+        kind.validate_amount(amount)?;
         entries.push(Entry {
             kind,
             amount: amount.clone(),
@@ -257,11 +240,4 @@ pub fn reverse(
         benefit: share,
         source: None,
     })
-}
-
-pub trait LedgerStore: Send + Sync {
-    fn adjust(
-        &self,
-        cmd: Adjustment,
-    ) -> impl Future<Output = Result<PostingReceipt, LedgerError>> + Send;
 }

@@ -1,11 +1,12 @@
 import os
 import subprocess
 
-from lab import postgres
+from lab import postgres, redis_server
 
-with postgres() as port:
+os.environ.setdefault("REDIS_BIN", "redis-server")
+with postgres() as port, redis_server() as cache:
     subprocess.run(
-        ["cargo", "test", "--locked", "-p", "nextapi", "--test", "postgres",
+        ["cargo", "test", "--locked", "-p", "storage", "--lib", "-p", "nextapi", "--test", "postgres",
          "--test", "contention", "--test", "accounting", "--", "--ignored"],
-        check=True, env=dict(os.environ, M0_PG_PORT=str(port)),
+        check=True, env=dict(os.environ, M0_PG_PORT=str(port), M0_REDIS_PORT=str(cache)),
     )

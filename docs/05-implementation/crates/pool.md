@@ -9,11 +9,11 @@
 | 模块与签名 | 规则 |
 |---|---|
 | `catalog::validate(change, current) → Result<RevisionPlan, Violations>` | 先解出变更后的完整配置，检查组权限、能力、代理范围、共享容量、回退环与禁用引用，预览和保存共用 |
-| `CatalogStore::snapshot(scope, revision) → Result<Snapshot, CatalogError>` | 不可变的组、路由、能力和资源视图。版本不符回源，提交以库内最新事实为准 |
-| `resolve(request: &RouteRequest, view: &Snapshot) → Result<Route, NoRoute>` | 先验公开名和强归属。匹配次序为精确、指定端点、更长前缀、较小优先值、较小记录号。只有显式混用池可合并多平台 |
+| `PgCatalog` 与 `selection` | 目录提供组、路由、价格和账号事实。混合平台按命中规则的先后顺序分组，组内保持负载、成本、账号编号的排序，再按利润过滤并应用亲和策略 |
+| 路由匹配 | 先验公开名和强归属。依次比较精确匹配、指定端点、前缀长度、优先值和记录号。只有显式混用池可合并多平台 |
 | `check(target: &Target, facts: &Facts, margin: Margin) → Result<(), Exclusion>` | 先排除能力、隐私、接入、禁用、冷却、代理和额度不符者。需利润门槛而无法计算时拒绝。金额由外部提供 |
 | `rank(route: &Route, eligible: Eligible, load: &Samples, call: CallId) → Candidates` | 普通亲和优先，再按管理优先级、负载比例、健康惩罚、最久未用和按调用稳定分散排序。结果附比较依据 |
-| `WaitRoom::join(plan: WaitPlan) → Result<WaitTicket, WaitError>`，`wait(ticket, deadline) → Result<Wake, WaitError>`，`leave(ticket) → Result<(), WaitError>` | 登记、通知、退票仅协调时机。被唤醒再走事务，超时、取消和队满分别报告 |
+| `WaitRoom::{join, wait, leave}` | `WaitPlan` 携带调用、容量编号和截止时间。关联票据隐藏通知对象，信号或租约到期只触发准入复查。取消、超时和换队释放原票 |
 
 `routing` 对回退组返回需重新授权与计价的目标，由网关保留访问集合。`health` 按账号、模型、代理分别保存原因、观察时刻、恢复点和解除依据。主动探测有独立预算。`decision` 记录命中规则、缺口、候选与排序因子，管理投影按权限裁剪。
 

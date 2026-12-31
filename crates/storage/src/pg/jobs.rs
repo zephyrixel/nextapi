@@ -21,14 +21,14 @@ impl PgStore {
         mut inv: Invocation,
         model: String,
     ) -> Result<i64> {
-        let catalog = self
-            .catalog_for(
-                inv.group.get(),
-                &model,
-                None,
-                gateway::meter::spec(gateway::meter::CallOperation::Image),
-            )
-            .await?;
+        let catalog = catalog::catalog_for(
+            &self.ordinary,
+            inv.group,
+            &model,
+            None,
+            gateway::meter::spec(gateway::meter::CallOperation::Image),
+        )
+        .await?;
         if !matches!(
             catalog.route.platform,
             gateway::chat::Platform::Simulated | gateway::chat::Platform::Compatible

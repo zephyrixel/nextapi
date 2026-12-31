@@ -1,5 +1,6 @@
 use crate::http::{common::*, dto::*};
-use storage::pg::{control::Settings, identity::Actor};
+use access::Actor;
+use storage::pg::control::Settings;
 
 fn field(section: &Section) -> Result<(&'static str, &'static str)> {
     match section {

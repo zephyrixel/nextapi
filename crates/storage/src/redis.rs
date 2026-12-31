@@ -1,6 +1,7 @@
-use futures_util::StreamExt;
+use futures_util::{StreamExt, future::BoxFuture};
+use pool::{WaitError, WaitPlan, WaitRoom, Wake};
 use redis::{AsyncCommands, Script, aio::MultiplexedConnection};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{Mutex, Notify};
 
 use crate::StorageError as Error;
@@ -14,9 +15,17 @@ pub struct RedisWaitRoom {
 }
 
 pub struct Ticket {
-    pub resource: i64,
-    call: i64,
-    pub signal: Arc<Notify>,
+    signal: Arc<Notify>,
+    cleanup: Option<BoxFuture<'static, ()>>,
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        // Cancellation can interrupt registration or the normal leave path.
+        if let Some(cleanup) = self.cleanup.take() {
+            tokio::spawn(cleanup);
+        }
+    }
 }
 
 // Both sets and the sequence share a Redis Cluster hash tag. A ticket merely
@@ -125,7 +134,13 @@ impl RedisWaitRoom {
             .map_err(|_| Error::Unavailable)
     }
 
-    async fn update(&self, resource: i64, call: i64, action: &str, ttl: u64) -> Result<i64, Error> {
+    async fn update(
+        mut connection: MultiplexedConnection,
+        resource: i64,
+        call: i64,
+        action: &str,
+        ttl: u64,
+    ) -> Result<i64, WaitError> {
         let tag = format!("nextapi.{{{resource}}}");
         Script::new(QUEUE)
             .key(format!("{tag}.queue"))
@@ -134,42 +149,124 @@ impl RedisWaitRoom {
             .arg(action)
             .arg(call)
             .arg(ttl)
-            .invoke_async(&mut self.connection.clone())
+            .invoke_async(&mut connection)
             .await
-            .map_err(|_| Error::Unavailable)
+            .map_err(|_| WaitError::Unavailable)
     }
 
-    pub async fn join(&self, resource: i64, call: i64, timeout: Duration) -> Result<Ticket, Error> {
-        if self.reader.is_finished() {
-            return Err(Error::Unavailable);
-        }
-        let signal = Arc::new(Notify::new());
-        self.subscribers.lock().await.insert(call, signal.clone());
-        match self
-            .update(resource, call, "join", timeout.as_millis() as u64)
-            .await
-        {
-            Ok(1) => Ok(Ticket {
-                resource,
-                call,
-                signal,
-            }),
-            other => {
-                self.subscribers.lock().await.remove(&call);
-                Err(other.err().unwrap_or(Error::Rate))
-            }
-        }
-    }
-    pub async fn leave(&self, ticket: Ticket) {
-        self.subscribers.lock().await.remove(&ticket.call);
-        let _ = self.update(ticket.resource, ticket.call, "pass", 0).await;
-    }
     pub async fn wake(&self, resource: i64) {
-        let _ = self.update(resource, 0, "wake", 0).await;
+        let _ = Self::update(self.connection.clone(), resource, 0, "wake", 0).await;
     }
 }
+
+impl WaitRoom for RedisWaitRoom {
+    type Ticket = Ticket;
+
+    async fn join(&self, plan: WaitPlan) -> Result<Self::Ticket, WaitError> {
+        if self.reader.is_finished() {
+            return Err(WaitError::Unavailable);
+        }
+        let ttl = plan
+            .deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .as_millis() as u64;
+        if ttl == 0 {
+            return Err(WaitError::Expired);
+        }
+        let call = plan.call.get();
+        let resource = plan.capacity.get();
+        let signal = Arc::new(Notify::new());
+        let subscribers = self.subscribers.clone();
+        subscribers.lock().await.insert(call, signal.clone());
+        let connection = self.connection.clone();
+        let mut ticket = Ticket {
+            signal,
+            cleanup: Some(Box::pin(async move {
+                subscribers.lock().await.remove(&call);
+                let _ = Self::update(connection, resource, call, "pass", 0).await;
+            })),
+        };
+        if Self::update(self.connection.clone(), resource, call, "join", ttl).await? == 0 {
+            self.subscribers.lock().await.remove(&call);
+            ticket.cleanup = None;
+            return Err(WaitError::Full);
+        }
+        Ok(ticket)
+    }
+
+    async fn wait(
+        &self,
+        ticket: &mut Ticket,
+        until: std::time::Instant,
+    ) -> Result<Wake, WaitError> {
+        if self.reader.is_finished() {
+            return Err(WaitError::Unavailable);
+        }
+        tokio::select! {
+            _ = ticket.signal.notified() => Ok(Wake::CapacityChanged),
+            _ = tokio::time::sleep_until(until.into()) => Ok(Wake::LeaseBoundary),
+        }
+    }
+
+    async fn leave(&self, mut ticket: Ticket) {
+        if let Some(cleanup) = &mut ticket.cleanup {
+            cleanup.await;
+        }
+        ticket.cleanup = None;
+    }
+}
+
 impl Drop for RedisWaitRoom {
     fn drop(&mut self) {
         self.reader.abort()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    #[ignore = "isolated Redis via tools/m0/postgres.py"]
+    async fn wake_timeout_and_cancel_release_tickets() {
+        let port = std::env::var("M0_REDIS_PORT").unwrap();
+        let room = RedisWaitRoom::connect(&format!("redis://127.0.0.1:{port}"))
+            .await
+            .unwrap();
+        let plan = WaitPlan {
+            capacity: 1.try_into().unwrap(),
+            call: 2.try_into().unwrap(),
+            deadline: Instant::now() + Duration::from_secs(10),
+        };
+        let expired = WaitPlan {
+            deadline: Instant::now(),
+            ..plan
+        };
+        assert!(matches!(room.join(expired).await, Err(WaitError::Expired)));
+        let mut ticket = room.join(plan).await.unwrap();
+        room.wake(plan.capacity.get()).await;
+        assert_eq!(
+            room.wait(&mut ticket, plan.deadline).await,
+            Ok(Wake::CapacityChanged)
+        );
+        assert_eq!(
+            room.wait(&mut ticket, Instant::now()).await,
+            Ok(Wake::LeaseBoundary)
+        );
+        let mut conn = room.connection.clone();
+        let keys = ["nextapi.{1}.queue", "nextapi.{1}.expiry"];
+        assert_eq!(conn.exists::<_, usize>(&keys).await.unwrap(), 2);
+        room.leave(ticket).await;
+        assert_eq!(conn.exists::<_, usize>(&keys).await.unwrap(), 0);
+        drop(room.join(plan).await.unwrap());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while conn.exists::<_, usize>(&keys).await.unwrap() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(room.subscribers.lock().await.is_empty());
     }
 }

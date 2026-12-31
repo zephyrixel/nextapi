@@ -1,4 +1,5 @@
 use super::*;
+use ::ledger::{Adjustment, AdjustmentId};
 use core_types::Amount;
 
 #[derive(sqlx::FromRow)]
@@ -42,43 +43,56 @@ pub struct BalanceCheck {
     pub matched: bool,
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgAdjustments {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgAdjustments {
     pub async fn adjust(
         &self,
-        cmd: Command,
-        user: i64,
-        original: Option<i64>,
-        change: Amount,
-        reason: String,
-    ) -> Result<i64> {
-        let mut w = self.begin(cmd).await?;
+        operation: Operation,
+        adjustment: Adjustment,
+    ) -> Result<AdjustmentId> {
+        let cmd = operation.command(adjustment.actor, "adjust");
+        let mut w =
+            command::begin_admin(&self.ordinary, cmd, adjustment.authority_revision).await?;
         if w.fresh {
-            if change.atoms() == 0 {
-                return Err(Error::Invalid);
-            }
+            adjustment.validate().map_err(|_| Error::Invalid)?;
+            let owner = adjustment.owner.get();
+            let original = adjustment.original.map(core_types::SettlementId::get);
             if let Some(settlement) = original {
                 sqlx::query("SELECT 1 FROM entries WHERE settlement_id=$1 AND owner_id=$2")
                     .bind(settlement)
-                    .bind(user)
+                    .bind(owner)
                     .fetch_one(&mut *w.tx)
                     .await?;
             }
-            let settlement =
-                post(&mut w.tx, user, "adjustment", w.id, "adjustment", &change).await?;
+            let settlement = post(
+                &mut w.tx,
+                owner,
+                "adjustment",
+                w.id,
+                "adjustment",
+                &adjustment.change,
+            )
+            .await?;
             sqlx::query("INSERT INTO adjustments VALUES($1,$2,$3,$4,$5,$6)")
                 .bind(w.id)
                 .bind(w.command.actor)
-                .bind(user)
-                .bind(reason)
+                .bind(owner)
+                .bind(adjustment.reason)
                 .bind(original)
                 .bind(settlement)
                 .execute(&mut *w.tx)
                 .await?;
         }
-        w.commit().await
+        Ok(w.commit().await?.try_into()?)
     }
+}
 
-    pub async fn reconcile(&self, actor: &identity::Actor) -> Result<Vec<BalanceCheck>> {
+impl PgStore {
+    pub async fn reconcile(&self, actor: &access::Actor) -> Result<Vec<BalanceCheck>> {
         Ok(sqlx::query_as(
             "SELECT owner_id,booked::text,held::text,expected_booked::text,expected_held::text,
             (booked=expected_booked AND held=expected_held) matched FROM wallet_reconciliation

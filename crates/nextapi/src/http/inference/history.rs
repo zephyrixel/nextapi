@@ -1,6 +1,7 @@
 //! Local, opt-in history. Only validated provider output can supply signed blocks.
 //! The quote check pins the provider account even if routing changes between turns.
 use super::*;
+use core_types::CallId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -44,16 +45,16 @@ fn context(call: i64, operation: &str, upstream: &str) -> Vec<u8> {
 
 // A previous call may have succeeded on a secondary pool. Select its
 // account before opening history with the corresponding upstream model.
-pub(super) fn pinned(input: &Input, previous: Option<i64>) -> Result<Option<i64>> {
+pub(super) fn pinned(input: &Input, previous: Option<i64>) -> Result<Option<CallId>> {
     if let Input::Conversation(chat, _) = input
         && let Some(call) = chat.native.previous
     {
         if previous.is_some_and(|id| id != call) {
             return Err(ErrorCode::InvalidInput);
         }
-        return Ok(Some(call));
+        return Ok(Some(call.try_into()?));
     }
-    Ok(previous)
+    Ok(previous.map(CallId::try_from).transpose()?)
 }
 
 pub(super) async fn restore(

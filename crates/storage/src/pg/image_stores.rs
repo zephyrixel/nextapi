@@ -10,8 +10,8 @@ use sqlx::PgPool;
 /// ```
 ///
 /// ```compile_fail,E0599
-/// async fn adjust(stores: &storage::PgImageStores, cmd: storage::pg::Command, change: core_types::Amount) {
-///     stores.adjust(cmd, 1, None, change, String::new()).await.unwrap();
+/// async fn adjust(stores: &storage::PgImageStores, op: storage::pg::Operation, change: ledger::Adjustment) {
+///     stores.adjust(op, change).await.unwrap();
 /// }
 /// ```
 ///

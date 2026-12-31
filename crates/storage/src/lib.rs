@@ -3,10 +3,11 @@ pub mod migration;
 pub mod objects;
 pub mod pg;
 pub mod read;
-pub mod redis;
+mod redis;
 
 pub use pg::{
-    PgAdmission, PgHoldChanges, PgImageStores, PgLeases, PgOutputBinding, PgRecovery, PgReview,
-    PgSettlement, PgStorage, PgStore, StorageError,
+    PgAdjustments, PgAdmission, PgCatalog, PgHoldChanges, PgIdentity, PgImageStores, PgLeases,
+    PgMediaJobs, PgOrders, PgOutputBinding, PgRecovery, PgReview, PgSettlement, PgStorage, PgStore,
+    StorageError,
 };
 pub use redis::RedisWaitRoom;
