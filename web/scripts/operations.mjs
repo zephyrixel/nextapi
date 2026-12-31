@@ -47,6 +47,15 @@ try {
   await page.locator('input[type=email]').fill(randomUUID() + '@example.org')
   await write('email/requests', () => button('Send code').click(), 403)
   await login(users[0])
+  await go('/admin/audit')
+  for (const days of ['90', '']) {
+    await field('retention_days').fill(days)
+    await button('Save').click()
+    await expect(dialog).toContainText(days ? 'older than 90 days' : 'Stop automatic deletion')
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await page.getByText(days ? 'Audit events are kept for 90 days.' : 'Audit events are kept indefinitely.').waitFor()
+    await fits()
+  }
   await go('/admin/ops')
   await button('Maintenance').click()
   await button('Backups').click()

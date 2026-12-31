@@ -656,6 +656,37 @@ async def compliance(admin, buyer, db):
     await buyer.api(detail, status=403)
     previous = await admin.api("admin/audit?before="+events["next_cursor"])
     assert previous["items"] and all(int(e["id"]) < int(event["id"]) for e in previous["items"])
+    await audit_retention(admin, buyer, db, event)
+
+
+async def audit_retention(admin, buyer, db, event):
+    path = "admin/audit/retention"
+    policy = await admin.api(path)
+    assert policy["retention_days"] is None
+    change = dict(policy, retention_days=30)
+    await buyer.api(path, status=403)
+    await buyer.api(path, change, method="PUT", status=403)
+    for days in (29, 3651):
+        await admin.api(path, dict(policy, retention_days=days), method="PUT", status=400)
+
+    db.execute("UPDATE audit SET created_at=now()-interval '31 days' WHERE id=%s", (event["id"],))
+    operation = random()
+    saved = await admin.api(path, change, method="PUT", operation=operation)
+    assert await admin.api(path, change, method="PUT", operation=operation) == saved
+    await admin.api(path, policy, method="PUT", status=412)
+    current = await admin.api(path)
+    assert current["retention_days"] == 30 and current["revision"] != policy["revision"]
+
+    async with asyncio.timeout(25):
+        while not db.execute("SELECT 1 FROM audit WHERE action='audit_expired'").fetchone():
+            await asyncio.sleep(0.2)
+    await admin.api("admin/audit/"+event["id"], status=404)
+    assert (await admin.api("admin/compliance"))["confirmed_at"]
+    assert db.execute("SELECT actor,subject FROM audit WHERE action='audit_expired'").fetchall() == [(None, 1)]
+    assert db.execute("SELECT actor,subject FROM audit WHERE action='audit_retention'").fetchall() == [
+        (int(event["actor"]), int(saved))]
+    await admin.api(path, dict(current, retention_days=None), method="PUT")
+    assert (await admin.api(path))["retention_days"] is None
 
 
 async def invited(mock, admin, db):

@@ -29,3 +29,13 @@
 - 协议边界（wire/providers/inference）使用 `Value` 合理，不在此列；控制层 notifications/overview 出参拼 `Value` 同类。
 
 状态：待修复（2026-12-31 记录）。
+
+## 4. 大文件职责偏重（上帝对象倾向）
+
+现状：手写最大三文件 connector.rs 739 行（Model/Protocol/Provider/Request 四 impl 揉合）、inference.rs 709 行（入口+凭据+运行时+计时）、oauth.rs 706 行（24 函数单 impl，主题单一）。
+
+- connector 职责多，协议/模型/请求未分离，后续加提供方会继续膨胀。
+- inference 入口层偏厚，运行时与计时逻辑应下沉。
+- oauth 健康，仅记录。
+
+状态：待修复（2026-12-31 记录）。

@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 import psycopg
 
-from lab import HOST, ROOT, port, postgres, replicas
+from lab import HOST, ROOT, port, postgres, replicas, redis_server
 import legacy
 from quota_cut import checked_quotas, flush_quotas, quota_cut, rebuild_quotas
 
@@ -542,11 +542,11 @@ def exercise():
         with replicas(old_port):
             pass
         seed(old)
-        with postgres(restore=restored) as p, psycopg.connect(host=HOST,port=p,user="postgres",autocommit=True) as db:
+        with redis_server() as cache, postgres(restore=restored) as p, psycopg.connect(host=HOST,port=p,user="postgres",autocommit=True) as db:
             subprocess.run([ROOT/"target/debug/nextapi","init"], input=json.dumps([dict(name="operator",
                 password=secrets.token_urlsafe())]),text=True,check=True,stdout=subprocess.DEVNULL,
                 env=dict(NEXTAPI_MODE="simulation",NEXTAPI_DATABASE=f"postgresql://{HOST}:{p}/postgres?user=postgres",
-                         NEXTAPI_REDIS=f"redis://{HOST}:1"))
+                         NEXTAPI_REDIS=f"redis://{HOST}:{cache}"))
             result = migrate(db,old)
         print("Forward, replay, reverse and cold restore",len(result),EXPECTED)
 

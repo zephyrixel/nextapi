@@ -6,7 +6,7 @@ import subprocess
 from time import perf_counter
 import psycopg
 from psycopg.types.json import Jsonb
-from lab import HOST, ROOT, postgres
+from lab import HOST, ROOT, postgres, redis_server
 
 
 def connect(port):
@@ -44,11 +44,11 @@ def reject(statement, code, params=()):
     raise AssertionError("unexpected authorization")
 
 
-with postgres(restore=verify) as port, connect(port) as db:
+with redis_server() as cache, postgres(restore=verify) as port, connect(port) as db:
     subprocess.run([ROOT/"target/debug/nextapi","init"],input=json.dumps([dict(name="operator",
         password=secrets.token_urlsafe())]),text=True,check=True,stdout=subprocess.DEVNULL,
         env=dict(NEXTAPI_MODE="simulation",NEXTAPI_DATABASE=f"postgresql://{HOST}:{port}/postgres?user=postgres",
-                 NEXTAPI_REDIS=f"redis://{HOST}:1"))
+                 NEXTAPI_REDIS=f"redis://{HOST}:{cache}"))
     db.execute("""insert into migration_partitions(name,watermark) values('sample',now());
         insert into migration_runs select 1,name,'fixture',watermark,2,2 from migration_partitions""")
     freeze="select shadow_transfer(1,1,'frozen','old isolated')"

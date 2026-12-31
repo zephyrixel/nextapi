@@ -159,6 +159,8 @@ use utoipa::OpenApi;
     community::revoke,
     audit::list,
     audit::get,
+    audit::policy,
+    audit::update_policy,
     audit::compliance,
     audit::confirm,
     super::federation::options::list,

@@ -153,6 +153,10 @@ pub fn routes(app: Services) -> Router {
         .route("/auth/callback/{provider}", get(federation::callback))
         .route("/admin/ingress", get(health::ingress))
         .route("/admin/audit", get(audit::list))
+        .route(
+            "/admin/audit/retention",
+            get(audit::policy).put(audit::update_policy),
+        )
         .route("/admin/audit/{id}", get(audit::get))
         .route(
             "/admin/compliance",

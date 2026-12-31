@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
 import { account, operator, paidOrder, pendingOrder } from './fixtures'
@@ -27,9 +26,11 @@ test('the connection table exports only public client endpoints', async ({ page 
   const link = page.locator('a[download="endpoints.csv"]')
   const pending = page.waitForEvent('download')
   await link.click()
-  const file = await (await pending).path()
+  const download = await pending
+  let csv = ''
+  for await (const chunk of await download.createReadStream()) csv += chunk
   const origin = new URL(base).origin
-  expect(await readFile(file, 'utf8')).toBe([
+  expect(csv).toBe([
     'client,base_url', 'OpenAI,' + origin + '/v1', 'Codex,' + origin + '/backend-api/codex',
   ].join('\r\n'))
 })
@@ -190,6 +191,8 @@ test('audit confirmation follows the displayed revision and paginates by cursor'
         }
         confirmed = true
         return route.fulfill({ status: 204 })
+      case '/api/v2/admin/audit/retention':
+        return route.fulfill({ json: { revision: '1', retention_days: null } })
       case '/api/v2/admin/audit':
         if (!confirmed) return route.fulfill({ json: { items: [], as_of: now } })
         if (url.searchParams.get('before') === event.id) {

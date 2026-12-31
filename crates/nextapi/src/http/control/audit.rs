@@ -4,7 +4,7 @@ use crate::http::{
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use storage::pg::audit::Entry;
+use storage::pg::audit::{AuditPolicy, Entry};
 use utoipa::ToSchema;
 
 #[derive(Serialize, ToSchema)]
@@ -78,6 +78,29 @@ pub async fn get(
         .pop()
         .ok_or(ErrorCode::NotFound)?;
     Ok(Json(event.into()))
+}
+
+#[utoipa::path(get,path="/api/v2/admin/audit/retention",operation_id="auditPolicy",
+    responses((status=200,body=AuditPolicy),(status="default",body=ErrorEnvelope)))]
+pub async fn policy(State(app): State<Services>, Admin(_): Admin) -> Result<Json<AuditPolicy>> {
+    Ok(Json(app.store.audit_policy().await?))
+}
+
+#[utoipa::path(put,path="/api/v2/admin/audit/retention",operation_id="saveAuditPolicy",
+    params(("Idempotency-Key"=String,Header)),request_body=AuditPolicy,
+    responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
+pub async fn update_policy(
+    State(app): State<Services>,
+    Admin(actor): Admin,
+    h: HeaderMap,
+    Json(body): Json<AuditPolicy>,
+) -> Result<Json<String>> {
+    let cmd = command(actor.id, &h, "audit_retention", None, &body)?;
+    let id = app
+        .store
+        .save_audit_policy(cmd, actor.revision, body)
+        .await?;
+    Ok(Json(id.to_string()))
 }
 
 #[derive(Serialize, ToSchema)]

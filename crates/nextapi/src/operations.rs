@@ -56,6 +56,9 @@ pub async fn maintain(app: Services) {
         if app.store.prune_media().await.is_err() {
             eprintln!("media retention failed")
         }
+        if app.store.prune_audit().await.is_err() {
+            eprintln!("audit retention failed")
+        }
         if app.store.expire_moderation().await.is_err() {
             eprintln!("moderation expiry failed")
         }

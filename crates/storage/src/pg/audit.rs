@@ -1,7 +1,19 @@
-//! Restricted read model. No command body, provider response, session or
-//! operator-supplied evidence is joined into audit responses.
+//! Audit history and its independent retention policy. Never join command
+//! bodies, provider responses, sessions or evidence into audit responses.
 use super::*;
 use identity::Actor;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+#[derive(sqlx::FromRow, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AuditPolicy {
+    revision: String,
+    /// Null keeps all events. A write must explicitly choose a retention policy.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schema(required = true, minimum = 30, maximum = 3650)]
+    retention_days: Option<i32>,
+}
 
 #[derive(sqlx::FromRow)]
 pub struct Entry {
@@ -29,6 +41,57 @@ impl PgStore {
         .bind(limit)
         .fetch_all(&self.ordinary)
         .await?)
+    }
+
+    pub async fn audit_policy(&self) -> Result<AuditPolicy> {
+        Ok(
+            sqlx::query_as("SELECT revision::text, retention_days FROM audit_policy")
+                .fetch_one(&self.ordinary)
+                .await?,
+        )
+    }
+
+    pub async fn save_audit_policy(
+        &self,
+        cmd: Command,
+        revision: i64,
+        policy: AuditPolicy,
+    ) -> Result<i64> {
+        let mut w = self.begin_admin(cmd, revision).await?;
+        if w.fresh {
+            sqlx::query(
+                "UPDATE audit_policy SET retention_days=$1, revision=revision+1
+                 WHERE revision::text=$2 RETURNING revision",
+            )
+            .bind(policy.retention_days)
+            .bind(policy.revision)
+            .fetch_optional(&mut *w.tx)
+            .await?
+            .ok_or(Error::Stale)?;
+        }
+        w.commit().await
+    }
+
+    pub async fn prune_audit(&self) -> Result<()> {
+        // A batch holds the policy row until its receipt commits. Other workers
+        // skip this tick, and a concurrent policy change cannot race the cutoff.
+        sqlx::query(
+            "WITH expired AS (
+                SELECT id FROM audit
+                WHERE created_at < (
+                    SELECT now() - retention_days * interval '24 hours' FROM audit_policy
+                    WHERE retention_days IS NOT NULL FOR UPDATE SKIP LOCKED
+                )
+                ORDER BY created_at, id LIMIT 1000 FOR UPDATE SKIP LOCKED
+             ), removed AS (
+                DELETE FROM audit WHERE id IN (SELECT id FROM expired) RETURNING 1
+             )
+             INSERT INTO audit(action, subject)
+             SELECT 'audit_expired', count(*) FROM removed HAVING count(*) > 0",
+        )
+        .execute(&self.ordinary)
+        .await?;
+        Ok(())
     }
 
     pub async fn confirmation(&self, actor: i64, digest: &[u8]) -> Result<Option<Time>> {
