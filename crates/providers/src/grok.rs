@@ -6,6 +6,7 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
+use inference::MediaMeasurement;
 use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -41,9 +42,15 @@ async fn read(mut response: Response, media: &str, limit: usize) -> Result<Vec<u
     }
     Ok(out)
 }
-fn milliseconds(seconds: &Value) -> Option<u32> {
-    let value = (seconds.as_f64()? * 1000.).ceil();
-    (1.0..=600000.).contains(&value).then_some(value as u32)
+fn duration(seconds: &Value) -> Option<MediaMeasurement> {
+    let elapsed = Duration::try_from_secs_f64(seconds.as_f64()?).ok()?;
+    if elapsed.is_zero() || elapsed > Duration::from_secs(600) {
+        return None;
+    }
+    Some(MediaMeasurement::Elapsed {
+        ticks: elapsed.as_nanos().try_into().ok()?,
+        ticks_per_second: 1_000_000_000,
+    })
 }
 
 impl Provider {
@@ -52,7 +59,7 @@ impl Provider {
         tokens: &Tokens,
         request: &Request,
         a: &Action,
-    ) -> Result<(Vec<u8>, u32), Failure> {
+    ) -> Result<(Vec<u8>, MediaMeasurement), Failure> {
         let path = match a.kind {
             Kind::Tts => "/v1/tts",
             Kind::Stt => "/v1/stt",
@@ -96,7 +103,10 @@ impl Provider {
             {
                 return Err(Failure::Invalid);
             }
-            return Ok((bytes, a.bound(0).ok_or(Failure::Invalid)?));
+            return Ok((
+                bytes,
+                MediaMeasurement::Characters(a.bound(0).ok_or(Failure::Invalid)?),
+            ));
         }
         let bytes = read(response, "application/json", 1024 * 1024).await?;
         let doc: Value = serde_json::from_slice(&bytes).map_err(|_| Failure::Invalid)?;
@@ -109,7 +119,7 @@ impl Provider {
             &doc["usage"]["seconds"],
         ]
         .into_iter()
-        .find_map(milliseconds)
+        .find_map(duration)
         .ok_or(Failure::Invalid)?;
         if !doc["text"].is_string() {
             return Err(Failure::Invalid);
@@ -182,7 +192,7 @@ impl Voice {
         self.bytes = self
             .bytes
             .checked_add(pcm(value)?)
-            .filter(|n| *n <= 120000 * 48)
+            .filter(|n| *n <= 120 * 48_000)
             .ok_or(Failure::Invalid)?;
         Ok(())
     }
@@ -208,7 +218,7 @@ impl Voice {
             .await
             .map_err(|_| Failure::Invalid)
     }
-    pub async fn next(&mut self) -> Result<(Vec<u8>, Option<u32>), Failure> {
+    pub async fn next(&mut self) -> Result<(Vec<u8>, Option<MediaMeasurement>), Failure> {
         loop {
             let frame = self
                 .socket
@@ -233,7 +243,10 @@ impl Voice {
                         return Err(Failure::Invalid);
                     }
                     // Default 24 kHz, signed mono PCM16. Round the combined byte count once.
-                    terminal = Some(self.bytes.div_ceil(48))
+                    terminal = Some(MediaMeasurement::Elapsed {
+                        ticks: u64::from(self.bytes),
+                        ticks_per_second: 48_000,
+                    })
                 }
                 _ => {}
             }
@@ -243,7 +256,7 @@ impl Voice {
 }
 
 /// Validate the terminal payload before publishing or charging for the video.
-pub fn video_result(model: &str, doc: &Value) -> Result<(Vec<u8>, u32), Failure> {
+pub fn video_result(model: &str, doc: &Value) -> Result<(Vec<u8>, MediaMeasurement), Failure> {
     if doc.get("error").is_some_and(|v| !v.is_null()) {
         return Err(Failure::Invalid);
     }
@@ -257,7 +270,7 @@ pub fn video_result(model: &str, doc: &Value) -> Result<(Vec<u8>, u32), Failure>
     {
         return Err(Failure::Invalid);
     }
-    let duration = milliseconds(&video["duration"]).ok_or(Failure::Invalid)?;
+    let duration = duration(&video["duration"]).ok_or(Failure::Invalid)?;
     Ok((
         json!({"model":model,"video":{"duration":video["duration"],"url":url.as_str()}})
             .to_string()

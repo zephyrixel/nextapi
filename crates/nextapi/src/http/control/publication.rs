@@ -147,30 +147,19 @@ pub async fn content(State(app): State<Services>) -> Result<Json<PublicContent>>
         public.documents = p.published().cloned().collect();
         if !p.public_groups.is_empty() {
             for row in app.store.public_prices(&p.public_groups).await? {
-                let ops: &[&str] = match row.dimension.as_str() {
-                    "images" => &["images"],
-                    "total_tokens" => &[
-                        "chat",
-                        "responses",
-                        "messages",
-                        "generateContent",
-                        "embeddings",
-                        "interactions",
-                        "systemone",
-                    ],
-                    "search_success" => &["web_search", "alpha_search", "x_search", "proxy_search"],
-                    "cache_storage" => &["cachedContents"],
-                    "speech" => &["tts"],
-                    "video" => &["video"],
-                    "audio" => &["stt"],
-                    "realtime_audio" => &["realtime"],
-                    _ => continue,
-                };
-                if !ops.iter().any(|op| {
-                    app.deployment
-                        .route(row.group_id, &row.platform, &row.model, op)
-                        .is_some()
-                }) {
+                let meter =
+                    ledger::MeterSpec::named(&row.dimension).ok_or(ErrorCode::InvalidInput)?;
+                if !::inference::CallOperation::NAMED
+                    .iter()
+                    .any(|&(op, operation)| {
+                        op != "live"
+                            && gateway::meter::spec(operation) == meter
+                            && app
+                                .deployment
+                                .route(row.group_id, &row.platform, &row.model, op)
+                                .is_some()
+                    })
+                {
                     continue;
                 }
                 public.prices.push(PublicPrice {

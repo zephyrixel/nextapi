@@ -1,8 +1,8 @@
 //! Last-slot and settlement races against the same disposable database as D0.
-use gateway::chat::{Finish, Proof, ServiceTier, Start, Usage};
+use gateway::chat::{Finish, Lease, Proof, ServiceTier, Start, Usage};
 use sqlx::PgPool;
-use std::sync::Arc;
-use storage::PgStorage;
+use std::{sync::Arc, time::Duration};
+use storage::{PgLeases, PgOutputBinding, PgStorage, PgStore, StorageError};
 use tokio::task::JoinSet;
 
 #[tokio::test]
@@ -13,7 +13,15 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         std::env::var("M0_PG_PORT")?
     );
     let db = PgPool::connect(&endpoint).await?;
-    let store = Arc::new(PgStorage::connect(&endpoint).await?.store);
+    let PgStorage {
+        store,
+        admission,
+        leases,
+        output_binding,
+        hold_changes,
+        ..
+    } = PgStorage::connect(&endpoint).await?;
+    let store = Arc::new(store);
     store.migrate().await?;
     let material = rand::random::<[u8; 32]>();
     store
@@ -62,14 +70,21 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     let identity = store
         .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
         .await?;
+    let mut mismatched = store.catalog(10, "chat", None).await?;
+    mismatched.route.meter = ledger::MeterSpec::VIDEO_TOKENS;
+    let wrong = mismatched.into_plan(identity.clone(), false, 30, None)?;
+    assert!(matches!(
+        admission.admit(wrong.attempt(None), None).await,
+        Err(StorageError::Stale)
+    ));
     let stale = store.plan(identity, "chat".into(), false, 30).await?;
     // Invalidate eligibility after planning, even without a group revision change.
     sqlx::query("UPDATE groups SET privacy_providers='{}' WHERE id=10")
         .execute(&db)
         .await?;
     assert!(matches!(
-        store.admit(&stale, None, None).await,
-        Err(storage::StorageError::Stale)
+        admission.admit(stale.attempt(None), None).await,
+        Err(StorageError::Stale)
     ));
     sqlx::query("UPDATE groups SET privacy_providers=NULL WHERE id=10")
         .execute(&db)
@@ -78,9 +93,10 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     sqlx::query("UPDATE accounts SET cost_multiplier=1 WHERE id=13")
         .execute(&mut *writer)
         .await?;
-    let (admission, commit) = tokio::join!(store.admit(&stale, None, None), writer.commit());
+    let (result, commit) =
+        tokio::join!(admission.admit(stale.attempt(None), None), writer.commit());
     commit?;
-    assert!(!matches!(admission, Ok(Start::Granted(_))));
+    assert!(!matches!(result, Ok(Start::Granted(_))));
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM slot")
             .fetch_one(&db)
@@ -97,35 +113,51 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     let mut starts = JoinSet::new();
     for _ in 0..16 {
         let store = store.clone();
+        let admission = admission.clone();
         starts.spawn(async move {
             let identity = store
                 .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
                 .await?;
             let plan = store.plan(identity, "chat".into(), false, 30).await?;
-            store.admit(&plan, None, None).await
+            admission.admit(plan.attempt(None), None).await
         });
     }
-    let mut leases = vec![];
+    let mut granted = vec![];
     for result in starts.join_all().await {
         if let Start::Granted(p) = result? {
-            leases.push(p.lease())
+            granted.push(p.lease())
         }
     }
-    assert_eq!(leases.len(), 1);
-    // Waiting for capacity must not consume any bucket.
-    let buckets = sqlx::query_scalar::<_, i64>("SELECT sum(used) FROM rpm_buckets")
-        .fetch_one(&db)
-        .await?;
-    assert_eq!(buckets, 3);
-    let lease = leases[0];
+    assert_eq!(granted.len(), 1);
+    // A socket turn is claimed before the capacity check. Even that write
+    // must roll back when the account is full.
+    let queued = store.catalog(10, "chat", None).await?.into_plan(
+        stale.invocation().clone(),
+        true,
+        30,
+        Some(vec![1; 32]),
+    )?;
+    assert!(matches!(
+        admission.admit(queued.attempt(None), None).await?,
+        Start::Full { .. }
+    ));
+    let buckets =
+        || sqlx::query_scalar::<_, i64>("SELECT sum(used) FROM rpm_buckets").fetch_one(&db);
+    assert_eq!(buckets().await?, 3);
+    let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM socket_turns), (SELECT count(*) FROM calls),
+                (SELECT count(*) FROM attempts), (SELECT count(*) FROM holds), (SELECT count(*) FROM slot)",
+    ).fetch_one(&db).await?;
+    assert_eq!(counts, (0, 1, 1, 1, 2));
+    let lease = granted[0];
     // One atom short cannot fund the increase. At the exact boundary,
     // two concurrent requests must debit only the six-unit difference.
     sqlx::query("UPDATE wallets SET booked=35.99999999")
         .execute(&db)
         .await?;
     assert!(matches!(
-        store.extend_hold(lease, 36, None).await,
-        Err(storage::StorageError::Denied)
+        hold_changes.extend_hold(lease, 36, None).await,
+        Err(StorageError::Denied)
     ));
     let held = || sqlx::query_scalar::<_, bool>("SELECT held=30 FROM wallets").fetch_one(&db);
     assert!(held().await?);
@@ -133,8 +165,8 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         .execute(&db)
         .await?;
     let (first, replay) = tokio::join!(
-        store.extend_hold(lease, 36, None),
-        store.extend_hold(lease, 36, None)
+        hold_changes.extend_hold(lease, 36, None),
+        hold_changes.extend_hold(lease, 36, None)
     );
     first?;
     replay?;
@@ -147,15 +179,15 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         .execute(&db)
         .await?;
     assert!(matches!(
-        store.extend_hold(lease, 49, None).await,
-        Err(storage::StorageError::Denied)
+        hold_changes.extend_hold(lease, 49, None).await,
+        Err(StorageError::Denied)
     ));
     sqlx::query("UPDATE grants SET active=false WHERE id=14")
         .execute(&db)
         .await?;
     assert!(matches!(
-        store.extend_hold(lease, 40, None).await,
-        Err(storage::StorageError::Denied)
+        hold_changes.extend_hold(lease, 40, None).await,
+        Err(StorageError::Denied)
     ));
     sqlx::query("UPDATE grants SET active=true WHERE id=14")
         .execute(&db)
@@ -164,20 +196,20 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     let limits = || sqlx::query_as::<_, (i64, i32, i32)>(windows).fetch_one(&db);
     assert_eq!(limits().await?, (3, 108, 0));
     // An older/lower target cannot shrink the locked high-water mark.
-    store.extend_hold(lease, 30, None).await?;
+    hold_changes.extend_hold(lease, 30, None).await?;
     assert_eq!(limits().await?, (3, 108, 0));
     // No extra money is needed for this repeated bound. A new policy
     // still forbids continuing on a hold that never reserved that window.
     sqlx::query("INSERT INTO hard_limits(id,scope_kind,scope_id,dimension,ceiling) VALUES(20,'account',13,'day',10)")
         .execute(&db).await?;
     assert!(matches!(
-        store.extend_hold(lease, 36, None).await,
-        Err(storage::StorageError::Stale)
+        hold_changes.extend_hold(lease, 36, None).await,
+        Err(StorageError::Stale)
     ));
     sqlx::query("DELETE FROM hard_limits WHERE id=20")
         .execute(&db)
         .await?;
-    store.bind_output(lease).await?;
+    output_binding.bind(lease).await?;
     // Even with no additional money, a bound source has one cumulative meter.
     let prefix = Usage {
         cache_written: None,
@@ -186,19 +218,20 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         total: 14,
         input: Some(10),
     };
-    store.extend_hold(lease, 36, Some(prefix)).await?;
-    store.extend_hold(lease, 36, Some(prefix)).await?;
-    let checkpoints: (i64, i64, i64) = sqlx::query_as(
-        "SELECT count(*),max(o.evidence_no),max(o.units) FROM observations o
-         JOIN attempts a ON a.id=o.attempt_id WHERE a.call_id=$1 AND o.source='checkpoint'",
-    )
-    .bind(lease.call.get())
-    .fetch_one(&db)
-    .await?;
-    assert_eq!(checkpoints, (1, 36, 14));
+    hold_changes.extend_hold(lease, 36, Some(prefix)).await?;
+    hold_changes.extend_hold(lease, 36, Some(prefix)).await?;
+    let checkpoints = || {
+        sqlx::query_as::<_, (i64, i64, i64)>(
+            "SELECT count(*),max(o.evidence_no),max(o.units) FROM observations o
+             JOIN attempts a ON a.id=o.attempt_id WHERE a.call_id=$1 AND o.source='checkpoint'",
+        )
+        .bind(lease.call.get())
+        .fetch_one(&db)
+    };
+    assert_eq!(checkpoints().await?, (1, 36, 14));
     for (bound, total, input) in [(36, 15, 10), (40, 14, 10), (40, 37, 10), (40, 23, 9)] {
         assert!(matches!(
-            store
+            hold_changes
                 .extend_hold(
                     lease,
                     bound,
@@ -211,7 +244,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
                     })
                 )
                 .await,
-            Err(storage::StorageError::Conflict)
+            Err(StorageError::Conflict)
         ));
     }
     for altered in [
@@ -231,12 +264,12 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         },
     ] {
         assert!(matches!(
-            store.extend_hold(lease, 36, Some(altered)).await,
-            Err(storage::StorageError::Conflict)
+            hold_changes.extend_hold(lease, 36, Some(altered)).await,
+            Err(StorageError::Conflict)
         ));
     }
     let cmd = Finish {
-        lease: leases[0],
+        lease,
         proof: Proof::Complete(Usage {
             cache_written: None,
             cached_input: Some(4),
@@ -249,7 +282,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     for proof in [Proof::NotSent, Proof::Rejected] {
         assert!(matches!(
             store.finish(Finish { proof, ..cmd }).await,
-            Err(storage::StorageError::Conflict)
+            Err(StorageError::Conflict)
         ));
     }
     // A provider's final meter has the same floor as a late review.
@@ -272,7 +305,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         };
         assert!(matches!(
             store.finish(invalid).await,
-            Err(storage::StorageError::Conflict)
+            Err(StorageError::Conflict)
         ));
     }
     sqlx::raw_sql("ALTER TABLE entries ADD CONSTRAINT force_rollback CHECK(false)")
@@ -290,12 +323,38 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         let store = store.clone();
         finishes.spawn(async move { store.finish(cmd).await });
     }
-    for result in finishes.join_all().await {
+    // Either the last checkpoint and its extension commit together, or
+    // settlement fences both. In either order the final debit is exactly 18.
+    let next = Usage {
+        total: 16,
+        ..prefix
+    };
+    let (extension, results) = tokio::join!(
+        hold_changes.extend_hold(lease, 40, Some(next)),
+        finishes.join_all()
+    );
+    for result in results {
         result?
     }
+    let expected = match extension {
+        Ok(()) => (2, 40, 16),
+        Err(StorageError::Stale) => (1, 36, 14),
+        Err(e) => return Err(e.into()),
+    };
+    assert_eq!(checkpoints().await?, expected);
+    let (_, bound, _) = expected;
+    let settled: bool = sqlx::query_scalar(
+        "SELECT NOT h.active AND h.extended_to=$2 AND c.units=18 AND c.amount=18
+         FROM calls c JOIN holds h USING(id) WHERE c.id=$1",
+    )
+    .bind(lease.call.get())
+    .bind(bound)
+    .fetch_one(&db)
+    .await?;
+    assert!(settled);
     assert_eq!(facts().await?, (82, 0, 1, 0));
     assert_eq!(limits().await?, (3, 0, 54));
-    assert!(store.extend_hold(lease, 42, None).await.is_err());
+    assert!(hold_changes.extend_hold(lease, 42, None).await.is_err());
     for (input, tier, cached_input) in [
         (11, None, Some(4)),
         (10, Some(ServiceTier::Flex), Some(4)),
@@ -314,7 +373,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
                     ..cmd
                 })
                 .await,
-            Err(storage::StorageError::Conflict)
+            Err(StorageError::Conflict)
         ));
     }
 
@@ -322,17 +381,29 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
         .await?;
     let plan = store.plan(identity, "chat".into(), false, 30).await?;
-    let Start::Granted(permit) = store.admit(&plan, None, None).await? else {
+    let Start::Granted(permit) = admission.admit(plan.attempt(None), None).await? else {
         panic!("slot was not freed")
     };
     let lease = permit.lease();
-    store.renew(lease).await?;
+    renew_under_load(&db, &store, &leases, lease).await?;
+    // Expiry of either a single member or the call fences the whole lease.
+    sqlx::query("UPDATE slot SET expires_at=now() WHERE kind='account'")
+        .execute(&db)
+        .await?;
+    assert!(matches!(
+        leases.renew(lease).await,
+        Err(StorageError::Stale)
+    ));
     sqlx::raw_sql(
-        "UPDATE calls SET expires_at=now() WHERE state='running'; UPDATE slot SET expires_at=now()",
+        "UPDATE slot SET expires_at=now()+interval '30 seconds';
+         UPDATE calls SET expires_at=now() WHERE state='running'",
     )
     .execute(&db)
     .await?;
-    assert!(store.renew(lease).await.is_err());
+    assert!(matches!(
+        leases.renew(lease).await,
+        Err(StorageError::Stale)
+    ));
     store.recover(lease.call.get()).await?;
     let unknown = Finish {
         lease,
@@ -347,7 +418,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
                 ..unknown
             })
             .await,
-        Err(storage::StorageError::Conflict)
+        Err(StorageError::Conflict)
     ));
     assert_eq!(facts().await?, (82, 30, 1, 0));
     sqlx::query("UPDATE holds SET release_by=now() WHERE active")
@@ -356,7 +427,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     store.recover(lease.call.get()).await?;
     assert_eq!(facts().await?, (82, 0, 1, 0));
     assert_eq!(limits().await?, (3, 0, 54));
-    assert!(store.extend_hold(lease, 42, None).await.is_err());
+    assert!(hold_changes.extend_hold(lease, 42, None).await.is_err());
 
     // Expiring a hold does not erase an unanswered liability.
     let pending = store
@@ -370,8 +441,8 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         )
         .await?;
     assert!(matches!(
-        store.admit(&pending, None, None).await,
-        Err(storage::StorageError::Denied)
+        admission.admit(pending.attempt(None), None).await,
+        Err(StorageError::Denied)
     ));
     store
         .resolve(
@@ -396,7 +467,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         .await?;
     assert!(matches!(
         store.finish(unknown).await,
-        Err(storage::StorageError::Conflict)
+        Err(StorageError::Conflict)
     ));
     assert_eq!(facts().await?, (82, 0, 1, 0));
 
@@ -421,7 +492,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         .plan(invocation.clone(), "chat".into(), false, 31)
         .await?;
     let retry = store.plan(invocation, "chat".into(), false, 30).await?;
-    let Start::Granted(first) = store.admit(&plan, None, None).await? else {
+    let Start::Granted(first) = admission.admit(plan.attempt(None), None).await? else {
         panic!("initial claim")
     };
     let account_lines = || {
@@ -435,15 +506,62 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     let original = vec![(first.lease().account.get(), 24, 24)];
     assert_eq!(account_lines().await?, original);
     assert!(matches!(
-        store.admit(&oversized, Some(first.lease()), None).await,
-        Err(storage::StorageError::Denied)
+        admission
+            .admit(oversized.attempt(Some(first.lease())), None)
+            .await,
+        Err(StorageError::Denied)
     ));
     assert_eq!(limits().await?, (3, 72, 54));
     assert_eq!(account_lines().await?, original);
-    let Start::Granted(second) = store.admit(&retry, Some(first.lease()), None).await? else {
+    // Another call takes B. Retrying must commit the end of A, preserve
+    // the user's lease and reservation, and charge no new RPM until B starts.
+    let other = store
+        .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
+        .await?;
+    let other = store.plan(other, "chat".into(), false, 1).await?;
+    let Start::Granted(busy) = admission.admit(other.attempt(None), None).await? else {
+        panic!("second account was free")
+    };
+    let before = buckets().await?;
+    for _ in 0..2 {
+        let queued = admission
+            .admit(retry.attempt(Some(first.lease())), None)
+            .await?;
+        assert!(
+            matches!(queued, Start::Full { resource, .. } if resource == busy.lease().account.get())
+        );
+    }
+    assert_eq!(buckets().await?, before);
+    assert_eq!(account_lines().await?, original);
+    let waiting: bool = sqlx::query_scalar(
+        "SELECT c.state='waiting' AND a.acceptance='rejected' AND a.cost=0
+         AND (SELECT array_agg(kind) FROM slot WHERE holder=c.id)=ARRAY['user']
+         FROM calls c JOIN attempts a ON a.call_id=c.id WHERE c.id=$1",
+    )
+    .bind(first.lease().call.get())
+    .fetch_one(&db)
+    .await?;
+    assert!(waiting);
+    leases.renew(first.lease()).await?;
+    store
+        .finish(Finish {
+            lease: busy.lease(),
+            proof: Proof::NotSent,
+            cause: "cancel",
+        })
+        .await?;
+    let Start::Granted(second) = admission
+        .admit(retry.attempt(Some(first.lease())), None)
+        .await?
+    else {
         panic!("switch")
     };
+    assert_eq!(buckets().await?, before + 1);
     assert_ne!(first.lease().account, second.lease().account);
+    assert!(matches!(
+        leases.renew(first.lease()).await,
+        Err(StorageError::Missing)
+    ));
     assert!(matches!(
         store
             .finish(Finish {
@@ -451,7 +569,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
                 ..cmd
             })
             .await,
-        Err(storage::StorageError::Stale)
+        Err(StorageError::Stale)
     ));
     assert_eq!(limits().await?, (4, 90, 54));
     assert_eq!(
@@ -459,9 +577,10 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         vec![(second.lease().account.get(), 30, 30)]
     );
     assert!(matches!(
-        store.extend_hold(first.lease(), 36, None).await,
-        Err(storage::StorageError::Stale)
+        hold_changes.extend_hold(first.lease(), 36, None).await,
+        Err(StorageError::Stale)
     ));
+    bind_once(&db, &output_binding, first.lease(), second.lease()).await?;
     store
         .finish(Finish {
             lease: second.lease(),
@@ -496,10 +615,74 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     assert_eq!(limits().await?, (4, 0, 90));
     assert_eq!(facts().await?, (70, 0, 2, 0));
     let increases: Vec<(i32, i32)> = sqlx::query_as(
-        "SELECT previous_amount::int,new_amount::int FROM hold_extensions ORDER BY hold_id",
+        "SELECT previous_amount::int,new_amount::int FROM hold_extensions ORDER BY hold_id,new_amount",
     )
     .fetch_all(&db)
     .await?;
-    assert_eq!(increases, [(30, 36), (24, 30)]);
+    if bound == 40 {
+        assert_eq!(increases, [(30, 36), (36, 40), (24, 30)]);
+    } else {
+        assert_eq!(increases, [(30, 36), (24, 30)]);
+    }
+    Ok(())
+}
+
+async fn renew_under_load(
+    db: &PgPool,
+    store: &PgStore,
+    leases: &PgLeases,
+    lease: Lease,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Observe all ordinary connections waiting in PostgreSQL before renewing.
+    let mut blocker = db.begin().await?;
+    sqlx::query("LOCK users IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await?;
+    let readers = futures_util::future::try_join_all((0..24).map(|_| store.login("owner")));
+    let renew = async {
+        let saturated = || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT count(*)=24 FROM pg_locks WHERE relation='users'::regclass AND NOT granted",
+            )
+            .fetch_one(db)
+        };
+        while !saturated().await? {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        leases.renew(lease).await?;
+        blocker.rollback().await.map_err(StorageError::from)
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(readers, renew)
+    })
+    .await??;
+    Ok(())
+}
+
+async fn bind_once(
+    db: &PgPool,
+    binding: &PgOutputBinding,
+    previous: Lease,
+    current: Lease,
+) -> Result<(), sqlx::Error> {
+    // Even duplicate first frames must not bind twice.
+    let (old, a, b) = tokio::join!(
+        binding.bind(previous),
+        binding.bind(current),
+        binding.bind(current),
+    );
+    assert!(matches!(old, Err(StorageError::Missing)));
+    assert!(matches!(
+        (a, b),
+        (Ok(()), Err(StorageError::Missing)) | (Err(StorageError::Missing), Ok(()))
+    ));
+    let sources: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT a.ordinal,a.id=c.output_attempt FROM calls c JOIN attempts a ON a.call_id=c.id
+         WHERE c.id=$1 AND a.first_output_at IS NOT NULL",
+    )
+    .bind(current.call.get())
+    .fetch_all(db)
+    .await?;
+    assert_eq!(sources, [(2, true)]);
     Ok(())
 }

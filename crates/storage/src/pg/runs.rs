@@ -1,9 +1,85 @@
 use super::*;
-use ::ledger::{Dimension, FundingMode, HoldChange, HoldPlan};
+use ::ledger::{FundingMode, HoldChange, HoldPlan, MeterSpec};
 use core_types::{AccountId, CallId, GrantId, GroupId, UserId};
-use gateway::chat::{Invocation, Lease, Permit, Plan, Start};
+use gateway::chat::{Admit, Invocation, Lease, Permit, Plan, Start};
 use sqlx::Connection;
 use tokio::time::Instant;
+
+/// Online admission issues a permit only after commit is acknowledged.
+#[derive(Clone)]
+pub struct PgAdmission {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgAdmission {
+    pub async fn admit(
+        &self,
+        cmd: Admit<'_>,
+        mut timing: Option<&mut AdmissionTiming>,
+    ) -> Result<Start> {
+        if cmd.plan.route().meter == MeterSpec::IMAGES {
+            return Err(Error::Denied);
+        }
+        if let Some(t) = timing.as_deref_mut() {
+            t.requested = Some(Instant::now());
+        }
+        let mut connection = self.ordinary.acquire().await?;
+        if let Some(t) = timing.as_deref_mut() {
+            t.connected = Some(Instant::now());
+        }
+        let mut tx = connection.begin().await?;
+        if let Some(t) = timing.as_deref_mut() {
+            t.begun = Some(Instant::now());
+        }
+        let switching = cmd.previous.is_some();
+        match stage(&mut tx, cmd, timing.as_deref_mut()).await? {
+            Staged::Full { resource, retry_ms } => {
+                if switching {
+                    tx.commit().await.map_err(|_| Error::CommitUnknown)?
+                } else {
+                    tx.rollback().await?
+                }
+                Ok(Start::Full { resource, retry_ms })
+            }
+            Staged::Ready(lease, base) => {
+                tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+                if let Some(t) = timing {
+                    t.committed = Some(Instant::now());
+                }
+                Ok(Start::Granted(Permit::committed(lease, base)))
+            }
+        }
+    }
+}
+
+/// Bind a stream to its sole output source before releasing the first byte.
+#[derive(Clone)]
+pub struct PgOutputBinding {
+    pub(super) settlement: PgPool,
+}
+
+impl PgOutputBinding {
+    pub async fn bind(&self, lease: Lease) -> Result<()> {
+        sqlx::query(
+            "WITH bound AS (
+                UPDATE calls c SET output_attempt=a.id FROM attempts a
+                WHERE c.id=$1 AND c.generation=$2 AND c.state='running'
+                  AND c.expires_at>clock_timestamp() AND c.output_attempt IS NULL
+                  AND a.call_id=c.id AND a.ordinal=c.generation
+                  AND a.account_id=$3 AND a.acceptance='intent'
+                RETURNING a.id
+             )
+             UPDATE attempts SET first_output_at=clock_timestamp()
+             FROM bound WHERE attempts.id=bound.id RETURNING attempts.id",
+        )
+        .bind(lease.call.get())
+        .bind(lease.generation)
+        .bind(lease.account.get())
+        .fetch_one(&self.settlement)
+        .await?;
+        Ok(())
+    }
+}
 
 /// Monotonic boundaries of one admission attempt. Only populated for a
 /// diagnostic request. A refused attempt is discarded by the caller.
@@ -78,7 +154,7 @@ async fn revalidate(
         SELECT FROM prices newer WHERE newer.group_id=$3 AND newer.model=p.model AND newer.dimension=p.dimension
         AND (newer.priority,-newer.id)<(p.priority,-p.id) AND starts_at<=now() AND ends_at>now())))")
         .bind(i.grant.get()).bind(i.user.get()).bind(i.group.get()).bind(i.revision)
-        .bind(plan.route().revision).bind(account.get()).bind(plan.route().price_id.get()).bind(&plan.route().model).bind(retry).bind(catalog::price_dimension(&plan.route().dimension)?).bind(plan.authorization(account)).bind(i.id.get())
+        .bind(plan.route().revision).bind(account.get()).bind(plan.route().price_id.get()).bind(&plan.route().model).bind(retry).bind(plan.route().meter.name()).bind(plan.authorization(account)).bind(i.id.get())
         .bind(i.dedicated)
         .fetch_optional(&mut **tx).await?.ok_or(Error::Stale)?;
     Ok(checked)
@@ -115,7 +191,7 @@ async fn reserve(
         .bind(plan.stream())
         .bind(until)
         .bind(checked.window_id)
-        .bind(catalog::price_dimension(&plan.route().dimension)?)
+        .bind(plan.route().meter.name())
         .bind(account.get())
         .bind(&checked.price_factor)
         .bind(i.revision)
@@ -200,171 +276,133 @@ impl PgStore {
         }
         catalog.into_plan(invocation, stream, bound, None)
     }
+}
 
-    pub async fn admit(
-        &self,
-        plan: &Plan,
-        previous: Option<Lease>,
-        mut timing: Option<&mut AdmissionTiming>,
-    ) -> Result<Start> {
-        if plan.route().dimension == Dimension::ImageCount {
-            return Err(Error::Denied);
+/// Online attempts and queued media share the same lock order.
+/// The caller owns the transaction and the decision to commit.
+pub(super) async fn stage(
+    tx: &mut Tx<'_>,
+    cmd: Admit<'_>,
+    mut timing: Option<&mut AdmissionTiming>,
+) -> Result<Staged> {
+    let Admit { plan, previous } = cmd;
+    let i = plan.invocation();
+    let user = i.user.get();
+    let id = i.id.get();
+    let account = plan.candidate(previous).ok_or(Error::Denied)?;
+    let mut ids = vec![account.get()];
+    let mut waiting = false;
+    if let Some(old) = previous {
+        if old.call != i.id || old.generation != 1 || old.account == account {
+            return Err(Error::Conflict);
         }
-        if let Some(t) = timing.as_deref_mut() {
-            t.requested = Some(Instant::now());
-        }
-        let mut connection = self.ordinary.acquire().await?;
-        if let Some(t) = timing.as_deref_mut() {
-            t.connected = Some(Instant::now());
-        }
-        let mut tx = connection.begin().await?;
-        if let Some(t) = timing.as_deref_mut() {
-            t.begun = Some(Instant::now());
-        }
-        match Self::stage(&mut tx, plan, previous, timing.as_deref_mut()).await? {
-            Admission::Full { resource, retry_ms } => {
-                if previous.is_some() {
-                    tx.commit().await.map_err(|_| Error::CommitUnknown)?
-                } else {
-                    tx.rollback().await?
-                }
-                Ok(Start::Full { resource, retry_ms })
-            }
-            Admission::Granted(lease, base) => {
-                tx.commit().await.map_err(|_| Error::CommitUnknown)?;
-                if let Some(t) = timing {
-                    t.committed = Some(Instant::now());
-                }
-                Ok(Start::Granted(Permit::committed(lease, base)))
-            }
-        }
-    }
-
-    /// A, B and a queued image share the same lock order. This intermediate
-    /// result is deliberately not an execution permit.
-    pub(super) async fn stage(
-        tx: &mut Tx<'_>,
-        plan: &Plan,
-        previous: Option<Lease>,
-        mut timing: Option<&mut AdmissionTiming>,
-    ) -> Result<Admission> {
-        let i = plan.invocation();
-        let user = i.user.get();
-        let id = i.id.get();
-        let account = plan.candidate(previous).ok_or(Error::Denied)?;
-        let mut ids = vec![account.get()];
-        let mut waiting = false;
-        if let Some(old) = previous {
-            if old.call != i.id || old.generation != 1 || old.account == account {
-                return Err(Error::Conflict);
-            }
-            waiting=sqlx::query_scalar("SELECT c.state='waiting' FROM calls c JOIN attempts a ON a.call_id=c.id AND a.ordinal=c.generation
+        waiting=sqlx::query_scalar("SELECT c.state='waiting' FROM calls c JOIN attempts a ON a.call_id=c.id AND a.ordinal=c.generation
                 WHERE c.id=$1 AND c.generation=$2 AND c.state IN ('running','waiting') AND c.output_attempt IS NULL
                  AND a.account_id=$3 AND c.grant_id=$4 AND c.user_id=$5
                  AND EXISTS (SELECT FROM quotes WHERE id=c.id AND price_id=$6) FOR UPDATE OF c")
                 .bind(id).bind(old.generation).bind(old.account.get()).bind(i.grant.get()).bind(user).bind(plan.route().price_id.get()).fetch_one(&mut **tx).await?;
-            ids.push(old.account.get());
-        }
-        // Lock the scope first, then take a fresh READ COMMITTED snapshot
-        // after waiting for capacity. Never issue a permit from queued facts.
-        sqlx::query("SELECT 1 FROM groups WHERE id=$1 FOR SHARE")
-            .bind(i.group.get())
-            .fetch_one(&mut **tx)
-            .await?;
-        // A duplicate remains a conflict even if the first turn spent the
-        // remaining balance. A denied or queued A rolls its claim back.
-        if let (None, Some(turn)) = (previous, plan.turn_digest()) {
-            sqlx::query("INSERT INTO socket_turns(grant_id,turn_digest,call_id) VALUES($1,$2,$3)")
-                .bind(i.grant.get())
-                .bind(turn)
-                .bind(i.id.get())
-                .execute(&mut **tx)
-                .await?;
-        }
-        if let Some(t) = timing.as_deref_mut() {
-            t.validated = Some(Instant::now());
-        }
-        slots::lock(tx, user, &ids, false).await?;
-        let checked = revalidate(tx, plan, account, previous.is_some()).await?;
-        if let Some(t) = timing.as_deref_mut() {
-            t.locked = Some(Instant::now());
-        }
-        let base = std::time::Instant::now();
-        let (u, a) = slots::snapshot(
-            tx,
-            user,
-            account.get(),
-            checked.membership,
-            checked.group_rpm,
-            previous.is_some(),
-        )
+        ids.push(old.account.get());
+    }
+    // Lock the scope first, then take a fresh READ COMMITTED snapshot
+    // after waiting for capacity. Never issue a permit from queued facts.
+    sqlx::query("SELECT 1 FROM groups WHERE id=$1 FOR SHARE")
+        .bind(i.group.get())
+        .fetch_one(&mut **tx)
         .await?;
-        if let Some(t) = timing.as_deref_mut() {
-            t.counted = Some(Instant::now());
-        }
-        if checked.valid_until.is_some_and(|end| end <= u.checked) {
-            return Err(Error::Stale);
-        }
-        if let Some(old) = previous {
-            sqlx::query("SELECT 1 FROM slot WHERE kind='user' AND resource_id=$1 AND holder=$2 AND generation=$3 AND expires_at>clock_timestamp() FOR UPDATE")
+    // A duplicate remains a conflict even if the first turn spent the
+    // remaining balance. A denied or queued A rolls its claim back.
+    if let (None, Some(turn)) = (previous, plan.turn_digest()) {
+        sqlx::query("INSERT INTO socket_turns(grant_id,turn_digest,call_id) VALUES($1,$2,$3)")
+            .bind(i.grant.get())
+            .bind(turn)
+            .bind(i.id.get())
+            .execute(&mut **tx)
+            .await?;
+    }
+    if let Some(t) = timing.as_deref_mut() {
+        t.validated = Some(Instant::now());
+    }
+    slots::lock(tx, user, &ids, false).await?;
+    let checked = revalidate(tx, plan, account, previous.is_some()).await?;
+    if let Some(t) = timing.as_deref_mut() {
+        t.locked = Some(Instant::now());
+    }
+    let base = std::time::Instant::now();
+    let (u, a) = slots::snapshot(
+        tx,
+        user,
+        account.get(),
+        checked.membership,
+        checked.group_rpm,
+        previous.is_some(),
+    )
+    .await?;
+    if let Some(t) = timing.as_deref_mut() {
+        t.counted = Some(Instant::now());
+    }
+    if checked.valid_until.is_some_and(|end| end <= u.checked) {
+        return Err(Error::Stale);
+    }
+    if let Some(old) = previous {
+        sqlx::query("SELECT 1 FROM slot WHERE kind='user' AND resource_id=$1 AND holder=$2 AND generation=$3 AND expires_at>clock_timestamp() FOR UPDATE")
                 .bind(user).bind(id).bind(old.generation).fetch_one(&mut **tx).await?;
-            if !waiting {
-                sqlx::query("UPDATE attempts SET acceptance='rejected',cause=coalesce(cause,'before_execution'),finished_at=clock_timestamp(),cost=0 WHERE call_id=$1 AND ordinal=$2 AND acceptance='intent' RETURNING id")
+        if !waiting {
+            sqlx::query("UPDATE attempts SET acceptance='rejected',cause=coalesce(cause,'before_execution'),finished_at=clock_timestamp(),cost=0 WHERE call_id=$1 AND ordinal=$2 AND acceptance='intent' RETURNING id")
                     .bind(id).bind(old.generation).fetch_one(&mut **tx).await?;
-                slots::release(tx, old, true).await?;
-            }
+            slots::release(tx, old, true).await?;
         }
-        if (!u.free && previous.is_none()) || !a.free {
-            let full = if !u.free && previous.is_none() {
-                &u
-            } else {
-                &a
-            };
-            if previous.is_some() && !waiting {
-                sqlx::query("UPDATE calls SET state='waiting' WHERE id=$1")
-                    .bind(id)
-                    .execute(&mut **tx)
-                    .await?;
-            }
-            return Ok(Admission::Full {
-                resource: full.resource_id,
-                retry_ms: full.retry_ms(),
-            });
-        }
-        let until = u.checked + slots::TTL;
-        let lease = Lease {
-            call: i.id,
-            generation: if previous.is_some() { 2 } else { 1 },
-            account,
-        };
-        let rate = checked.frozen_rate();
-        if previous.is_none() {
-            let funding = if checked.usage_only {
-                FundingMode::MeterOnly
-            } else {
-                FundingMode::Billable
-            };
-            let hold = ::ledger::reserve(&rate, plan.bound(), &plan.route().dimension, funding)
-                .map_err(|_| Error::Invalid)?;
-            reserve(tx, plan, &checked, until, account, hold).await?;
+    }
+    if (!u.free && previous.is_none()) || !a.free {
+        let full = if !u.free && previous.is_none() {
+            &u
         } else {
-            adjust_hold(tx, i.id, &rate, plan.bound(), HoldChange::Replace(account)).await?;
-            sqlx::query("UPDATE calls SET generation=$2,state='running',expires_at=$3 WHERE id=$1")
+            &a
+        };
+        if previous.is_some() && !waiting {
+            sqlx::query("UPDATE calls SET state='waiting' WHERE id=$1")
                 .bind(id)
-                .bind(lease.generation)
-                .bind(until)
                 .execute(&mut **tx)
                 .await?;
         }
-        if let Some(t) = timing.as_deref_mut() {
-            t.reserved = Some(Instant::now());
-        }
-        if checked.platform == "grok" {
-            grok::admit(tx, plan, lease).await?;
-        }
-        // Issue one intent only if both same-generation claims succeeded.
-        sqlx::query(
-            "WITH owned AS (
+        return Ok(Staged::Full {
+            resource: full.resource_id,
+            retry_ms: full.retry_ms(),
+        });
+    }
+    let until = u.checked + slots::TTL;
+    let lease = Lease {
+        call: i.id,
+        generation: if previous.is_some() { 2 } else { 1 },
+        account,
+    };
+    let rate = checked.frozen_rate();
+    if previous.is_none() {
+        let funding = if checked.usage_only {
+            FundingMode::MeterOnly
+        } else {
+            FundingMode::Billable
+        };
+        let hold = ::ledger::reserve(&rate, plan.bound(), plan.route().meter, funding)
+            .map_err(|_| Error::Invalid)?;
+        reserve(tx, plan, &checked, until, account, hold).await?;
+    } else {
+        adjust_hold(tx, i.id, &rate, plan.bound(), HoldChange::Replace(account)).await?;
+        sqlx::query("UPDATE calls SET generation=$2,state='running',expires_at=$3 WHERE id=$1")
+            .bind(id)
+            .bind(lease.generation)
+            .bind(until)
+            .execute(&mut **tx)
+            .await?;
+    }
+    if let Some(t) = timing.as_deref_mut() {
+        t.reserved = Some(Instant::now());
+    }
+    if checked.platform == "grok" {
+        grok::admit(tx, plan, lease).await?;
+    }
+    // Issue one intent only if both same-generation claims succeeded.
+    sqlx::query(
+        "WITH owned AS (
                 INSERT INTO slot(kind,resource_id,holder,generation,expires_at) VALUES
                 ('account',capacity_owner($3),$1,$2,$6),('user',$7,$1,$2,$6)
                 ON CONFLICT(kind,resource_id,holder) DO UPDATE SET generation=$2,expires_at=$6
@@ -378,38 +416,31 @@ impl PgStore {
             WHERE a.id=$3 AND a.enabled AND ag.group_id=$5 AND (SELECT count(*) FROM owned)=2
               AND ($8 IS NULL OR h.binding_id IS NOT NULL)
               AND clock_timestamp()<$4 RETURNING id",
-        )
-        .bind(id)
-        .bind(lease.generation)
-        .bind(account.get())
-        .bind(checked.valid_until.unwrap_or(until).min(until))
-        .bind(i.group.get())
-        .bind(until)
-        .bind(user)
-        .bind(plan.authorization(account))
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(Error::Stale)?;
-        if let Some(t) = timing {
-            t.staged = Some(Instant::now());
-        }
-        Ok(Admission::Granted(lease, base))
+    )
+    .bind(id)
+    .bind(lease.generation)
+    .bind(account.get())
+    .bind(checked.valid_until.unwrap_or(until).min(until))
+    .bind(i.group.get())
+    .bind(until)
+    .bind(user)
+    .bind(plan.authorization(account))
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(Error::Stale)?;
+    if let Some(t) = timing {
+        t.staged = Some(Instant::now());
     }
-
-    pub async fn bind_output(&self, lease: Lease) -> Result<()> {
-        sqlx::query("WITH bound AS (UPDATE calls c SET output_attempt=a.id FROM attempts a WHERE c.id=$1 AND c.generation=$2 AND c.state='running'
-            AND c.expires_at>clock_timestamp() AND a.call_id=c.id AND a.ordinal=c.generation AND a.account_id=$3 AND a.acceptance='intent' AND c.output_attempt IS NULL RETURNING a.id) UPDATE attempts SET first_output_at=clock_timestamp() FROM bound WHERE attempts.id=bound.id RETURNING attempts.id")
-            .bind(lease.call.get()).bind(lease.generation).bind(lease.account.get()).fetch_one(&self.settlement).await?;
-        Ok(())
-    }
+    Ok(Staged::Ready(lease, base))
 }
+
 impl From<core_types::IdError> for Error {
     fn from(_: core_types::IdError) -> Self {
         Self::Invalid
     }
 }
 
-pub(super) enum Admission {
+pub(super) enum Staged {
     Full { resource: i64, retry_ms: u64 },
-    Granted(Lease, std::time::Instant),
+    Ready(Lease, std::time::Instant),
 }

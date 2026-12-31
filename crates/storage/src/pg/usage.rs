@@ -3,7 +3,8 @@ use super::*;
 pub struct Call {
     pub id: i64,
     pub model: String,
-    pub dimension: String,
+    #[sqlx(rename = "dimension", try_from = "String")]
+    pub meter: ::ledger::MeterSpec,
     pub state: String,
     pub amount: Option<String>,
     pub units: Option<i64>,

@@ -115,7 +115,7 @@ impl Call {
             sleep_until(base + Duration::from_secs(10)).await;
             let started = Instant::now();
             if !matches!(
-                timeout_at(base + Duration::from_secs(27), self.app.store.renew(lease)).await,
+                timeout_at(base + Duration::from_secs(27), self.app.leases.renew(lease)).await,
                 Ok(Ok(()))
             ) {
                 return;
@@ -200,7 +200,12 @@ impl Call {
                     Input::Action(a) if matches!(a.kind, Kind::Tts | Kind::Stt) => client
                         .media(&tokens, request, a)
                         .await
-                        .map(|(body, n)| Source::Product(body, n)),
+                        .and_then(|(body, measurement)| {
+                            let units =
+                                gateway::meter::media_units(self.plan.route().meter, measurement)
+                                    .ok_or(Failure::Invalid)?;
+                            Ok(Source::Product(body, units))
+                        }),
                     Input::Action(a) if a.kind == Kind::Realtime => client
                         .realtime(&tokens, request.upstream())
                         .await
@@ -335,7 +340,11 @@ impl Call {
                         }
                         result=voice.next()=>{
                             match result?{
-                                (body,Some(n))=>Part::Final{body,units:wire::native::action::units(n)},
+                                (body,Some(measurement)) => {
+                                    let units = gateway::meter::media_units(self.plan.route().meter, measurement)
+                                        .ok_or(Failure::Invalid)?;
+                                    Part::Final { body, units: wire::native::action::units(units) }
+                                },
                                 (body,None)=>Part::Data(body),
                             }
                         }
@@ -347,8 +356,8 @@ impl Call {
             }
             if !*bound && matches!(part, Part::Data(_)) {
                 self.app
-                    .store
-                    .bind_output(lease)
+                    .output_binding
+                    .bind(lease)
                     .await
                     .map_err(|_| Interrupted::unknown("bind_failed"))?;
                 if let Some(t) = &self.timing {
@@ -382,7 +391,7 @@ impl Call {
                     }
                     if self
                         .app
-                        .store
+                        .hold_changes
                         .extend_hold(lease, next, Some(units))
                         .await
                         .is_err()

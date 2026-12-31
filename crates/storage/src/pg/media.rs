@@ -1,7 +1,7 @@
 use super::*;
 use gateway::chat::{Finish, Invocation, Proof, Usage};
 use jobs::Image;
-use runs::Admission;
+use runs::{Staged, stage};
 
 pub struct Batch<'a> {
     pub alias: &'a str,
@@ -40,7 +40,7 @@ impl PgStore {
                 inv.group.get(),
                 batch.alias,
                 None,
-                ::ledger::Dimension::ImageCount,
+                gateway::meter::spec(gateway::meter::CallOperation::Image),
             )
             .await?;
         if catalog
@@ -65,8 +65,7 @@ impl PgStore {
             if !plan.set_image_id(inv.id) {
                 return Err(Error::Denied);
             }
-            let Admission::Granted(lease, _) = Self::stage(&mut w.tx, &plan, None, None).await?
-            else {
+            let Staged::Ready(lease, _) = stage(&mut w.tx, plan.attempt(None), None).await? else {
                 return Err(Error::Rate);
             };
             let result=sqlx::query("WITH expiry AS (

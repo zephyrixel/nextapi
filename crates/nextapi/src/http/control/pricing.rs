@@ -1,6 +1,7 @@
 use crate::http::common::*;
 use crate::http::dto::*;
 use gateway::chat::Usage;
+use ledger::MeterSpec;
 
 #[utoipa::path(
     post, path = "/api/v2/admin/prices", operation_id = "createPrice",
@@ -18,28 +19,19 @@ pub async fn create_price(
     headers: HeaderMap,
     Json(body): Json<PriceCreate>,
 ) -> Result<(StatusCode, Json<Reference>)> {
+    let meter = MeterSpec::named(&body.dimension)
+        .filter(|m| m.unit().as_str() == body.unit)
+        .ok_or(ErrorCode::Unsatisfied)?;
     if !matches!(
         body.model_basis,
         ModelBasis::Requested | ModelBasis::Upstream | ModelBasis::Channel | ModelBasis::Response
     ) || !matches!(
-        (body.dimension.as_str(), body.unit.as_str()),
-        ("total_tokens" | "video_tokens", "token")
-            | ("images", "image")
-            | ("cache_storage", "token_second")
-            | ("search_success", "request")
-            | ("speech", "character")
-            | ("audio" | "video" | "realtime_audio", "millisecond")
-            | (
-                "video_480p" | "video_720p" | "video_1080p" | "realtime",
-                "second"
-            )
-    ) || !matches!(
         body.source.as_str(),
         "explicit" | "channel" | "catalog" | "approved"
     ) || (body.output_unit_price.is_some()
-        && (body.dimension != "total_tokens" || !body.steps.is_empty()))
+        && (meter != MeterSpec::TOKENS || !body.steps.is_empty()))
         || (body.cached_input_unit_price.is_some() && body.output_unit_price.is_none())
-        || (body.flex_multiplier.is_some() && body.dimension != "total_tokens")
+        || (body.flex_multiplier.is_some() && meter != MeterSpec::TOKENS)
         || body.price.currency != "USD"
         || body.timezone != "UTC"
         || body.tier.is_some()
@@ -103,9 +95,9 @@ pub async fn create_price(
         factors: body.multipliers,
     };
     if rate
-        .maximum(match body.dimension.as_str() {
-            "images" | "search_success" => 1,
-            "cache_storage" => 3600,
+        .maximum(match meter {
+            MeterSpec::IMAGES | MeterSpec::SEARCH => 1,
+            MeterSpec::CACHE => 3600,
             _ => 30,
         })
         .map_err(|_| ErrorCode::InvalidInput)?
@@ -145,7 +137,7 @@ pub async fn create_price(
                 .ok_or(ErrorCode::Unsatisfied)?;
             (
                 if matches!(body.model_basis, ModelBasis::Response) {
-                    if body.dimension != "total_tokens"
+                    if meter != MeterSpec::TOKENS
                         || !matches!(group.platform.as_str(), "openai" | "claude")
                     {
                         return Err(ErrorCode::Unsatisfied);
@@ -168,7 +160,7 @@ pub async fn create_price(
         model: text(body.model)?,
         rate,
         source: body.source,
-        dimension: body.dimension,
+        meter,
         from: instant(&body.from)?,
         to: instant(&body.to)?,
     };
@@ -219,8 +211,11 @@ pub async fn preview_price(
 }
 
 async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
-    let (dimension, name, unit) = super::catalog::meter(&body.operation);
-    let scalar = dimension != ledger::Dimension::TotalTokens;
+    let operation =
+        ::inference::CallOperation::named(&body.operation).ok_or(ErrorCode::Unsatisfied)?;
+    let meter = gateway::meter::spec(operation);
+    let scalar = meter != MeterSpec::TOKENS;
+    let unit = meter.unit().as_str();
     let profile = super::catalog::profiles(&body.operation)?
         .iter()
         .find(|p| p.transports.contains(&body.transport.as_str()))
@@ -240,7 +235,7 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
             id(&body.group_id)?,
             &body.model,
             body.at.as_deref().map(instant).transpose()?,
-            dimension,
+            meter,
         )
         .await?;
     let routes = app.deployment.resolve(&mut c, &body.operation, false)?;
@@ -323,11 +318,9 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
     let usage = match body.meter.as_deref() {
         None => None,
         Some([m])
-            if (scalar && m.dimension == name && m.unit == unit)
-                || (!scalar
-                    && c.rate.output_unit.is_none()
-                    && m.dimension == "total_tokens"
-                    && m.unit == "token") =>
+            if m.dimension == meter.name()
+                && m.unit == unit
+                && (scalar || c.rate.output_unit.is_none()) =>
         {
             Some(Usage {
                 tier,
@@ -337,7 +330,7 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
                 cached_input: None,
             })
         }
-        Some([a, b]) if !scalar && a.unit == "token" && b.unit == "token" => {
+        Some([a, b]) if !scalar && a.unit == unit && b.unit == unit => {
             let (input, output) = match (a.dimension.as_str(), b.dimension.as_str()) {
                 ("input_tokens", "output_tokens") => (count(a)?, count(b)?),
                 ("output_tokens", "input_tokens") => (count(b)?, count(a)?),
@@ -353,21 +346,19 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
         }
         _ => return Err(ErrorCode::Unsatisfied),
     };
+    let usage = usage.map(gateway::meter::usage);
+    if let Some(ref u) = usage {
+        meter.validate(u).map_err(|_| ErrorCode::InvalidInput)?;
+    }
     let mut customer_rate = c.rate.clone();
     customer_rate.factors.push(time_factor);
     let amount = if usage_only {
         Some(ledger::charge::usd("0").map_err(|_| ErrorCode::InvalidInput)?)
     } else {
         match usage {
-            Some(usage) => Some(
+            Some(ref u) => Some(
                 customer_rate
-                    .charge(ledger::Usage {
-                        tier: usage.tier.map(|tier| tier.as_str().to_owned()),
-                        total: usage.total,
-                        input: usage.input,
-                        cached_input: usage.cached_input,
-                        cache_written: usage.cache_written,
-                    })
+                    .charge(u.clone())
                     .map_err(|_| ErrorCode::InvalidInput)?,
             ),
             None if c.rate.output_unit.is_none() => Some(
@@ -382,15 +373,7 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
         let mut costs = c.rate.clone();
         costs.factors.push(factor);
         let cost = match usage {
-            Some(u) => costs
-                .charge(ledger::Usage {
-                    tier: u.tier.map(|tier| tier.as_str().to_owned()),
-                    total: u.total,
-                    input: u.input,
-                    cached_input: u.cached_input,
-                    cache_written: u.cache_written,
-                })
-                .map_err(|_| ErrorCode::InvalidInput)?,
+            Some(u) => costs.charge(u).map_err(|_| ErrorCode::InvalidInput)?,
             None => costs.maximum(1).map_err(|_| ErrorCode::InvalidInput)?,
         };
         let margin = core_types::Amount::from_atoms(

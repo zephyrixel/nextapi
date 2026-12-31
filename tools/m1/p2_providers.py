@@ -666,6 +666,12 @@ async def batches(mock, admin, buyer, user, db):
         headers["idempotency-key"] = random()
         path = "/v1/images/generations"
         body = dict(model=name, prompt="paint")
+        if name == "gemini_batch":
+            # Reject only the second item. Neither admission may survive.
+            db.execute("ALTER TABLE image_jobs ADD CONSTRAINT first_only CHECK(call_id=batch_id) NOT VALID")
+            await post(buyer, headers, path+"/async", dict(body, n=2), 400)
+            assert not db.execute("SELECT 1 FROM calls WHERE group_id=%s", (group,)).fetchone()
+            db.execute("ALTER TABLE image_jobs DROP CONSTRAINT first_only")
         async with asyncio.timeout(18):
             job = await post(buyer, headers, path, body)
         assert base64.b64decode(job["data"][0]["b64_json"]).startswith(b"\x89PNG")
@@ -808,6 +814,13 @@ async def multimedia(mock, admin, buyer, user, db):
                          GROUP BY dimension ORDER BY dimension""", (group,)).fetchall() == [
                              ("audio", 1000), ("realtime_audio", 2), ("search_success", 4),
                              ("speech", 4), ("video", 2000)]
+    # The same persisted quantities must survive the user-facing read path.
+    for call_id, dimension, units in db.execute("""SELECT id,dimension,units FROM calls
+            WHERE group_id=%s AND state='settled'""", (group,)):
+        unit = {"audio":"millisecond", "realtime_audio":"millisecond", "video":"millisecond",
+                "speech":"character", "search_success":"request"}[dimension]
+        assert (await buyer.api(f"calls/{call_id}"))["units"] == [
+            dict(dimension=dimension,unit=unit,value=str(units))]
     await admin.api(policy, dict(team="north", media=True, free_calls=2, reset=True), method="PUT", status=204)
     path = "/v1/videos/generations"
     immediate = await post(buyer, headers, path, dict(movie, prompt="immediate"))
@@ -901,6 +914,14 @@ async def videos(mock, admin, buyer, group, grant, db):
                               ("/videos/extensions", dict(movie, file_id=file_id)), (ark, seed)]:
         hdr = {**headers, "idempotency-key": random()}
         before = len(mock.jobs)
+        if endpoint == path:
+            # The outer job transaction still owns the staged hold and intent.
+            db.execute("ALTER TABLE media_jobs ADD CONSTRAINT reject_video CHECK(operation<>'generations') NOT VALID")
+            calls = db.execute("SELECT count(*) FROM calls WHERE group_id=%s", (group,)).fetchone()
+            await post(buyer, hdr, endpoint, payload, 400)
+            assert db.execute("SELECT count(*) FROM calls WHERE group_id=%s", (group,)).fetchone() == calls
+            assert len(mock.jobs) == before
+            db.execute("ALTER TABLE media_jobs DROP CONSTRAINT reject_video")
         job = await post(buyer, hdr, endpoint, payload, 202)
         key = job["id"]
         assert job["status"] == "running"

@@ -53,7 +53,10 @@ pub mod work;
 
 use StorageError as Error;
 pub use connections::PgStorage;
+pub use finish::PgHoldChanges;
 pub use image_stores::PgImageStores;
+pub use runs::{PgAdmission, PgOutputBinding};
+pub use slots::PgLeases;
 use sqlx::{PgPool, Postgres, Transaction};
 
 pub use command::Command;
@@ -119,16 +122,6 @@ pub static MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!();
 
 pub fn numeric(amount: &core_types::Amount) -> sqlx::types::BigDecimal {
     sqlx::types::BigDecimal::new(amount.atoms().into(), core_types::Amount::SCALE)
-}
-
-pub(super) fn usage(value: gateway::chat::Usage) -> ::ledger::Usage {
-    ::ledger::Usage {
-        tier: value.tier.map(|tier| tier.as_str().to_owned()),
-        total: value.total,
-        input: value.input,
-        cached_input: value.cached_input,
-        cache_written: value.cache_written,
-    }
 }
 
 impl PgStore {

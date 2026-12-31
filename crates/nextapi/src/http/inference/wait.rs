@@ -39,8 +39,8 @@ impl Call {
         let mut timing = trace.map(|_| AdmissionTiming::default());
         let start = self
             .app
-            .store
-            .admit(&self.plan, previous, timing.as_mut())
+            .admission
+            .admit(self.plan.attempt(previous), timing.as_mut())
             .await?;
         if matches!(start, Start::Granted(_))
             && let (Some(t), Some(points)) = (trace, timing)
@@ -110,7 +110,7 @@ impl Call {
                     _=sleep_until(deadline)=>return Err(ErrorCode::Capacity),
                     _=sleep_until(*next_renew),if previous.is_some()=>{
                         if let Some(lease)=previous{
-                            self.app.store.renew(lease).await?;
+                            self.app.leases.renew(lease).await?;
                             *next_renew=Instant::now()+Duration::from_secs(10);
                         }
                     }

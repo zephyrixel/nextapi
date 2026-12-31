@@ -1,6 +1,7 @@
 //! Fixed-origin media transport. Signed artifact links never receive account
 //! headers or leave this boundary. Only operator-authorized origins can serve them.
 use crate::oauth::{Provider, Tokens};
+use inference::MediaMeasurement;
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde_json::Value;
 use std::time::Duration;
@@ -157,7 +158,8 @@ fn boxes(mut bytes: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
         Some((kind, content))
     })
 }
-pub fn video_seconds(bytes: &[u8]) -> Option<u32> {
+/// Preserve the movie timescale until the caller applies the quoted unit.
+pub fn video_duration(bytes: &[u8]) -> Option<MediaMeasurement> {
     let mut movie = None;
     let mut payload = false;
     let mut brand = false;
@@ -198,7 +200,10 @@ pub fn video_seconds(bytes: &[u8]) -> Option<u32> {
     if scale == 0 || duration == 0 {
         return None;
     }
-    u32::try_from(duration.div_ceil(u64::from(scale))).ok()
+    Some(MediaMeasurement::Elapsed {
+        ticks: duration,
+        ticks_per_second: u64::from(scale),
+    })
 }
 
 #[cfg(test)]
@@ -206,8 +211,8 @@ mod tests {
     use super::*;
     #[test]
     fn rejects_incomplete_or_non_video_media() {
-        assert_eq!(video_seconds(b"example"), None);
-        assert_eq!(video_seconds(&[0, 0, 0, 1, 0, 0, 0, 0]), None);
+        assert!(video_duration(b"example").is_none());
+        assert!(video_duration(&[0, 0, 0, 1, 0, 0, 0, 0]).is_none());
         assert!(handle(&Value::from("../example")).is_err());
     }
 }

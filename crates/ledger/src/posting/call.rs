@@ -1,9 +1,10 @@
-use crate::{Funding, PricingError, Rate, Usage};
+use crate::{Funding, MeterSpec, PricingError, Rate, Usage};
 use core_types::Amount;
 
 /// The price version and multiplier roles frozen by the quote and attempt.
 /// The member/tariff override never participates in account cost.
 pub struct CallQuote {
+    pub meter: MeterSpec,
     pub rate: Rate,
     pub customer_factor: String,
     pub account_multiplier: String,
@@ -35,6 +36,7 @@ pub struct PostingPlan {
 }
 
 pub fn settle(quote: &CallQuote, usage: Usage) -> Result<PostingPlan, PricingError> {
+    quote.meter.validate(&usage)?;
     let window_usage = quote
         .rate
         .charge_with(&usage, Some(&quote.customer_factor))?;
@@ -73,6 +75,7 @@ mod tests {
 
     fn quote() -> CallQuote {
         CallQuote {
+            meter: MeterSpec::TOKENS,
             rate: Rate {
                 unit: "2".into(),
                 output_unit: Some("3".into()),

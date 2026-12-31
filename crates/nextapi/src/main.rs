@@ -11,7 +11,9 @@ mod operations;
 mod workers;
 
 use std::sync::Arc;
-use storage::{PgImageStores, PgStore, RedisWaitRoom};
+#[cfg(feature = "fixtures")]
+use storage::PgHoldChanges;
+use storage::{PgAdmission, PgImageStores, PgLeases, PgOutputBinding, PgStore, RedisWaitRoom};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 type Services = Arc<Application>;
@@ -38,6 +40,11 @@ pub struct Application {
     deployment: Deployment,
     store: PgStore,
     image_stores: PgImageStores,
+    admission: PgAdmission,
+    leases: PgLeases,
+    output_binding: PgOutputBinding,
+    #[cfg(feature = "fixtures")]
+    hold_changes: PgHoldChanges,
     waiting: RedisWaitRoom,
     origin: String,
     shutdown: CancellationToken,
@@ -48,7 +55,7 @@ pub struct Application {
     login_budget: Arc<tokio::sync::Semaphore>,
     moderation: Arc<tokio::sync::Semaphore>,
     lanes: http::AdmissionLanes,
-    admission: Arc<tokio::sync::Semaphore>,
+    admission_budget: Arc<tokio::sync::Semaphore>,
 }
 
 #[tokio::main]

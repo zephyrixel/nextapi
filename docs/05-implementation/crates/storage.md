@@ -9,7 +9,9 @@
 | `pg/connections` | `PgStorage::connect` | 启动时各建一个普通、续租、结算、回调、恢复池，连接上限依次为 24、4、8、2、2。组合根拆分能力，旧存储复用同一组池 |
 | `pg/image_stores` | `PgImageStores::list` | 仅持有普通池句柄。按编号返回未退役的图片存储，统计已完成、发送中和排队中的对象。退役约束由管理命令独立校验 |
 | `pg/identity`、`pg/catalog` | `PgStore` 实现 IdentityStore、CatalogStore，`publish(cmd) → Result<Revision, WriteError>` | 读当前授权和配置，验证完整改动，版本与失效事件同写 |
-| `pg/runs`、`pg/slots` | 实现 Runs 的 admit、begin_retry、renew、finish | 只接受 gateway 已裁剪命令和计量摘要，使用 [事务锁序](../transactions.md)。状态和锁行映射私有 |
+| `pg/runs` | `PgAdmission`、`PgOutputBinding` | 准入在普通池按[事务锁序](../transactions.md)执行，确认提交后才发许可。图片和视频入队借外层事务执行同一阶段。流式绑定在结算池原子选定本代输出来源 |
+| `pg/slots` | `PgLeases` | 仅借续租池，等锁后复核调用及所有持有槽的期限，换号等待期间只续用户槽 |
+| `pg/finish` | `PgHoldChanges` | 在普通池锁定运行中的本代调用，复用换号的预留决策，扩额和检查点证据同提交。收尾仍由 `PgStore` 主调 |
 | `pg/ledger`、`pg/orders` | 实现 LedgerStore 与 Orders，内部 `apply(tx, plan: PostingPlan) → Result<PostingReceipt, StorageError>` | 只写领域计划。跨表操作复用同一 SQLx 事务，不在子过程提交 |
 | `pg/jobs`、`pg/work` | 实现 MediaJobs，`claim(queue, limit, owner) → Result<Vec<Claim>, WorkError>`，`complete(claim, result) → Result<(), WorkError>` | 领取、交接与终态各自短事务。过期或代次不符作为 `WorkError`，外部结果未知只生成核实工作 |
 | `read` | `calls(scope: ReadScope, filter, cursor) → Result<Page<CallView>, ReadError>` | 先按授权限制可见数据，再分页、汇总、导出。本人和管理视图显式选列 |

@@ -1,4 +1,6 @@
-use super::{PgImageStores, PgStore, Result};
+use super::{
+    PgAdmission, PgHoldChanges, PgImageStores, PgLeases, PgOutputBinding, PgStore, Result,
+};
 use sqlx::{
     Connection,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -9,6 +11,10 @@ use std::time::Duration;
 pub struct PgStorage {
     pub store: PgStore,
     pub image_stores: PgImageStores,
+    pub admission: PgAdmission,
+    pub leases: PgLeases,
+    pub output_binding: PgOutputBinding,
+    pub hold_changes: PgHoldChanges,
 }
 
 impl PgStorage {
@@ -37,16 +43,32 @@ impl PgStorage {
                 .connect_lazy_with(options.clone())
         };
         let ordinary = pool(24);
+        let renewal = pool(4);
+        let settlement = pool(8);
+        let callback = pool(2);
+        let recovery = pool(2);
         Self {
             image_stores: PgImageStores {
                 ordinary: ordinary.clone(),
             },
+            admission: PgAdmission {
+                ordinary: ordinary.clone(),
+            },
+            leases: PgLeases {
+                renewal: renewal.clone(),
+            },
+            output_binding: PgOutputBinding {
+                settlement: settlement.clone(),
+            },
+            hold_changes: PgHoldChanges {
+                ordinary: ordinary.clone(),
+            },
             store: PgStore {
                 ordinary,
-                renewal: pool(4),
-                settlement: pool(8),
-                callback: pool(2),
-                recovery: pool(2),
+                renewal,
+                settlement,
+                callback,
+                recovery,
             },
         }
     }
@@ -57,10 +79,14 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn image_queries_share_only_the_ordinary_pool() {
+    async fn capabilities_share_their_assigned_pools() {
         let PgStorage {
             store,
             image_stores,
+            admission,
+            leases,
+            output_binding,
+            hold_changes,
         } = PgStorage::from_options(PgConnectOptions::new_without_pgpass());
         let pools = [
             &store.ordinary,
@@ -73,9 +99,16 @@ mod tests {
             pools.map(|p| p.options().get_max_connections()),
             [24, 4, 8, 2, 2]
         );
-        assert!(!image_stores.ordinary.is_closed());
         store.ordinary.close().await;
         assert!(image_stores.ordinary.is_closed());
+        assert!(admission.ordinary.is_closed());
+        assert!(hold_changes.ordinary.is_closed());
         assert!(pools[1..].iter().all(|p| !p.is_closed()));
+        assert!(!leases.renewal.is_closed());
+        store.renewal.close().await;
+        assert!(leases.renewal.is_closed());
+        assert!(!output_binding.settlement.is_closed());
+        store.settlement.close().await;
+        assert!(output_binding.settlement.is_closed());
     }
 }

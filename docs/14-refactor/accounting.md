@@ -53,3 +53,15 @@ M5 使用调用锁内的原价格版本、报价保存的对客倍率和尝试�
 | M5 | `apply` 直接计价 2 → 0，按位置删除倍率 1 → 0，`ledger::settle` 0 → 1 | 账号成本误用对客倍率，`accounting` 的尝试成本与固定期望不符 |
 
 三次变异均逐一恢复原文件，再运行隔离库入口。`accounting`、`contention`、`postgres` 全部执行通过。B3、B4、B5 各步的 `finance`、`media`、`p1`、`p2` 均通过。
+
+## B6 操作计量
+
+[CallOperation](../../crates/inference/src/operation.rs) 解析可计费操作。在线接口和能力列表使用同一组名称，媒体入口在解析请求、分辨率和计费方式后传入具体操作。未知名称和不支持的高度没有默认费率。[gateway::meter::spec](../../crates/gateway/src/meter.rs) 是操作与 [ledger::MeterSpec](../../crates/ledger/src/spec.rs) 的唯一对应关系。这样保留 inference 和 ledger 之间的依赖边界。
+
+每个规范固定维度、持久化名称和一个最小计量单位。数量为整数，时长依报价单位在最后一步向上取整。在线语音按毫秒计，语音会话按秒计。视频按毫秒、指定分辨率的秒数或生成 token 计。视频读取沿用总 token 报价。只有总 token 可带输入细分、缓存或服务等级，成功搜索的数量必须为一。总 token 的历史观察名仍为 `tokens`。
+
+报价选择、锁内复查与调用写入使用同一规范。收尾按冻结价格编号验证调用维度并恢复规范。管理端预览和结算复用同一用量校验，用户 HTTP 与 MCP 从已校验的调用规范读取单位。SQL 行仅携带已存名称与数值。旧的 `control::catalog::meter`、`pg::catalog::price_dimension` 和 `Root::evidence_dimension` 已移除。
+
+- gateway 和 ledger 测试逐项核对名称往返、单位唯一性、证据别名、未知操作、时长临界点、溢出和非法细分。
+- finance 验证预览与实际扣费，拒绝错误的单位、未知操作和溢出。media 将图片预览与报价、调用、观察及用户读数对照。
+- p2 核对音视频、搜索和语音用量，并从 HTTP 和 MCP 读取同一组真实调用，比较完整分页结果。

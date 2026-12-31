@@ -55,7 +55,7 @@ pub(super) async fn connect(
             let req = Request {
                 operation: "realtime",
                 model: &options.model,
-                dimension: Dimension::Realtime,
+                meter: spec(CallOperation::VoiceSession),
                 bound: Some(seconds),
                 voice: None,
                 prompt: None,
@@ -75,20 +75,17 @@ pub(super) async fn connect(
                 }
             };
             let start = Instant::now();
-            let _ = timeout(
-                Duration::from_secs(u64::from(seconds)),
-                relay(&app, &i, &mut socket, &mut remote),
-            )
-            .await;
+            let limit = Duration::from_secs(u64::from(seconds));
+            let _ = timeout(limit, relay(&app, &i, &mut socket, &mut remote)).await;
             drop(remote);
-            let elapsed = start
-                .elapsed()
-                .as_millis()
-                .div_ceil(1000)
-                .clamp(1, u128::from(seconds)) as u32;
+            let nanos = start.elapsed().min(limit).as_nanos() as u64;
+            let Some(elapsed) = job.meter.duration(nanos, 1_000_000_000) else {
+                let _ = app.store.finish_media(job.id, 0, ResultData::Unknown).await;
+                return;
+            };
             if app
                 .store
-                .finish_media(job.id, 0, ResultData::Session(elapsed))
+                .finish_media(job.id, 0, ResultData::Session(elapsed.max(1)))
                 .await
                 .is_err()
             {

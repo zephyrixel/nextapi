@@ -1,4 +1,4 @@
-use crate::{Dimension, Funding, PricingError, Rate};
+use crate::{Funding, MeterSpec, PricingError, Rate};
 use core_types::{AccountId, Amount};
 
 /// A billable call may use either a subscription or a wallet. Only the
@@ -26,12 +26,12 @@ pub struct HoldPlan {
 pub fn reserve(
     rate: &Rate,
     bound: u32,
-    dimension: &Dimension,
+    meter: MeterSpec,
     funding: FundingMode,
 ) -> Result<HoldPlan, PricingError> {
     let mut target = rate.maximum(bound)?;
     // Zero-duration cache reads and deletes still need a provisional hold.
-    if target.atoms() == 0 && *dimension == Dimension::CacheStorage {
+    if target.atoms() == 0 && meter == MeterSpec::CACHE {
         target =
             Amount::from_atoms(target.currency().clone(), 1).map_err(|_| PricingError::Overflow)?;
     }
@@ -95,7 +95,7 @@ mod tests {
 
     #[test]
     fn cache_minimum_is_provisional() {
-        let plan = reserve(&rate(), 0, &Dimension::CacheStorage, FundingMode::MeterOnly).unwrap();
+        let plan = reserve(&rate(), 0, MeterSpec::CACHE, FundingMode::MeterOnly).unwrap();
         assert_eq!(plan.target.atoms(), 1);
         assert_eq!(plan.funding, FundingMode::MeterOnly);
         assert_eq!(
@@ -105,7 +105,7 @@ mod tests {
                 .atoms(),
             0
         );
-        assert!(reserve(&rate(), 0, &Dimension::TotalTokens, FundingMode::Billable).is_err());
+        assert!(reserve(&rate(), 0, MeterSpec::TOKENS, FundingMode::Billable).is_err());
     }
 
     #[test]

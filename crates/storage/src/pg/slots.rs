@@ -97,11 +97,17 @@ pub(super) async fn release(tx: &mut Tx<'_>, lease: Lease, account_only: bool) -
     Ok(())
 }
 
-impl PgStore {
+/// Lease renewal has a dedicated connection budget.
+#[derive(Clone)]
+pub struct PgLeases {
+    pub(super) renewal: PgPool,
+}
+
+impl PgLeases {
     pub async fn renew(&self, lease: Lease) -> Result<()> {
         let mut tx = self.renewal.begin().await?;
-        let (user, waiting): (i64, bool) = sqlx::query_as(
-            "SELECT user_id,state='waiting' FROM calls WHERE id=$1 AND generation=$2
+        let (user, waiting, expiry): (i64, bool, Time) = sqlx::query_as(
+            "SELECT user_id,state='waiting',expires_at FROM calls WHERE id=$1 AND generation=$2
             AND state IN ('running','waiting') FOR UPDATE",
         )
         .bind(lease.call.get())
@@ -110,9 +116,17 @@ impl PgStore {
         .await?;
         let ids = [lease.account.get()];
         lock(&mut tx, user, if waiting { &[] } else { &ids }, true).await?;
-        let members=sqlx::query("SELECT kind FROM slot WHERE holder=$1 AND generation=$2 AND
-            ((kind='user' AND resource_id=$3) OR (kind='account' AND resource_id=capacity_owner($4))) ORDER BY kind FOR UPDATE")
-            .bind(lease.call.get()).bind(lease.generation).bind(user).bind(lease.account.get()).fetch_all(&mut *tx).await?;
+        let members = sqlx::query(
+            "SELECT kind FROM slot WHERE holder=$1 AND generation=$2 AND
+             ((kind='user' AND resource_id=$3) OR (kind='account' AND resource_id=capacity_owner($4)))
+             ORDER BY kind FOR UPDATE",
+        )
+        .bind(lease.call.get())
+        .bind(lease.generation)
+        .bind(user)
+        .bind(lease.account.get())
+        .fetch_all(&mut *tx)
+        .await?;
         let count = if waiting { 1 } else { 2 };
         if members.len() != count {
             return Err(Error::Stale);
@@ -120,6 +134,9 @@ impl PgStore {
         let now: Time = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *tx)
             .await?;
+        if expiry <= now {
+            return Err(Error::Stale);
+        }
         let r = sqlx::query(
             "UPDATE slot SET expires_at=$3 WHERE holder=$1 AND generation=$2 AND expires_at>$4",
         )

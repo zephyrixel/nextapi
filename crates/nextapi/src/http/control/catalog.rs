@@ -14,22 +14,6 @@ pub(crate) struct InputProfile {
     pub optional: &'static [&'static str],
 }
 
-pub(crate) fn meter(operation: &str) -> (ledger::Dimension, &'static str, &'static str) {
-    use ledger::Dimension::*;
-    match operation {
-        "images" => (ImageCount, "images", "image"),
-        "cachedContents" => (CacheStorage, "cache_storage", "token_second"),
-        "web_search" | "alpha_search" | "x_search" | "proxy_search" => {
-            (SearchSuccess, "search_success", "request")
-        }
-        "tts" => (Speech, "speech", "character"),
-        "stt" => (Audio, "audio", "millisecond"),
-        "realtime" => (RealtimeAudio, "realtime_audio", "millisecond"),
-        "video" => (VideoDuration, "video", "millisecond"),
-        _ => (TotalTokens, "total_tokens", "token"),
-    }
-}
-
 pub(crate) fn profiles(operation: &str) -> Result<&'static [InputProfile]> {
     const HTTP: &[&str] = &["json", "sse"];
     Ok(match operation {
@@ -160,13 +144,14 @@ pub async fn capabilities(
 ) -> Result<Response> {
     let operation = query.operation.as_deref().unwrap_or("chat");
     let profiles = profiles(operation)?;
-    let (dimension, name, unit) = meter(operation);
+    let op = ::inference::CallOperation::named(operation).ok_or(ErrorCode::Unsatisfied)?;
+    let meter = gateway::meter::spec(op);
     let groups = match query.group_id {
         Some(group) if actor.groups.contains(&id(&group)?) => vec![id(&group)?],
         Some(_) => return Err(ErrorCode::Forbidden),
         None => actor.groups,
     };
-    let models = app.store.models(actor.id, &groups, dimension).await?;
+    let models = app.store.models(actor.id, &groups, meter).await?;
     let strings = |values: &[&str]| values.iter().map(|s| (*s).to_owned()).collect();
     let mut entries = Vec::new();
     for row in models {
@@ -174,17 +159,8 @@ pub async fn capabilities(
             continue;
         };
         let billable = row.billable;
-        let limit = route.limit().to_string();
         for profile in profiles {
-            let value = match name {
-                "images" | "search_success" => "1".to_owned(),
-                "cache_storage" => u32::MAX.to_string(),
-                "speech" => "10000".to_owned(),
-                "audio" => "600000".to_owned(),
-                "realtime_audio" => "120000".to_owned(),
-                "video" => "15000".to_owned(),
-                _ => limit.clone(),
-            };
+            let value = op.limit(route.limit()).to_string();
             entries.push(Capability {
                 default_alias: (row.is_fallback && row.billable).then(|| "default".to_owned()),
                 platform: row.platform.clone(),
@@ -207,8 +183,8 @@ pub async fn capabilities(
                 transports: strings(profile.transports),
                 models: vec![row.model.clone()],
                 limits: vec![CapabilityLimit {
-                    dimension: name.into(),
-                    unit: unit.into(),
+                    dimension: meter.name().into(),
+                    unit: meter.unit().as_str().into(),
                     value,
                 }],
                 required_fields: strings(profile.required),

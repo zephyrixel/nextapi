@@ -1,4 +1,5 @@
 use super::*;
+use ::inference::MediaMeasurement;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use tokio::time::{Duration, sleep, timeout};
 const ARK: &str = "/api/v3/contents/generations/tasks";
@@ -38,7 +39,10 @@ pub(super) async fn upload(
     .map_err(|_| ErrorCode::Timeout)??;
     let data = file
         .filter(|f| {
-            f.len() <= media::VIDEO_LIMIT && media::video_seconds(f).is_some_and(|s| s <= 120)
+            f.len() <= media::VIDEO_LIMIT
+                && matches!(media::video_duration(f),
+                    Some(MediaMeasurement::Elapsed { ticks, ticks_per_second })
+                        if ticks <= 120 * ticks_per_second)
         })
         .ok_or(ErrorCode::InvalidInput)?;
     if purpose.as_deref() != Some("user_data") {
@@ -197,6 +201,11 @@ pub(super) async fn create(
         .try_acquire()
         .map_err(|_| ErrorCode::Capacity)?;
     let ark = op == "seedance";
+    let meter = spec(if ark {
+        CallOperation::VideoTokens
+    } else {
+        CallOperation::video(height).ok_or(ErrorCode::InvalidInput)?
+    });
     let mut input = if ark {
         json!({"content":body.content,"ratio":body.ratio.as_deref().unwrap_or("16:9"),"generate_audio":body.generate_audio.unwrap_or(false),"watermark":body.watermark.unwrap_or(true)})
     } else {
@@ -205,7 +214,8 @@ pub(super) async fn create(
     if let Some(file) = body.file_id {
         let bytes = staged(&app, &i, id(&file)?).await?;
         if op == "edits" {
-            duration = media::video_seconds(&bytes)
+            duration = media::video_duration(&bytes)
+                .and_then(|fact| gateway::meter::media_units(meter, fact))
                 .filter(|n| *n <= 15)
                 .ok_or(ErrorCode::InvalidInput)?;
             if body.duration.is_some_and(|n| n != duration) {
@@ -228,11 +238,7 @@ pub(super) async fn create(
         Request {
             operation: op,
             model: &body.model,
-            dimension: if ark {
-                Dimension::VideoTokens
-            } else {
-                Dimension::Video { height }
-            },
+            meter,
             bound: (!ark).then_some(duration),
             voice: None,
             prompt: Some(&prompt),
@@ -279,6 +285,10 @@ async fn grok_video(
         None,
         &(i.grant.get(), &body),
     )?;
+    let meter = spec(CallOperation::VideoDuration);
+    let bound = meter
+        .duration(u64::from(body.duration), 1)
+        .ok_or(ErrorCode::InvalidInput)?;
     let intent = begin(
         app,
         i,
@@ -286,8 +296,8 @@ async fn grok_video(
         Request {
             operation: "generations",
             model: &body.model,
-            dimension: Dimension::VideoDuration,
-            bound: Some(body.duration * 1000),
+            meter,
+            bound: Some(bound),
             voice: None,
             prompt: Some(&body.prompt),
         },
@@ -333,7 +343,7 @@ async fn submit(app: &Services, job: &Job, client: Client, mut input: Value) -> 
         return failed(app, job.id, Failure::Rejected).await;
     }
     let remote = if ark { "id" } else { "request_id" };
-    if job.dimension == "video" && reply.get(remote).is_none() {
+    if job.meter == MeterSpec::VIDEO && reply.get(remote).is_none() {
         return publish_grok(app, job, &reply).await;
     }
     match media::handle(&reply[remote]) {
@@ -354,9 +364,13 @@ fn rejected(reply: &Value) -> bool {
 }
 
 async fn publish_grok(app: &Services, job: &Job, reply: &Value) -> Result<()> {
-    match providers::grok::video_result(&job.model, reply) {
-        Ok((bytes, units)) => publish(app, job, units, "application/json", bytes).await,
-        Err(_) => {
+    match providers::grok::video_result(&job.model, reply)
+        .ok()
+        .and_then(|(bytes, fact)| {
+            gateway::meter::media_units(job.meter, fact).map(|units| (bytes, units))
+        }) {
+        Some((bytes, units)) => publish(app, job, units, "application/json", bytes).await,
+        None => {
             app.store
                 .finish_media(job.id, job.claim, ResultData::Unknown)
                 .await?;
@@ -377,16 +391,23 @@ fn metadata(key: i64, a: storage::pg::production::Artifact) -> Value {
     let mut data =
         json!({"id":key.to_string(),"request_id":key.to_string(),"model":a.model,"status":state});
     if let Some(units) = a.units {
-        if a.dimension == "video" {
+        if a.meter == MeterSpec::VIDEO {
             data["video"] = json!({"duration_ms":units,"url":format!("/v1/videos/{key}/content")});
         } else if ark {
             data["usage"] = json!({"completion_tokens":units});
             data["content"] = json!({"video_url":format!("{ARK}/{key}/content")});
         } else {
-            data["video"] = json!({"duration":units,"resolution":a.dimension.strip_prefix("video_"),"url":format!("/v1/videos/{key}/content")});
+            data["video"] = json!({"duration":units,"resolution":resolution(a.meter),"url":format!("/v1/videos/{key}/content")});
         }
     }
     data
+}
+
+fn resolution(meter: MeterSpec) -> Option<String> {
+    match meter.dimension() {
+        Dimension::Video { height } => Some(format!("{height}p")),
+        _ => None,
+    }
 }
 
 fn operation(path: &str) -> &'static str {
@@ -458,7 +479,7 @@ pub(super) async fn cancel(
 
 async fn poll(app: &Services, job: &mut Job) -> Result<()> {
     let ark = job.operation == "seedance";
-    let grok = job.dimension == "video";
+    let grok = job.meter == MeterSpec::VIDEO;
     let c = client(
         app,
         &mut job.access,
@@ -499,7 +520,7 @@ async fn poll(app: &Services, job: &mut Job) -> Result<()> {
                 .video(&reply, ark)
                 .await
                 .map_err(|_| ErrorCode::Upstream)?;
-            let Some(seconds) = media::video_seconds(&bytes) else {
+            let Some(duration) = media::video_duration(&bytes) else {
                 return app
                     .store
                     .finish_media(job.id, job.claim, ResultData::Unknown)
@@ -514,11 +535,11 @@ async fn poll(app: &Services, job: &mut Job) -> Result<()> {
                 let video = &reply["video"];
                 if video["resolution"]
                     .as_str()
-                    .is_some_and(|s| Some(s) != job.dimension.strip_prefix("video_"))
+                    .is_some_and(|s| Some(s) != resolution(job.meter).as_deref())
                 {
                     None
                 } else {
-                    Some(seconds)
+                    gateway::meter::media_units(job.meter, duration)
                 }
             };
             publish(app, job, units.unwrap_or_default(), "video/mp4", bytes).await?;
@@ -612,7 +633,7 @@ pub(in crate::http) async fn read(
         Request {
             operation: "video_read",
             model: &input.model,
-            dimension: Dimension::TotalTokens,
+            meter: spec(CallOperation::VideoRead),
             bound: None,
             voice: None,
             prompt: Some(prompt),

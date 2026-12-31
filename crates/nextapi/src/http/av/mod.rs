@@ -7,7 +7,8 @@ use axum::{
     routing::{get, post},
 };
 use gateway::chat::Invocation;
-use ledger::Dimension;
+use gateway::meter::{CallOperation, spec};
+use ledger::{Dimension, MeterSpec};
 use providers::media::{self, Client, Failure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -134,7 +135,7 @@ fn capability(operation: &str) -> &str {
 struct Request<'a> {
     operation: &'static str,
     model: &'a str,
-    dimension: Dimension,
+    meter: MeterSpec,
     bound: Option<u32>,
     voice: Option<&'a storage::pg::voices::Voice>,
     prompt: Option<&'a str>,
@@ -156,10 +157,10 @@ async fn uses_grok(app: &Services, i: &Invocation) -> Result<bool> {
 
 async fn begin(app: &Services, i: &Invocation, mut cmd: Command, r: Request<'_>) -> Result<Intent> {
     let _permit = app
-        .admission
+        .admission_budget
         .try_acquire()
         .map_err(|_| ErrorCode::Capacity)?;
-    let grok_video = r.dimension == Dimension::VideoDuration;
+    let grok_video = r.meter == MeterSpec::VIDEO;
     let op = if grok_video {
         "video"
     } else {
@@ -187,7 +188,7 @@ async fn begin(app: &Services, i: &Invocation, mut cmd: Command, r: Request<'_>)
     }
     let mut catalog = app
         .store
-        .catalog_for(i.group.get(), r.model, None, r.dimension)
+        .catalog_for(i.group.get(), r.model, None, r.meter)
         .await?;
     if catalog
         .basis_name

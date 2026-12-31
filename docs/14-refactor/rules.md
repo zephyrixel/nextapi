@@ -13,9 +13,9 @@
 | X1 | 命令身份、版本、作用域和同义重放，`mod::{replay,begin,begin_admin}`、`mcp::guard` | access 主体授权 | storage 命令事务 Write，查重、主体复核、业务写入、审计同提交 | 两入口同义同号只得一个结果，异义冲突，撤销委托后重放也拒绝 |
 | X2 | 主体与会话有效性，`identity::{login,session,require}`、`accounts`、`presence` | access 主体校验 | PgIdentity 的相应主体命令，凭据消费与主体变更同事务，读取无写 | 旧版本主体不得改新资料，已消费挑战不得再生效 |
 | A1 | 请求绑定用户、授权和分组，`runs::{authenticate,revalidate}` | access 调用资格 | PgAdmission 借 stage 在资源锁后复核，失败回滚整个准入 | 首次认证通过后撤销授权，旧计划不应获许可 |
-| A2 | 首次准入、会话轮次去重、限速，`runs::{admit,stage}`、`reserve.sql`、`grok::admit` | gateway::chat 准入命令 | stage 借事务写轮次、RPM、调用、报价、预留、双槽、首尝试 | Runs 的平行命令由此吸收。重复轮次冲突，钱不足时任何一项都不能留下 |
+| A2 | 首次准入、会话轮次去重、限速，`PgAdmission::admit`、`runs::stage`、`reserve.sql`、`grok::admit` | `gateway::chat::Admit` | stage 借事务写轮次、RPM、调用、报价、预留、双槽、首尝试 | 提交未确认不签发许可。重复轮次冲突，钱不足时任何一项都不能留下 |
 | A3 | 资源所有者与并发上限，`slots::{lock,snapshot,release}`、`capacity_owner` | pool 容量判定 | slots 在准入或收尾事务按用户、升序账号锁定，同代占还 | 两子账号共用最后一槽时最多一方成功，旧代不能归还新槽 |
-| A4 | 续租时效，`slots::renew` | gateway 租约规则 | PgLeases 仅用续租池，同代调用和槽一起续期 | 等锁后过期不得复活，缺槽时不得只延长调用 |
+| A4 | 续租时效，`PgLeases::renew` | gateway 租约规则 | PgLeases 仅用续租池，同代调用和槽一起续期 | 等锁后过期不得复活，缺槽时不得只延长调用 |
 | S1 | 模型、渠道、分组约束及候选，`catalog::catalog_for`、`routing::matching`、`inference_accounts`、`http/control/dispatch` | pool 候选资格 | PgCatalog 只读，发布约束由 update_dispatch 的版本事务写入 | 请求、策略、表列的同义限制只解释一次。未设置名单不限，空名单无候选（11） |
 | S2 | 路由优先级、倍率利润和亲和性，`catalog`、`http/inference/routing::choices`、`dispatch::personalize` | pool 候选排序 | 只读，由 gateway::Invoke 消费同一序列 | 固定精确匹配、亲和账号与亏损候选，按现有三段顺序核对首选及备选，不能各自再排（10） |
 | S3 | 满载后登记、复查与通知，`http/inference/wait`、`storage/src/redis.rs`、`http/inference::after_commit` | pool 等待计划 | RedisWaitRoom 独占票据，数据库提交后才唤醒 | 父号排队、子号通知可能只靠复查（17）。次选先空闲仍重试原计划（18），重复通知不能直接授予槽 |
@@ -27,13 +27,13 @@
 | 编号 | 规则与现状证据 | 唯一决策者 | 唯一写入者与原子边界 | 重复语义及反例 |
 |---|---|---|---|---|
 | I1 | 操作解析后恢复历史、固定账号和路由，`http/inference::{invoke,start}`、`history::restore`、`dispatch::conversation` | gateway::Invoke | 读取无写，历史只由 finish_native 随成功收尾写入 | HTTP 和 MCP 复用同一用例，跨主体或异模型不得继承历史 |
-| I2 | 是否可输出及来源绑定，`runs::bind_output`、`finish::apply`、`http/inference/relay` | gateway::plan 的 CallState | 调用的输出绑定操作，流式首字节前条件写，非流式借收尾事务 | 同一次调用只能绑定一个尝试，旧代抢绑失败，绑定后不得按未发送释放 |
+| I2 | 是否可输出及来源绑定，`PgOutputBinding::bind`、`finish::apply`、`http/inference/relay` | gateway::plan 的 CallState | 调用的输出绑定操作，流式首字节前条件写，非流式借收尾事务 | 同一次调用只能绑定一个尝试，旧代抢绑失败，绑定后不得按未发送释放 |
 | I3 | 等待、运行、复核及终态迁移，`finish::{Root,apply}` 与 `gateway/src/plan.rs` | gateway::plan 的 CallState | finish::apply 借事务同步调用、尝试、证据、释放槽和事件 | 生产字符串与影子状态机重叠（4）。等待仅可拒绝，终态同证据重放，改变缓存量即冲突 |
 | I4 | 收尾附加历史、原生对象与交付确认，`finish::{finish_native,delivered}`、`provider_objects::apply` | gateway::Invoke | PgSettlement 原子写附加事实和收尾，提交后单独确认交付 | 附加写失败整笔回滚，交付重试不得再次计费 |
-| M1 | 操作映射计量维度、单位及证据，`gateway/src/meter.rs`、`catalog::price_dimension`、`finish::evidence_dimension` | inference 的操作计量映射（采用 ledger 的维度、单位与精度） | 纯决策，stage 保存报价维度，证据仅由 apply 写 | 预检和收尾不得各猜维度。非 token 维度带输入细分或成功搜索数量非一均拒绝 |
+| M1 | 操作计量、精度与证据，`inference::CallOperation`、`gateway::meter::spec`、`ledger::MeterSpec` | inference 标识操作，gateway 映射到 ledger 的固定维度与单位 | stage 写入报价对应的维度，收尾从原调用和价格校验并恢复同一规范 | 未知操作或维度、非总 token 的输入细分、成功搜索数量非一均拒绝 |
 | M2 | 报价、分阶、缓存、Flex、倍率与上界，`catalog::Rate`、`tariffs`、`http/control/pricing` | ledger::quote | stage 在首次事务冻结价格版本、费率及倍率 | charge 与 rating 的重复公式归一。跨阶前一单位、改价后结算仍按原快照（3） |
 | M3 | 钱包、有效订阅、仅计量与窗口选择，`runs::reserve`、`reserve.sql` | ledger::reserve 的 HoldPlan | reserve_funds 或 reserve_usage 按模式互斥，借 stage 锁内落实际来源、窗口与占用 | 领域预留与生产路径重叠（3）。刚好够可准入，差一单位不留占用，仅计量不冻结钱包 |
-| M4 | 增量扩额、换号和检查点，`finish::extend_hold`、`runs::stage` | ledger 预留变更计划 | adjust_hold 借调用锁内事务更换明细，扩额与证据同提交 | 降价不缩额，同界重放增量零，换号失败原明细仍全，终值低于已确认值拒绝 |
+| M4 | 增量扩额、换号和检查点，`PgHoldChanges::extend_hold`、`runs::stage` | ledger 预留变更计划 | adjust_hold 借调用锁内事务更换明细，扩额与证据同提交 | 降价不缩额，同界重放增量零，换号失败原明细仍全，终值低于已确认值拒绝 |
 | M5 | 对客金额、账号成本、资金核销，`finish::apply`、`ledger::post`、`finalize_funds` | ledger::settle 的 PostingPlan | apply 借事务按原明细核销，分录、余额及 I3 结果同提交 | 领域结算与生产路径重叠（3）。会员倍率不可算入账号成本，订阅无钱包扣款，仅计量仍有成本，同证据不得重扣 |
 | M6 | 钱包调账、对账与额度维护，`ledger::{adjust,reconcile}`、`rebuild`、`entitlements` | ledger 账务调整规则 | PgAdjustments 以 Write 记操作与分录，核对只读，窗口重建由 rebuild_window 单事务替换 | 同号异额不得覆盖，已占用额度不得被当成可用款 |
 

@@ -20,7 +20,7 @@ pub enum Dimension {
     Request,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
     Tokens,
     Images,

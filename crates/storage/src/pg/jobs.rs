@@ -2,7 +2,7 @@
 //! local producer, including after an interrupted handoff.
 use super::*;
 use gateway::chat::{Finish, Invocation, Proof};
-use runs::Admission;
+use runs::{Staged, stage};
 
 #[derive(sqlx::FromRow)]
 pub struct Image {
@@ -26,7 +26,7 @@ impl PgStore {
                 inv.group.get(),
                 &model,
                 None,
-                ::ledger::Dimension::ImageCount,
+                gateway::meter::spec(gateway::meter::CallOperation::Image),
             )
             .await?;
         if !matches!(
@@ -39,8 +39,7 @@ impl PgStore {
         if w.fresh {
             inv.id = core_types::CallId::try_from(w.id)?;
             let plan = catalog.into_plan(inv, false, 1, None)?;
-            let Admission::Granted(lease, _) = Self::stage(&mut w.tx, &plan, None, None).await?
-            else {
+            let Staged::Ready(lease, _) = stage(&mut w.tx, plan.attempt(None), None).await? else {
                 return Err(Error::Rate);
             };
             let i = plan.invocation();

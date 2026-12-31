@@ -27,7 +27,7 @@ pub struct Route {
     pub price_id: PriceId,
     pub route_id: RouteId,
     pub revision: i64,
-    pub dimension: ledger::Dimension,
+    pub meter: ledger::MeterSpec,
 }
 
 #[derive(getset::Getters, getset::CopyGetters)]
@@ -59,20 +59,6 @@ impl Plan {
     ) -> Option<Self> {
         if bound == 0
             || selection.candidates.is_empty()
-            || !matches!(
-                route.dimension,
-                ledger::Dimension::TotalTokens
-                    | ledger::Dimension::ImageCount
-                    | ledger::Dimension::CacheStorage
-                    | ledger::Dimension::SearchSuccess
-                    | ledger::Dimension::Speech
-                    | ledger::Dimension::Audio
-                    | ledger::Dimension::RealtimeAudio
-                    | ledger::Dimension::VideoDuration
-                    | ledger::Dimension::Video { .. }
-                    | ledger::Dimension::VideoTokens
-                    | ledger::Dimension::Realtime
-            )
             || (!matches!(route.platform, Platform::Compatible | Platform::Simulated)
                 && selection
                     .candidates
@@ -94,7 +80,7 @@ impl Plan {
     }
 
     pub fn set_image_id(&mut self, id: CallId) -> bool {
-        if self.route.dimension != ledger::Dimension::ImageCount {
+        if self.route.meter != ledger::MeterSpec::IMAGES {
             return false;
         }
         self.invocation.id = id;
@@ -107,6 +93,13 @@ impl Plan {
     }
     pub fn affinity(&self) -> Option<&[u8]> {
         self.affinity.as_deref()
+    }
+
+    pub fn attempt(&self, previous: Option<Lease>) -> Admit<'_> {
+        Admit {
+            plan: self,
+            previous,
+        }
     }
 
     pub fn candidate(&self, previous: Option<Lease>) -> Option<AccountId> {
@@ -134,6 +127,13 @@ pub struct Lease {
     pub call: CallId,
     pub generation: i64,
     pub account: AccountId,
+}
+
+/// One admission attempt against the original plan. A switch keeps the
+/// previous lease while waiting for the next account.
+pub struct Admit<'a> {
+    pub plan: &'a Plan,
+    pub previous: Option<Lease>,
 }
 
 // Intentionally non-Clone. Only constructed when an intent commit was acknowledged.

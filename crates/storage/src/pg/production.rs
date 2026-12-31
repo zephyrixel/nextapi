@@ -2,7 +2,7 @@
 //! Poll claims can expire. A late claimant cannot overwrite a newer result.
 use super::*;
 use gateway::chat::{Finish, Invocation, Plan, Proof, Usage};
-use runs::Admission;
+use runs::{Staged, stage};
 
 #[derive(sqlx::FromRow)]
 pub struct Access {
@@ -20,7 +20,8 @@ pub struct Job {
     pub model: String,
     pub upstream: String,
     pub remote_id: Option<String>,
-    pub dimension: String,
+    #[sqlx(rename = "dimension", try_from = "String")]
+    pub meter: ::ledger::MeterSpec,
     pub ceiling: i32,
     pub claim: i64,
     #[sqlx(flatten)]
@@ -35,7 +36,8 @@ pub struct Artifact {
     pub mime: Option<String>,
     pub sealed: Option<Vec<u8>>,
     pub units: Option<i64>,
-    pub dimension: String,
+    #[sqlx(rename = "dimension", try_from = "String")]
+    pub meter: ::ledger::MeterSpec,
 }
 
 pub enum ResultData<'a> {
@@ -97,8 +99,7 @@ impl PgStore {
             if w.id != i.id.get() {
                 return Err(Error::Invalid);
             }
-            let Admission::Granted(lease, _) = Self::stage(&mut w.tx, plan, None, None).await?
-            else {
+            let Staged::Ready(lease, _) = stage(&mut w.tx, plan.attempt(None), None).await? else {
                 return Err(Error::Rate);
             };
             let ttl = match operation {

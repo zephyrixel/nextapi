@@ -1,6 +1,8 @@
 //! Pure quote, reservation, posting and reversal plans.
 pub mod cost;
 pub mod meter;
+mod spec;
+pub use spec::MeterSpec;
 pub mod posting;
 pub mod pricing;
 pub mod reserve;

@@ -33,12 +33,10 @@ pub async fn run() -> Result<(), &'static str> {
         _ => return Err("unrecognized command"),
     }
     let config = Config::load()?;
-    let PgStorage {
-        store,
-        image_stores,
-    } = PgStorage::connect(&config.database)
+    let storage = PgStorage::connect(&config.database)
         .await
         .map_err(|_| "database unavailable")?;
+    let store = storage.store;
     let waiting = RedisWaitRoom::connect(&config.redis)
         .await
         .map_err(|_| "wait service unavailable")?;
@@ -107,7 +105,12 @@ pub async fn run() -> Result<(), &'static str> {
     };
     let app = Arc::new(Application {
         store,
-        image_stores,
+        image_stores: storage.image_stores,
+        admission: storage.admission,
+        leases: storage.leases,
+        output_binding: storage.output_binding,
+        #[cfg(feature = "fixtures")]
+        hold_changes: storage.hold_changes,
         waiting,
         deployment,
         origin,
@@ -119,7 +122,7 @@ pub async fn run() -> Result<(), &'static str> {
         login_budget: Arc::new(tokio::sync::Semaphore::new(4)),
         moderation: http::moderation::queue(),
         lanes: Default::default(),
-        admission: Arc::new(tokio::sync::Semaphore::new(2048)),
+        admission_budget: Arc::new(tokio::sync::Semaphore::new(2048)),
     });
     let listener = TcpListener::bind(config.listen)
         .await

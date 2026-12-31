@@ -1,14 +1,14 @@
 # PgStore 生产依赖清单
 
-对应[实施计划 A1](../14-refactor-plan.md#二执行单位与过关条件)。基点与[业务规则清单](rules.md)一致。每行以原模块和方法名定位一个声明，第二列引用规则，第三列给出迁移去向。F 项的目标能力即同一行的用例，每个编号独立迁移。表中只保留尚未从 PgStore 移除的声明。
+对应[实施计划 A1](../14-refactor-plan.md#二执行单位与过关条件)。基点与[业务规则清单](rules.md)一致。每行以原模块和方法名定位一个声明，第二列引用规则，第三列给出迁移去向。F 项的目标能力即同一行的用例，每个编号独立迁移。逐方法表只保留尚未从 PgStore 移除的声明。
 
 ## 构造与统计口径
 
-- 基点有 50 个 pg 源文件、72 个 PgStore 实现块、335 个实例方法（331 公开、4 非公开）和 9 个关联函数（1 公开、8 非公开）。A3 后有 52 个文件、72 个实现块、334 个实例方法（330 公开、4 非公开）和 8 个非公开关联函数。`Write::commit`、`Command::result`、`Root::lock` 等其他接收者不计入。
-- `nextapi/src/main.rs` 的 Application.store 经 Services 共享。`storage/src/lib.rs` 重导出 PgStorage、PgStore 和 PgImageStores。`cli::run` 通过 `pg/connections::PgStorage::connect` 建池并拆分能力。`cli::maintenance` 与测试 accounting、contention 各自建池，只取旧存储。bootstrap、integrations、http/federation/checks 显式借 PgStore。workers 启动的长期任务按实际使用方法所在函数登记，异步块和宏归属其所在 Rust 函数。CLI、后台和测试与 HTTP 采用同一口径。
+- 基点有 50 个 pg 源文件、72 个 PgStore 实现块、335 个实例方法（331 公开、4 非公开）和 9 个关联函数（1 公开、8 非公开）。A3 后有 334 个实例方法和 8 个非公开关联函数。C4 后有 71 个实现块、330 个实例方法（326 公开、4 非公开）和 7 个非公开关联函数。`Write::commit`、`Command::result`、`Root::lock` 等其他接收者不计入。
+- `nextapi/src/main.rs` 的 Application.store 经 Services 共享。`storage/src/lib.rs` 重导出 PgStorage、PgStore、PgImageStores 和下列四项运行能力。`cli::run` 通过 `pg/connections::PgStorage::connect` 建池并拆分能力。`cli::maintenance` 只取旧存储。测试 accounting 另取准入，contention 另取四项运行能力。bootstrap、integrations、http/federation/checks 显式借 PgStore。workers 启动的长期任务按实际使用方法所在函数登记，异步块和宏归属其所在 Rust 函数。CLI、后台和测试与 HTTP 采用同一口径。
 - A3 移除基点的 `mod::connect` 和 `media::image_stores`，旧方法调用分别从 4 处和 1 处降为零。前者由上面的工厂替代，后者的唯一调用方 `http/control/stores::stores` 经 ImageStores 子状态访问 `pg/image_stores::PgImageStores::list`，只读普通池，规则见 V4。管理命令仍在 media 中。
-- HTTP 范围为 `nextapi/src/http/`。按文件和函数去重，A3 后有 **295** 个函数直接取应用存储字段（含传引用），**288** 个 State&lt;Services&gt; 参数分布在 288 个函数，交集 **225**，两侧独有 **70** 和 **63**，明细在文末。基点分别为 296、289 和 226，交集与计划所列下界相同。参数统计不要求访问存储，直接访问也可出现在辅助函数、提取器及运行时实现中。
-- 字段统计包含跨行、self.app 和别名 services，排除请求中的两个同名布尔选项。`http/av/mod::client` 仅传引用。`http/federation/checks::probe` 直接用传入的 PgStore，计入方法调用者，不计取应用字段。按调用 PgStore 方法的 HTTP 函数计也为 295，两者并非同一集合。
+- HTTP 范围为 `nextapi/src/http/`。按文件和函数去重，C4 后有 **292** 个函数直接取应用存储字段（含传引用），**288** 个 State&lt;Services&gt; 参数分布在 288 个函数，交集 **225**，两侧独有 **67** 和 **63**，明细在文末。基点分别为 296、289 和 226，交集与计划所列下界相同。参数统计不要求访问存储，直接访问也可出现在辅助函数、提取器及运行时实现中。
+- 字段统计包含跨行、self.app 和别名 services，排除请求中的两个同名布尔选项。`http/av/mod::client` 仅传引用。`http/federation/checks::probe` 直接用传入的 PgStore，计入方法调用者，不计取应用字段。按调用 PgStore 方法的 HTTP 函数计也为 292，两者并非同一集合。
 - `integrations::{routed,credentials}` 消费的能力分别见 proxy_route 与 inference_material。传递引用的入口仍须随迁。测试文件按直接调用记录，postgres 的迁移探针直接用 SQLx。原始基点的 plan、finish 只被测试调用，import_batch、claim、complete 没有工作区调用者，仍须核对导出后逐项处置。
 - 从仓库根运行 `python3 tools/m0/pgstore.py` 复核声明、逐方法调用者、A0 引用和两个差集。依赖见 [m0 工具清单](../../tools/m0/requirements.txt)，本项用到 `tree-sitter` 和 `tree-sitter-rust`。扫描遵循当前代码的接收者约定，当引入别名或改变调用形态时需同步复核语义。变更前另以 Rust 编译器类型解析交叉核对同名调用。
 
@@ -22,9 +22,22 @@
 
 **本步回归。** 工作区通过 76 项，默认忽略的 3 项由隔离 PostgreSQL 入口另行执行，全部通过。finance、media、p1、p2 均通过。发布构建通过空库初始化、重复初始化、启动和存活、就绪检查。按 HTML 导航请求首页，响应及全部 124 个静态资源与本次前端构建逐字节一致。
 
+## C1–C4 运行能力
+
+对照 `047d356`，四个公开方法的旧调用在生产代码中从 5 处降到 0，集成测试从 26 处降到 0。移除 `PgStore::stage` 关联函数。在线、图片、批量图片和视频通过 `runs::stage` 借入同一事务，只有主调方提交。连接池沿用 A3 的配额。
+
+| 现有入口 | 池 | 生产调用方 | 原 PgStore 调用数（生产 / 测试） |
+|---|---|---|---|
+| `PgAdmission::admit` | 普通 | `wait::admit` | 1 / 9 |
+| `PgLeases::renew` | 续租 | `wait::queued`、`relay::keep_alive` | 2 / 2 |
+| `PgOutputBinding::bind` | 结算 | `relay::forward` 首次流输出 | 1 / 1 |
+| `PgHoldChanges::extend_hold` | 普通 | `relay::forward` 分段检查点，仅 fixtures | 1 / 14 |
+
+HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wait::admit`、`wait::queued` 和 `relay::keep_alive`。`relay::forward` 仍调用 `credit_observation`。
+
 ## 条件编译与无生产调用
 
-以上为源文件全集，保留宏、测试和受特性控制的调用。初次审计按调用点复核后，再按调用函数合并。默认构建在 storage 内有 128 处，在 nextapi 二进制有 444 处，原有集成测试另有 48 处。A2 新增的 tests/accounting::replay 原先使用 8 个方法，含重复及冲突验证共 10 处调用。A3 后建池改用 PgStorage，余下 7 个方法、9 处调用。以下 6 处只随 `fixtures` 编译，计入源码清单，单独验证源码开关。只用测试或模拟渠道验证不能证明生产入口已接通。
+以上为源文件全集，保留宏、测试和受特性控制的调用。初次审计按调用点复核后，再按调用函数合并。默认构建在 storage 内有 128 处，在 nextapi 二进制有 444 处，原有集成测试另有 48 处。A2 新增的 tests/accounting::replay 原先使用 8 个方法，含重复及冲突验证共 10 处调用。A3 后建池改用 PgStorage，余下 7 个方法、9 处调用。以下 5 处旧存储调用只随 `fixtures` 编译，计入源码清单，单独验证源码开关。只用测试或模拟渠道验证不能证明生产入口已接通。
 
 | 方法 | 仅在 fixtures 下的调用函数 |
 |---|---|
@@ -32,7 +45,6 @@
 | capture | http/control/commerce::confirm_order |
 | confirm | http/control/commerce::confirm_order、http/payment::receive |
 | simulate_capture | http/control/commerce::simulate_notice |
-| extend_hold | http/inference/relay::forward |
 
 ## 逐方法去向
 
@@ -80,8 +92,8 @@
 | catalog::save_account | S5 账号配置 | F-catalog-save_account | 普 | 命令 | http/control/catalog::create_account、http/control/catalog::update_account |
 | catalog::add_price | M2 价格发布 | F-catalog-add_price | 普 | 管理 | http/control/pricing::create_price |
 | catalog::models | S1 目录查询 | F-catalog-models | 普 | 独立 | http/control/catalog::capabilities、http/inference/models::discovery |
-| catalog::catalog | S1 目录查询 | D1 PgCatalog | 普 | 转 catalog_for | http/inference/models::count_input、pg/runs::plan |
-| catalog::catalog_for | S1 目录查询 | D1 PgCatalog | 普 | 独立 | http/av/mod::begin、http/control/pricing::preview、http/inference::invoke、pg/catalog::catalog、pg/jobs::enqueue_image、pg/media::enqueue_batch、tests/accounting::replay |
+| catalog::catalog | S1 目录查询 | D1 PgCatalog | 普 | 转 catalog_for | http/inference/models::count_input、pg/runs::plan、tests/contention::one_permit_one_debit_and_no_resurrection |
+| catalog::catalog_for | S1 目录查询 | D1 PgCatalog | 普 | 独立 | http/av/mod::begin、http/control/pricing::preview、http/inference::invoke、pg/catalog::catalog、pg/jobs::enqueue_image、pg/media::enqueue_batch、tests/accounting::admit |
 | community::publish | X4 公告管理 | F-community-publish | 普 | 管理 | http/control/community::write |
 | community::withdraw | X4 公告管理 | F-community-withdraw | 普 | 管理 | http/control/community::withdraw |
 | community::announcements | X3 公告阅读 | F-community-announcements | 普 | 独立 | http/control/community::list、http/control/community::published |
@@ -103,7 +115,7 @@
 | dispatch::update_dispatch | S1 分组策略 | F-dispatch-update_dispatch | 普 | 管理 | http/control/dispatch::set |
 | dispatch::update_factors | M2 价格发布 | F-dispatch-update_factors | 普 | 管理 | http/control/dispatch::factors |
 | dispatch::conversation | I1 历史恢复 | F-dispatch-conversation | 普 | 独立 | http/inference/history::restore |
-| dispatch::personalize | S2 路由排序 | C10 pool 排序与目录事实 | 普 | 独立 | http/av/mod::begin、http/inference/models::count_input、http/inference::invoke、pg/media::enqueue_batch、tests/accounting::replay |
+| dispatch::personalize | S2 路由排序 | C10 pool 排序与目录事实 | 普 | 独立 | http/av/mod::begin、http/inference/models::count_input、http/inference::invoke、pg/media::enqueue_batch、tests/accounting::admit |
 | dispatch::error_rules | I1 错误映射 | F-dispatch-error_rules | 普 | 独立 | http/control/dispatch::get |
 | dispatch::record_retry | S4 换号原因 | F-dispatch-record_retry | 结 | 独立 | http/inference::relay |
 | dispatch::report_error | I1 错误映射 | F-dispatch-report_error | 普 | 独立 | http/inference::invoke |
@@ -119,13 +131,12 @@
 | factors::start_factor | X2 登录与授权 | F-factors-start_factor | 普 | 独立 | http/control/factors::challenge |
 | factors::factor | X2 登录与授权 | F-factors-factor | 普 | 独立 | http/control/factors::configure、http/control/factors::sensitive、http/control/factors::status、http/control/factors::verify |
 | factors::consume_factor | X2 登录与授权 | F-factors-consume_factor | 普 | 本方法 | http/control/factors::consume |
-| finish::extend_hold | M4 扩额 | C4 预留变更 | 普 | 本方法 | http/inference/relay::forward、tests/contention::one_permit_one_debit_and_no_resurrection |
-| finish::finish | I3 在线收尾 | C5 测试改用 finish_native 后删除 | 结 | 转 finish_history | tests/contention::one_permit_one_debit_and_no_resurrection |
+| finish::finish | I3 在线收尾 | C5 测试改用 finish_native 后删除 | 结 | 转 finish_history | tests/accounting::late_review、tests/contention::one_permit_one_debit_and_no_resurrection |
 | finish::finish_history | I3 在线收尾 | C5 PgSettlement | 结 | 转 finish_native | pg/finish::finish |
 | finish::finish_native | I3 在线收尾 | C5 PgSettlement | 结 | 本方法 | http/inference::finish、pg/finish::finish_history、tests/accounting::replay |
 | finish::delivered | I4 交付确认 | C5 PgSettlement | 结 | 独立 | http/inference::after_commit |
-| finish::resolve | H3 账务复核 | C6 PgReview | 普 | 管理 | http/control/usage::resolve_review、tests/contention::one_permit_one_debit_and_no_resurrection |
-| finish::recover | R2 调用恢复 | C7 PgRecovery | 恢 | 本方法 | pg/recovery::watch_deadlines、tests/contention::one_permit_one_debit_and_no_resurrection |
+| finish::resolve | H3 账务复核 | C6 PgReview | 普 | 管理 | http/control/usage::resolve_review、tests/accounting::late_review、tests/contention::one_permit_one_debit_and_no_resurrection |
+| finish::recover | R2 调用恢复 | C7 PgRecovery | 恢 | 本方法 | pg/recovery::watch_deadlines、tests/accounting::late_review、tests/contention::one_permit_one_debit_and_no_resurrection |
 | governance::replace_authorizations | X1 委托与作用域 | F-governance-replace_authorizations | 普 | 管理 | http/control/governance::authorizations |
 | governance::export_resources | X4 资源导入导出 | F-governance-export_resources | 普 | 独立，另调 proxy_routes | http/control/governance::export |
 | governance::preview_resources | X4 资源导入导出 | F-governance-preview_resources | 普 | 本方法 | http/control/governance::preview |
@@ -138,11 +149,11 @@
 | governance::cost_report | X3 余额与成本 | F-governance-cost_report | 普 | 独立 | cli::maintenance、http/control/governance::costs、http/control/governance::sample |
 | grok::grok_policy | A2 限速策略 | F-grok-grok_policy | 普 | 独立 | http/inference/grok::policy |
 | grok::set_grok_policy | A2 限速策略 | F-grok-set_grok_policy | 普 | 管理 | http/inference/grok::set_policy |
-| identity::migrate | X5 启动装配 | F-identity-migrate | 普 | SQLx 迁移器 | cli::run、tests/accounting::replay、tests/contention::one_permit_one_debit_and_no_resurrection |
-| identity::initialize | X5 启动装配 | F-identity-initialize | 普 | 本方法 | bootstrap::initialize、tests/accounting::replay、tests/contention::one_permit_one_debit_and_no_resurrection |
+| identity::migrate | X5 启动装配 | F-identity-migrate | 普 | SQLx 迁移器 | cli::run、tests/accounting::admit、tests/contention::one_permit_one_debit_and_no_resurrection |
+| identity::initialize | X5 启动装配 | F-identity-initialize | 普 | 本方法 | bootstrap::initialize、tests/accounting::admit、tests/contention::one_permit_one_debit_and_no_resurrection |
 | identity::preflight | X5 启动装配 | F-identity-preflight | 普 | 独立 | cli::maintenance、cli::run |
 | identity::rail_material | P1 渠道配置 | F-identity-rail_material | 普 | 独立 | cli::run |
-| identity::login | X2 登录与授权 | F-identity-login | 普 | 独立 | http/control/accounts::change_password、http/control/factors::reauthenticate、http/control/identity::create_session、http/control/passkeys::login、tests/contention::one_permit_one_debit_and_no_resurrection |
+| identity::login | X2 登录与授权 | F-identity-login | 普 | 独立 | http/control/accounts::change_password、http/control/factors::reauthenticate、http/control/identity::create_session、http/control/passkeys::login、tests/contention::one_permit_one_debit_and_no_resurrection、tests/contention::renew_under_load |
 | identity::session | X2 登录与授权 | D4 PgIdentity | 普 | 独立 | http/common::from_request_parts、http/control/metrics::live、http/federation/mod::callback、http/federation/mod::start、http/payment::wechat_callback、pg/identity::issue |
 | identity::issue | X2 登录与授权 | F-identity-issue | 普 | 本方法，提交后 session | http/control/identity::issue、tests/contention::one_permit_one_debit_and_no_resurrection |
 | identity::logout | X2 登录与授权 | F-identity-logout | 普 | 独立 | http/control/identity::end_session |
@@ -201,9 +212,9 @@
 | metrics::show_failures | X4 运行策略 | F-metrics-show_failures | 普 | 管理 | http/control/metrics::visibility |
 | metrics::system_events | X3 运行监控 | F-metrics-system_events | 普 | 独立 | http/control/metrics::events |
 | mod::ping | X5 启动装配 | F-mod-ping | 普 | 独立 | http/health::ready、pg/connections::connect |
-| mod::replay | X1 命令重放 | A4 命令事务 | 普 | 独立 | http/control/moderation::publish、http/control/monitor::policy、http/control/operations::test、http/federation/resets::redeem |
-| mod::begin_admin 内 | X1 命令重放 | A4 命令事务 | 普 | 借 begin，交调用者 | 管理各行、pg/affiliates::cash_out |
-| mod::begin 内 | X1 命令重放 | A4 命令事务 | 普 | 开 Write，交调用者 | 命令各行、pg/mod::begin_admin、pg/affiliates::cash_out |
+| command::replay | X1 命令重放 | A4 命令事务 | 普 | 独立 | http/control/moderation::publish、http/control/monitor::policy、http/control/operations::test、http/federation/resets::redeem |
+| command::begin_admin 内 | X1 命令重放 | A4 命令事务 | 普 | 借 begin，交调用者 | 管理各行、pg/affiliates::cash_out |
+| command::begin 内 | X1 命令重放 | A4 命令事务 | 普 | 开 Write，交调用者 | 命令各行、pg/command::begin_admin、pg/affiliates::cash_out |
 | moderation::guard | H1 检测策略 | E4 审核判定事实 | 普 | 独立 | http/control/moderation::preview、http/control/moderation::publish、http/control/moderation::status、http/moderation::inspect、http/moderation::provider_refusal |
 | moderation::checked_detector | H1 检测策略 | F-moderation-checked_detector | 普 | 独立 | http/control/moderation::check |
 | moderation::publish_guard | H1 检测策略 | F-moderation-publish_guard | 普 | 管理 | http/control/moderation::publish |
@@ -345,11 +356,8 @@
 | routing::group_policy | S1 分组策略 | F-routing-group_policy | 普 | 独立 | http/control/governance::group_policy |
 | routing::publish_routes | X4 目录维护 | F-routing-publish_routes | 普 | 管理 | http/control/governance::publish |
 | routing::copy_group | X4 目录维护 | F-routing-copy_group | 普 | 管理 | http/control/governance::copy |
-| runs::authenticate | A1 调用资格 | F-runs-authenticate | 普 | 独立 | http/inference::authenticate、tests/accounting::replay、tests/contention::one_permit_one_debit_and_no_resurrection |
+| runs::authenticate | A1 调用资格 | F-runs-authenticate | 普 | 独立 | http/inference::authenticate、tests/accounting::admit、tests/contention::one_permit_one_debit_and_no_resurrection |
 | runs::plan | I1 推理计划 | C9 测试改用 Invoke 计划后删除 | 普 | 转 catalog | tests/contention::one_permit_one_debit_and_no_resurrection |
-| runs::admit | A2 首次准入与换号 | C1 PgAdmission | 普 | 本方法 | http/inference/wait::admit、tests/accounting::replay、tests/contention::one_permit_one_debit_and_no_resurrection |
-| runs::stage 内 关联 | A2 首次准入与换号 | C1 PgAdmission | 普 | 借入 | pg/jobs::enqueue_image、pg/media::enqueue_batch、pg/production::start_media、pg/runs::admit |
-| runs::bind_output | I2 绑定输出 | C3 输出绑定 | 结 | 独立 | http/inference/relay::forward、tests/contention::one_permit_one_debit_and_no_resurrection |
 | search::search_start | I1 搜索限额 | F-search-search_start | 普 | 本方法 | http/inference/relay::open |
 | search::search_used | I1 搜索限额 | F-search-search_used | 普 | 独立 | http/inference/search::connector |
 | search::reset_search | I1 搜索限额 | F-search-reset_search | 普 | 管理 | http/inference/search::connector |
@@ -361,7 +369,6 @@
 | signals::acknowledge | X4 运行策略 | F-signals-acknowledge | 普 | 管理 | http/control/signals::acknowledge |
 | signals::maintain_signals | X4 运行策略 | F-signals-maintain_signals | 普 | 本方法 | workers::serve |
 | signals::user_failures | X3 运行监控 | F-signals-user_failures | 普 | 独立 | http/control/signals::failure、http/control/signals::failures |
-| slots::renew | A4 续租 | C2 PgLeases | 续 | 本方法 | http/inference/relay::keep_alive、http/inference/wait::queued、tests/contention::one_permit_one_debit_and_no_resurrection |
 | tariffs::tariff | M2 生效价查询 | F-tariffs-tariff | 普 | 独立 | http/control/growth::tariff |
 | tariffs::time_price | M2 生效价查询 | F-tariffs-time_price | 普 | 独立 | http/control/pricing::preview |
 | tariffs::save_tariff | M2 价格发布 | F-tariffs-save_tariff | 普 | 管理 | http/control/growth::change_tariff |
@@ -416,8 +423,7 @@
 - http/inference/history · restore
 - http/inference/models · count_input、discovery
 - http/inference/objects · resolve
-- http/inference/relay · forward、keep_alive、open
-- http/inference/wait · admit、queued
+- http/inference/relay · forward、open
 - http/inference · after_commit、authenticate、finish、invoke、relay、run
 - http/mcp/tools · invoke
 - http/mcp · access

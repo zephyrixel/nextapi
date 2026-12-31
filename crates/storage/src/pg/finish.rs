@@ -1,6 +1,6 @@
 use super::*;
 
-use ::ledger::{CallDebit, CallQuote, Funding};
+use ::ledger::{CallDebit, CallQuote, Funding, MeterSpec};
 use core_types::{AccountId, Amount, CallId, GroupId, SubscriptionId, UserId};
 use gateway::chat::{Finish, Lease, Proof, ServiceTier, Usage};
 use gateway::{CallState, FinishAction, FinishSource, TransitionError};
@@ -8,7 +8,8 @@ use gateway::{CallState, FinishAction, FinishSource, TransitionError};
 #[derive(sqlx::FromRow)]
 struct RootRow {
     usage_only: bool,
-    dimension: String,
+    #[sqlx(rename = "dimension", try_from = "String")]
+    meter: MeterSpec,
     user_id: i64,
     group_id: i64,
     subscription_id: Option<i64>,
@@ -26,7 +27,6 @@ struct RootRow {
 }
 
 pub(super) struct Root {
-    dimension: String,
     user: UserId,
     state: CallState,
     pub(super) lease: Lease,
@@ -38,14 +38,6 @@ pub(super) struct Root {
 }
 
 impl Root {
-    fn evidence_dimension(&self) -> &str {
-        if self.dimension == "total_tokens" {
-            "tokens"
-        } else {
-            &self.dimension
-        }
-    }
-
     pub(super) async fn lock(tx: &mut Tx<'_>, call: i64) -> Result<Self> {
         let row: RootRow = sqlx::query_as(
             "SELECT q.usage_only,c.dimension,q.subscription_id,c.user_id,c.group_id,c.state,
@@ -55,7 +47,7 @@ impl Root {
             q.price_factor::text customer_factor,a.multiplier::text account_multiplier,c.units,
             c.output_attempt IS NOT NULL bound,c.expires_at<=clock_timestamp() expired
             FROM calls c JOIN attempts a ON a.call_id=c.id AND a.ordinal=c.generation
-            JOIN quotes q ON q.id=c.id JOIN prices p ON p.id=q.price_id WHERE c.id=$1 FOR UPDATE OF c")
+            JOIN quotes q ON q.id=c.id JOIN prices p ON p.id=q.price_id AND p.dimension=c.dimension WHERE c.id=$1 FOR UPDATE OF c")
             .bind(call)
             .fetch_one(&mut **tx)
             .await?;
@@ -71,7 +63,6 @@ impl Root {
             (true, Some(_)) => return Err(Error::Invalid),
         };
         Ok(Self {
-            dimension: row.dimension,
             user,
             state: row.state.parse().map_err(|_| Error::Invalid)?,
             lease: Lease {
@@ -81,6 +72,7 @@ impl Root {
             },
             attempt: row.attempt,
             quote: CallQuote {
+                meter: row.meter,
                 rate: row.rate.into(),
                 customer_factor: row.customer_factor,
                 account_multiplier: row.account_multiplier,
@@ -111,7 +103,7 @@ impl Root {
              WHERE attempt_id=$1 AND evidence_no=1 AND dimension=$2",
         )
         .bind(self.attempt)
-        .bind(self.evidence_dimension())
+        .bind(self.quote.meter.evidence())
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(Error::Conflict)?;
@@ -167,13 +159,13 @@ pub(super) async fn apply(
             TransitionError::Conflict => Error::Conflict,
         })?;
     let review = source == FinishSource::Manual;
-    if review && root.dimension == "images" {
+    if review && root.quote.meter == MeterSpec::IMAGES {
         sqlx::query("UPDATE image_jobs SET state='failed' WHERE call_id=$1 AND state='review'")
             .bind(id)
             .execute(&mut **tx)
             .await?;
     }
-    if root.dimension == "cache_storage" {
+    if root.quote.meter == MeterSpec::CACHE {
         if action == FinishAction::Release {
             sqlx::query("UPDATE provider_objects SET modifying=NULL WHERE modifying=$1")
                 .bind(id)
@@ -194,17 +186,8 @@ pub(super) async fn apply(
     let (state, acceptance, usage) = match action {
         FinishAction::Replay => return Ok(None),
         FinishAction::Settle(n) => {
-            if (n.input.is_some()
-                || n.tier.is_some()
-                || n.cached_input.is_some()
-                || n.cache_written.is_some())
-                && root.dimension != "total_tokens"
-                || root.dimension == "search_success" && n.total != 1
-            {
-                return Err(Error::Invalid);
-            }
-            let plan =
-                ::ledger::settle(&root.quote, super::usage(n)).map_err(|_| Error::Invalid)?;
+            let plan = ::ledger::settle(&root.quote, gateway::meter::usage(n))
+                .map_err(|_| Error::Invalid)?;
             root.finalize_funds(tx, Some(&plan.window_usage)).await?;
             match plan.debit {
                 Some(CallDebit::Wallet(change)) => {
@@ -248,7 +231,7 @@ pub(super) async fn apply(
         .bind(state.as_str())
         .bind(billed)
         .bind(review)
-        .bind(root.evidence_dimension())
+        .bind(root.quote.meter.evidence())
         .bind(root.lease.account.get())
         .bind(subscription)
         .bind(usage.and_then(|n| n.input).map(i64::from))
@@ -262,7 +245,13 @@ pub(super) async fn apply(
     Ok(Some(state))
 }
 
-impl PgStore {
+/// Adjust the active attempt's reservation under the original call lock.
+#[derive(Clone)]
+pub struct PgHoldChanges {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgHoldChanges {
     /// Raise the cumulative bound before the next billable segment. Repeating
     /// a confirmed bound (including after an uncertain commit) adds nothing.
     pub async fn extend_hold(
@@ -329,6 +318,10 @@ impl PgStore {
             return Err(Error::Stale);
         }
         if let Some(used) = confirmed {
+            let meter = root.quote.meter;
+            meter
+                .validate(&gateway::meter::usage(used))
+                .map_err(|_| Error::Invalid)?;
             let input = used.input.ok_or(Error::Invalid)?;
             if used.total == 0
                 || input > used.total
@@ -345,10 +338,11 @@ impl PgStore {
             let cached = used.cached_input.map(i64::from);
             let last = sqlx::query_as::<_, (i64, i64, Option<i64>, Option<String>, Option<i64>)>(
                 "SELECT evidence_no,units,input_units,service_tier,cached_input FROM observations
-                 WHERE attempt_id=$1 AND dimension='tokens' AND source='checkpoint'
+                 WHERE attempt_id=$1 AND dimension=$2 AND source='checkpoint'
                  ORDER BY evidence_no DESC LIMIT 1",
             )
             .bind(root.attempt)
+            .bind(meter.evidence())
             .fetch_optional(&mut *tx)
             .await?;
             let replay = last.as_ref().is_some_and(|row| row.0 == bound);
@@ -369,9 +363,10 @@ impl PgStore {
             if !replay {
                 sqlx::query(
                     "INSERT INTO observations(attempt_id,dimension,evidence_no,units,source,input_units,service_tier,cached_input)
-                     VALUES($1,'tokens',$2,$3,'checkpoint',$4,$5,$6)",
+                     VALUES($1,$2,$3,$4,'checkpoint',$5,$6,$7)",
                 )
                 .bind(root.attempt)
+                .bind(meter.evidence())
                 .bind(bound)
                 .bind(total)
                 .bind(i64::from(input))
@@ -383,7 +378,9 @@ impl PgStore {
         }
         tx.commit().await.map_err(|_| Error::CommitUnknown)
     }
+}
 
+impl PgStore {
     pub async fn finish(&self, cmd: Finish) -> Result<()> {
         self.finish_history(cmd, None).await
     }
@@ -497,9 +494,9 @@ impl PgStore {
     pub async fn recover(&self, id: i64) -> Result<()> {
         let mut tx = self.recovery.begin().await?;
         let root = Root::lock(&mut tx, id).await?;
-        if root.dimension == "images" && root.state == CallState::Running {
+        if root.quote.meter == MeterSpec::IMAGES && root.state == CallState::Running {
             jobs::complete(&mut tx, &root).await?;
-        } else if root.dimension == "images" && root.state == CallState::Settled {
+        } else if root.quote.meter == MeterSpec::IMAGES && root.state == CallState::Settled {
             sqlx::query(
                 "UPDATE image_jobs SET state='deleted',output=NULL
                 WHERE call_id=$1 AND state='completed' AND retain_until<=clock_timestamp()",

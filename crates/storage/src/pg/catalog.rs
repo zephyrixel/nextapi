@@ -1,5 +1,5 @@
 use super::*;
-use ::ledger::Dimension;
+use ::ledger::MeterSpec;
 use core_types::{AccountId, Amount};
 use gateway::chat::{Invocation, Plan, Route};
 use pool::selection::{OptionState, Selection, select};
@@ -100,7 +100,7 @@ pub struct Price {
     pub model: String,
     pub rate: ::ledger::Rate,
     pub source: String,
-    pub dimension: String,
+    pub meter: MeterSpec,
     pub from: Time,
     pub to: Time,
 }
@@ -117,25 +117,6 @@ pub struct Model {
     pub basis_name: Option<String>,
     pub platform: String,
     pub providers: Vec<String>,
-}
-
-pub(super) fn price_dimension(dimension: &Dimension) -> Result<&'static str> {
-    match dimension {
-        Dimension::TotalTokens => Ok("total_tokens"),
-        Dimension::ImageCount => Ok("images"),
-        Dimension::CacheStorage => Ok("cache_storage"),
-        Dimension::SearchSuccess => Ok("search_success"),
-        Dimension::Speech => Ok("speech"),
-        Dimension::Audio => Ok("audio"),
-        Dimension::RealtimeAudio => Ok("realtime_audio"),
-        Dimension::VideoDuration => Ok("video"),
-        Dimension::Video { height: 480 } => Ok("video_480p"),
-        Dimension::Video { height: 720 } => Ok("video_720p"),
-        Dimension::Video { height: 1080 } => Ok("video_1080p"),
-        Dimension::VideoTokens => Ok("video_tokens"),
-        Dimension::Realtime => Ok("realtime"),
-        _ => Err(Error::Invalid),
-    }
 }
 
 pub struct Catalog {
@@ -367,18 +348,13 @@ impl PgStore {
                 .bind(numeric(&::ledger::charge::usd(&price.rate.unit).map_err(|_|Error::Invalid)?))
                 .bind(price.from)
                 .bind(price.to)
-                .bind(price.rate.denominator).bind(price.rate.factors).bind(price.source).bind(price.dimension).bind(steps).bind(price.rate.output_unit).bind(price.rate.flex_multiplier).bind(price.rate.cached_unit).bind(price.basis).bind(price.basis_name)
+                .bind(price.rate.denominator).bind(price.rate.factors).bind(price.source).bind(price.meter.name()).bind(steps).bind(price.rate.output_unit).bind(price.rate.flex_multiplier).bind(price.rate.cached_unit).bind(price.basis).bind(price.basis_name)
                 .execute(&mut *w.tx)
                 .await?;
         }
         w.commit().await
     }
-    pub async fn models(
-        &self,
-        user: i64,
-        groups: &[i64],
-        dimension: Dimension,
-    ) -> Result<Vec<Model>> {
+    pub async fn models(&self, user: i64, groups: &[i64], meter: MeterSpec) -> Result<Vec<Model>> {
         Ok(sqlx::query_as("SELECT g.id group_id,g.revision,r.model,coalesce(r.adapter,ch.platform) platform,g.composite,g.route_rules rules,
             ($2='total_tokens' AND EXISTS(SELECT FROM routing_defaults d WHERE d.group_id=g.id AND d.fallback_model=r.model)
               AND NOT EXISTS(SELECT FROM routes named WHERE named.group_id=g.id AND named.model='default')) is_fallback,
@@ -393,18 +369,23 @@ impl PgStore {
                 WHERE group_id=g.id AND model=r.model AND dimension=$2 AND now()>=starts_at AND now()<ends_at
                 ORDER BY priority,id DESC LIMIT 1) p ON true
             WHERE g.id=ANY($1) ORDER BY g.id,r.model")
-            .bind(groups).bind(price_dimension(&dimension)?).bind(user).fetch_all(&self.ordinary).await?)
+            .bind(groups).bind(meter.name()).bind(user).fetch_all(&self.ordinary).await?)
     }
     pub async fn catalog(&self, group: i64, model: &str, at: Option<Time>) -> Result<Catalog> {
-        self.catalog_for(group, model, at, Dimension::TotalTokens)
-            .await
+        self.catalog_for(
+            group,
+            model,
+            at,
+            gateway::meter::spec(gateway::meter::CallOperation::Generate),
+        )
+        .await
     }
     pub async fn catalog_for(
         &self,
         group: i64,
         model: &str,
         at: Option<Time>,
-        dimension: Dimension,
+        meter: MeterSpec,
     ) -> Result<Catalog> {
         #[derive(sqlx::FromRow)]
         struct Row {
@@ -438,7 +419,7 @@ impl PgStore {
             JOIN account_groups ag ON ag.group_id=g.id JOIN accounts a ON a.id=ag.account_id
             JOIN capacity c ON c.kind='account' AND c.resource_id=coalesce(a.parent_id,a.id)
             LEFT JOIN inference_routes ia ON ia.id=a.id AND ia.group_id=g.id AND ia.model=r.model
-            WHERE g.id=$1 AND r.model=declared_model($1,$2,$4)").bind(group).bind(model).bind(at).bind(price_dimension(&dimension)?).fetch_all(&self.ordinary).await?;
+            WHERE g.id=$1 AND r.model=declared_model($1,$2,$4)").bind(group).bind(model).bind(at).bind(meter.name()).fetch_all(&self.ordinary).await?;
         let info = rows.first().ok_or(Error::Denied)?;
         let mut costs = std::collections::BTreeMap::new();
         let mut authorizations = std::collections::BTreeMap::new();
@@ -483,7 +464,7 @@ impl PgStore {
                 revision: info.revision,
                 route_id: info.route.try_into()?,
                 price_id: info.price.try_into()?,
-                dimension,
+                meter,
             },
             rate: info.rate.clone().into(),
             selection: select(&mut options, None),

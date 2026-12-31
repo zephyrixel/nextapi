@@ -4,6 +4,10 @@
 
 ## 运行边界
 
+在线路径由 `chat::execution::execute` 调用 `chat::Runtime`。`Plan::attempt` 把计划和可选的旧租约组成 `chat::Admit`。计时由适配层采集。只有已确认提交的 `Start::Granted` 带一次性 `Permit`，没有许可就不能进入上游转发。媒体入队只借用相同的准入命令。下表中的 `Runs` 是待 C8 处理的独立契约。
+
+`meter::spec` 将 `inference::CallOperation` 映射到 `ledger::MeterSpec`。媒体通道在计量前区分语音会话和音频轮次，以及视频按分辨率、时长或生成 token 收费的情形。
+
 `run(input: Input, sink: Sink, cancel: Cancel) → Outcome` 在已绑定主体、时钟、端口及总预算的执行器上运行。`Outcome` 分别给出调用号、交付状态和资金结果，不能用一个成功布尔值概括。`plan` 负责授权、审核、能力协商、报价、候选及利润，`attempt` 只管一次打开，`relay` 管交付，`meter` 管证据，`finish` 管收尾。数据库只接收所需事实摘要。
 
 | 端口与签名 | 提交结果 |

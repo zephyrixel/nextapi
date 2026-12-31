@@ -104,7 +104,7 @@ mod tests {
         ] {
             meter.quantities.push(Quantity {
                 dimension: dimension.clone(),
-                unit: unit.clone(),
+                unit,
                 value: per,
             });
             rates.push(UnitPrice {

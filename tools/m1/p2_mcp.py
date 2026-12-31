@@ -74,8 +74,22 @@ async def tools(admin, buyer, db, users, group, account, user):
     meta, resource, client_id, _ = args
     names = meta["scopes_supported"]
     assert all(s.startswith("user_") for s in (await buyer.api("me/mcp"))["scopes"])
-    read = ["user_get_profile"]
+    read = ["user_get_profile", "user_list_usage"]
     limited, _, headers, auth = await connect(buyer, *args, read)
+    # Compare the same real media calls through both user entry points.
+    audio_group = db.execute("""SELECT group_id FROM calls WHERE user_id=%s
+        AND dimension='realtime_audio' AND state='settled' LIMIT 1""", (user,)).fetchone()[0]
+    fields = dict(group_id=str(audio_group), limit=50)
+    page = await buyer.api(f"usage?group_id={audio_group}&limit=50")
+    result = (await limited("tools/call", dict(name="user_list_usage", arguments=fields)))["result"]
+    assert not result["isError"]
+    mcp_page = json.loads(result["content"][0]["text"])
+    # Each first page stamps its own read time. The group fits in one page.
+    assert mcp_page["as_of"] >= page["as_of"]
+    assert mcp_page["next_cursor"] is page["next_cursor"] is None
+    assert mcp_page["items"] == page["items"]
+    expected = [dict(dimension="realtime_audio", unit="millisecond", value="2")]
+    assert any(item.get("units") == expected for item in page["items"])
     for name in names:
         answer = await limited("tools/call", dict(name=name))
         if name in read:

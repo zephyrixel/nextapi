@@ -34,7 +34,7 @@ async fn discovery(
         .models(
             invocation.user.get(),
             &[invocation.group.get()],
-            ledger::Dimension::TotalTokens,
+            gateway::meter::spec(inference::CallOperation::Generate),
         )
         .await?;
     let gemini = path.starts_with("/v1beta/") || path.starts_with("/antigravity/v1beta/");
@@ -240,7 +240,7 @@ async fn count_input(
     }
     let invocation = material.authenticate(&app, "count", 60).await?;
     let _permit = app
-        .admission
+        .admission_budget
         .try_acquire()
         .map_err(|_| ErrorCode::Capacity)?;
     let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;

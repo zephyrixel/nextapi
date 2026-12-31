@@ -58,7 +58,7 @@ pub(super) async fn admit(
         .bind(account).bind(generation).fetch_optional(&mut **tx).await?.ok_or(Error::Denied)?;
     if !media
         && !matches!(
-            plan.route().dimension,
+            plan.route().meter.dimension(),
             ::ledger::Dimension::TotalTokens | ::ledger::Dimension::SearchSuccess
         )
     {

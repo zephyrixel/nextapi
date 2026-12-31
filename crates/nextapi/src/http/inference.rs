@@ -383,7 +383,7 @@ async fn invoke(
         return Err(ErrorCode::InvalidInput);
     }
     let capacity = app
-        .admission
+        .admission_budget
         .clone()
         .try_acquire_owned()
         .map_err(|_| ErrorCode::Capacity)?;
@@ -405,10 +405,12 @@ async fn invoke(
         let result = async {
             let object = objects::resolve(&services, &invocation, &mut input).await?;
             let operation = input.operation();
-            let (dimension, _, _) = super::control::catalog::meter(operation);
+            let meter = gateway::meter::spec(
+                inference::CallOperation::named(operation).ok_or(ErrorCode::Unsatisfied)?,
+            );
             let mut catalog = services
                 .store
-                .catalog_for(invocation.group.get(), input.model(), None, dimension)
+                .catalog_for(invocation.group.get(), input.model(), None, meter)
                 .await?;
             let routes = services
                 .deployment

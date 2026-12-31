@@ -158,7 +158,7 @@ pub async fn live(
         .transpose()?
         .unwrap_or_default();
     let slot = app
-        .admission
+        .admission_budget
         .clone()
         .try_acquire_owned()
         .map_err(|_| ErrorCode::Capacity)?;

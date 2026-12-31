@@ -1,7 +1,7 @@
 WITH attempt AS (
     UPDATE attempts SET acceptance=$2,cost=$3,cause=$4,finished_at=coalesce(finished_at,clock_timestamp())
     WHERE id=$1 AND ($5::bigint IS NULL OR NOT $14 OR NOT EXISTS (
-        SELECT FROM observations WHERE attempt_id=$1 AND dimension='tokens' AND source='checkpoint'
+        SELECT FROM observations WHERE attempt_id=$1 AND dimension=$10 AND source='checkpoint'
           AND (units>$5 OR service_tier IS DISTINCT FROM $15::text
             OR cached_input IS DISTINCT FROM $16::bigint OR (input_units IS NOT NULL AND input_units IS DISTINCT FROM $13::bigint))
     )) RETURNING id,call_id

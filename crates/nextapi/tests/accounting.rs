@@ -1,6 +1,5 @@
 //! Production accounting behavior before the ledger migration. Run via tools/m0/postgres.py.
 use gateway::chat::{Finish, Lease, Proof, ServiceTier, Start, Usage};
-use ledger::Dimension;
 use serde_json::{Value, json};
 use sqlx::{ConnectOptions, PgPool, postgres::PgConnectOptions};
 use std::net::Ipv4Addr;
@@ -130,9 +129,9 @@ async fn admit(admin: &PgPool, funding: Funding, start: i64) -> Result<(PgPool, 
         .execute(admin)
         .await?;
     let options = admin.connect_options().as_ref().clone().database(&name);
-    let store = PgStorage::connect(options.to_url_lossy().as_str())
-        .await?
-        .store;
+    let PgStorage {
+        store, admission, ..
+    } = PgStorage::connect(options.to_url_lossy().as_str()).await?;
     store.migrate().await?;
     let db = PgPool::connect_with(options).await?;
     let material = rand::random::<[u8; 32]>();
@@ -154,13 +153,18 @@ async fn admit(admin: &PgPool, funding: Funding, start: i64) -> Result<(PgPool, 
         .authenticate(&material, Ipv4Addr::LOCALHOST.into(), false)
         .await?;
     let mut catalog = store
-        .catalog_for(10, "chat", None, Dimension::TotalTokens)
+        .catalog_for(
+            10,
+            "chat",
+            None,
+            gateway::meter::spec(gateway::meter::CallOperation::Generate),
+        )
         .await?;
     store
         .personalize(&mut catalog, &invocation, None, None)
         .await?;
     let plan = catalog.into_plan(invocation, false, 10, None)?;
-    let Start::Granted(permit) = store.admit(&plan, None, None).await? else {
+    let Start::Granted(permit) = admission.admit(plan.attempt(None), None).await? else {
         panic!("{funding:?} admission was not granted");
     };
     Ok((db, store, permit.lease()))

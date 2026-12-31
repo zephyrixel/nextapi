@@ -166,6 +166,9 @@ async def token_rates():
             prompt, output = [dict(dimension=d+"_tokens",unit="token",value=str(n))
                               for d,n in [("input",10),("output",8)]]
             check = dict(group_id=group,model="local",operation="chat",transport="json",required_features=[])
+            await admin.api("admin/prices/preview",dict(check,operation="unknown"),status=422)
+            await admin.api("admin/prices/preview",dict(check,meter=[dict(prompt,unit="image"),output]),status=422)
+            await admin.api("admin/prices/preview",dict(check,meter=[dict(prompt,value=str(2**32-1)),output]),status=400)
             for meter in [[prompt,prompt],[dict(prompt,dimension="total_tokens")]]:
                 await admin.api("admin/prices/preview",dict(check,meter=meter),status=422)
             preview = await admin.api("admin/prices/preview",dict(check,meter=[output,prompt]))

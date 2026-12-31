@@ -19,7 +19,7 @@ pub(super) async fn tts(
     let i = auth.authenticate(&app, "tts", 60).await?;
     let chars = body.text.chars().count();
     if body.text.trim().is_empty()
-        || chars > 10000
+        || chars > CallOperation::Synthesize.limit(0) as usize
         || body.language.as_ref().is_some_and(|s| {
             s.len() > 16 || !s.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-')
         })
@@ -41,7 +41,7 @@ pub(super) async fn tts(
         Request {
             operation: "tts",
             model: &body.model,
-            dimension: Dimension::Speech,
+            meter: spec(CallOperation::Synthesize),
             bound: Some(chars as u32),
             voice: voice.as_ref(),
             prompt: Some(&body.text),
@@ -112,7 +112,7 @@ fn wav_ms(data: &[u8]) -> Option<u32> {
     {
         return None;
     }
-    u32::try_from((u64::from(len) * 1000).div_ceil(u64::from(rate * 2 * channels))).ok()
+    spec(CallOperation::Transcribe).duration(u64::from(len), u64::from(rate * 2 * channels))
 }
 
 pub(super) struct Sample {
@@ -208,7 +208,7 @@ pub(super) async fn stt(
         Request {
             operation: "stt",
             model: &audio.model,
-            dimension: Dimension::Audio,
+            meter: spec(CallOperation::Transcribe),
             bound: Some(ms),
             voice: None,
             prompt: None,

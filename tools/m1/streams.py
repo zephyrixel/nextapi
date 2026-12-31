@@ -12,7 +12,7 @@ import aiohttp
 import redis.asyncio as redis
 from aiohttp import web
 from cluster import cluster, base
-from lab import HOST, port
+from lab import HOST, port, postgres_data, service
 from verify import chat, setup
 
 
@@ -101,6 +101,31 @@ async def review_access(db, admin, clerk, login, group, call, evidence):
             await clerk.api(resolve, evidence, status=200 if write else 403)
         assert db.execute("select resolved_at is not null from reviews where call_id=%s",
                           (call,)).fetchone() == (scope == group and write,)
+
+
+async def lost_admission_reply(client, model, endpoint):
+    # Only the transaction inserting an intent waits for a standby. Drop its
+    # connection after the local commit and before PostgreSQL can answer.
+    pg = port()
+    with postgres_data() as (root, bindir, env, uid), service(
+            [bindir / "postgres", "-D", "db", "-p", str(pg), "-h", HOST, "-k", root,
+             "-c", "synchronous_commit=local", "-c", "synchronous_standby_names=absent"],
+            root, b"ready to accept connections", env=env, **uid), cluster(endpoint, database=pg) as (nodes, users, db, _):
+        _, member, _, grant, _ = await setup(client, nodes, users)
+        db.execute("""CREATE FUNCTION wait_for_ack() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN SET LOCAL synchronous_commit='on'; RETURN NEW; END $$;
+            CREATE TRIGGER wait_for_ack AFTER INSERT ON attempts FOR EACH ROW EXECUTE FUNCTION wait_for_ack()""")
+        before = model.attempts.total()
+        pending = asyncio.ensure_future(chat(client, member.origin, grant))
+        async with asyncio.timeout(8):
+            while not db.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE wait_event='SyncRep'").fetchone():
+                await asyncio.sleep(0.02)
+            async with await pending as response:
+                assert response.status == 503, response.status
+        assert db.execute("""SELECT c.state, a.acceptance, h.active FROM calls c JOIN holds h USING(id)
+                             JOIN attempts a ON a.call_id=c.id""").fetchall() == [("running", "intent", True)]
+        assert model.attempts.total() == before
+        print("lost admission acknowledgement left one durable intent and no upstream request")
 
 
 async def exercise(client, model, nodes, users, db, cache):
@@ -234,6 +259,8 @@ async def run():
         with cluster(endpoint) as (nodes, users, db, cache):
             async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as client:
                 await exercise(client, model, nodes, users, db, cache)
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as client:
+            await lost_admission_reply(client, model, endpoint)
         with cluster(endpoint) as (nodes, users, db, _):
             async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as client:
                 await takeover(client, model, nodes, users, db)

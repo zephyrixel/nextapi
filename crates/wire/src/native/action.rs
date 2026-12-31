@@ -82,20 +82,20 @@ impl Action {
         super::Input::Action(Box::new(self))
     }
     pub fn bound(&self, context: u32) -> Option<u32> {
+        let op = inference::CallOperation::named(self.kind.operation())?;
         match self.kind {
             Kind::Tts => u32::try_from(self.body["text"].as_str()?.chars().count())
                 .ok()
-                .filter(|n| (1..=10000).contains(n)),
-            Kind::Stt => Some(600000),
-            Kind::Realtime => Some(120000),
-            Kind::Interaction | Kind::SystemOne => Some(context),
+                .filter(|n| (1..=op.limit(context)).contains(n)),
+            Kind::Stt | Kind::Realtime | Kind::Interaction | Kind::SystemOne | Kind::Search(_) => {
+                Some(op.limit(context))
+            }
             Kind::Cache(_) => Some(
                 self.stored_tokens
                     .unwrap_or(context)
                     .checked_mul(self.seconds)?
                     .max(1),
             ),
-            Kind::Search(_) => Some(1),
         }
     }
     pub fn request(&self, upstream: &str) -> Option<Value> {

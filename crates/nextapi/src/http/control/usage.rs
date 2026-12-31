@@ -255,20 +255,15 @@ fn view(row: Call) -> CallView {
                 return [("input_tokens", input), ("output_tokens", n - input)]
                     .into_iter()
                     .map(|(dimension, value)| MeterValue {
-                        unit: "token".into(),
+                        unit: row.meter.unit().as_str().into(),
                         dimension: dimension.into(),
                         value: value.to_string(),
                     })
                     .collect();
             }
             vec![MeterValue {
-                unit: if row.dimension == "images" {
-                    "image"
-                } else {
-                    "token"
-                }
-                .into(),
-                dimension: row.dimension,
+                unit: row.meter.unit().as_str().into(),
+                dimension: row.meter.name().into(),
                 value: n.to_string(),
             }]
         }),
