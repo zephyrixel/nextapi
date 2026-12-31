@@ -1,3 +1,4 @@
+use super::state::PersonalProfile;
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope, SessionResult},
@@ -165,16 +166,14 @@ pub async fn request_email(
 }
 
 pub(super) async fn password_hash(
-    app: &Services,
+    budget: std::sync::Arc<tokio::sync::Semaphore>,
     password: String,
     previous: Option<(String, String)>,
 ) -> Result<String> {
     if !(12..=256).contains(&password.len()) {
         return Err(ErrorCode::InvalidInput);
     }
-    let permit = app
-        .login_budget
-        .clone()
+    let permit = budget
         .try_acquire_owned()
         .map_err(|_| ErrorCode::RateLimited)?;
     tokio::task::spawn_blocking(move || {
@@ -202,7 +201,7 @@ pub async fn confirm_email(
         return Err(ErrorCode::InvalidInput);
     }
     let digest = digest(format!("/{}", body.code));
-    let verifier = password_hash(&app, body.password, None).await?;
+    let verifier = password_hash(app.login_budget.clone(), body.password, None).await?;
     match body.purpose {
         Purpose::Register => {
             let terms = mailer.terms_revision();
@@ -272,7 +271,7 @@ pub async fn change_password(
     let login = app.store.login(&actor.name).await?;
     app.waiting.throttle_subject("login", actor.id, 20).await?;
     let verifier = password_hash(
-        &app,
+        app.login_budget.clone(),
         body.new_password,
         Some((body.current_password, login.verifier)),
     )
@@ -295,7 +294,7 @@ pub async fn end_all(State(app): State<Services>, User(actor): User) -> Result<S
 #[utoipa::path(patch,path="/api/v2/me",operation_id="updateProfile",request_body=Profile,
     params(("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn update_profile(
-    State(app): State<Services>,
+    State(PersonalProfile(profile)): State<PersonalProfile>,
     User(actor): User,
     headers: HeaderMap,
     Json(body): Json<Profile>,
@@ -308,7 +307,7 @@ pub async fn update_profile(
     {
         return Err(ErrorCode::InvalidInput);
     }
-    app.store
+    profile
         .rename(cmd, text(body.display_name.trim().to_owned())?, body.avatar)
         .await?;
     Ok(StatusCode::NO_CONTENT)

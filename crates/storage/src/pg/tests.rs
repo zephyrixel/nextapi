@@ -56,6 +56,7 @@ async fn session_and_adjustment_authority() -> TestResult {
     let PgStorage {
         store,
         identity,
+        payouts,
         adjustments,
         ..
     } = setup("authority").await?;
@@ -125,8 +126,8 @@ async fn session_and_adjustment_authority() -> TestResult {
         Err(Error::Stale)
     ));
     assert!(matches!(
-        store
-            .cash_out(cmd("cash_out"), actor.id, usd("1")?, None)
+        payouts
+            .cash_out(cmd("cash_out"), usd("1")?, affiliates::Destination::Wallet)
             .await,
         Err(Error::Stale)
     ));
@@ -159,6 +160,66 @@ async fn session_and_adjustment_authority() -> TestResult {
     .fetch_one(&store.ordinary)
     .await?;
     assert_eq!(counts, (1, 1, 1, 1));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
+async fn subscription_replay_keeps_the_original_plan() -> TestResult {
+    let PgStorage {
+        store,
+        subscriptions,
+        ..
+    } = setup("renewal").await?;
+    let admin = store.login("admin").await?;
+    let member = store.login("member").await?;
+    let user = member.id.try_into()?;
+    let group = 10.try_into()?;
+    sqlx::query(
+        "WITH g AS (INSERT INTO groups(id,name) VALUES(10,'local') RETURNING id)
+                 INSERT INTO memberships(user_id,group_id) SELECT $1,id FROM g",
+    )
+    .bind(member.id)
+    .execute(&store.ordinary)
+    .await?;
+    let daily = usd("2")?;
+    let grant = async |actor: &accounts::Login, key: &str, days: u8| {
+        let command = operation(key, days).command(actor.id, actor.revision, "subscribe", None);
+        let plan = entitlements::SubscriptionGrant {
+            user,
+            group,
+            days: days.into(),
+            timezone: "UTC".into(),
+            daily: daily.clone(),
+            weekly: None,
+            monthly: None,
+        };
+        subscriptions.subscribe(command, plan).await
+    };
+    assert!(matches!(grant(&member, "self", 1).await, Err(Error::Stale)));
+    assert!(matches!(
+        grant(&admin, "invalid", 0).await,
+        Err(Error::Invalid)
+    ));
+    let (id, revision) = grant(&admin, "initial", 1).await?;
+    let renew = || grant(&admin, "renew", 1);
+    let (first, replay) = tokio::try_join!(renew(), renew())?;
+    assert_eq!(first, (id, revision + 1));
+    assert_eq!(first, replay);
+    assert!(matches!(
+        grant(&admin, "renew", 2).await,
+        Err(Error::Conflict)
+    ));
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM operations),
+                (SELECT count(*) FROM subscription_periods WHERE subscription_id=$1),
+                (SELECT count(*) FROM audit a JOIN outbox o ON o.source=a.id
+                 WHERE a.action='subscribe' AND a.subject=$1)",
+    )
+    .bind(id.get())
+    .fetch_one(&store.ordinary)
+    .await?;
+    assert_eq!(counts, (2, 2, 2));
     Ok(())
 }
 

@@ -1,3 +1,4 @@
+use super::state::{AffiliateRules, Payouts, ProfileFields};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope, Money},
@@ -58,15 +59,15 @@ pub async fn mine(
 #[utoipa::path(post,path="/api/v2/me/referrals",operation_id="transferRebate",params(("Idempotency-Key"=String,Header)),request_body=Money,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn transfer(
-    State(app): State<Services>,
+    State(Payouts(payouts)): State<Payouts>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<Money>,
 ) -> Result<Json<String>> {
     let cmd = command(&actor, &h, "transfer_rebate", None, &body)?;
     Ok(Json(
-        app.store
-            .cash_out(cmd, actor.id, amount(body)?, None)
+        payouts
+            .cash_out(cmd, amount(body)?, Destination::Wallet)
             .await?
             .to_string(),
     ))
@@ -106,14 +107,14 @@ pub struct RuleChanges {
 #[utoipa::path(put,path="/api/v2/admin/affiliates",operation_id="setAffiliates",params(("Idempotency-Key"=String,Header)),request_body=RuleChanges,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn rules(
-    State(app): State<Services>,
+    State(AffiliateRules(rules)): State<AffiliateRules>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<RuleChanges>,
 ) -> Result<Json<String>> {
     let cmd = command(&actor, &h, "affiliates", None, &body)?;
     Ok(Json(
-        app.store
+        rules
             .affiliate_rules(cmd, body.rules, text(body.reason)?)
             .await?
             .to_string(),
@@ -132,7 +133,7 @@ pub struct Payout {
 #[utoipa::path(post,path="/api/v2/admin/affiliates/payout",operation_id="recordPayout",params(("Idempotency-Key"=String,Header)),request_body=Payout,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn payout(
-    State(app): State<Services>,
+    State(Payouts(payouts)): State<Payouts>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<Payout>,
@@ -144,8 +145,15 @@ pub async fn payout(
     let cmd = command(&actor, &h, "payout", None, &body)?;
     let receipt = digest(text(body.receipt)?.trim());
     Ok(Json(
-        app.store
-            .cash_out(cmd, id(&body.user_id)?, amount(body.amount)?, Some(receipt))
+        payouts
+            .cash_out(
+                cmd,
+                amount(body.amount)?,
+                Destination::Offline {
+                    owner: typed_id(&body.user_id)?,
+                    receipt,
+                },
+            )
             .await?
             .to_string(),
     ))
@@ -186,14 +194,14 @@ pub struct ProfileQuery {
 #[utoipa::path(put,path="/api/v2/admin/profiles",operation_id="saveProfiles",params(("Idempotency-Key"=String,Header)),request_body=Profiles,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn save_profiles(
-    State(app): State<Services>,
+    State(ProfileFields(profiles)): State<ProfileFields>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<Profiles>,
 ) -> Result<Json<String>> {
     let cmd = command(&actor, &h, "profiles", None, &body)?;
     Ok(Json(
-        app.store
+        profiles
             .save_profiles(cmd, body.fields, body.values)
             .await?
             .to_string(),

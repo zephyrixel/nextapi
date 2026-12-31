@@ -66,6 +66,14 @@ impl PgStore {
         Ok(sqlx::query_as("SELECT user_id::text,field_id::text,value,revision::text FROM profile_values WHERE user_id=ANY($1) ORDER BY user_id,field_id")
             .bind(users).fetch_all(&self.ordinary).await?)
     }
+}
+
+#[derive(Clone)]
+pub struct PgProfileFields {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgProfileFields {
     pub async fn save_profiles(
         &self,
         cmd: Command,
@@ -75,7 +83,7 @@ impl PgStore {
         if !(1..=200).contains(&(fields.len() + values.len())) {
             return Err(Error::Invalid);
         }
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             for f in fields {
                 let rev = number(&f.revision)?;

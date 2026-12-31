@@ -1,8 +1,10 @@
 use super::{
-    PgAdjustments, PgAdmission, PgAffiliates, PgAudit, PgCatalog, PgCommunity, PgEntitlements,
-    PgGrok, PgHoldChanges, PgIdentity, PgImageStores, PgLeases, PgLedger, PgMediaJobs, PgMembers,
-    PgOperations, PgOrders, PgOutputBinding, PgOverview, PgPayments, PgRecovery, PgRefunds,
-    PgReview, PgSettlement, PgStore, Result,
+    PgAdjustments, PgAdmission, PgAffiliateRules, PgAffiliates, PgAnnouncements, PgAudit,
+    PgCatalog, PgCommunity, PgDelegations, PgEntitlements, PgGrok, PgHardLimits, PgHoldChanges,
+    PgIdentity, PgImageStores, PgLeases, PgLedger, PgMailTemplates, PgMediaJobs, PgMemberAdmin,
+    PgMembers, PgOperations, PgOrders, PgOutputBinding, PgOverview, PgPayments, PgPayouts,
+    PgPersonalProfile, PgProfileFields, PgPromotions, PgRecovery, PgRedemptions, PgRefunds,
+    PgReview, PgSettlement, PgStore, PgSubscriptions, PgVoucherAdmin, Result,
 };
 use sqlx::{
     Connection,
@@ -13,6 +15,19 @@ use std::time::Duration;
 /// Split these capabilities at startup. Only the composition root needs the whole set.
 pub struct PgStorage {
     pub store: PgStore,
+    pub personal_profile: PgPersonalProfile,
+    pub mail_templates: PgMailTemplates,
+    pub affiliate_rules: PgAffiliateRules,
+    pub payouts: PgPayouts,
+    pub announcements: PgAnnouncements,
+    pub voucher_admin: PgVoucherAdmin,
+    pub redemptions: PgRedemptions,
+    pub subscriptions: PgSubscriptions,
+    pub hard_limits: PgHardLimits,
+    pub delegations: PgDelegations,
+    pub member_admin: PgMemberAdmin,
+    pub profile_fields: PgProfileFields,
+    pub promotions: PgPromotions,
     pub catalog: PgCatalog,
     pub audit: PgAudit,
     pub community: PgCommunity,
@@ -70,6 +85,45 @@ impl PgStorage {
         let callback = pool(2);
         let recovery = pool(2);
         Self {
+            personal_profile: PgPersonalProfile {
+                ordinary: ordinary.clone(),
+            },
+            mail_templates: PgMailTemplates {
+                ordinary: ordinary.clone(),
+            },
+            affiliate_rules: PgAffiliateRules {
+                ordinary: ordinary.clone(),
+            },
+            payouts: PgPayouts {
+                ordinary: ordinary.clone(),
+            },
+            announcements: PgAnnouncements {
+                ordinary: ordinary.clone(),
+            },
+            voucher_admin: PgVoucherAdmin {
+                ordinary: ordinary.clone(),
+            },
+            redemptions: PgRedemptions {
+                ordinary: ordinary.clone(),
+            },
+            subscriptions: PgSubscriptions {
+                ordinary: ordinary.clone(),
+            },
+            hard_limits: PgHardLimits {
+                ordinary: ordinary.clone(),
+            },
+            delegations: PgDelegations {
+                ordinary: ordinary.clone(),
+            },
+            member_admin: PgMemberAdmin {
+                ordinary: ordinary.clone(),
+            },
+            profile_fields: PgProfileFields {
+                ordinary: ordinary.clone(),
+            },
+            promotions: PgPromotions {
+                ordinary: ordinary.clone(),
+            },
             catalog: PgCatalog {
                 ordinary: ordinary.clone(),
             },
@@ -165,33 +219,18 @@ mod tests {
 
     #[tokio::test]
     async fn capabilities_share_their_assigned_pools() {
+        let storage = PgStorage::from_options(PgConnectOptions::new_without_pgpass());
         let PgStorage {
             store,
-            catalog,
-            audit,
-            community,
-            affiliates,
-            entitlements,
-            ledger,
-            grok,
-            members,
-            operations,
-            overview,
-            identity,
-            adjustments,
-            orders,
             payments,
             refunds,
             media_jobs,
-            image_stores,
-            admission,
+            settlement,
+            recovery,
             leases,
             output_binding,
-            hold_changes,
-            settlement,
-            review,
-            recovery,
-        } = PgStorage::from_options(PgConnectOptions::new_without_pgpass());
+            ..
+        } = &storage;
         let pools = [
             &store.ordinary,
             &store.renewal,
@@ -204,24 +243,42 @@ mod tests {
             [24, 4, 8, 2, 2]
         );
         store.ordinary.close().await;
-        assert!(catalog.ordinary.is_closed());
-        assert!(audit.ordinary.is_closed());
-        assert!(community.ordinary.is_closed());
-        assert!(affiliates.ordinary.is_closed());
-        assert!(entitlements.ordinary.is_closed());
-        assert!(ledger.ordinary.is_closed());
-        assert!(grok.ordinary.is_closed());
-        assert!(members.ordinary.is_closed());
-        assert!(operations.ordinary.is_closed());
-        assert!(overview.ordinary.is_closed());
-        assert!(identity.ordinary.is_closed());
-        assert!(adjustments.ordinary.is_closed());
-        assert!(orders.ordinary.is_closed());
-        assert!(payments.ordinary.is_closed() && refunds.ordinary.is_closed());
-        assert!(image_stores.ordinary.is_closed());
-        assert!(admission.ordinary.is_closed());
-        assert!(hold_changes.ordinary.is_closed());
-        assert!(review.ordinary.is_closed());
+        let ordinary = [
+            &storage.personal_profile.ordinary,
+            &storage.mail_templates.ordinary,
+            &storage.affiliate_rules.ordinary,
+            &storage.payouts.ordinary,
+            &storage.announcements.ordinary,
+            &storage.voucher_admin.ordinary,
+            &storage.redemptions.ordinary,
+            &storage.subscriptions.ordinary,
+            &storage.hard_limits.ordinary,
+            &storage.delegations.ordinary,
+            &storage.member_admin.ordinary,
+            &storage.profile_fields.ordinary,
+            &storage.promotions.ordinary,
+            &storage.catalog.ordinary,
+            &storage.audit.ordinary,
+            &storage.community.ordinary,
+            &storage.affiliates.ordinary,
+            &storage.entitlements.ordinary,
+            &storage.ledger.ordinary,
+            &storage.grok.ordinary,
+            &storage.members.ordinary,
+            &storage.operations.ordinary,
+            &storage.overview.ordinary,
+            &storage.identity.ordinary,
+            &storage.adjustments.ordinary,
+            &storage.orders.ordinary,
+            &storage.payments.ordinary,
+            &storage.refunds.ordinary,
+            &storage.image_stores.ordinary,
+            &storage.admission.ordinary,
+            &storage.hold_changes.ordinary,
+            &storage.review.ordinary,
+            &storage.media_jobs.ordinary,
+        ];
+        assert!(ordinary.iter().all(|pool| pool.is_closed()));
         assert!(!settlement.settlement.is_closed());
         assert!(!recovery.recovery.is_closed());
         assert!(pools[1..].iter().all(|p| !p.is_closed()));
@@ -231,7 +288,7 @@ mod tests {
         assert!(!output_binding.settlement.is_closed());
         store.settlement.close().await;
         assert!(output_binding.settlement.is_closed());
-        assert!(media_jobs.ordinary.is_closed() && media_jobs.settlement.is_closed());
+        assert!(media_jobs.settlement.is_closed());
         payments.callback.close().await;
         assert!(payments.callback.is_closed() && refunds.callback.is_closed());
         store.recovery.close().await;

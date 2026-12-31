@@ -118,7 +118,7 @@ impl PgStore {
             .bind(index == 0)
             .fetch_one(&mut *tx)
             .await?;
-            Self::provision_user(&mut tx, id).await?;
+            accounts::provision_user(&mut tx, id).await?;
             if index == 0 {
                 sqlx::query("INSERT INTO installation(administrator,rail_material) VALUES($1,$2)")
                     .bind(id)
@@ -297,11 +297,15 @@ pub struct Permissions {
     pub setting_sections: Vec<String>,
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgDelegations {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgDelegations {
     pub async fn delegate(
         &self,
         cmd: Command,
-        subject: i64,
         expected: i64,
         permissions: Permissions,
     ) -> Result<i64> {
@@ -338,7 +342,7 @@ impl PgStore {
         setting_sections.dedup();
         scopes.sort();
         scopes.dedup();
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("WITH previous AS MATERIALIZED (
                 SELECT id,scopes FROM users WHERE id=$1 AND revision=$2 AND enabled AND NOT admin FOR UPDATE
@@ -359,7 +363,7 @@ impl PgStore {
             ), sections AS (
                 INSERT INTO setting_sections SELECT subject,revision,unnest($9::text[]) FROM recorded
             ) SELECT subject FROM recorded")
-                .bind(subject).bind(expected).bind(scopes).bind(w.command.actor).bind(batch_groups).bind(review_groups).bind(order_instances).bind(reconciliation_owners).bind(setting_sections)
+                .bind(w.id).bind(expected).bind(scopes).bind(w.command.actor).bind(batch_groups).bind(review_groups).bind(order_instances).bind(reconciliation_owners).bind(setting_sections)
                 .fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
         }
         w.commit().await

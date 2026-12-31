@@ -1,3 +1,4 @@
+use super::state::{LoginBudget, MemberAdmin};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope, Reference},
@@ -15,7 +16,8 @@ pub struct NewMember {
 #[utoipa::path(post,path="/api/v2/admin/users",operation_id="createMember",request_body=NewMember,
  params(("Idempotency-Key"=String,Header)),responses((status=201,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn create(
-    State(app): State<Services>,
+    State(MemberAdmin(members)): State<MemberAdmin>,
+    State(LoginBudget(budget)): State<LoginBudget>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(input): Json<NewMember>,
@@ -30,8 +32,8 @@ pub async fn create(
         return Err(ErrorCode::InvalidInput);
     }
     let cmd = command(&actor, &h, "create_member", None, &name)?;
-    let verifier = super::accounts::password_hash(&app, input.password, None).await?;
-    let key = app.store.create_member(cmd, name, verifier).await?;
+    let verifier = super::accounts::password_hash(budget, input.password, None).await?;
+    let key = members.create_member(cmd, name, verifier).await?;
     Ok((
         StatusCode::CREATED,
         Json(Reference {
@@ -53,17 +55,17 @@ pub struct MemberBatch {
 #[utoipa::path(put,path="/api/v2/admin/users/batch",operation_id="changeMembers",request_body=MemberBatch,
  params(("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn change(
-    State(app): State<Services>,
+    State(MemberAdmin(members)): State<MemberAdmin>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(input): Json<MemberBatch>,
 ) -> Result<StatusCode> {
-    edit_members(&app, WriteRequest::console(&actor, &h), input).await?;
+    edit_members(&members, WriteRequest::console(&actor, &h), input).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub(crate) async fn edit_members(
-    app: &Services,
+    members: &storage::PgMemberAdmin,
     write: WriteRequest<'_>,
     input: MemberBatch,
 ) -> Result<()> {
@@ -76,21 +78,19 @@ pub(crate) async fn edit_members(
     {
         return Err(ErrorCode::InvalidInput);
     }
-    app.store
+    members
         .change_members(
             cmd,
             storage::pg::members::MemberChange {
-                users: input
+                members: input
                     .members
                     .iter()
-                    .map(|v| id(&v.id))
+                    .map(|v| Ok((typed_id(&v.id)?, id(&v.revision)?)))
                     .collect::<Result<_>>()?,
-                revisions: input
-                    .members
-                    .iter()
-                    .map(|v| id(&v.revision))
-                    .collect::<Result<_>>()?,
-                groups: input.groups.as_deref().map(ids).transpose()?,
+                groups: input
+                    .groups
+                    .map(|groups| groups.iter().map(|g| typed_id(g)).collect::<Result<_>>())
+                    .transpose()?,
                 rpm: input.rpm,
                 capacity: input.capacity,
             },
@@ -102,18 +102,18 @@ pub(crate) async fn edit_members(
 #[utoipa::path(patch,path="/api/v2/admin/users/{id}",operation_id="renameMember",request_body=String,
  params(("id"=String,Path),("If-Match"=String,Header),("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn rename(
-    State(app): State<Services>,
+    State(MemberAdmin(members)): State<MemberAdmin>,
     Admin(actor): Admin,
     h: HeaderMap,
     Path(key): Path<i64>,
     Json(name): Json<String>,
 ) -> Result<StatusCode> {
-    rename_member(&app, WriteRequest::console(&actor, &h), key, name).await?;
+    rename_member(&members, WriteRequest::console(&actor, &h), key, name).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub(crate) async fn rename_member(
-    app: &Services,
+    members: &storage::PgMemberAdmin,
     write: WriteRequest<'_>,
     key: i64,
     name: String,
@@ -123,7 +123,7 @@ pub(crate) async fn rename_member(
     }
     let expected = write.revision()?;
     let cmd = write.command("rename_member", Some(key), &name)?;
-    app.store
+    members
         .maintain_member(cmd, expected, Some(text(name)?))
         .await?;
     Ok(())
@@ -132,13 +132,13 @@ pub(crate) async fn rename_member(
 #[utoipa::path(delete,path="/api/v2/admin/users/{id}",operation_id="deleteMember",
  params(("id"=String,Path),("If-Match"=String,Header),("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn delete(
-    State(app): State<Services>,
+    State(MemberAdmin(members)): State<MemberAdmin>,
     Admin(actor): Admin,
     h: HeaderMap,
     Path(key): Path<i64>,
 ) -> Result<StatusCode> {
     let cmd = command(&actor, &h, "delete_member", Some(key), &())?;
-    app.store.maintain_member(cmd, revision(&h)?, None).await?;
+    members.maintain_member(cmd, revision(&h)?, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

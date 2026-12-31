@@ -150,34 +150,3 @@ impl PgOverview {
             ORDER BY u.id DESC LIMIT 51").bind(group).bind(before).bind(name).fetch_all(&self.ordinary).await?)
     }
 }
-
-impl PgStore {
-    pub async fn change_rpm(&self, cmd: Command, group: i64, rpm: Option<i32>) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
-        if w.fresh {
-            sqlx::query("UPDATE memberships SET rpm_override=$3 WHERE user_id=$1 AND group_id=$2 RETURNING id")
-                .bind(w.id).bind(group).bind(rpm).fetch_one(&mut *w.tx).await?;
-        }
-        w.commit().await?;
-        Ok(())
-    }
-
-    pub async fn set_enabled(&self, cmd: Command, revision: i64, enabled: bool) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
-        if w.fresh {
-            sqlx::query("UPDATE users SET enabled=$3,revision=revision+1,password_generation=password_generation+1
-                WHERE id=$1 AND revision=$2 AND NOT admin AND deleted_at IS NULL AND enabled<>$3 RETURNING id")
-                .bind(w.id).bind(revision).bind(enabled).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
-            if !enabled {
-                sqlx::query("DELETE FROM sessions WHERE user_id=$1")
-                    .bind(w.id)
-                    .execute(&mut *w.tx)
-                    .await?;
-                sqlx::query("UPDATE grants SET active=false,revision=revision+1 WHERE user_id=$1 AND active")
-                    .bind(w.id).execute(&mut *w.tx).await?;
-            }
-        }
-        w.commit().await?;
-        Ok(())
-    }
-}

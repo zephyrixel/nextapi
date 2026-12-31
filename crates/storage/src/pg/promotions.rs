@@ -33,7 +33,12 @@ pub struct Award {
     pub used_at: Time,
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgPromotions {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgPromotions {
     pub async fn save_promotion(
         &self,
         cmd: Command,
@@ -41,7 +46,7 @@ impl PgStore {
         expected: Option<i64>,
         digest: &[u8],
     ) -> Result<(i64, bool)> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let sql = if expected.is_some() {
                 "UPDATE promotions SET label=$2,domain=$3,reward=$4,starts_at=$5,ends_at=$6,use_limit=$7,revision=revision+1
@@ -69,7 +74,7 @@ impl PgStore {
     }
 
     pub async fn retire_promotion(&self, cmd: Command, expected: i64) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query(
                 "UPDATE promotions SET retired_at=clock_timestamp(),revision=revision+1
@@ -84,7 +89,9 @@ impl PgStore {
         w.commit().await?;
         Ok(())
     }
+}
 
+impl PgStore {
     pub async fn promotions(
         &self,
         target: Option<i64>,

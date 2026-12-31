@@ -97,7 +97,12 @@ impl PgAffiliates {
     }
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgAffiliateRules {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgAffiliateRules {
     pub async fn affiliate_rules(
         &self,
         cmd: Command,
@@ -108,7 +113,7 @@ impl PgStore {
             return Err(Error::Invalid);
         }
         rules.sort_by(|a, b| a.user_id.cmp(&b.user_id));
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let mut seen = std::collections::BTreeSet::new();
             for r in rules {
@@ -141,21 +146,32 @@ impl PgStore {
         }
         w.commit().await
     }
+}
 
+pub enum Destination {
+    Wallet,
+    Offline { owner: UserId, receipt: Vec<u8> },
+}
+
+#[derive(Clone)]
+pub struct PgPayouts {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgPayouts {
     pub async fn cash_out(
         &self,
         cmd: Command,
-        user: i64,
         value: core_types::Amount,
-        receipt: Option<Vec<u8>>,
+        destination: Destination,
     ) -> Result<i64> {
-        let mut w = if receipt.is_some() {
-            self.begin_admin(cmd).await?
-        } else {
-            if cmd.actor != user {
-                return Err(Error::Forbidden);
-            }
-            self.begin(cmd).await?
+        let (user, receipt, mut w) = match destination {
+            Destination::Wallet => (cmd.actor, None, command::begin(&self.ordinary, cmd).await?),
+            Destination::Offline { owner, receipt } => (
+                owner.get(),
+                Some(receipt),
+                command::begin_admin(&self.ordinary, cmd).await?,
+            ),
         };
         if w.fresh {
             if value.atoms() <= 0 {

@@ -140,7 +140,7 @@ impl PgStore {
         ).bind(display)
         .fetch_one(&mut *tx)
         .await?;
-        Self::provision_user(&mut tx, user).await?;
+        accounts::provision_user(&mut tx, user).await?;
         if let Some(group) = group {
             sqlx::query("INSERT INTO memberships(user_id,group_id) VALUES($1,$2)")
                 .bind(user)

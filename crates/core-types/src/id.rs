@@ -38,6 +38,7 @@ define_ids!(
     GrantId,
     GroupId,
     AccountId,
+    PlatformId,
     CapacityId,
     PriceId,
     RouteId,

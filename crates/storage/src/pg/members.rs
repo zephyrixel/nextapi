@@ -7,15 +7,20 @@ pub struct PgMembers {
 }
 
 pub struct MemberChange {
-    pub users: Vec<i64>,
-    pub revisions: Vec<i64>,
+    pub members: Vec<(UserId, i64)>,
     pub capacity: Option<i32>,
     pub rpm: Option<i32>,
-    pub groups: Option<Vec<i64>>,
+    pub groups: Option<Vec<GroupId>>,
 }
-impl PgStore {
+
+#[derive(Clone)]
+pub struct PgMemberAdmin {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgMemberAdmin {
     pub async fn create_member(&self, cmd: Command, name: String, verifier: String) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("INSERT INTO users(id,name,verifier) VALUES($1,$2,$3)")
                 .bind(w.id)
@@ -23,24 +28,29 @@ impl PgStore {
                 .bind(verifier)
                 .execute(&mut *w.tx)
                 .await?;
-            Self::provision_user(&mut w.tx, w.id).await?;
+            accounts::provision_user(&mut w.tx, w.id).await?;
         }
         w.commit().await
     }
 
     pub async fn change_members(&self, cmd: Command, change: MemberChange) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
-            let users = change.users;
+            let (users, revisions): (Vec<_>, Vec<_>) = change
+                .members
+                .into_iter()
+                .map(|(id, revision)| (id.get(), revision))
+                .unzip();
             let count=sqlx::query("WITH targets AS MATERIALIZED (
                 SELECT u.id FROM users u JOIN unnest($1::bigint[],$2::bigint[]) t(id,revision) USING(id,revision)
                 WHERE NOT u.admin AND u.enabled ORDER BY u.id FOR UPDATE OF u)
                 UPDATE users SET revision=revision+1 WHERE id IN(SELECT id FROM targets)")
-                .bind(&users).bind(change.revisions).execute(&mut *w.tx).await?.rows_affected();
+                .bind(&users).bind(revisions).execute(&mut *w.tx).await?.rows_affected();
             if count != users.len() as u64 {
                 return Err(Error::Stale);
             }
             if let Some(groups) = change.groups {
+                let groups: Vec<_> = groups.into_iter().map(GroupId::get).collect();
                 let allowed: i64 =
                     sqlx::query_scalar("SELECT count(*) FROM groups WHERE id=ANY($1)")
                         .bind(&groups)
@@ -94,7 +104,7 @@ impl PgStore {
         expected: i64,
         name: Option<String>,
     ) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let delete = name.is_none();
             sqlx::query(
@@ -115,6 +125,35 @@ impl PgStore {
                     .execute(&mut *w.tx)
                     .await?;
                 sqlx::query("UPDATE grants SET active=false,revoked=true,revision=revision+1 WHERE user_id=$1 AND NOT revoked").bind(w.id).execute(&mut *w.tx).await?;
+            }
+        }
+        w.commit().await?;
+        Ok(())
+    }
+
+    pub async fn change_rpm(&self, cmd: Command, group: GroupId, rpm: Option<i32>) -> Result<()> {
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        if w.fresh {
+            sqlx::query("UPDATE memberships SET rpm_override=$3 WHERE user_id=$1 AND group_id=$2 RETURNING id")
+                .bind(w.id).bind(group.get()).bind(rpm).fetch_one(&mut *w.tx).await?;
+        }
+        w.commit().await?;
+        Ok(())
+    }
+
+    pub async fn set_enabled(&self, cmd: Command, revision: i64, enabled: bool) -> Result<()> {
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        if w.fresh {
+            sqlx::query("UPDATE users SET enabled=$3,revision=revision+1,password_generation=password_generation+1
+                WHERE id=$1 AND revision=$2 AND NOT admin AND deleted_at IS NULL AND enabled<>$3 RETURNING id")
+                .bind(w.id).bind(revision).bind(enabled).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+            if !enabled {
+                sqlx::query("DELETE FROM sessions WHERE user_id=$1")
+                    .bind(w.id)
+                    .execute(&mut *w.tx)
+                    .await?;
+                sqlx::query("UPDATE grants SET active=false,revision=revision+1 WHERE user_id=$1 AND active")
+                    .bind(w.id).execute(&mut *w.tx).await?;
             }
         }
         w.commit().await?;

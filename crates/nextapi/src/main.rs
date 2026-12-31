@@ -16,10 +16,12 @@ use std::sync::Arc;
 #[cfg(feature = "fixtures")]
 use storage::PgHoldChanges;
 use storage::{
-    PgAdjustments, PgAdmission, PgAffiliates, PgAudit, PgCatalog, PgCommunity, PgEntitlements,
-    PgGrok, PgIdentity, PgImageStores, PgLeases, PgLedger, PgMediaJobs, PgMembers, PgOperations,
-    PgOrders, PgOutputBinding, PgOverview, PgPayments, PgRecovery, PgRefunds, PgReview,
-    PgSettlement, PgStore, RedisWaitRoom,
+    PgAdjustments, PgAdmission, PgAffiliateRules, PgAffiliates, PgAnnouncements, PgAudit,
+    PgCatalog, PgCommunity, PgDelegations, PgEntitlements, PgGrok, PgHardLimits, PgIdentity,
+    PgImageStores, PgLeases, PgLedger, PgMailTemplates, PgMediaJobs, PgMemberAdmin, PgMembers,
+    PgOperations, PgOrders, PgOutputBinding, PgOverview, PgPayments, PgPayouts, PgPersonalProfile,
+    PgProfileFields, PgPromotions, PgRecovery, PgRedemptions, PgRefunds, PgReview, PgSettlement,
+    PgStore, PgSubscriptions, PgVoucherAdmin, RedisWaitRoom,
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -46,6 +48,19 @@ impl Application {
 pub struct Application {
     deployment: Deployment,
     store: PgStore,
+    personal_profile: PgPersonalProfile,
+    mail_templates: PgMailTemplates,
+    affiliate_rules: PgAffiliateRules,
+    payouts: PgPayouts,
+    announcements: PgAnnouncements,
+    voucher_admin: PgVoucherAdmin,
+    redemptions: PgRedemptions,
+    subscriptions: PgSubscriptions,
+    hard_limits: PgHardLimits,
+    delegations: PgDelegations,
+    member_admin: PgMemberAdmin,
+    profile_fields: PgProfileFields,
+    promotions: PgPromotions,
     audit: PgAudit,
     catalog: PgCatalog,
     community: PgCommunity,

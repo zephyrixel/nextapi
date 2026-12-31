@@ -15,6 +15,9 @@
 | `pg/finish` | `PgHoldChanges`、`PgSettlement`、`PgReview`、`PgRecovery` | 扩额和复核使用普通池，在线收尾与交付确认使用结算池，到期恢复使用恢复池 |
 | `pg/ledger` | `PgAdjustments::adjust` | 复用管理命令事务，锁定授权版本，核对原流水归属。调账、分录、余额与审计同提交 |
 | `pg/command` | `Operation`、`Command`、`Write` | 已验主体提供标识、版本与来源。首次和重放均在查重前复核，管理写另查动作，MCP 按原委托和工具隔离操作号。审计与业务同提交 |
+| `pg/accounts`、`pg/members`、`pg/identity`、`pg/profiles` | `PgPersonalProfile`、`PgMemberAdmin`、`PgDelegations`、`PgProfileFields`、`PgMailTemplates` | 个人改名只作用于命令主体。成员管理和权限委派分别授权，批改时成员与预期版本成对传入。创建成员在同一事务开通钱包与容量 |
+| `pg/entitlements` | `PgSubscriptions`、`PgHardLimits` | 订阅授予和续期沿用同一订阅号，重放结果与审计指向该号。硬额度按调用授权、账号或平台锁定，重置保留原窗口 |
+| `pg/community`、`pg/promotions`、`pg/affiliates` | `PgAnnouncements`、`PgVoucherAdmin`、`PgRedemptions`、`PgPromotions`、`PgAffiliateRules`、`PgPayouts` | 发券与兑换分权，注册和直接兑换共用事务内核销。返佣转余额只入本人钱包，线下兑付另验管理权限 |
 | `pg/orders`、`pg/payments`、`pg/refunds` | `PgOrders`、`PgPayments`、`PgRefunds` | 普通池冻结报价、登记退款与派发。回调池确认到账、记录渠道结果。恢复池按动作号解冻或冲正 |
 | `pg/media`、`pg/jobs`、`pg/batch`、`pg/production` | `PgMediaJobs` | 普通池提交创建与领取。结算池锁调用和任务，复核领取、应用结果与账务。提交未知按调用号和代次核实 |
 | `read` | `calls(scope: ReadScope, filter, cursor) → Result<Page<CallView>, ReadError>` | 先按授权限制可见数据，再分页、汇总、导出。本人和管理视图显式选列 |

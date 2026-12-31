@@ -129,13 +129,13 @@ impl PgStore {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(Error::Authentication)?;
-        Self::provision_user(&mut tx, user).await?;
+        provision_user(&mut tx, user).await?;
         if let Some(code) = referral {
             sqlx::query("INSERT INTO referrals(member_id,owner_id) SELECT $1,a.owner_id FROM affiliates a JOIN users u ON u.id=a.owner_id WHERE code=$2 AND u.enabled FOR SHARE OF a,u RETURNING member_id")
             .bind(user).bind(code.trim().to_ascii_uppercase()).fetch_optional(&mut *tx).await?.ok_or(Error::Denied)?;
         }
         if let Some(code) = invitation {
-            Self::redeem_credit(&mut tx, user, code, true).await?;
+            community::redeem_credit(&mut tx, user, code, true).await?;
         }
         if let Some(code) = promotion {
             Self::award_promotion(&mut tx, user, domain, code).await?;
@@ -159,18 +159,6 @@ impl PgStore {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok(())
-    }
-
-    pub(super) async fn provision_user(tx: &mut Tx<'_>, user: i64) -> Result<()> {
-        sqlx::query("INSERT INTO wallets(owner_id) VALUES($1)")
-            .bind(user)
-            .execute(&mut **tx)
-            .await?;
-        sqlx::query("INSERT INTO capacity VALUES('user',$1,4,120)")
-            .bind(user)
-            .execute(&mut **tx)
-            .await?;
         Ok(())
     }
 
@@ -227,24 +215,6 @@ impl PgStore {
         Ok(())
     }
 
-    pub async fn rename(
-        &self,
-        cmd: Command,
-        display_name: String,
-        avatar: Option<String>,
-    ) -> Result<()> {
-        let mut w = self.begin(cmd).await?;
-        if w.fresh {
-            sqlx::query("UPDATE users SET display_name=$2,avatar=nullif(coalesce($3,avatar),'') WHERE id=$1 AND enabled RETURNING id")
-                .bind(w.command.actor)
-                .bind(display_name).bind(avatar)
-                .fetch_one(&mut *w.tx)
-                .await?;
-        }
-        w.commit().await?;
-        Ok(())
-    }
-
     pub async fn unlink_identity(
         &self,
         cmd: Command,
@@ -271,6 +241,31 @@ impl PgStore {
     }
 }
 
+#[derive(Clone)]
+pub struct PgPersonalProfile {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgPersonalProfile {
+    pub async fn rename(
+        &self,
+        cmd: Command,
+        display_name: String,
+        avatar: Option<String>,
+    ) -> Result<()> {
+        let mut w = command::begin(&self.ordinary, cmd).await?;
+        if w.fresh {
+            sqlx::query("UPDATE users SET display_name=$2,avatar=nullif(coalesce($3,avatar),'') WHERE id=$1 AND enabled RETURNING id")
+                .bind(w.command.actor)
+                .bind(display_name).bind(avatar)
+                .fetch_one(&mut *w.tx)
+                .await?;
+        }
+        w.commit().await?;
+        Ok(())
+    }
+}
+
 #[derive(sqlx::FromRow)]
 pub struct Template {
     pub event: String,
@@ -290,21 +285,25 @@ impl PgStore {
                 .await?,
         )
     }
+}
 
+#[derive(Clone)]
+pub struct PgMailTemplates {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgMailTemplates {
     pub async fn set_template(&self, cmd: Command, t: Template) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let saved = if t.revision == 0 {
-                sqlx::query("INSERT INTO mail_templates(id,event,locale,title,body) VALUES($1,$2,$3,$4,$5) RETURNING id")
+                sqlx::query_scalar("INSERT INTO mail_templates(id,event,locale,title,body) VALUES($1,$2,$3,$4,$5) RETURNING id")
                     .bind(w.id).bind(t.event).bind(t.locale).bind(t.title).bind(t.body).fetch_one(&mut *w.tx).await?
             } else {
-                sqlx::query("UPDATE mail_templates SET title=$3,body=$4,revision=revision+1 WHERE event=$1 AND locale=$2 AND revision=$5 RETURNING id")
+                sqlx::query_scalar("UPDATE mail_templates SET title=$3,body=$4,revision=revision+1 WHERE event=$1 AND locale=$2 AND revision=$5 RETURNING id")
                     .bind(t.event).bind(t.locale).bind(t.title).bind(t.body).bind(t.revision).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?
             };
-            use sqlx::Row;
-            w.id = saved.try_get("id")?;
-            sqlx::query("UPDATE operations SET result_id=$4 WHERE principal_id=$1 AND operation=$2 AND operation_id=$3")
-                .bind(w.command.actor).bind(w.command.action).bind(&w.command.operation).bind(w.id).execute(&mut *w.tx).await?;
+            w.set_result(saved).await?;
         }
         w.commit().await?;
         Ok(())
@@ -317,7 +316,7 @@ impl PgStore {
         locale: &str,
         expected: i64,
     ) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let deleted = sqlx::query(
                 "DELETE FROM mail_templates
@@ -390,4 +389,16 @@ impl PgStore {
         tx.commit().await?;
         Ok(())
     }
+}
+
+pub(super) async fn provision_user(tx: &mut Tx<'_>, user: i64) -> Result<()> {
+    sqlx::query("INSERT INTO wallets(owner_id) VALUES($1)")
+        .bind(user)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("INSERT INTO capacity VALUES('user',$1,4,120)")
+        .bind(user)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }

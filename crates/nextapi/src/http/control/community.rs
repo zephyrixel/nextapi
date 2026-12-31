@@ -1,3 +1,4 @@
+use super::state::{Announcements, Redemptions, VoucherAdmin};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope, Money, Page, Reference},
@@ -88,29 +89,29 @@ pub async fn read(
 #[utoipa::path(post,path="/api/v2/admin/announcements",operation_id="publishAnnouncement",request_body=Publish,
     params(("Idempotency-Key"=String,Header)),responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn publish(
-    State(app): State<Services>,
+    State(Announcements(announcements)): State<Announcements>,
     actor: Admin,
     headers: HeaderMap,
     Json(body): Json<Publish>,
 ) -> Result<Json<Reference>> {
-    write(app, actor, headers, None, body).await
+    write(&announcements, actor, headers, None, body).await
 }
 
 #[utoipa::path(put,path="/api/v2/admin/announcements/{id}",operation_id="editAnnouncement",request_body=Publish,
     params(("id"=String,Path),("Idempotency-Key"=String,Header),("If-Match"=String,Header)),
     responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn edit(
-    State(app): State<Services>,
+    State(Announcements(announcements)): State<Announcements>,
     actor: Admin,
     headers: HeaderMap,
     Path(id): Path<i64>,
     Json(body): Json<Publish>,
 ) -> Result<Json<Reference>> {
-    write(app, actor, headers, Some(id), body).await
+    write(&announcements, actor, headers, Some(id), body).await
 }
 
 async fn write(
-    app: Services,
+    announcements: &storage::PgAnnouncements,
     Admin(actor): Admin,
     headers: HeaderMap,
     target: Option<i64>,
@@ -122,13 +123,13 @@ async fn write(
         return Err(ErrorCode::InvalidInput);
     }
     let publication = Publication {
-        group: p.group_id.as_deref().map(id).transpose()?,
+        group: p.group_id.as_deref().map(typed_id).transpose()?,
         title: text(p.title)?,
         body: p.body,
         expires: instant(&p.expires_at)?,
         revision: rev,
     };
-    let key = app.store.publish(cmd, publication).await?;
+    let key = announcements.publish(cmd, publication).await?;
     Ok(Json(Reference {
         id: key.to_string(),
         revision: rev.unwrap_or(0).saturating_add(1).to_string(),
@@ -139,13 +140,13 @@ async fn write(
     params(("id"=String,Path),("Idempotency-Key"=String,Header),("If-Match"=String,Header)),
     responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn withdraw(
-    State(app): State<Services>,
+    State(Announcements(announcements)): State<Announcements>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
     let cmd = command(&actor, &headers, "withdraw_announcement", Some(id), &())?;
-    app.store.withdraw(cmd, revision(&headers)?).await?;
+    announcements.withdraw(cmd, revision(&headers)?).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -178,7 +179,7 @@ pub struct Redeem {
 #[utoipa::path(post,path="/api/v2/admin/vouchers",operation_id="issueVoucher",request_body=VoucherIssue,
     params(("Idempotency-Key"=String,Header)),responses((status=201,body=Voucher),(status="default",body=ErrorEnvelope)))]
 pub async fn issue(
-    State(app): State<Services>,
+    State(VoucherAdmin(vouchers)): State<VoucherAdmin>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<VoucherIssue>,
@@ -197,18 +198,17 @@ pub async fn issue(
         return Err(ErrorCode::InvalidInput);
     }
     let delivery = random_value();
-    let (key, fresh) = app
-        .store
+    let (key, fresh) = vouchers
         .issue_voucher(
             cmd,
             storage::pg::community::VoucherOffer {
                 digest: &digest(&delivery),
-                beneficiary: body.beneficiary.as_deref().map(id).transpose()?,
+                beneficiary: body.beneficiary.as_deref().map(typed_id).transpose()?,
                 amount: amount(body.amount)?,
                 expires: instant(&body.expires_at)?,
                 registration_only: body.registration_only,
                 concurrency: body.concurrency,
-                group_id: body.group_id.as_deref().map(id).transpose()?,
+                group_id: body.group_id.as_deref().map(typed_id).transpose()?,
                 days: body.days,
             },
         )
@@ -225,20 +225,20 @@ pub async fn issue(
 #[utoipa::path(delete,path="/api/v2/admin/vouchers/{id}",operation_id="revokeVoucher",
     params(("id"=String,Path),("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn revoke(
-    State(app): State<Services>,
+    State(VoucherAdmin(vouchers)): State<VoucherAdmin>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
     let cmd = command(&actor, &headers, "revoke_voucher", Some(id), &())?;
-    app.store.revoke_voucher(cmd).await?;
+    vouchers.revoke_voucher(cmd).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(post,path="/api/v2/vouchers/redeem",operation_id="redeemVoucher",request_body=Redeem,
     params(("Idempotency-Key"=String,Header)),responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn redeem(
-    State(app): State<Services>,
+    State(Redemptions(redemptions)): State<Redemptions>,
     User(actor): User,
     headers: HeaderMap,
     Json(body): Json<Redeem>,
@@ -248,7 +248,7 @@ pub async fn redeem(
     }
     let hash = digest(body.code);
     let cmd = command(&actor, &headers, "redeem_voucher", None, &hash)?;
-    let key = app.store.redeem(cmd, &hash).await?;
+    let key = redemptions.redeem(cmd, &hash).await?;
     Ok(Json(Reference {
         id: key.to_string(),
         revision: "1".into(),
@@ -368,7 +368,7 @@ pub enum VoucherBatch {
 #[utoipa::path(put,path="/api/v2/admin/vouchers/batch",operation_id="editVouchers",request_body=VoucherBatch,
  params(("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn batch(
-    State(app): State<Services>,
+    State(VoucherAdmin(vouchers)): State<VoucherAdmin>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(body): Json<VoucherBatch>,
@@ -381,7 +381,7 @@ pub async fn batch(
     if !(1..=100).contains(&keys.len()) {
         return Err(ErrorCode::InvalidInput);
     }
-    app.store.edit_vouchers(cmd, ids(&keys)?, expires).await?;
+    vouchers.edit_vouchers(cmd, ids(&keys)?, expires).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

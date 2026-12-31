@@ -1,3 +1,4 @@
+use super::state::Subscriptions;
 use crate::http::{common::*, dto::*};
 use core_types::{GroupId, SubscriptionId, UserId};
 use serde::{Deserialize, Serialize};
@@ -8,35 +9,42 @@ use utoipa::{IntoParams, ToSchema};
  params(("Idempotency-Key"=String,Header)),request_body=SubscriptionRequest,
  responses((status=201,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn grant_subscription(
-    State(app): State<Services>,
+    State(Subscriptions(subscriptions)): State<Subscriptions>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<SubscriptionRequest>,
 ) -> Result<(StatusCode, Json<Reference>)> {
     Ok((
         StatusCode::CREATED,
-        Json(assign_subscription(&app, WriteRequest::console(&actor, &headers), body).await?),
+        Json(
+            assign_subscription(
+                &subscriptions,
+                WriteRequest::console(&actor, &headers),
+                body,
+            )
+            .await?,
+        ),
     ))
 }
 
 pub(crate) async fn assign_subscription(
-    app: &Services,
+    subscriptions: &storage::PgSubscriptions,
     write: WriteRequest<'_>,
     body: SubscriptionRequest,
 ) -> Result<Reference> {
     let cmd = write.command("subscribe", None, &body)?;
     let grant = SubscriptionGrant {
-        user: id(&body.user_id)?,
-        group: id(&body.group_id)?,
+        user: typed_id(&body.user_id)?,
+        group: typed_id(&body.group_id)?,
         days: body.days,
         timezone: text(body.timezone)?,
         daily: amount(body.daily)?,
         weekly: body.weekly.map(amount).transpose()?,
         monthly: body.monthly.map(amount).transpose()?,
     };
-    let (root, revision) = app.store.subscribe(cmd, grant).await?;
+    let (root, revision) = subscriptions.subscribe(cmd, grant).await?;
     Ok(Reference {
-        id: root.to_string(),
+        id: root.get().to_string(),
         revision: revision.to_string(),
     })
 }
@@ -150,7 +158,7 @@ pub struct StatusChange {
  params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=StatusChange,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn set(
-    State(app): State<Services>,
+    State(Subscriptions(subscriptions)): State<Subscriptions>,
     Admin(actor): Admin,
     Path(plan): Path<i64>,
     headers: HeaderMap,
@@ -162,7 +170,7 @@ pub async fn set(
         "restore_subscription"
     };
     let cmd = command(&actor, &headers, action, Some(plan), &body)?;
-    app.store
+    subscriptions
         .set_subscription(cmd, id(&body.revision)?, body.revoked)
         .await?;
     Ok(StatusCode::NO_CONTENT)

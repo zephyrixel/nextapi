@@ -1,3 +1,4 @@
+use super::state::MemberAdmin;
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope, Page},
@@ -215,25 +216,31 @@ pub async fn users(
     params(("id"=String,Path),("Idempotency-Key"=String,Header),("If-Match"=String,Header)),
     responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn set_status(
-    State(app): State<Services>,
+    State(MemberAdmin(members)): State<MemberAdmin>,
     Admin(actor): Admin,
     Path(user): Path<i64>,
     headers: HeaderMap,
     Json(body): Json<UserStatus>,
 ) -> Result<StatusCode> {
-    set_member_status(&app, WriteRequest::console(&actor, &headers), user, body).await?;
+    set_member_status(
+        &members,
+        WriteRequest::console(&actor, &headers),
+        user,
+        body,
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub(crate) async fn set_member_status(
-    app: &Services,
+    members: &storage::PgMemberAdmin,
     write: WriteRequest<'_>,
     user: i64,
     body: UserStatus,
 ) -> Result<()> {
     let expected = write.revision()?;
     let cmd = write.command("user_status", Some(user), &body)?;
-    app.store.set_enabled(cmd, expected, body.enabled).await?;
+    members.set_enabled(cmd, expected, body.enabled).await?;
     Ok(())
 }
 
@@ -241,7 +248,7 @@ pub(crate) async fn set_member_status(
     params(("id"=String,Path),("group"=String,Path),("Idempotency-Key"=String,Header)),
     responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn set_rpm(
-    State(app): State<Services>,
+    State(MemberAdmin(members)): State<MemberAdmin>,
     Admin(actor): Admin,
     Path((user, group)): Path<(i64, i64)>,
     headers: HeaderMap,
@@ -253,7 +260,9 @@ pub async fn set_rpm(
         RateChange::Clear => None,
         _ => return Err(ErrorCode::InvalidInput),
     };
-    app.store.change_rpm(cmd, group, rpm).await?;
+    members
+        .change_rpm(cmd, group.try_into().map_err(|_| ErrorCode::NotFound)?, rpm)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

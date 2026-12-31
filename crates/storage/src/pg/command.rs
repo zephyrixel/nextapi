@@ -84,7 +84,7 @@ pub struct Command {
     pub(super) revision: i64,
     source: Source,
     pub(super) action: &'static str,
-    pub(super) operation: String,
+    operation: String,
     pub(super) digest: Vec<u8>,
     pub target: Option<i64>,
 }
@@ -209,6 +209,21 @@ async fn start(pool: &PgPool, command: Command, admin: bool) -> Result<Write<'st
 }
 
 impl Write<'_> {
+    /// An upsert can resolve to an existing entity instead of the allocated id.
+    pub(super) async fn set_result(&mut self, id: i64) -> Result<()> {
+        if id != self.id {
+            sqlx::query("UPDATE operations SET result_id=$4 WHERE principal_id=$1 AND operation=$2 AND operation_id=$3")
+                .bind(self.command.actor)
+                .bind(self.command.action)
+                .bind(&self.command.operation)
+                .bind(id)
+                .execute(&mut *self.tx)
+                .await?;
+            self.id = id;
+        }
+        Ok(())
+    }
+
     async fn audit(&mut self) -> Result<()> {
         if self.fresh {
             sqlx::query(

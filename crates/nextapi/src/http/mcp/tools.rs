@@ -273,14 +273,15 @@ pub(super) async fn invoke(
             let member = resource()?;
             use crate::http::control::members;
             if let Some(name) = args.get("name") {
-                members::rename_member(&app, write, member, input(name.clone())?).await?;
+                members::rename_member(&app.member_admin, write, member, input(name.clone())?)
+                    .await?;
             } else if fields.contains_key("enabled") {
-                overview::set_member_status(&app, write, member, input(args)?).await?;
+                overview::set_member_status(&app.member_admin, write, member, input(args)?).await?;
             } else {
                 let mut batch = args;
                 batch["members"] =
                     json!([{"id":member.to_string(),"revision":revision(&h)?.to_string()}]);
-                members::edit_members(&app, write, input(batch)?).await?;
+                members::edit_members(&app.member_admin, write, input(batch)?).await?;
             }
             return Ok(json!({}));
         }
@@ -345,19 +346,23 @@ pub(super) async fn invoke(
             return Ok(app.store.subscription_detail(resource()?).await?);
         }
         AdminAssignSubscription => {
-            return output(subscriptions::assign_subscription(&app, write, input(args)?).await?);
+            return output(
+                subscriptions::assign_subscription(&app.subscriptions, write, input(args)?).await?,
+            );
         }
         AdminExtendSubscription => {
             let days = input(args["days"].clone())?;
             let cmd = write.command("extend_subscription", target, &days)?;
-            app.store
+            app.subscriptions
                 .extend_subscription(cmd, revision(&h)?, days)
                 .await?;
             return Ok(json!({}));
         }
         AdminRevokeSubscription => {
             let cmd = write.command("revoke_subscription", target, &true)?;
-            app.store.set_subscription(cmd, revision(&h)?, true).await?;
+            app.subscriptions
+                .set_subscription(cmd, revision(&h)?, true)
+                .await?;
             return Ok(json!({}));
         }
         AdminGetOpsOverview => {

@@ -371,6 +371,9 @@ pub fn id(value: &str) -> Result<i64> {
         .filter(|&v| v > 0)
         .ok_or(ErrorCode::InvalidInput)
 }
+pub fn typed_id<T: TryFrom<i64, Error = core_types::IdError>>(value: &str) -> Result<T> {
+    id(value)?.try_into().map_err(Into::into)
+}
 pub fn ids(values: &[String]) -> Result<Vec<i64>> {
     values.iter().map(|s| id(s)).collect()
 }

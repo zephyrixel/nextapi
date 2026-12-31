@@ -1,3 +1,4 @@
+use super::state::{MailTemplates, SiteOrigin};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
@@ -146,15 +147,16 @@ pub async fn preview(
 #[utoipa::path(put,path="/api/v2/admin/templates",operation_id="saveTemplate",params(("Idempotency-Key"=String,Header)),request_body=MailTemplate,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn save(
-    State(app): State<Services>,
+    State(MailTemplates(templates)): State<MailTemplates>,
+    State(SiteOrigin(origin)): State<SiteOrigin>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<MailTemplate>,
 ) -> Result<StatusCode> {
     let cmd = command(&actor, &headers, "save_template", None, &body)?;
     defaults(&body.event, &body.locale)?;
-    body.render(&app.origin, "")?;
-    app.store
+    body.render(&origin, "")?;
+    templates
         .set_template(
             cmd,
             Template {
@@ -178,7 +180,7 @@ pub async fn save(
  params(("event"=String,Path),("locale"=String,Path),("Idempotency-Key"=String,Header)),request_body=RestoreTemplate,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn restore(
-    State(app): State<Services>,
+    State(MailTemplates(templates)): State<MailTemplates>,
     Admin(actor): Admin,
     Path((event, locale)): Path<(String, String)>,
     headers: HeaderMap,
@@ -198,7 +200,7 @@ pub async fn restore(
         None,
         &(event.as_str(), locale.as_str(), expected),
     )?;
-    app.store
+    templates
         .restore_template(cmd, &event, &locale, expected)
         .await?;
     Ok(StatusCode::NO_CONTENT)

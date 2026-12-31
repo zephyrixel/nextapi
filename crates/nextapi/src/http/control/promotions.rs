@@ -1,4 +1,5 @@
 use super::ListQuery;
+use super::state::Promotions;
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope, Money, Page},
@@ -145,15 +146,14 @@ pub async fn uses(
 #[utoipa::path(post,path="/api/v2/admin/promotions",operation_id="createPromotion",request_body=PromotionInput,
     params(("Idempotency-Key"=String,Header)),responses((status=201,body=super::community::Voucher),(status="default",body=ErrorEnvelope)))]
 pub async fn create(
-    State(app): State<Services>,
+    State(Promotions(promotions)): State<Promotions>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(input): Json<PromotionInput>,
 ) -> Result<(StatusCode, Json<super::community::Voucher>)> {
     let cmd = command(&actor, &h, "create_promotion", None, &input)?;
     let code = random_value();
-    let (key, fresh) = app
-        .store
+    let (key, fresh) = promotions
         .save_promotion(cmd, input.validate()?, None, &digest(&code))
         .await?;
     Ok((
@@ -168,14 +168,14 @@ pub async fn create(
 #[utoipa::path(put,path="/api/v2/admin/promotions/{id}",operation_id="editPromotion",request_body=PromotionInput,
     params(("id"=String,Path),("If-Match"=String,Header),("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn edit(
-    State(app): State<Services>,
+    State(Promotions(promotions)): State<Promotions>,
     Admin(actor): Admin,
     h: HeaderMap,
     Path(key): Path<i64>,
     Json(input): Json<PromotionInput>,
 ) -> Result<StatusCode> {
     let cmd = command(&actor, &h, "edit_promotion", Some(key), &input)?;
-    app.store
+    promotions
         .save_promotion(cmd, input.validate()?, Some(revision(&h)?), &[])
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -184,12 +184,12 @@ pub async fn edit(
 #[utoipa::path(delete,path="/api/v2/admin/promotions/{id}",operation_id="retirePromotion",
     params(("id"=String,Path),("If-Match"=String,Header),("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn retire(
-    State(app): State<Services>,
+    State(Promotions(promotions)): State<Promotions>,
     Admin(actor): Admin,
     h: HeaderMap,
     Path(key): Path<i64>,
 ) -> Result<StatusCode> {
     let cmd = command(&actor, &h, "retire_promotion", Some(key), &())?;
-    app.store.retire_promotion(cmd, revision(&h)?).await?;
+    promotions.retire_promotion(cmd, revision(&h)?).await?;
     Ok(StatusCode::NO_CONTENT)
 }

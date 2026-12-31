@@ -1,4 +1,5 @@
 use super::ListQuery;
+use super::state::Delegations;
 use crate::http::common::*;
 use crate::http::dto::*;
 use access::Actor;
@@ -471,7 +472,7 @@ async fn read(app: &Services, user: i64, id: i64) -> Result<KeyView> {
  params(("id"=String,Path),("Idempotency-Key"=String,Header),("If-Match"=String,Header)),
  request_body=Delegation,responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn set_permissions(
-    State(app): State<Services>,
+    State(Delegations(delegations)): State<Delegations>,
     Admin(actor): Admin,
     Path(id): Path<i64>,
     headers: HeaderMap,
@@ -480,10 +481,9 @@ pub async fn set_permissions(
     let expected = revision(&headers)?;
     let next = expected.checked_add(1).ok_or(ErrorCode::InvalidInput)?;
     let cmd = command(&actor, &headers, "delegate", Some(id), &(id, &body))?;
-    app.store
+    delegations
         .delegate(
             cmd,
-            id,
             expected,
             Permissions {
                 scopes: body.actions,

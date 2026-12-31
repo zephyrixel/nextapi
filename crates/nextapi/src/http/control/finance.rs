@@ -1,4 +1,6 @@
+use super::state::HardLimits;
 use crate::http::{common::*, dto::*};
+use storage::pg::entitlements::LimitScope;
 
 #[utoipa::path(get,path="/api/v2/admin/reconciliation",operation_id="reconcile",
  responses((status=200,body=Page<BalanceCheck>),(status="default",body=ErrorEnvelope)))]
@@ -116,7 +118,7 @@ pub async fn rebuild_window(
  params(("id"=String,Path),("limit"=String,Path),("Idempotency-Key"=String,Header)),
  responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn reset_account_limit(
-    State(app): State<Services>,
+    State(HardLimits(limits)): State<HardLimits>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Path((account, previous)): Path<(i64, i64)>,
@@ -128,9 +130,12 @@ pub async fn reset_account_limit(
         None,
         &(account, previous),
     )?;
-    let next = app
-        .store
-        .reset_account_limit(cmd, account, previous)
+    let next = limits
+        .reset_account_limit(
+            cmd,
+            account.try_into().map_err(|_| ErrorCode::NotFound)?,
+            previous,
+        )
         .await?;
     Ok(Json(Reference {
         id: next.to_string(),
@@ -142,21 +147,20 @@ pub async fn reset_account_limit(
  params(("Idempotency-Key"=String,Header)),request_body=HardLimit,
  responses((status=201,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn create_limit(
-    State(app): State<Services>,
+    State(HardLimits(limits)): State<HardLimits>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<HardLimit>,
 ) -> Result<(StatusCode, Json<Reference>)> {
     let cmd = command(&actor, &headers, "create_limit", None, &body)?;
-    let limit = app
-        .store
-        .add_limit(
-            cmd,
-            &body.scope_kind,
-            id(&body.scope_id)?,
-            &body.period,
-            &amount(body.ceiling)?,
-        )
+    let scope = match body.scope_kind.as_str() {
+        "invocation" => LimitScope::Invocation(typed_id(&body.scope_id)?),
+        "account" => LimitScope::Account(typed_id(&body.scope_id)?),
+        "platform" => LimitScope::Platform(typed_id(&body.scope_id)?),
+        _ => return Err(ErrorCode::InvalidInput),
+    };
+    let limit = limits
+        .add_limit(cmd, scope, &body.period, &amount(body.ceiling)?)
         .await?;
     Ok((
         StatusCode::CREATED,
