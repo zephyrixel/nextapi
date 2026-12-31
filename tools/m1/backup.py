@@ -12,7 +12,7 @@ import aiohttp
 
 from integrations import Providers, instance, random
 from verify import Console
-from lab import HOST, ROOT
+from lab import HOST, ROOT, postgres_bin
 
 
 @contextmanager
@@ -20,15 +20,11 @@ def agent(db):
     with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
         work = Path(tmp)
         options = {}
-        pg = Path(os.environ["PG_BIN"]).resolve()
+        pg = postgres_bin(work)
         if not os.getuid():
-            pg = shutil.copytree(pg.parent, work/"server", symlinks=True)/"bin"
             for tool in ("pg_dump","pg_restore","psql"):
                 if not (pg/tool).exists():
                     shutil.copy(shutil.which(tool),pg/tool)
-            for path in (pg.parent, *pg.parent.rglob("*")):
-                if not path.is_symlink():
-                    path.chmod(path.stat().st_mode | (0o055 if path.stat().st_mode & 0o100 else 0o044))
             options = dict(user="nobody",group="nogroup",extra_groups=[])
             shutil.chown(work,"nobody")
         cli = Path(shutil.copy(ROOT/"tools/backup.py",work))

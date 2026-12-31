@@ -14,6 +14,7 @@ pub struct IntegrationOptions {
     registration_terms: Option<String>,
     terms_revision: Option<String>,
     turnstile_site_key: Option<String>,
+    captcha: Option<crate::mail::challenge::Widget>,
     email_recovery: bool,
     providers: Vec<LoginOption>,
     methods: Vec<PaymentOption>,
@@ -59,7 +60,7 @@ pub async fn list(State(app): State<Services>) -> Result<Json<IntegrationOptions
                         && config.email.as_ref().is_some_and(|m| {
                             !m.config.registration_open
                                 || m.config.require_invitation
-                                || m.config.turnstile.is_some()
+                                || m.challenge_required()
                                 || m.config.registration_terms.is_some()
                         })),
             })
@@ -109,6 +110,7 @@ pub async fn list(State(app): State<Services>) -> Result<Json<IntegrationOptions
         invitation_required: mailer.is_some_and(|m| m.config.require_invitation),
         registration_terms: mailer.and_then(|m| m.config.registration_terms.clone()),
         terms_revision: mailer.and_then(|m| m.terms_revision()),
+        captcha: mailer.and_then(|m| m.captcha.as_ref()).map(|c| c.widget()),
         turnstile_site_key: mailer
             .and_then(|m| m.config.turnstile.as_ref())
             .map(|t| t.site_key.clone()),

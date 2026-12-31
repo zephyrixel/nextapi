@@ -129,13 +129,14 @@ fn mailbox<'a>(
 pub async fn request_email(
     State(app): State<Services>,
     headers: HeaderMap,
+    axum::Extension(ip): axum::Extension<std::net::IpAddr>,
     Json(body): Json<EmailRequest>,
 ) -> Result<StatusCode> {
     let (mailer, address) = mailbox(&app, &body.address, &body.purpose)?;
     if matches!(body.purpose, Purpose::Register) {
         let origin = &app.integrations().ok_or(ErrorCode::Unsatisfied)?.origin;
         if !mailer
-            .verify_signup(origin, body.challenge.as_deref())
+            .verify_signup(origin, ip, body.challenge.as_deref())
             .await
         {
             return Err(ErrorCode::Forbidden);

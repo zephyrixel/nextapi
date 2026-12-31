@@ -66,11 +66,14 @@
 
 ## 304 项核验
 
-[逐项索引](cases.md) 包含决策、旧入口、工作包、合成角色和使用方、正例、拒绝条件、预期影响及已有局部脚本。核对 739 个路由注册、66 个页面和 37 个工具的归属。补入 N19、R15、Q24、R07、R13、R16、Z05 后，75 项有局部执行样本，229 项只有验收样本。[排程](../../06-gap-plan.md#分母取舍与顺序) 沿用原始索引的 236 项。迁移字段覆盖只证明数据交接。仍缺各项真实使用方、完整行为、存量责任、承诺到期与退役凭据。签收数为零。
+[逐项索引](cases.md) 包含决策、旧入口、工作包、合成角色和使用方、正例、拒绝条件、预期影响及已有局部脚本。核对 739 个路由注册、66 个页面和 37 个工具的归属。补入 I09、F21、Z02、Z11、Z17 后，80 项有局部执行样本，224 项只有验收样本。[排程](../../06-gap-plan.md#分母取舍与顺序) 沿用原始索引的 236 项。迁移字段覆盖只证明数据交接。仍缺各项真实使用方、完整行为、存量责任、承诺到期与退役凭据。签收数为零。
 
-复验先按 HANDOFF 设置本地环境并构建 nextapi。在仓库根目录分别运行以下命令。
+复验先按[回归说明](../../07-integrations.md#回归)准备 PostgreSQL、Redis 和 Python 环境。在仓库根目录运行以下命令。迁移和交接需要启用 `fixtures` 的构件及一次性测试库。迁移另需旧版可执行文件，矩阵比对需 Go 和解包的旧版源码。
 
 ```sh
+set -e
+export LEGACY_BIN="$PWD/target/m0/legacy"
+cargo build --locked -p nextapi --features fixtures
 python3 tools/m1/migrate.py
 python3 tools/m1/handover.py
 python3 tools/m0/matrix.py --legacy-tree target/m0/old

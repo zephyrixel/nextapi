@@ -40,6 +40,7 @@ class Provider(Upstream):
     problem = None
     directory = True
     plan = "plus"
+    reported_account = None
     image_count = 0
 
     def config(self, origin):
@@ -94,7 +95,7 @@ class Provider(Upstream):
             if self.problem == "timeout":
                 await asyncio.sleep(12)
             assert request.headers["chatgpt-account-id"] == self.subject
-            return web.json_response(dict(account_id=self.subject, plan_type=self.plan,
+            return web.json_response(dict(account_id=self.reported_account or self.subject, plan_type=self.plan,
                                      rate_limit=dict(primary_window=dict(used_percent=98))),
                                      status=200 if self.directory else 503)
         if path == "/v1/images/edits":
@@ -187,11 +188,18 @@ async def operations(mock, admin, buyer, db, user):
     group = str(PUBLIC_GROUP)
     account = (await admin.api("admin/accounts", dict(name="provider", platform="openai", access_mode="oauth",
                 group_ids=[group], capacity=2, enabled=True, cost_multiplier="0.5"), status=201))["id"]
+    mock.reported_account = random()
+    await authorize(mock, admin, "openai", "account", account=account, status=403)
+    mock.reported_account = None
     mock.plan = "team"
     await authorize(mock, admin, "openai", "account", account=account, status=403)
     assert not db.execute("SELECT 1 FROM account_authorizations WHERE account_id=%s", (account,)).fetchone()
+    assert not db.execute("SELECT 1 FROM account_authorizations WHERE account_id=%s", (account,)).fetchone()
     mock.plan = "plus"
     await authorize(mock, admin, "openai", "account", account=account)
+    assert db.execute("SELECT provider FROM account_authorizations WHERE account_id=%s", (account,)).fetchone() == ("openai",)
+    exported = json.dumps(await admin.api("admin/resources"))
+    assert all(value not in exported for value in (mock.subject, mock.access, mock.refresh))
     path = "admin/accounts/"+account
     await admin.api(path+"/health", {})
     monitor = await admin.api(path+"/monitor")

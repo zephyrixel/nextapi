@@ -3019,6 +3019,7 @@ export interface components {
             unauthorized: number;
         };
         IntegrationOptions: {
+            captcha?: null | components["schemas"]["Widget"];
             email_recovery: boolean;
             email_registration: boolean;
             enabled: boolean;
@@ -3844,6 +3845,8 @@ export interface components {
             amount: components["schemas"]["Tender"];
             reason: string;
         };
+        /** @enum {string} */
+        Region: "cn" | "sgp";
         ReportDelivery: {
             /** Format: int32 */
             attempts: number;
@@ -4232,6 +4235,17 @@ export interface components {
             booked: string;
             currency: string;
             held: string;
+        };
+        Widget: {
+            app_id: string;
+            /** @enum {string} */
+            provider: "tencent";
+        } | {
+            prefix: string;
+            /** @enum {string} */
+            provider: "aliyun";
+            region: components["schemas"]["Region"];
+            scene_id: string;
         };
         WindowCheck: {
             dimension: string;

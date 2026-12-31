@@ -26,6 +26,7 @@ def build(name, modify=None, *, source=ROOT):
         with (directory/"crates/nextapi/Cargo.toml").open("a") as manifest:
             print(f'\n[[bin]]\nname = "lab-{name}"\npath = "src/main.rs"',file=manifest)
         subprocess.run(["cargo", "build", "--locked", "--offline", "--release", "-p", "nextapi",
+                        "--features", "fixtures",
                         "--bin", f"lab-{name}", "--target-dir", str(ROOT/"target")], cwd=directory, check=True)
         shutil.copy(ROOT/f"target/release/lab-{name}", OUT/name)
 

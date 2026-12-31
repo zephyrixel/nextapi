@@ -32,6 +32,27 @@ def deployment(binary, env, db):
     assert version["embedded_web"] and version["version"]
     schema = db.execute("SELECT max(version) FROM _sqlx_migrations").fetchone()[0]
     assert version["schema"] == schema
+
+    def release(ready, preflight):
+        report = json.loads(subprocess.check_output([binary, "releases", candidate], env=env))
+        assert report == dict(current=version, candidates=[dict(path=str(candidate),
+            direction="same", release=version, preflight=preflight, ready=ready)])
+
+    release(True, "initialized")
+    first, checksum = db.execute("SELECT version, checksum FROM _sqlx_migrations ORDER BY version LIMIT 1").fetchone()
+    db.execute("UPDATE _sqlx_migrations SET checksum=' ' WHERE version=%s", (first,))
+    try:
+        release(False, "incompatible schema")
+    finally:
+        db.execute("UPDATE _sqlx_migrations SET checksum=%s WHERE version=%s", (checksum, first))
+    # Only a contiguous prefix can be upgraded by init. A hole is incompatible.
+    db.execute("CREATE TEMP TABLE saved_migrations AS TABLE _sqlx_migrations")
+    for missing, status in ((first, "incompatible schema"), (schema, "init required")):
+        db.execute("DELETE FROM _sqlx_migrations WHERE version=%s", (missing,))
+        try:
+            release(False, status)
+        finally:
+            db.execute("INSERT INTO _sqlx_migrations SELECT * FROM saved_migrations WHERE version=%s", (missing,))
     config = Path(env["NEXTAPI_INTEGRATIONS"])
     original = config.read_text()
     invalid = json.loads(original)
@@ -45,7 +66,7 @@ def deployment(binary, env, db):
     # Simulate a newer release in the disposable database before workers start.
     db.execute("""INSERT INTO _sqlx_migrations(version, description, success, checksum, execution_time)
                   VALUES (%s, 'future', true, %s, 0)""", (schema+1, bytes(48)))
-    assert subprocess.check_output([candidate, "preflight"], env=env).strip() == b"incompatible schema"
+    release(False, "incompatible schema")
     refused = subprocess.run([candidate, "serve"], env=env, capture_output=True, timeout=8)
     assert refused.returncode != 0 and b"incompatible schema" in refused.stderr
     db.execute("DELETE FROM _sqlx_migrations WHERE version=%s", (schema+1,))

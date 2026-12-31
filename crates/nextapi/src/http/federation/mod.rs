@@ -268,7 +268,7 @@ pub async fn callback(
                         && config.email.as_ref().is_some_and(|m| {
                             !m.config.registration_open
                                 || m.config.require_invitation
-                                || m.config.turnstile.is_some()
+                                || m.challenge_required()
                                 || m.config.registration_terms.is_some()
                         })))
             {

@@ -115,16 +115,25 @@ impl PgStore {
         if empty {
             return Ok(Installation::Empty);
         }
-        let latest = MIGRATIONS.iter().next_back().ok_or(Error::Unavailable)?;
-        let (compatible, installed): (bool, bool) = sqlx::query_as(
-            "SELECT NOT EXISTS(SELECT FROM _sqlx_migrations
-             WHERE version>$1 OR NOT success OR (version=$1 AND checksum<>$2)),
-             EXISTS(SELECT FROM installation) AND EXISTS(SELECT FROM _sqlx_migrations WHERE version=$1)",
+        // A rollback is safe only for an exact prefix of this binary's migrations.
+        // Checking the last checksum alone misses gaps and earlier divergent changes.
+        let applied: Vec<(i64, bool, Vec<u8>)> = sqlx::query_as(
+            "SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version",
         )
-        .bind(latest.version)
-        .bind(latest.checksum.as_ref())
-        .fetch_one(&self.ordinary)
+        .fetch_all(&self.ordinary)
         .await?;
+        let mut expected = MIGRATIONS.iter();
+        let compatible = applied.iter().all(|(version, success, checksum)| {
+            *success
+                && expected
+                    .next()
+                    .is_some_and(|m| m.version == *version && m.checksum.as_ref() == checksum)
+        });
+        let installed = compatible
+            && expected.next().is_none()
+            && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM installation)")
+                .fetch_one(&self.ordinary)
+                .await?;
         Ok(if !compatible {
             Installation::Incompatible
         } else if installed {

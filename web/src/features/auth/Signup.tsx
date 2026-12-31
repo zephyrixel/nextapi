@@ -7,13 +7,15 @@ import { Field } from '../../shared/ui/Field'
 import { Input } from '@/shared/ui/primitives/input'
 import { RequestStatus } from '../../shared/ui/RequestStatus'
 
+import { Challenge } from './Challenge'
+
 interface Turnstile {
   render(node: HTMLElement, options: { sitekey: string; action: string; size: string }): string
   remove(id: string): void
 }
 declare global { interface Window { turnstile?: Turnstile } }
 
-function Challenge({ siteKey }: { siteKey: string }) {
+function TurnstileChallenge({ siteKey }: { siteKey: string }) {
   const { t } = useTranslation('auth')
   const root = useRef<HTMLDivElement>(null)
   const [failed, setFailed] = useState(false)
@@ -83,6 +85,7 @@ export function Signup({ address, options, attempt }: { address: string; options
         <input type="checkbox" name="terms" value={options.terms_revision ?? ''} required /> {t('accept')}
       </label>
     </>}
-    {options.turnstile_site_key && <Challenge key={attempt} siteKey={options.turnstile_site_key} />}
+    {options.captcha && <Challenge key={attempt} widget={options.captcha} />}
+    {options.turnstile_site_key && <TurnstileChallenge key={attempt} siteKey={options.turnstile_site_key} />}
   </>
 }

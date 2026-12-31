@@ -44,6 +44,9 @@
 - `require_invitation` 默认关闭。管理员在 `/admin/vouchers` 签发注册专用兑换码，不指定受益人。匿名 POST 到 `/api/v2/email/invitations/check` 只返回有效邀请的 USD 金额。申请邮件时校验邀请，确认注册时在同一事务创建用户、核销、记账、记录同意版本及分组。预检不占用名额，期间失效的邀请无法入账。普通余额兑换与注册邀请不能混用。
 - 注册优惠独立于邀请。`/api/v2/admin/promotions` 管理有效期、域名、赠额与次数，`/api/v2/email/promotions/check` 只做预检。确认注册时在同一事务复核、记账并保存使用版本，退役保留历史。交付值仅首次创建返回。
 - `registration_terms` 可配置 1 至 32768 字节的非空白纯文本。`/api/v2/public/integrations` 提供正文及其 UTF-8 SHA-256 摘要 `terms_revision`。用户勾选同意后，确认注册须提交该版本。页面刷新到新版本时取消旧勾选，版本不符需重新阅读确认。所有副本保持内容一致，运营方留存每版正文，数据库只存用户、版本和同意时间。
+- 一个站点最多选择一种注册挑战。腾讯或阿里在 `email.captcha` 选择 `provider`，与 `turnstile` 互斥，使用公网 HTTPS 站点。浏览器仅获得挂件所需的公开字段，邮件注册仍经同一接口提交一次性 `challenge`。拒绝后须重新完成挑战。后台与浏览器都需允许所选服务商的网络访问。
+  - `tencent` 使用 `app_id`、`app_secret_key`、`secret_id` 和 `secret_key`。使用腾讯 Web 验证码，在反向代理后按本站受信代理配置提供真实客户端地址。后端仅接受核查业务码 1。
+  - `aliyun` 使用 `region`（`cn` 或 `sgp`）、`prefix`、`scene_id`、`access_key_id` 和 `access_key_secret`。前后端地域、验证场景与控制台保持一致。服务端调用 VerifyIntelligentCaptcha，要求 API 和挑战均成功。
 - `turnstile` 可选，含 `site_key` 和 `secret`。仅公开站点标识。正式站点固定使用 Cloudflare Siteverify，需允许浏览器加载其验证组件。回环站点须另设仅回环的 `verify_url`。POST 到 `/api/v2/email/requests` 时提交一次性 `challenge`，服务端须收到成功结果、匹配站点主机及 `register` 动作才会排队，成功响应为空的 202。失败后重新完成挑战。恢复密码不要求邀请、协议或注册挑战。
 - 通过 `/register`、`/recovery` 输入邮件码，十分钟有效，同邮箱同用途一分钟内不重发。队列在数据库中仅存校验摘要和加密待发正文，发送确认后移除密文。每两秒最多领取八条，失败退避，最多五次。旧领取者不能清除新任务。未经验证不会建号。改密、重置与退出全部设备会使旧会话、旧密码校验结果和待确认登录失效。
 - `/profile` 可改显示名和解绑。只剩一个可用外部登录且没有本地密码时拒绝解绑。停用普通用户会撤销全部会话、停用现有调用凭证，恢复用户不自动恢复这些凭证。管理员不能通过此入口停用管理员。
@@ -155,9 +158,13 @@ GET `/v1/usage` 使用和推理相同的调用凭证，不接受查询参数。�
 
 代理部署需单独启用 [备份源和任务领取](../deploy/README.md#备份源)。面板仅显示本机安装对应来源的面板任务。原有定时备份、手工备份和副本管理仍使用运维工具。
 
+## SMTP 试投
+
+可在 `email.smtp` 配置 `host`、`username`、`password`、`from`、`recipient`。默认使用 465 端口的隐式 TLS，`port` 可指定其他隐式 TLS 端口，`ca_certificate` 可添加私有 CA 的 PEM 证书，仍校验服务名。管理员调用 `POST /api/v2/admin/mail/probe`，`deliver` 为假时只连通并认证，为真时向固定收件人发送一封测试邮件。试投独立于邮件队列，队列继续通过现有 HTTP 邮件服务投递。
+
 ## 回归
 
-安装 Rust、Bun、Playwright Chromium、PostgreSQL、Redis，Python 依赖见 [requirements.txt](../tools/m0/requirements.txt)，需 aiohttp、psycopg 和 cryptography。设置 `PG_BIN` 为 PostgreSQL 可执行目录、`REDIS_BIN` 为 Redis 服务端路径，使用可启动本地临时进程的环境。脚本创建隔离库，不读取线上业务数据。
+安装 Rust、Bun、Playwright Chromium、PostgreSQL、Redis，Python 依赖见 [requirements.txt](../tools/m0/requirements.txt)，SMTP 回环另需 OpenSSL。设置 `PG_BIN` 为 PostgreSQL 可执行目录、`REDIS_BIN` 为 Redis 服务端路径，使用可启动本地临时进程的环境。脚本创建隔离库，不读取线上业务数据。
 
 ```sh
 set -e
@@ -178,13 +185,23 @@ python3 tools/m0/postgres.py
   bun run measure production
 )
 cargo build --locked -p nextapi --features embed-web
-for suite in integrations members p1 continuity inference boundaries backup workspace browser p2 adaptation; do
+for suite in integrations members p1 continuity inference boundaries backup submission workspace browser p2 adaptation p3; do
   python3 "tools/m1/$suite.py" || exit 1
 done
 ```
 
-生成前端契约会调用 Cargo 默认构建。先完成 Web 检查，再构建嵌入式服务。运行回环期间不要覆盖同一个 `target/debug/nextapi`。前八套对应 [P1](05-implementation/m5/p1.md)，最后两套覆盖 [P2](05-implementation/m5/p2.md)。在可创建临时系统服务的 Linux 测试机另跑 `python3 tools/m1/deployment.py`，需 systemd、OpenSSL、Nginx，可用 `NGINX` 指定程序路径。`members.py` 跨动态口令时间步核对失效与重放，`p1.py` 等待实际调度和超时，`continuity.py` 核对历史归属与结算。`workspace.py` 和 `browser.py` 驱动嵌入页面，回读独立库核对注册、协议与赠额、工作台、调用凭证、分组账号、价格、订阅和兑换。注册挑战的成功与拒绝由 `integrations.py` 对回环 Siteverify 校验，浏览器另验外部组件不可加载时无法发信。
+生成前端契约会调用 Cargo 默认构建。先完成 Web 检查，再构建嵌入式服务。运行回环期间不要覆盖同一个 `target/debug/nextapi`。截至 browser 的用例对应 [P1](05-implementation/m5/p1.md)，p2 与 adaptation 覆盖 [P2](05-implementation/m5/p2.md)，p3 另验专项操作。容器检查见[部署说明](../deploy/README.md#容器和入口)。在可创建临时系统服务的 Linux 测试机另跑 `python3 tools/m1/deployment.py`，需 systemd、OpenSSL、Nginx，可用 `NGINX` 指定程序路径。`members.py` 跨动态口令时间步核对失效与重放，`p1.py` 等待实际调度和超时，`continuity.py` 核对历史归属与结算。`workspace.py` 和 `browser.py` 驱动嵌入页面，回读独立库核对注册、协议与赠额、工作台、调用凭证、分组账号、价格、订阅和兑换。注册挑战的成功与拒绝由 `integrations.py` 对回环 Siteverify 校验，浏览器另验外部组件不可加载时无法发信。
 
-历史回环夹具需要显式 `cargo build -p nextapi --features fixtures`，只在独立测试库使用。默认二进制、生产 OpenAPI 与主页均不提供模拟收款或模型服务。
+历史回环只在独立测试库使用。默认二进制、生产 OpenAPI 与主页均不提供模拟收款或模型服务。等上面的嵌入版测试结束后再切换构件。网络分区用例另需 `socat`，旧版迁移与 304 项矩阵比对见 [M5 复验步骤](05-implementation/m5/README.md#304-项核验)。
+
+```sh
+set -e
+cargo build --locked -p nextapi --features fixtures
+for suite in verify reservation streams protocol segments media finance operations collections_lab long_stream failover; do
+  python3 "tools/m1/$suite.py"
+done
+python3 tools/m1/failover.py --partition
+cargo build --locked -p nextapi --features embed-web
+```
 
 本地证据覆盖授权跨站回调、版本确认与只读审计、调用凭证自查、停机交接、模型列表、原生 Responses、Chat 与 Messages、输入计数、真实 HTTP 流结束及断流处置、三家上游换码、手动及临期刷新、轮换、竞争、撤销后旧代拒写，三种身份及错绑、重放，五渠道创建和签名回调、篡改、Stripe 主动查单和部分退款、收银页面回读。未验证生产应用准入、真实收银页面或每种退款方言。测试脚本通过不等于完成 m5 签收。

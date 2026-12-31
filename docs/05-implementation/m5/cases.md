@@ -1,6 +1,6 @@
 # 304 项逐项核验索引
 
-共 304 项，保留 193，简化 93，删除 18。其中 75 项附局部执行用例，另 229 项列既定验收样本。原索引附脚本的有 68 项。证据与缺口见 [P1 的 84 项记录](p1.md)和 [P2 的 85 项记录](p2.md)。
+共 304 项，保留 193，简化 93，删除 18。其中 98 项附局部执行用例，另 206 项列既定验收样本。原索引附脚本的有 68 项。证据与缺口见 [P1 的 84 项记录](p1.md)和 [P2 的 85 项记录](p2.md)。
 
 编号链接旧入口，工作包链接责任模块。使用方和正反例均来自合成样本。迁移脚本只验证所列字段的逐行交接。最后一列是可复验的部分行为。各项的存量使用方、完整语义及退役证据仍须逐项核实，均未签收。
 
@@ -26,9 +26,9 @@
 | [I06](../../03-feature-matrix.md#L65) | 登录二次验证、动态口令配置、验证渠道、启停、敏感操作再次验证 | 保留 | [4A](../coverage.md#L16) | 申请人 · 登录页/身份回调 | [完成第二步 / 过期步骤](../m0/cases.txt#L22) | 未通过不签发 | 待补 |
 | [I07](../../03-feature-matrix.md#L66) | 通行密钥登录、注册、列表、改名、删除 | 保留 | [4A](../coverage.md#L16) | 申请人 · 登录页/身份回调 | [匹配站点验证 / 站点不符](../m0/cases.txt#L23) | 绑定到正确主体 | 待补 |
 | [I08](../../03-feature-matrix.md#L67) | 会话绑定、登录限速、无效鉴权滥用限制 | 保留 | [1A](../coverage.md#L15) | 申请人 · 登录页/身份回调 | [刷新会话 / 撤销后刷新](../m0/cases.txt#L24) | 旧代次失效 | 待补 |
-| [I09](../../03-feature-matrix.md#L68) | Turnstile、腾讯与阿里验证码 | 简化 | [4A](../coverage.md#L16) | 申请人 · 登录页/身份回调 | [完成站点挑战 / 重复挑战](../m0/cases.txt#L25) | 一次通过 | 待补 |
-| [I10](../../03-feature-matrix.md#L69) | GitHub、Google 登录、回调和完成注册 | 保留 | [4A](../coverage.md#L16) | 申请人 · 登录页/身份回调 | [GitHub回调 / 归属冲突](../m0/cases.txt#L26) | 不自动合并 | 待补 |
-| [I11](../../03-feature-matrix.md#L70) | LinuxDo 登录、绑定、补注册、绑定登录与新建 | 保留 | [4A](../coverage.md#L16) | 申请人 · 登录页/身份回调 | [LinuxDo回调 / 流程过期](../m0/cases.txt#L27) | 绑定已确认账户 | 待补 |
+| [I09](../../03-feature-matrix.md#L68) | Turnstile、腾讯与阿里验证码 | 简化 | [4A](../coverage.md#L16) | 申请人 · 登录页/身份回调 | [完成站点挑战 / 重复挑战](../m0/cases.txt#L25) | 一次通过 | [integrations](../../../tools/m1/integrations.py)、[browser](../../../tools/m1/browser.py) |
+| [I10](../../03-feature-matrix.md#L69) | GitHub、Google 登录、回调和完成注册 | 保留 | [4A](../coverage.md#L16) | 申请人 · 登录页/身份回调 | [GitHub回调 / 归属冲突](../m0/cases.txt#L26) | 不自动合并 | [integrations](../../../tools/m1/integrations.py) |
+| [I11](../../03-feature-matrix.md#L70) | LinuxDo 登录、绑定、补注册、绑定登录与新建 | 保留 | [4A](../coverage.md#L16) | 申请人 · 登录页/身份回调 | [LinuxDo回调 / 流程过期](../m0/cases.txt#L27) | 绑定已确认账户 | [integrations](../../../tools/m1/integrations.py) |
 | [I12](../../03-feature-matrix.md#L71) | 微信开放平台、公众号、移动端登录及绑定 | 简化 | [4A](../coverage.md#L16) | 申请人 · 登录页/身份回调 | [微信回调 / 同名异主体](../m0/cases.txt#L28) | 保持身份隔离 | 待补 |
 | [I13](../../03-feature-matrix.md#L72) | OIDC 发现、登录、绑定、身份字段映射、补注册 | 保留 | [4A](../coverage.md#L16) | 申请人 · 登录页/身份回调 | [OIDC发现 / 签发方不符](../m0/cases.txt#L29) | 限定回调来源 | 待补 |
 | [I14](../../03-feature-matrix.md#L73) | 钉钉登录、企业范围、补邮箱、创建或绑定、组织属性同步 | 简化 | [4A](../coverage.md#L16) | 申请人 · 登录页/身份回调 | [钉钉登录 / 未允许组织](../m0/cases.txt#L30) | 记录组织归属 | 待补 |
@@ -112,9 +112,9 @@
 | [H17](../../03-feature-matrix.md#L167) | 自定义声音创建、列表、试听、详情、修改、删除 | 简化 | [3B](../coverage.md#L33) | 资源所有者 · 媒体客户端/任务页 | [创建声音 / 声音归属冲突](../m0/cases.txt#L114) | 保存授权范围 | 待补 |
 | [H18](../../03-feature-matrix.md#L168) | Grok 实时语音 | 保留 | [3B](../coverage.md#L33) | 资源所有者 · 媒体客户端/任务页 | [实时语音 / 断线重复完成](../m0/cases.txt#L115) | 单次结算 | 待补 |
 | [H19](../../03-feature-matrix.md#L169) | 图片与大文件大小限制、图片独立并发、结果格式与存储 | 保留 | [3B](../coverage.md#L32) | 资源所有者 · 媒体客户端/任务页 | [限内分片 / 超限分片](../m0/cases.txt#L116) | 释放临时占用 | 待补 |
-| [F01](../../03-feature-matrix.md#L179) | Anthropic、Claude Messages、缓存与客户端能力 | 保留 | [3A](../coverage.md#L34) | 账号管理员 · 平台目录/连接器 | [Messages模型 / 不支持工具](../m0/cases.txt#L118) | 发布能力集 | 待补 |
-| [F02](../../03-feature-matrix.md#L180) | OpenAI 及兼容端点、Codex、模型目录、工具与实时 | 保留 | [3A](../coverage.md#L34) | 账号管理员 · 平台目录/连接器 | [兼容端点 / 缺必需方向](../m0/cases.txt#L119) | 原生方向独立 | 待补 |
-| [F03](../../03-feature-matrix.md#L181) | Gemini 原生、CLI、兼容入口、层级配额和 Vertex | 保留 | [3A](../coverage.md#L34) | 账号管理员 · 平台目录/连接器 | [Gemini模型 / 不支持动作](../m0/cases.txt#L120) | 明确动作范围 | 待补 |
+| [F01](../../03-feature-matrix.md#L179) | Anthropic、Claude Messages、缓存与客户端能力 | 保留 | [3A](../coverage.md#L34) | 账号管理员 · 平台目录/连接器 | [Messages模型 / 不支持工具](../m0/cases.txt#L118) | 发布能力集 | [inference](../../../tools/m1/inference.py) |
+| [F02](../../03-feature-matrix.md#L180) | OpenAI 及兼容端点、Codex、模型目录、工具与实时 | 保留 | [3A](../coverage.md#L34) | 账号管理员 · 平台目录/连接器 | [兼容端点 / 缺必需方向](../m0/cases.txt#L119) | 原生方向独立 | [inference](../../../tools/m1/inference.py) |
+| [F03](../../03-feature-matrix.md#L181) | Gemini 原生、CLI、兼容入口、层级配额和 Vertex | 保留 | [3A](../coverage.md#L34) | 账号管理员 · 平台目录/连接器 | [Gemini模型 / 不支持动作](../m0/cases.txt#L120) | 明确动作范围 | [inference](../../../tools/m1/inference.py) |
 | [F04](../../03-feature-matrix.md#L182) | Antigravity 的 Claude 与 Gemini、专属和混合调度 | 简化 | [3A](../coverage.md#L34) | 账号管理员 · 平台目录/连接器 | [多协议模型 / 无转换方向](../m0/cases.txt#L121) | 仅列可用方向 | 待补 |
 | [F05](../../03-feature-matrix.md#L183) | Grok 文本、目录、搜索、图片、视频、音频、实时 | 保留 | [3B](../coverage.md#L35) | 账号管理员 · 平台目录/连接器 | [Grok媒体 / 团队无资格](../m0/cases.txt#L122) | 能力分层 | 待补 |
 | [F06](../../03-feature-matrix.md#L184) | Kimi 按量和 Coding 模式 | 保留 | [3A](../coverage.md#L34) | 账号管理员 · 平台目录/连接器 | [Kimi两种计划 / 混用限额](../m0/cases.txt#L123) | 分开计量 | 待补 |
@@ -128,17 +128,17 @@
 | [F14](../../03-feature-matrix.md#L192) | Ollama Cloud 两种额度模式及自适应协议 | 保留 | [3A](../coverage.md#L34) | 账号管理员 · 平台目录/连接器 | [云端模型 / 禁用模型](../m0/cases.txt#L131) | 公开能力匹配 | 待补 |
 | [F15](../../03-feature-matrix.md#L193) | 自定义上游、直接调用凭证、OAuth 与服务身份 | 保留 | [3A](../coverage.md#L34) | 账号管理员 · 平台目录/连接器 | [自定义上游 / 未声明必需能力](../m0/cases.txt#L132) | 只发布显式能力 | 待补 |
 | [F16](../../03-feature-matrix.md#L194) | Bedrock 签名、模型映射和事件流 | 保留 | [3A](../coverage.md#L34) | 账号管理员 · 平台目录/连接器 | [标准托管接入 / 缺少区域](../m0/cases.txt#L133) | 不输出授权材料 | 待补 |
-| [F17](../../03-feature-matrix.md#L195) | Anthropic 标准授权链接与授权码交换 | 保留 | [3A](../coverage.md#L34) | 账号管理员 · 平台目录/连接器 | [授权回调 / 来源不匹配](../m0/cases.txt#L134) | 绑定一次 | 待补 |
+| [F17](../../03-feature-matrix.md#L195) | Anthropic 标准授权链接与授权码交换 | 保留 | [3A](../coverage.md#L34) | 账号管理员 · 平台目录/连接器 | [授权回调 / 来源不匹配](../m0/cases.txt#L134) | 绑定一次 | [integrations](../../../tools/m1/integrations.py) |
 | [F18](../../03-feature-matrix.md#L196) | 专用一次性设置授权的创建和交换 | 简化 | [3A](../coverage.md#L34) | 账号管理员 · 平台目录/连接器 | [设置授权 / 已消费流程](../m0/cases.txt#L135) | 不重复创建 | 待补 |
 | [F19](../../03-feature-matrix.md#L197) | Cookie 代登录及由此换取授权 | 删除 | [5B](../coverage.md#L76) | 账号管理员 · 平台目录/连接器 | [标准重绑 / 旧代登录](../m0/cases.txt#L136) | 解除旧关联 | 待补 |
-| [F20](../../03-feature-matrix.md#L198) | OpenAI 授权、交换、刷新、按账号刷新与建号 | 保留 | [3A](../coverage.md#L36) | 账号管理员 · 平台目录/连接器 | [授权刷新 / 并发过期刷新](../m0/cases.txt#L137) | 单写新版本 | 待补 |
-| [F21](../../03-feature-matrix.md#L199) | 通过 Codex 专用个人授权建号 | 简化 | [3A](../coverage.md#L36) | 账号管理员 · 平台目录/连接器 | [绑定个人计划 / 组织不符](../m0/cases.txt#L138) | 保持账号范围 | 待补 |
+| [F20](../../03-feature-matrix.md#L198) | OpenAI 授权、交换、刷新、按账号刷新与建号 | 保留 | [3A](../coverage.md#L36) | 账号管理员 · 平台目录/连接器 | [授权刷新 / 并发过期刷新](../m0/cases.txt#L137) | 单写新版本 | [integrations](../../../tools/m1/integrations.py) |
+| [F21](../../03-feature-matrix.md#L199) | 通过 Codex 专用个人授权建号 | 简化 | [3A](../coverage.md#L36) | 账号管理员 · 平台目录/连接器 | [绑定个人计划 / 组织不符](../m0/cases.txt#L138) | 保持账号范围 | [p1](../../../tools/m1/p1.py) |
 | [F22](../../03-feature-matrix.md#L200) | 导入现成 Codex 会话 | 删除 | [5B](../coverage.md#L76) | 账号管理员 · 平台目录/连接器 | [重新授权 / 导入现有会话](../m0/cases.txt#L139) | 清理旧关联 | 待补 |
 | [F23](../../03-feature-matrix.md#L201) | OpenAI 配额读取和刷新 | 保留 | [3A](../coverage.md#L36) | 账号管理员 · 平台目录/连接器 | [读取配额 / 过期快照](../m0/cases.txt#L140) | 标记采样时点 | 待补 |
 | [F24](../../03-feature-matrix.md#L202) | 上游手工额度重置、Claude 重置权益查询和兑换 | 简化 | [3A](../coverage.md#L36) | 账号管理员 · 平台目录/连接器 | [确认重置 / 未确认操作](../m0/cases.txt#L141) | 审计变更 | 待补 |
 | [F25](../../03-feature-matrix.md#L203) | 自动消耗上游额度重置权益 | 删除 | [5B](../coverage.md#L77) | 账号管理员 · 平台目录/连接器 | [人工确认 / 自动重置](../m0/cases.txt#L142) | 无自动消耗 | 待补 |
 | [F26](../../03-feature-matrix.md#L204) | 上游推荐资格刷新与发邀请 | 删除 | [5B](../coverage.md#L77) | 账号管理员 · 平台目录/连接器 | [跳转供应商邀请 / 后台代邀](../m0/cases.txt#L143) | 不产生邀请 | 待补 |
-| [F27](../../03-feature-matrix.md#L205) | Gemini 授权链接、交换、授权能力检测 | 保留 | [3A](../coverage.md#L36) | 账号管理员 · 平台目录/连接器 | [Gemini授权 / 回调过期](../m0/cases.txt#L144) | 绑定唯一来源 | 待补 |
+| [F27](../../03-feature-matrix.md#L205) | Gemini 授权链接、交换、授权能力检测 | 保留 | [3A](../coverage.md#L36) | 账号管理员 · 平台目录/连接器 | [Gemini授权 / 回调过期](../m0/cases.txt#L144) | 绑定唯一来源 | [integrations](../../../tools/m1/integrations.py) |
 | [F28](../../03-feature-matrix.md#L206) | Antigravity 授权、交换、刷新和默认模型映射 | 简化 | [3A](../coverage.md#L36) | 账号管理员 · 平台目录/连接器 | [授权后刷新 / 重复回调](../m0/cases.txt#L145) | 只写一次 | 待补 |
 | [F29](../../03-feature-matrix.md#L207) | Grok 授权能力、链接、交换、刷新、建号、核对和运行自检 | 简化 | [3A](../coverage.md#L36) | 账号管理员 · 平台目录/连接器 | [Grok接入 / 授权能力不足](../m0/cases.txt#L146) | 屏蔽不可用功能 | 待补 |
 | [F30](../../03-feature-matrix.md#L208) | Grok 密码代登录、现成 SSO 会话校验或转换 | 删除 | [5B](../coverage.md#L76) | 账号管理员 · 平台目录/连接器 | [重新绑定 / 旧代登录](../m0/cases.txt#L147) | 关闭旧入口 | 待补 |
@@ -147,15 +147,15 @@
 | [F33](../../03-feature-matrix.md#L211) | Ollama Cloud 用量策略、读取、自动和手动刷新 | 简化 | [3A](../coverage.md#L36) | 账号管理员 · 平台目录/连接器 | [同步云端额度 / 过期数据](../m0/cases.txt#L150) | 显示时点 | 待补 |
 | [F34](../../03-feature-matrix.md#L212) | 保存及移除 Ollama Cloud 网页会话 | 删除 | [5B](../coverage.md#L76) | 账号管理员 · 平台目录/连接器 | [迁移授权 / 旧会话导入](../m0/cases.txt#L151) | 停止旧刷新 | 待补 |
 | [F35](../../03-feature-matrix.md#L213) | OpenCode Go 用量设置、读取、自动和手动刷新 | 简化 | [3A](../coverage.md#L36) | 账号管理员 · 平台目录/连接器 | [读取计划用量 / 无资格](../m0/cases.txt#L152) | 不使用旧样本授权 | 待补 |
-| [F36](../../03-feature-matrix.md#L214) | 授权缓存、主动续期、刷新互斥、撤销与失效 | 保留 | [3A](../coverage.md#L36) | 账号管理员 · 平台目录/连接器 | [失效授权缓存 / 旧版本写回](../m0/cases.txt#L153) | 不能复活 | 待补 |
+| [F36](../../03-feature-matrix.md#L214) | 授权缓存、主动续期、刷新互斥、撤销与失效 | 保留 | [3A](../coverage.md#L36) | 账号管理员 · 平台目录/连接器 | [失效授权缓存 / 旧版本写回](../m0/cases.txt#L153) | 不能复活 | [integrations](../../../tools/m1/integrations.py) |
 | [F37](../../03-feature-matrix.md#L215) | 从平台规格构建前端内置目录和一致性测试 | 保留 | [3A](../coverage.md#L36) | 账号管理员 · 平台目录/连接器 | [构建目录 / 未知必需字段](../m0/cases.txt#L154) | 拒绝发布 | 待补 |
 | [N01](../../03-feature-matrix.md#L223) | 账号列表、查询、详情、创建、编辑和删除 | 保留 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [筛选本组账号 / 查他组](../m0/cases.txt#L156) | 仅见授权列 | [browser](../../../tools/m1/browser.py) |
 | [N02](../../03-feature-matrix.md#L224) | 复制账号、混合渠道检查 | 简化 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [复制配置 / 复制私密字段](../m0/cases.txt#L157) | 新账号单独授权 | [protocol](../../../tools/m1/protocol.py) |
 | [N03](../../03-feature-matrix.md#L225) | 批量新建、批改、删除和清错 | 保留 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [两行批量创建 / 一行无效](../m0/cases.txt#L158) | 逐行回报 | [browser](../../../tools/m1/browser.py)、[operations](../../../tools/m1/operations.py) |
 | [N04](../../03-feature-matrix.md#L226) | 账号导入、导出与批量更新授权 | 简化 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [导入非敏感配置 / 未知必填项](../m0/cases.txt#L159) | 先预览再生效 | 待补 |
 | [N05](../../03-feature-matrix.md#L227) | CRS 同步与预览 | 简化 | [5A](../coverage.md#L38) | 账号管理员 · 账号页/探测任务 | [预览旧源 / 重复导入](../m0/cases.txt#L160) | 同源映射唯一 | 待补 |
-| [N06](../../03-feature-matrix.md#L228) | 账号连通性测试、故障恢复、清除错误 | 保留 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [单账号测试 / 禁用账号](../m0/cases.txt#L161) | 主动记录分列 | 待补 |
-| [N07](../../03-feature-matrix.md#L229) | 单个与批量刷新授权、写入新授权、隐私状态、套餐层级刷新 | 简化 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [两账号刷新 / 单项超时](../m0/cases.txt#L162) | 只重试失败项 | 待补 |
+| [N06](../../03-feature-matrix.md#L228) | 账号连通性测试、故障恢复、清除错误 | 保留 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [单账号测试 / 禁用账号](../m0/cases.txt#L161) | 主动记录分列 | [integrations](../../../tools/m1/integrations.py) |
+| [N07](../../03-feature-matrix.md#L229) | 单个与批量刷新授权、写入新授权、隐私状态、套餐层级刷新 | 简化 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [两账号刷新 / 单项超时](../m0/cases.txt#L162) | 只重试失败项 | [integrations](../../../tools/m1/integrations.py) |
 | [N08](../../03-feature-matrix.md#L230) | 单账号统计、用量、今日统计、批量用量和今日数据 | 保留 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [按账号查询 / 越权成本](../m0/cases.txt#L163) | 限定可见列 | 待补 |
 | [N09](../../03-feature-matrix.md#L231) | 解除限流、重置内部配额、查看及清除临时停用、设置可调度 | 保留 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [清除人工限流 / 仍有授权故障](../m0/cases.txt#L164) | 不消除其他原因 | 待补 |
 | [N10](../../03-feature-matrix.md#L232) | 上游模型列表、同步预览与应用 | 保留 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [刷新模型目录 / 拉取失败](../m0/cases.txt#L165) | 保留最后成功版本 | 待补 |
@@ -168,8 +168,8 @@
 | [N17](../../03-feature-matrix.md#L239) | 代理到期、受控回退和恢复原代理 | 简化 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [到期切换 / 禁止直连](../m0/cases.txt#L172) | 遵守回退策略 | 待补 |
 | [N18](../../03-feature-matrix.md#L240) | 账号级请求头覆盖和变量 | 简化 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [配置允许请求头 / 改写受保护头](../m0/cases.txt#L173) | 仅白名单生效 | 待补 |
 | [N19](../../03-feature-matrix.md#L241) | TLS 指纹模板增删改查、模拟客户端身份 | 保留 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [绑定有效握手模板 / 引用缺失模板](../m0/cases.txt#L174) | 保留出口和证书校验 | [adaptation](../../../tools/m1/adaptation.py) |
-| [N20](../../03-feature-matrix.md#L242) | 平台与账号暂停阈值、窗口成本、RPM、过期自动停用 | 保留 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [设置暂停阈值 / 负阈值](../m0/cases.txt#L175) | 标出原因和期限 | 待补 |
-| [N21](../../03-feature-matrix.md#L243) | 认证失败、过载、限流、模型级封锁、健康熔断、代理流异常隔离 | 简化 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [授权失败恢复 / 仅探测成功](../m0/cases.txt#L176) | 未复验不恢复 | 待补 |
+| [N20](../../03-feature-matrix.md#L242) | 平台与账号暂停阈值、窗口成本、RPM、过期自动停用 | 保留 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [设置暂停阈值 / 负阈值](../m0/cases.txt#L175) | 标出原因和期限 | [p1](../../../tools/m1/p1.py) |
+| [N21](../../03-feature-matrix.md#L243) | 认证失败、过载、限流、模型级封锁、健康熔断、代理流异常隔离 | 简化 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [授权失败恢复 / 仅探测成功](../m0/cases.txt#L176) | 未复验不恢复 | [p1](../../../tools/m1/p1.py) |
 | [N22](../../03-feature-matrix.md#L244) | 影子账号共享授权故障、独立额度冷却 | 保留 | [3A](../coverage.md#L37) | 账号管理员 · 账号页/探测任务 | [父级授权失效 / 单独启用子级](../m0/cases.txt#L177) | 同源停用 | 待补 |
 | [R01](../../03-feature-matrix.md#L252) | 组列表、全量选择、详情、新增、修改、删除 | 保留 | [3A](../coverage.md#L39) | 分组管理员 · 路由配置页 | [新建组 / 重名冲突](../m0/cases.txt#L179) | 组范围独立 | [migrate](../../../tools/m1/migrate.py)、[verify](../../../tools/m1/verify.py) |
 | [R02](../../03-feature-matrix.md#L253) | 组复制、排序及关联凭证 | 保留 | [3A](../coverage.md#L39) | 分组管理员 · 路由配置页 | [复制组 / 复制原授权](../m0/cases.txt#L180) | 独立版本 | 待补 |
@@ -255,8 +255,8 @@
 | [Y23](../../03-feature-matrix.md#L347) | 邀请、返利、转出三类记录及默认导航 | 保留 | [4B](../coverage.md#L54) | 财务管理员 · 经营页/对账 | [查转出记录 / 跨主体查询](../m0/cases.txt#L267) | 分类核对 | [migrate](../../../tools/m1/migrate.py) |
 | [Y24](../../03-feature-matrix.md#L348) | 返利用户列表、查找、概览、批量比例、专属邀请码和重置 | 简化 | [4B](../coverage.md#L54) | 财务管理员 · 经营页/对账 | [批量修改比例 / 超比例限制](../m0/cases.txt#L268) | 逐项审计 | 待补 |
 | [Y25](../../03-feature-matrix.md#L349) | 线下提现登记 | 保留 | [4B](../coverage.md#L54) | 财务管理员 · 经营页/对账 | [登记线下提现 / 重复登记](../m0/cases.txt#L269) | 一笔扣回 | 待补 |
-| [J01](../../03-feature-matrix.md#L357) | 管理合规状态与确认 | 保留 | [4A](../coverage.md#L60) | 合规管理员 · 审计与审核页 | [确认当前版本 / 旧版本](../m0/cases.txt#L271) | 记录主体 | 待补 |
-| [J02](../../03-feature-matrix.md#L358) | 管理审计列表、详情、保留策略 | 保留 | [4A](../coverage.md#L60) | 合规管理员 · 审计与审核页 | [查询审计 / 非授权字段](../m0/cases.txt#L272) | 最小披露 | 待补 |
+| [J01](../../03-feature-matrix.md#L357) | 管理合规状态与确认 | 保留 | [4A](../coverage.md#L60) | 合规管理员 · 审计与审核页 | [确认当前版本 / 旧版本](../m0/cases.txt#L271) | 记录主体 | [integrations](../../../tools/m1/integrations.py) |
+| [J02](../../03-feature-matrix.md#L358) | 管理审计列表、详情、保留策略 | 保留 | [4A](../coverage.md#L60) | 合规管理员 · 审计与审核页 | [查询审计 / 非授权字段](../m0/cases.txt#L272) | 最小披露 | [integrations](../../../tools/m1/integrations.py) |
 | [J03](../../03-feature-matrix.md#L359) | 即时清空管理审计 | 删除 | [5B](../coverage.md#L80) | 合规管理员 · 审计与审核页 | [到期受控清理 / 立即清空](../m0/cases.txt#L273) | 保留处置依据 | 待补 |
 | [J04](../../03-feature-matrix.md#L360) | 风控引擎、检测模型、阈值、抽样、组范围、排除账号和运行状态 | 简化 | [4A](../coverage.md#L60) | 合规管理员 · 审计与审核页 | [设置分组抽样 / 阈值越界](../m0/cases.txt#L274) | 只影响目标组 | 待补 |
 | [J05](../../03-feature-matrix.md#L361) | 风控上游测试、日志、命中通知、累计封禁与解封 | 保留 | [4A](../coverage.md#L60) | 合规管理员 · 审计与审核页 | [单次测试 / 超预算探测](../m0/cases.txt#L275) | 记录检测结果 | 待补 |
@@ -280,7 +280,7 @@
 | [O08](../../03-feature-matrix.md#L386) | 日志级别动态修改和重置 | 简化 | [4A](../coverage.md#L63) | 运维人员 · 监控页/任务 | [修改日志级别 / 非允许等级](../m0/cases.txt#L295) | 可恢复 | 待补 |
 | [O09](../../03-feature-matrix.md#L387) | 高级运维、聚合和保留策略、过滤规则与指标阈值 | 简化 | [4A](../coverage.md#L63) | 运维人员 · 监控页/任务 | [配置保留策略 / 短于规定期](../m0/cases.txt#L296) | 拒绝越界 | 待补 |
 | [O10](../../03-feature-matrix.md#L388) | 综合错误、请求错误、关联上游错误、详情与解决状态 | 简化 | [2B](../coverage.md#L62) | 运维人员 · 监控页/任务 | [查请求错误 / 越权诊断](../m0/cases.txt#L297) | 关联尝试 | 待补 |
-| [O11](../../03-feature-matrix.md#L389) | 入口拒绝、采集健康和鉴权缓存失效健康 | 保留 | [2B](../coverage.md#L62) | 运维人员 · 监控页/任务 | [入口拒绝统计 / 混入已准入分母](../m0/cases.txt#L298) | 分列计数 | 待补 |
+| [O11](../../03-feature-matrix.md#L389) | 入口拒绝、采集健康和鉴权缓存失效健康 | 保留 | [2B](../coverage.md#L62) | 运维人员 · 监控页/任务 | [入口拒绝统计 / 混入已准入分母](../m0/cases.txt#L298) | 分列计数 | [integrations](../../../tools/m1/integrations.py) |
 | [O12](../../03-feature-matrix.md#L390) | 请求明细、上游上下文、耗时与重试归因 | 保留 | [2B](../coverage.md#L62) | 运维人员 · 监控页/任务 | [调用多次尝试 / 读取敏感正文](../m0/cases.txt#L299) | 按调用关联 | 待补 |
 | [O13](../../03-feature-matrix.md#L391) | 系统日志查询、清理和写入健康 | 简化 | [4A](../coverage.md#L63) | 运维人员 · 监控页/任务 | [清理过期日志 / 未到期审计](../m0/cases.txt#L300) | 留清理记录 | 待补 |
 | [O14](../../03-feature-matrix.md#L392) | 主动渠道监控管理、复制、手工探测、历史 | 保留 | [4A](../coverage.md#L63) | 运维人员 · 监控页/任务 | [手动探测 / 禁用目标](../m0/cases.txt#L301) | 主动样本独立 | 待补 |
@@ -288,9 +288,9 @@
 | [O16](../../03-feature-matrix.md#L394) | 主动挑战、可用性、耗时、额度抓取、用户查看状态和历史 | 保留 | [4A](../coverage.md#L63) | 运维人员 · 监控页/任务 | [挑战检测 / 超时](../m0/cases.txt#L303) | 明示未知 | 待补 |
 | [O17](../../03-feature-matrix.md#L395) | 被动监控配置、分维度快照、模型矩阵、错误、用户统计 | 简化 | [4A](../coverage.md#L63) | 运维人员 · 监控页/任务 | [被动聚合 / 主动探测混入](../m0/cases.txt#L304) | 使用真实样本 | 待补 |
 | [O18](../../03-feature-matrix.md#L396) | 两版监控独立模式、分钟聚合、延迟分桶、汇总和补算 | 简化 | [4A](../coverage.md#L63) | 运维人员 · 监控页/任务 | [分钟重算 / 重复时间桶](../m0/cases.txt#L305) | 只覆盖原桶 | 待补 |
-| [O19](../../03-feature-matrix.md#L397) | 任务心跳、定时采集、聚合、清理和多实例互斥 | 保留 | [4A](../coverage.md#L63) | 运维人员 · 监控页/任务 | [多副本领取 / 旧持有者完成](../m0/cases.txt#L306) | 单次推进 | 待补 |
+| [O19](../../03-feature-matrix.md#L397) | 任务心跳、定时采集、聚合、清理和多实例互斥 | 保留 | [4A](../coverage.md#L63) | 运维人员 · 监控页/任务 | [多副本领取 / 旧持有者完成](../m0/cases.txt#L306) | 单次推进 | [p2_recovery](../../../tools/m1/p2_recovery.py) |
 | [Z01](../../03-feature-matrix.md#L405) | 系统设置读写、公开投影、初始余额、并发、RPM、默认订阅和平台额度 | 简化 | [4A](../coverage.md#L64) | 站点管理员 · 设置与部署工具 | [更新单域 / 旧修订号](../m0/cases.txt#L308) | 仅目标域变化 | [browser](../../../tools/m1/browser.py)、[operations](../../../tools/m1/operations.py)、[collections_lab](../../../tools/m1/collections_lab.py) |
-| [Z02](../../03-feature-matrix.md#L406) | SMTP 连通性、测试邮件、邮件队列 | 保留 | [4A](../coverage.md#L64) | 站点管理员 · 设置与部署工具 | [仿真邮件预检 / 目标不合规](../m0/cases.txt#L309) | 不改变配置 | 待补 |
+| [Z02](../../03-feature-matrix.md#L406) | SMTP 连通性、测试邮件、邮件队列 | 保留 | [4A](../coverage.md#L64) | 站点管理员 · 设置与部署工具 | [仿真邮件预检 / 目标不合规](../m0/cases.txt#L309) | 不改变配置 | [integrations](../../../tools/m1/integrations.py)、[submission](../../../tools/m1/submission.py)、[p1](../../../tools/m1/p1.py) |
 | [Z03](../../03-feature-matrix.md#L407) | 按事件和语言查看、编辑、预览与恢复邮件模板 | 保留 | [4A](../coverage.md#L64) | 站点管理员 · 设置与部署工具 | [双语模板预览 / 未知变量](../m0/cases.txt#L310) | 不发送 | 待补 |
 | [Z04](../../03-feature-matrix.md#L408) | 公告创建、详情、修改、删除、受众和已读统计 | 保留 | [4A](../coverage.md#L64) | 站点管理员 · 设置与部署工具 | [发布组内公告 / 非目标受众](../m0/cases.txt#L311) | 受众过滤 | 待补 |
 | [Z05](../../03-feature-matrix.md#L409) | 数据管理代理健康与配置、来源配置集、激活 | 简化 | [5B](../coverage.md#L65) | 站点管理员 · 设置与部署工具 | [检查备份代理 / 无权访问](../m0/cases.txt#L312) | 标记健康 | [backup](../../../tools/m1/backup.py)、[browser](../../../tools/m1/browser.py) |
@@ -299,14 +299,14 @@
 | [Z08](../../03-feature-matrix.md#L412) | 图片对象存储的配置与测试 | 保留 | [3B](../coverage.md#L66) | 站点管理员 · 设置与部署工具 | [测试媒体存储 / 越权对象](../m0/cases.txt#L315) | 不留测试对象 | 待补 |
 | [Z09](../../03-feature-matrix.md#L413) | 备份计划、立即备份、列表、详情、删除、归档、保留和下载 | 简化 | [5B](../coverage.md#L65) | 站点管理员 · 设置与部署工具 | [设置备份计划 / 无效时区](../m0/cases.txt#L316) | 单次调度 | 待补 |
 | [Z10](../../03-feature-matrix.md#L414) | 管理面直接发起覆盖恢复 | 删除 | [5B](../coverage.md#L81) | 站点管理员 · 设置与部署工具 | [隔离恢复演练 / 在线覆盖](../m0/cases.txt#L317) | 保留原库 | 待补 |
-| [Z11](../../03-feature-matrix.md#L415) | 版本、更新检查和可回退版本 | 简化 | [5B](../coverage.md#L65) | 站点管理员 · 设置与部署工具 | [查询版本 / 不兼容回退](../m0/cases.txt#L318) | 提示兼容区间 | 待补 |
+| [Z11](../../03-feature-matrix.md#L415) | 版本、更新检查和可回退版本 | 简化 | [5B](../coverage.md#L65) | 站点管理员 · 设置与部署工具 | [查询版本 / 不兼容回退](../m0/cases.txt#L318) | 提示兼容区间 | [p2](../../../tools/m1/p2.py) |
 | [Z12](../../03-feature-matrix.md#L416) | 后台自更新、替换二进制、应用回滚和重启 | 删除 | [5B](../coverage.md#L81) | 站点管理员 · 设置与部署工具 | [受控部署 / 后台自更新](../m0/cases.txt#L319) | 禁用自替换 | 待补 |
 | [Z13](../../03-feature-matrix.md#L417) | 插件列表、详情、上传、启停、删除、配置、状态与测试 | 删除 | [5B](../coverage.md#L81) | 站点管理员 · 设置与部署工具 | [迁移插件数据 / 载入旧扩展](../m0/cases.txt#L320) | 收回执行权 | 待补 |
 | [Z14](../../03-feature-matrix.md#L418) | 插件 UI 会话、静态资源、宿主桥、KV 和本机进程通信 | 删除 | [5B](../coverage.md#L81) | 站点管理员 · 设置与部署工具 | [交付扩展配置 / 旧页面会话](../m0/cases.txt#L321) | 撤销访问 | 待补 |
 | [Z15](../../03-feature-matrix.md#L419) | OpenAI OAuth 插件出站、账号分桶和 HTTP 桥 | 简化 | [3A](../coverage.md#L67) | 站点管理员 · 设置与部署工具 | [受控连接器 / 任意代码桥](../m0/cases.txt#L322) | 限制出站 | 待补 |
 | [Z16](../../03-feature-matrix.md#L420) | 后端资源嵌入、环境配置、容器及单机部署 | 保留 | [5B](../coverage.md#L65) | 站点管理员 · 设置与部署工具 | [嵌入静态资源 / 缺失脚本](../m0/cases.txt#L323) | 资源错误不回页面 | [browser](../../../tools/m1/browser.py) |
-| [Z17](../../03-feature-matrix.md#L421) | 平台安装脚本、系统服务、反向代理与 Apple 容器专项部署 | 简化 | [5B](../coverage.md#L65) | 站点管理员 · 设置与部署工具 | [离线安装 / 缺失构件](../m0/cases.txt#L324) | 提示缺项 | 待补 |
-| [Z18](../../03-feature-matrix.md#L422) | HTTP 停止接流、WS 排空、工作队列收尾、后台任务交接 | 保留 | [5B](../coverage.md#L65) | 站点管理员 · 设置与部署工具 | [停止接流 / 继续接新请求](../m0/cases.txt#L325) | 排空在途 | 待补 |
+| [Z17](../../03-feature-matrix.md#L421) | 平台安装脚本、系统服务、反向代理与 Apple 容器专项部署 | 简化 | [5B](../coverage.md#L65) | 站点管理员 · 设置与部署工具 | [离线安装 / 缺失构件](../m0/cases.txt#L324) | 提示缺项 | [p2](../../../tools/m1/p2.py)、[deployment](../../../tools/m1/deployment.py)、[container_smoke](../../../tools/m1/container_smoke.py) |
+| [Z18](../../03-feature-matrix.md#L422) | HTTP 停止接流、WS 排空、工作队列收尾、后台任务交接 | 保留 | [5B](../coverage.md#L65) | 站点管理员 · 设置与部署工具 | [停止接流 / 继续接新请求](../m0/cases.txt#L325) | 排空在途 | [inference](../../../tools/m1/inference.py) |
 | [Z19](../../03-feature-matrix.md#L423) | 拒绝日志离线清理、利润预览工具 | 简化 | [5B](../coverage.md#L65) | 站点管理员 · 设置与部署工具 | [清理过期拒绝记录 / 未到期记录](../m0/cases.txt#L326) | 保留核对依据 | 待补 |
 | [Z20](../../03-feature-matrix.md#L424) | 独立签发登录身份的离线工具 | 删除 | [5B](../coverage.md#L74) | 站点管理员 · 设置与部署工具 | [受审计恢复 / 旧离线签发](../m0/cases.txt#L327) | 不产生旁路身份 | 待补 |
 | [Z21](../../03-feature-matrix.md#L425) | 数据库增量迁移、历史归档与清理 | 保留 | [5B](../coverage.md#L65) | 站点管理员 · 设置与部署工具 | [空库后重复迁移 / 校验值漂移](../m0/cases.txt#L328) | 仅首次应用 | [migrate](../../../tools/m1/migrate.py) |

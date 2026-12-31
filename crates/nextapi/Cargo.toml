@@ -8,6 +8,8 @@ publish.workspace = true
 webauthn-rs = { version = "0.5", features = ["danger-allow-state-serialisation"] }
 url.workspace = true
 serde_urlencoded.workspace = true
+aliyun-captcha-rust-sdk = { version = "0.1", default-features = false, features = ["rustls-tls"] }
+tencent-cloud-common = "0.2"
 semver = { version = "1", features = ["serde"] }
 tokio-tungstenite = "0.29"
 futures-util = { workspace = true, features = ["sink"] }
@@ -48,6 +50,8 @@ tracing.workspace = true
 utoipa.workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
+tokio-rustls.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["macros"] }
 

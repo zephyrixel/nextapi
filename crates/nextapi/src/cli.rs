@@ -1,3 +1,5 @@
+mod releases;
+
 use crate::{config::Config, *};
 use storage::pg::identity::Installation;
 use tokio::net::TcpListener;
@@ -6,29 +8,18 @@ pub async fn run() -> Result<(), &'static str> {
     let mut args = std::env::args().skip(1);
     let command = args
         .next()
-        .ok_or("expected version, preflight, init, serve or export-contract")?;
+        .ok_or("expected version, releases, preflight, init, serve or export-contract")?;
     if matches!(command.as_str(), "profit-preview" | "cleanup-ingress") {
         return maintenance(&command, args.collect()).await;
+    }
+    if command == "releases" {
+        return releases::check(args.collect());
     }
     if args.next().is_some() {
         return Err("unexpected arguments");
     }
     match command.as_str() {
-        "version" => {
-            let latest = storage::pg::MIGRATIONS
-                .iter()
-                .next_back()
-                .ok_or("no migrations")?;
-            println!(
-                "{}",
-                serde_json::json!({
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "schema": latest.version,
-                    "embedded_web": cfg!(feature = "embed-web"),
-                })
-            );
-            return Ok(());
-        }
+        "version" => return releases::version(),
         "export-contract" => {
             println!(
                 "{}",

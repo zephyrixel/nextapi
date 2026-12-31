@@ -1,4 +1,5 @@
 aiohttp
+aiosmtpd
 cryptography
 psycopg[binary]
 redis

@@ -52,18 +52,34 @@ def service(argv, directory, ready, *, on_line=None, **kwargs):
             reader.join(timeout=5)
 
 
+def postgres_bin(root):
+    """Make a relocated PostgreSQL tree usable by the unprivileged test server."""
+    source = Path(os.environ["PG_BIN"]).resolve()
+    if os.getuid():
+        return source
+    target = root / "postgres"
+    if (source.parent / "share/postgres.bki").is_file() and (source / "pg_config").is_file():
+        # Debian resolves its data files relative to lib/postgresql/<major>/bin.
+        data = Path(subprocess.check_output([source / "pg_config", "--sharedir"], text=True).strip())
+        if data.parent.name == "postgresql":
+            target = root / "lib/postgresql" / data.name
+            share = root / "share/postgresql"
+            share.mkdir(parents=True)
+            (share / data.name).symlink_to(target / "share")
+    shutil.copytree(source.parent, target, symlinks=True)
+    for path in root.rglob("*"):
+        if not path.is_symlink():
+            path.chmod(path.stat().st_mode | (0o055 if path.stat().st_mode & 0o100 else 0o044))
+    return target / "bin"
+
+
 @contextmanager
 def postgres_data():
     with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
         root = Path(tmp)
-        bindir = Path(os.environ["PG_BIN"]).resolve()
+        bindir = postgres_bin(root)
         uid = {}
         if not os.getuid():
-            # initdb refuses root. Drop privileges without opening the workspace.
-            bindir = shutil.copytree(bindir.parent, root / "postgres", symlinks=True) / "bin"
-            for path in [bindir.parent, *bindir.parent.rglob("*")]:
-                if not path.is_symlink():
-                    path.chmod(path.stat().st_mode | (0o055 if path.stat().st_mode & 0o100 else 0o044))
             shutil.chown(root, "nobody")
             uid = dict(user="nobody", group="nogroup", extra_groups=[])
         env = dict(LD_LIBRARY_PATH=str(bindir.parent / "lib"), LANG="C")

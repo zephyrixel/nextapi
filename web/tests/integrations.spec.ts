@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
 import { account, operator, paidOrder, pendingOrder } from './fixtures'
@@ -19,6 +20,27 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/api/v2/public/content', route => route.fulfill({
     json: { admin_only: false, documents: [], prices: [] },
   }))
+})
+
+test('the connection table exports only public client endpoints', async ({ page }) => {
+  await page.goto(base + 'keys?lang=en')
+  const link = page.locator('a[download="endpoints.csv"]')
+  const pending = page.waitForEvent('download')
+  await link.click()
+  const file = await (await pending).path()
+  const origin = new URL(base).origin
+  expect(await readFile(file, 'utf8')).toBe([
+    'client,base_url', 'OpenAI,' + origin + '/v1', 'Codex,' + origin + '/backend-api/codex',
+  ].join('\r\n'))
+})
+
+test('the batch guide alias handles missing sections and links back to the guide', async ({ page }) => {
+  await page.goto(base + 'docs/batch-image?lang=en&section=missing')
+  await expect(page.getByRole('heading', { name: "Section unavailable" })).toBeVisible()
+  await page.getByRole('article').getByRole('link', { name: 'Batch image guide' }).click()
+  await expect(page).toHaveURL(base + 'batch-image')
+  await expect(page.getByRole('heading', { name: 'Batch image guide' })).toBeVisible()
+  await expect(page.locator('article ol > li')).toHaveCount(3)
 })
 
 test('refreshing the signup terms requires fresh consent', async ({ page }) => {
@@ -359,3 +381,35 @@ test('another reviewer winning a late-payment refund removes the stale approval'
   await expect(approve).toHaveCount(0)
   expect(pending).toBe(false)
 })
+
+for (const provider of ['tencent', 'aliyun'] as const) {
+  test(provider + ' submits one registration challenge and clears it on rejection', async ({ page }) => {
+    const proof = crypto.randomUUID()
+    const captcha = provider === 'tencent'
+      ? { provider, app_id: String(Date.now()) }
+      : { provider, region: 'cn', prefix: crypto.randomUUID(), scene_id: crypto.randomUUID() }
+    await page.route('**/api/v2/public/integrations', route => route.fulfill({ json: {
+      providers: [], methods: [], email_registration: true, captcha,
+    } }))
+    await page.route('**/TCaptcha.js', route => route.fulfill({ contentType: 'application/javascript',
+      body: `window.TencentCaptcha = class {
+        constructor(id, callback) { this.show = () => callback({ ret: 0, ticket: '${proof}', randstr: id }) }
+      }` }))
+    await page.route('**/AliyunCaptcha.js', route => route.fulfill({ contentType: 'application/javascript',
+      body: `window.initAliyunCaptcha = ({ element, success }) => {
+        document.querySelector(element).onclick = () => success('${proof}')
+        document.querySelector(element).textContent = 'Verify now'
+      }` }))
+    await page.route('**/api/v2/email/requests', route => route.fulfill({ status: 403 }))
+    await page.goto(base + 'register?lang=en')
+    await page.locator('input[type=email]').fill('test@example.org')
+    await page.getByText(provider === 'tencent' ? 'Start verification' : 'Verify now').click()
+    await expect(page.getByText('Verification complete')).toBeVisible()
+    const request = page.waitForRequest('**/api/v2/email/requests')
+    await page.getByRole('button', { name: 'Send code' }).click()
+    const { challenge } = (await request).postDataJSON()
+    if (provider === 'tencent') expect(JSON.parse(challenge)).toEqual({ ticket: proof, randstr: captcha.app_id })
+    else expect(challenge).toBe(proof)
+    await expect(page.locator('input[name=challenge]')).toHaveValue('')
+  })
+}

@@ -24,7 +24,7 @@ export function EmailForm({ purpose, children }: { purpose: Schema['Purpose']; c
         invitation: String(form.get('invitation') ?? '').trim() || null,
         promotion: String(form.get('promotion') ?? '').trim() || null,
       } : {}
-      const challenge = form.get('cf-turnstile-response')
+      const challenge = form.get('challenge') ?? form.get('cf-turnstile-response')
       await api('requestEmail', { body: {
         purpose, address, ...registration, ...(challenge && { challenge: String(challenge) }),
       } })

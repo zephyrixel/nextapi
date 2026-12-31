@@ -1,5 +1,7 @@
 //! Resend's transactional email API. Store only the sealed envelope until
 //! acknowledged. Reuse the challenge id for provider-side deduplication.
+pub mod challenge;
+
 use crate::Services;
 use serde::Deserialize;
 use std::{collections::BTreeSet, time::Duration};
@@ -13,6 +15,7 @@ pub struct Config {
     #[serde(default)]
     pub require_invitation: bool,
     pub turnstile: Option<Turnstile>,
+    captcha: Option<challenge::Cloud>,
     endpoint: String,
     api_key: String,
     pub sender: String,
@@ -40,6 +43,7 @@ pub struct Turnstile {
 
 pub struct Mailer {
     pub config: Config,
+    pub captcha: Option<challenge::Verifier>,
     client: reqwest::Client,
 }
 
@@ -56,11 +60,12 @@ pub(crate) fn domain_ok(s: &str) -> bool {
 }
 
 impl Mailer {
-    pub fn new(config: Config, local: bool) -> Result<Self, &'static str> {
+    pub fn new(mut config: Config, local: bool) -> Result<Self, &'static str> {
         if config
             .registration_terms
             .as_ref()
             .is_some_and(|text| text.trim().is_empty() || text.len() > 32768)
+            || (config.captcha.is_some() && (local || config.turnstile.is_some()))
             || config.turnstile.as_ref().is_some_and(|t| {
                 (local && t.verify_url.is_none())
                     || t.site_key.trim().is_empty()
@@ -84,11 +89,22 @@ impl Mailer {
         {
             return Err("invalid mail configuration");
         }
+        let client =
+            outbound::client(Duration::from_secs(8)).map_err(|_| "mail client unavailable")?;
+        let captcha = config
+            .captcha
+            .take()
+            .map(|c| c.configure(&client))
+            .transpose()?;
         Ok(Self {
             config,
-            client: outbound::client(Duration::from_secs(8))
-                .map_err(|_| "mail client unavailable")?,
+            captcha,
+            client,
         })
+    }
+
+    pub fn challenge_required(&self) -> bool {
+        self.config.turnstile.is_some() || self.captcha.is_some()
     }
 
     pub fn terms_revision(&self) -> Option<String> {
@@ -100,7 +116,18 @@ impl Mailer {
     }
 
     /// Siteverify consumes a token once. Only accept the registration action on our own host.
-    pub async fn verify_signup(&self, origin: &str, response: Option<&str>) -> bool {
+    pub async fn verify_signup(
+        &self,
+        origin: &str,
+        ip: std::net::IpAddr,
+        response: Option<&str>,
+    ) -> bool {
+        if let Some(captcha) = &self.captcha {
+            let Some(proof) = response.filter(|s| !s.trim().is_empty() && s.len() <= 8192) else {
+                return false;
+            };
+            return captcha.verify(proof, ip).await;
+        }
         let Some(policy) = &self.config.turnstile else {
             return true;
         };
@@ -279,6 +306,8 @@ pub async fn deliver(app: Services) {
 #[serde(deny_unknown_fields)]
 pub struct Submission {
     host: String,
+    port: Option<std::num::NonZeroU16>,
+    ca_certificate: Option<String>,
     username: String,
     password: String,
     from: String,
@@ -304,8 +333,17 @@ impl Submission {
             .subject("NextAPI mail delivery check")
             .body("Mail submission succeeded.".to_owned())
             .map_err(|_| ErrorCode::InvalidInput)?;
-        let transport = AsyncSmtpTransport::<Tokio1Executor>::relay(&self.host)
-            .map_err(|_| ErrorCode::InvalidInput)?
+        use lettre::transport::smtp::client::{Certificate, Tls, TlsParameters};
+        let mut tls = TlsParameters::builder(self.host.clone());
+        if let Some(pem) = &self.ca_certificate {
+            let ca = Certificate::from_pem(pem.as_bytes()).map_err(|_| ErrorCode::InvalidInput)?;
+            tls = tls.add_root_certificate(ca);
+        }
+        let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&self.host)
+            .port(self.port.map_or(465, u16::from))
+            .tls(Tls::Wrapper(
+                tls.build().map_err(|_| ErrorCode::InvalidInput)?,
+            ))
             .timeout(Some(Duration::from_secs(8)))
             .credentials(Credentials::new(
                 self.username.clone(),

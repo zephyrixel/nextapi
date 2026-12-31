@@ -16,11 +16,19 @@ deploy/install ./nextapi "$release_dir"
 
 使用系统服务管理器以非特权账号执行该版本的 `nextapi serve`。用 `GET /health/ready` 确认依赖可用后切换流量。版本选择由发布系统维护。回退前用候选旧版对目标库执行相同的预检。遇到 `incompatible schema` 停止切换。保留当前版本，或在独立库恢复匹配版本的备份并完成核账。禁止删除迁移记录强行启动。
 
+用当前版本的 `nextapi releases` 后接一个或多个**已核验来源和完整性**的候选二进制路径。该命令会执行每个构件的 `version` 和 `preflight`，只对发布系统选定的文件使用。沿用当前部署配置，返回 JSON 清单，不下载、迁移或切换版本。
+
+- `direction` 按语义版本优先级区分 `update`、`rollback` 与 `same`。构建元数据不影响排序。
+- `ready` 要求候选对当前库报告 `initialized`，且嵌入版不能降为无控制台版本。当前预检会逐条核对已应用迁移的版本、成功标记和校验值。待迁移、校验不一致或数据库领先时均不可直接切换。
+- 实际可用版本、归档和回退决策由发布系统维护。预检不验证发布来源，也无法替代隔离恢复与业务核对。
+
 ## 容器和入口
 
 在构建端创建只包含 `nextapi` 的上下文目录，运行 `docker build -f deploy/Dockerfile -t nextapi:local "$bundle_dir"`。在隔离网络中可用 `docker save` 与 `docker load` 转移核验过的整镜像。入口支持 `version`、`preflight`、`init` 和默认命令 `serve`。配置文件只读挂载，并为容器用户授予读取权限。Apple Silicon 需匹配的 Linux arm64 构件及镜像，macOS 原生文件无法放入 Linux 镜像运行。
 
 服务只监听回环地址。反向代理在同机或同一网络命名空间中连接服务，负责 TLS、透传 WebSocket 升级并关闭流式响应缓冲。容器部署可用共享网络命名空间的代理。仅映射服务端口无法访问另一个命名空间的回环地址。先验证外部站点来源、登录回跳、流式推理和就绪探测，再接入流量。
+
+在隔离的 Linux 测试机用与镜像同版本的嵌入版调试构件运行 [container_smoke.py](../tools/m1/container_smoke.py)。沿用[回归环境](../docs/07-integrations.md#回归)，指定 `CONTAINER_ENGINE`（默认 docker）和 `NEXTAPI_IMAGE`（默认 nextapi:local）。需本地镜像、宿主网络和为容器用户设置配置文件所有权的权限。脚本用一次性库和只读挂载，检查版本、预检、默认入口、就绪、首页及未授权拒绝。Linux amd64 结果不涵盖 Apple Silicon。
 
 ## 备份源
 
