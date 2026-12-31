@@ -182,8 +182,8 @@ pub async fn account_limits(
     Path(account): Path<i64>,
 ) -> Result<Json<Vec<AccountLimit>>> {
     Ok(Json(
-        app.store
-            .account_limits(account)
+        app.entitlements
+            .account_limits(account.try_into()?)
             .await?
             .into_iter()
             .map(|(id, period, ceiling)| AccountLimit {

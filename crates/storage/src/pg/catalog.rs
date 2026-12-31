@@ -197,13 +197,16 @@ impl Catalog {
     }
 }
 
-impl PgStore {
+impl PgCatalog {
     pub async fn groups(&self, id: Option<i64>) -> Result<Vec<Group>> {
         Ok(sqlx::query_as("SELECT g.id,g.name,g.revision,g.composite,c.platform,
             ARRAY(SELECT ROW(model,adapter) FROM routes WHERE group_id=g.id AND adapter IS NOT NULL ORDER BY model) adapters,
             ARRAY(SELECT model FROM routes WHERE group_id=g.id AND display_upstream ORDER BY model) display_upstream,ARRAY(SELECT model FROM routes WHERE group_id=g.id ORDER BY model) models
             FROM groups g JOIN channels c ON c.group_id=g.id WHERE $1::bigint IS NULL OR g.id=$1 ORDER BY g.sort_order,created_at DESC,id DESC").bind(id).fetch_all(&self.ordinary).await?)
     }
+}
+
+impl PgStore {
     pub async fn create_group(&self, cmd: Command, group: NewGroup) -> Result<i64> {
         let NewGroup {
             name,
@@ -241,13 +244,6 @@ impl PgStore {
                 .await?;
         }
         w.commit().await
-    }
-    pub async fn accounts(&self, id: Option<i64>) -> Result<Vec<Account>> {
-        Ok(sqlx::query_as("SELECT a.id,a.name,a.platform,a.revision,a.enabled,a.direct,a.parent_id,a.quota_dimension,
-            (a.platform IN ('simulated','compatible') OR EXISTS(SELECT FROM account_authorizations auth WHERE auth.account_id=coalesce(a.parent_id,a.id))) configured,c.ceiling,a.cost_multiplier::text cost,
-            ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id ORDER BY group_id) groups
-            FROM accounts a JOIN capacity c ON c.kind='account' AND c.resource_id=coalesce(a.parent_id,a.id)
-            WHERE $1::bigint IS NULL OR a.id=$1 ORDER BY created_at DESC,id DESC").bind(id).fetch_all(&self.ordinary).await?)
     }
     pub async fn save_account(
         &self,
@@ -347,6 +343,16 @@ impl PgStore {
                 .await?;
         }
         w.commit().await
+    }
+}
+
+impl PgCatalog {
+    pub async fn accounts(&self, id: Option<i64>) -> Result<Vec<Account>> {
+        Ok(sqlx::query_as("SELECT a.id,a.name,a.platform,a.revision,a.enabled,a.direct,a.parent_id,a.quota_dimension,
+            (a.platform IN ('simulated','compatible') OR EXISTS(SELECT FROM account_authorizations auth WHERE auth.account_id=coalesce(a.parent_id,a.id))) configured,c.ceiling,a.cost_multiplier::text cost,
+            ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id ORDER BY group_id) groups
+            FROM accounts a JOIN capacity c ON c.kind='account' AND c.resource_id=coalesce(a.parent_id,a.id)
+            WHERE $1::bigint IS NULL OR a.id=$1 ORDER BY created_at DESC,id DESC").bind(id).fetch_all(&self.ordinary).await?)
     }
     pub async fn models(&self, user: i64, groups: &[i64], meter: MeterSpec) -> Result<Vec<Model>> {
         Ok(sqlx::query_as("SELECT g.id group_id,g.revision,r.model,coalesce(r.adapter,ch.platform) platform,g.composite,g.route_rules rules,

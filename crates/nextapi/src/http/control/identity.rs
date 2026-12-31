@@ -392,7 +392,7 @@ pub(crate) async fn issue(
     generation: Option<i64>,
 ) -> Result<Response> {
     if app.integrations().is_some_and(|c| c.publication.admin_only)
-        && !app.store.is_admin(user).await?
+        && !app.members.is_admin(user.try_into()?).await?
     {
         return Err(ErrorCode::Forbidden);
     }

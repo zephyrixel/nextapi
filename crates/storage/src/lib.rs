@@ -6,8 +6,9 @@ pub mod read;
 mod redis;
 
 pub use pg::{
-    PgAdjustments, PgAdmission, PgCatalog, PgHoldChanges, PgIdentity, PgImageStores, PgLeases,
-    PgMediaJobs, PgOrders, PgOutputBinding, PgPayments, PgRecovery, PgRefunds, PgReview,
-    PgSettlement, PgStorage, PgStore, StorageError,
+    PgAdjustments, PgAdmission, PgAffiliates, PgAudit, PgCatalog, PgCommunity, PgEntitlements,
+    PgGrok, PgHoldChanges, PgIdentity, PgImageStores, PgLeases, PgLedger, PgMediaJobs, PgMembers,
+    PgOperations, PgOrders, PgOutputBinding, PgOverview, PgPayments, PgRecovery, PgRefunds,
+    PgReview, PgSettlement, PgStorage, PgStore, StorageError,
 };
 pub use redis::RedisWaitRoom;

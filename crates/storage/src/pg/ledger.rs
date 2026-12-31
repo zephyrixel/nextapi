@@ -1,6 +1,7 @@
 use super::*;
 use ::ledger::{Adjustment, AdjustmentId};
 use core_types::Amount;
+use core_types::UserId;
 
 #[derive(sqlx::FromRow)]
 pub struct Wallet {
@@ -8,10 +9,15 @@ pub struct Wallet {
     pub held: String,
     pub available: String,
 }
-impl PgStore {
-    pub async fn wallet(&self, user: i64) -> Result<Wallet> {
+#[derive(Clone)]
+pub struct PgLedger {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgLedger {
+    pub async fn wallet(&self, user: UserId) -> Result<Wallet> {
         Ok(sqlx::query_as("SELECT booked::text,held::text,(booked-held)::text available FROM wallets WHERE owner_id=$1")
-            .bind(user).fetch_one(&self.ordinary).await?)
+            .bind(user.get()).fetch_one(&self.ordinary).await?)
     }
 }
 

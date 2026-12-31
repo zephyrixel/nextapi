@@ -6,6 +6,7 @@ use axum::{
     Router,
     routing::{get, post},
 };
+use core_types::UserId;
 use serde::{Deserialize, Serialize};
 use storage::pg::{affiliates::*, profiles::*};
 use utoipa::{IntoParams, ToSchema};
@@ -40,15 +41,16 @@ pub async fn mine(
     User(actor): User,
     Query(q): Query<AffiliateQuery>,
 ) -> Result<Json<ReferralView>> {
+    let user: UserId = actor.id.try_into()?;
     let summary = app
-        .store
-        .affiliates(Some(actor.id), 0, "")
+        .affiliates
+        .affiliates(Some(user), None, "")
         .await?
         .pop()
         .ok_or(ErrorCode::NotFound)?;
     let history = app
-        .store
-        .earnings(actor.id, q.cursor.as_deref().map(id).transpose()?)
+        .affiliates
+        .earnings(user, q.cursor.as_deref().map(id).transpose()?)
         .await?;
     Ok(Json(ReferralView { summary, history }))
 }
@@ -79,10 +81,15 @@ pub async fn list(
 ) -> Result<Json<Vec<Affiliate>>> {
     actor.require("affiliates")?;
     Ok(Json(
-        app.store
+        app.affiliates
             .affiliates(
                 None,
-                q.cursor.as_deref().map(id).transpose()?.unwrap_or(0),
+                q.cursor
+                    .as_deref()
+                    .map(id)
+                    .transpose()?
+                    .map(UserId::try_from)
+                    .transpose()?,
                 q.search.as_deref().unwrap_or("").trim(),
             )
             .await?,

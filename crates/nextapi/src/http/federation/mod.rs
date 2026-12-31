@@ -121,9 +121,18 @@ pub async fn start(
                 return Err(ErrorCode::Forbidden);
             }
             let account = id(&account_id)?;
-            if !app.store.accounts(Some(account)).await?.iter().any(|row| {
-                row.enabled && !row.direct && row.parent_id.is_none() && row.platform == platform
-            }) {
+            if !app
+                .catalog
+                .accounts(Some(account))
+                .await?
+                .iter()
+                .any(|row| {
+                    row.enabled
+                        && !row.direct
+                        && row.parent_id.is_none()
+                        && row.platform == platform
+                })
+            {
                 return Err(ErrorCode::Unsatisfied);
             }
             (Some(session), Some(account))

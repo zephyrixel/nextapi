@@ -114,7 +114,7 @@ pub struct LogRequest {
 #[utoipa::path(get,path="/api/v2/admin/ops/log",operation_id="logLevel",responses((status=200,body=LogLevel),(status="default",body=ErrorEnvelope)))]
 pub async fn level(State(app): State<Services>, User(actor): User) -> Result<Json<LogLevel>> {
     actor.require("operations")?;
-    Ok(Json(app.store.log_level().await?))
+    Ok(Json(app.operations.log_level().await?))
 }
 #[utoipa::path(put,path="/api/v2/admin/ops/log",operation_id="setLogLevel",params(("Idempotency-Key"=String,Header)),request_body=LogRequest,
  responses((status=200,body=LogLevel),(status="default",body=ErrorEnvelope)))]
@@ -155,7 +155,7 @@ pub async fn reports(State(app): State<Services>, User(actor): User) -> Result<J
     if actor.require("moderation").is_err() {
         actor.require("operations")?
     }
-    let (settings, deliveries) = app.store.report_settings(actor.id).await?;
+    let (settings, deliveries) = app.operations.report_settings(actor.id).await?;
     Ok(Json(Reports {
         settings,
         deliveries,
@@ -205,7 +205,7 @@ pub async fn backup_status(
     State(app): State<Services>,
     Admin(_): Admin,
 ) -> Result<Json<BackupStatus>> {
-    Ok(Json(app.store.backup_status().await?))
+    Ok(Json(app.operations.backup_status().await?))
 }
 
 // No client-supplied commands, source, paths or restore options.
@@ -290,7 +290,7 @@ pub async fn templates(
     State(app): State<Services>,
     Admin(_): Admin,
 ) -> Result<Json<Vec<ProbeTemplate>>> {
-    Ok(Json(app.store.templates().await?))
+    Ok(Json(app.operations.templates().await?))
 }
 #[utoipa::path(put,path="/api/v2/admin/probe-templates",operation_id="saveProbeTemplate",params(("Idempotency-Key"=String,Header)),request_body=TemplateEdit,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
@@ -337,7 +337,7 @@ pub async fn impact(
     if !(1..=100).contains(&accounts.len()) {
         return Err(ErrorCode::InvalidInput);
     }
-    Ok(Json(app.store.probe_impact(&accounts).await?))
+    Ok(Json(app.operations.probe_impact(&accounts).await?))
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

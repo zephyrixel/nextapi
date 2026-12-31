@@ -50,7 +50,7 @@ pub async fn maintain(app: Services) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {_=app.shutdown.cancelled()=>break,_=tick.tick()=>{}}
-        if let Ok(policy) = app.store.log_level().await {
+        if let Ok(policy) = app.operations.log_level().await {
             update(&policy)
         }
         if app.store.prune_media().await.is_err() {

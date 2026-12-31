@@ -47,7 +47,7 @@ impl From<Announcement> for Bulletin {
     responses((status=200,body=Page<Bulletin>),(status="default",body=ErrorEnvelope)))]
 pub async fn list(State(app): State<Services>, User(actor): User) -> Result<Json<Page<Bulletin>>> {
     Ok(page(
-        app.store
+        app.community
             .announcements(actor.id, false)
             .await?
             .into_iter()
@@ -62,7 +62,7 @@ pub async fn published(
     Admin(actor): Admin,
 ) -> Result<Json<Page<Bulletin>>> {
     Ok(page(
-        app.store
+        app.community
             .announcements(actor.id, true)
             .await?
             .into_iter()
@@ -332,7 +332,7 @@ async fn records(
     cursor: Option<String>,
 ) -> Result<Json<Page<VoucherRecord>>> {
     let rows = app
-        .store
+        .community
         .vouchers(owner, cursor.as_deref().map(id).transpose()?)
         .await?;
     Ok(cursor_page(
@@ -394,7 +394,7 @@ pub struct VoucherCounts {
 }
 #[utoipa::path(get,path="/api/v2/admin/vouchers/stats",operation_id="voucherCounts",responses((status=200,body=VoucherCounts),(status="default",body=ErrorEnvelope)))]
 pub async fn stats(State(app): State<Services>, Admin(_): Admin) -> Result<Json<VoucherCounts>> {
-    let (total, used, revoked, expired) = app.store.voucher_counts().await?;
+    let (total, used, revoked, expired) = app.community.voucher_counts().await?;
     Ok(Json(VoucherCounts {
         total,
         used,

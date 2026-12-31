@@ -70,7 +70,7 @@ async fn submit(
         .await?);
     };
     let platform = app
-        .store
+        .catalog
         .groups(Some(inv.group.get()))
         .await?
         .pop()

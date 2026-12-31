@@ -61,7 +61,12 @@ pub struct BackupStatus {
     finished_at: Option<String>,
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgOperations {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgOperations {
     pub async fn backup_status(&self) -> Result<BackupStatus> {
         Ok(sqlx::query_as(
             "SELECT coalesce(online,false) online,checked_at::text,request_id::text,
@@ -72,6 +77,41 @@ impl PgStore {
         .await?)
     }
 
+    pub async fn log_level(&self) -> Result<LogLevel> {
+        Ok(sqlx::query_as("SELECT CASE WHEN log_until>clock_timestamp() THEN log_level ELSE 'warn' END level,
+          greatest(0,ceil(extract(epoch FROM log_until-clock_timestamp())))::int seconds FROM ops_policy")
+          .fetch_one(&self.ordinary).await?)
+    }
+
+    pub async fn templates(&self) -> Result<Vec<ProbeTemplate>> {
+        Ok(sqlx::query_as("SELECT id::text,name,seconds,revision::text,ARRAY(SELECT a.id::text FROM accounts a
+         WHERE a.probe_template=t.id ORDER BY a.id) AS \"references\" FROM probe_templates t ORDER BY t.id")
+         .fetch_all(&self.ordinary).await?)
+    }
+
+    pub async fn probe_impact(&self, accounts: &[i64]) -> Result<Vec<ProbeEffect>> {
+        Ok(sqlx::query_as("SELECT s.id::text,coalesce(a.revision,0)::text revision,a.probe_seconds seconds,
+          au.account_id IS NOT NULL AND au.leased_until IS NULL eligible FROM unnest($1::bigint[]) s(id)
+          LEFT JOIN accounts a USING(id) LEFT JOIN account_authorizations au ON au.account_id=s.id ORDER BY s.id")
+          .bind(accounts).fetch_all(&self.ordinary).await?)
+    }
+
+    pub async fn report_settings(&self, user: i64) -> Result<(Preference, Vec<ReportDelivery>)> {
+        let p = sqlx::query_as("SELECT enabled,hour_utc FROM report_preferences WHERE owner_id=$1")
+            .bind(user)
+            .fetch_optional(&self.ordinary)
+            .await?
+            .unwrap_or(Preference {
+                enabled: false,
+                hour_utc: 8,
+            });
+        let log=sqlx::query_as("SELECT id::text,kind,state,attempts,created_at::text FROM ops_mail m WHERE owner_id=$1 ORDER BY m.id DESC LIMIT 50")
+           .bind(user).fetch_all(&self.ordinary).await?;
+        Ok((p, log))
+    }
+}
+
+impl PgStore {
     pub async fn request_backup(&self, cmd: Command) -> Result<i64> {
         let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
@@ -82,11 +122,6 @@ impl PgStore {
         w.commit().await
     }
 
-    pub async fn log_level(&self) -> Result<LogLevel> {
-        Ok(sqlx::query_as("SELECT CASE WHEN log_until>clock_timestamp() THEN log_level ELSE 'warn' END level,
-          greatest(0,ceil(extract(epoch FROM log_until-clock_timestamp())))::int seconds FROM ops_policy")
-          .fetch_one(&self.ordinary).await?)
-    }
     pub async fn set_log(&self, cmd: Command, level: Option<&str>, seconds: i32) -> Result<bool> {
         if level.is_some() && !(30..=3600).contains(&seconds) {
             return Err(Error::Invalid);
@@ -99,11 +134,6 @@ impl PgStore {
         let changed = w.fresh;
         w.commit().await?;
         Ok(changed)
-    }
-    pub async fn templates(&self) -> Result<Vec<ProbeTemplate>> {
-        Ok(sqlx::query_as("SELECT id::text,name,seconds,revision::text,ARRAY(SELECT a.id::text FROM accounts a
-         WHERE a.probe_template=t.id ORDER BY a.id) AS \"references\" FROM probe_templates t ORDER BY t.id")
-         .fetch_all(&self.ordinary).await?)
     }
     pub async fn save_template(
         &self,
@@ -143,12 +173,6 @@ impl PgStore {
         }
         w.commit().await
     }
-    pub async fn probe_impact(&self, accounts: &[i64]) -> Result<Vec<ProbeEffect>> {
-        Ok(sqlx::query_as("SELECT s.id::text,coalesce(a.revision,0)::text revision,a.probe_seconds seconds,
-          au.account_id IS NOT NULL AND au.leased_until IS NULL eligible FROM unnest($1::bigint[]) s(id)
-          LEFT JOIN accounts a USING(id) LEFT JOIN account_authorizations au ON au.account_id=s.id ORDER BY s.id")
-          .bind(accounts).fetch_all(&self.ordinary).await?)
-    }
     pub async fn apply_template(
         &self,
         cmd: Command,
@@ -179,19 +203,6 @@ impl PgStore {
              .bind(w.command.actor).bind(accounts).execute(&mut *w.tx).await?;
         }
         w.commit().await
-    }
-    pub async fn report_settings(&self, user: i64) -> Result<(Preference, Vec<ReportDelivery>)> {
-        let p = sqlx::query_as("SELECT enabled,hour_utc FROM report_preferences WHERE owner_id=$1")
-            .bind(user)
-            .fetch_optional(&self.ordinary)
-            .await?
-            .unwrap_or(Preference {
-                enabled: false,
-                hour_utc: 8,
-            });
-        let log=sqlx::query_as("SELECT id::text,kind,state,attempts,created_at::text FROM ops_mail m WHERE owner_id=$1 ORDER BY m.id DESC LIMIT 50")
-           .bind(user).fetch_all(&self.ordinary).await?;
-        Ok((p, log))
     }
     pub async fn change_report(&self, cmd: Command, preference: Option<Preference>) -> Result<i64> {
         let mut w = self.begin_admin(cmd).await?;

@@ -48,7 +48,7 @@ pub async fn list(
     }
     let before = query.before.as_deref().map(id).transpose()?;
     let mut items = app
-        .store
+        .audit
         .audit_entries(before, None, i64::from(limit) + 1)
         .await?;
     let next_cursor = if items.len() > usize::from(limit) {
@@ -72,7 +72,7 @@ pub async fn get(
     Path(key): Path<String>,
 ) -> Result<Json<AuditEvent>> {
     let event = app
-        .store
+        .audit
         .audit_entries(None, Some(id(&key)?), 1)
         .await?
         .pop()
@@ -83,7 +83,7 @@ pub async fn get(
 #[utoipa::path(get,path="/api/v2/admin/audit/retention",operation_id="auditPolicy",
     responses((status=200,body=AuditPolicy),(status="default",body=ErrorEnvelope)))]
 pub async fn policy(State(app): State<Services>, Admin(_): Admin) -> Result<Json<AuditPolicy>> {
-    Ok(Json(app.store.audit_policy().await?))
+    Ok(Json(app.audit.audit_policy().await?))
 }
 
 #[utoipa::path(put,path="/api/v2/admin/audit/retention",operation_id="saveAuditPolicy",
@@ -127,7 +127,7 @@ pub async fn compliance(
 ) -> Result<Json<Compliance>> {
     let notice = notice(&app)?;
     let revision = digest(notice);
-    let confirmed = app.store.confirmation(actor.id, &revision).await?;
+    let confirmed = app.audit.confirmation(actor.id, &revision).await?;
     Ok(Json(Compliance {
         notice: notice.to_owned(),
         revision: hex::encode(revision),

@@ -1,4 +1,5 @@
 use crate::http::{common::*, dto::*};
+use core_types::{GroupId, SubscriptionId, UserId};
 use serde::{Deserialize, Serialize};
 use storage::pg::entitlements::SubscriptionGrant;
 use utoipa::{IntoParams, ToSchema};
@@ -61,7 +62,7 @@ pub async fn list(
     User(actor): User,
     Query(q): Query<Cursor>,
 ) -> Result<Json<Page<Subscription>>> {
-    read(&app, Some(actor.id), None, q.cursor).await
+    read(&app, Some(actor.id.try_into()?), None, q.cursor).await
 }
 
 #[utoipa::path(get,path="/api/v2/admin/subscriptions",operation_id="adminSubscriptions",
@@ -73,8 +74,18 @@ pub async fn admin(
 ) -> Result<Json<Page<Subscription>>> {
     read(
         &app,
-        q.user_id.as_deref().map(id).transpose()?,
-        q.group_id.as_deref().map(id).transpose()?,
+        q.user_id
+            .as_deref()
+            .map(id)
+            .transpose()?
+            .map(UserId::try_from)
+            .transpose()?,
+        q.group_id
+            .as_deref()
+            .map(id)
+            .transpose()?
+            .map(GroupId::try_from)
+            .transpose()?,
         q.cursor,
     )
     .await
@@ -82,22 +93,31 @@ pub async fn admin(
 
 async fn read(
     app: &Services,
-    user: Option<i64>,
-    group: Option<i64>,
+    user: Option<UserId>,
+    group: Option<GroupId>,
     cursor: Option<String>,
 ) -> Result<Json<Page<Subscription>>> {
     let windows = app
-        .store
-        .subscriptions(user, group, cursor.as_deref().map(id).transpose()?)
+        .entitlements
+        .subscriptions(
+            user,
+            group,
+            cursor
+                .as_deref()
+                .map(id)
+                .transpose()?
+                .map(SubscriptionId::try_from)
+                .transpose()?,
+        )
         .await?;
     let mut plans = std::collections::BTreeMap::new();
     for w in windows {
-        let plan = plans.entry(w.id).or_insert_with(|| Subscription {
-            id: w.id.to_string(),
-            user_id: w.user_id.to_string(),
+        let plan = plans.entry(w.id.get()).or_insert_with(|| Subscription {
+            id: w.id.get().to_string(),
+            user_id: w.user_id.get().to_string(),
             revision: w.revision.to_string(),
             revoked: w.revoked,
-            group_id: w.group_id.to_string(),
+            group_id: w.group_id.get().to_string(),
             valid_until: w.valid_until.to_rfc3339(),
             timezone: w.timezone,
             windows: Vec::new(),

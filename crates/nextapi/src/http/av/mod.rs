@@ -130,7 +130,7 @@ type Intent = gateway::media::Launch<(Job, Client)>;
 
 async fn uses_grok(app: &Services, i: &Invocation) -> Result<bool> {
     Ok(app
-        .store
+        .catalog
         .groups(Some(i.group.get()))
         .await?
         .first()

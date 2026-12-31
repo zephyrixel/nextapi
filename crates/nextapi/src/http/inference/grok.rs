@@ -17,7 +17,7 @@ pub async fn policy(
     Admin(_): Admin,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>> {
-    let p = app.store.grok_policy(id).await?;
+    let p = app.grok.grok_policy(id).await?;
     Ok(Json(
         json!({"media":p.media,"team":p.team,"free_calls":p.free_calls,"used":p.used,"reset_at":p.reset_at}),
     ))

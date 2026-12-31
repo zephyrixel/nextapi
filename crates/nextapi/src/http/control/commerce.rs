@@ -395,7 +395,7 @@ pub async fn simulate_notice(
 }
 #[utoipa::path(get,path="/api/v2/wallet",operation_id="getWallet",responses((status=200,body=WalletView),(status="default",body=ErrorEnvelope)))]
 pub async fn wallet(State(app): State<Services>, User(actor): User) -> Result<Json<WalletView>> {
-    let w = app.store.wallet(actor.id).await?;
+    let w = app.ledger.wallet(actor.id.try_into()?).await?;
     Ok(Json(WalletView {
         booked: w.booked,
         held: w.held,

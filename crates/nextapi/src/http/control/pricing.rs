@@ -112,7 +112,7 @@ pub async fn create_price(
         ModelBasis::Requested => ("requested", None),
         ModelBasis::Channel | ModelBasis::Upstream | ModelBasis::Response => {
             let group = app
-                .store
+                .catalog
                 .groups(Some(id(&body.group_id)?))
                 .await?
                 .pop()

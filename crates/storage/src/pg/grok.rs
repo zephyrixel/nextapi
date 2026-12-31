@@ -9,7 +9,12 @@ pub struct Policy {
     pub reset_at: Time,
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgGrok {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgGrok {
     pub async fn grok_policy(&self, account: i64) -> Result<Policy> {
         Ok(sqlx::query_as("SELECT g.media, g.team IS NOT NULL team,g.free_calls,g.reset_at,
             (SELECT count(*) FROM grok_usage x
@@ -19,7 +24,9 @@ impl PgStore {
             FROM grok_access g JOIN account_authorizations a ON a.account_id=g.account_id AND a.generation=g.authorization_generation
             WHERE g.account_id=capacity_owner($1)").bind(account).fetch_one(&self.ordinary).await?)
     }
+}
 
+impl PgStore {
     pub async fn set_grok_policy(
         &self,
         cmd: Command,

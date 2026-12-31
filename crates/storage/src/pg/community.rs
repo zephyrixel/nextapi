@@ -20,6 +20,36 @@ pub struct Publication {
     pub revision: Option<i64>,
 }
 
+#[derive(Clone)]
+pub struct PgCommunity {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgCommunity {
+    pub async fn announcements(&self, user: i64, admin: bool) -> Result<Vec<Announcement>> {
+        Ok(sqlx::query_as("SELECT a.*, r.read_at IS NOT NULL AS seen,
+            CASE WHEN $2 THEN (SELECT count(*) FROM announcement_reads
+                WHERE announcement=a.id AND revision=a.revision) END readers
+            FROM (SELECT * FROM visible_announcements($1) WHERE NOT $2
+                UNION ALL SELECT * FROM announcements WHERE $2 AND withdrawn_at IS NULL) a
+            LEFT JOIN announcement_reads r ON r.announcement=a.id AND r.revision=a.revision AND r.user_id=$1
+            ORDER BY a.published_at DESC,a.id DESC LIMIT 100")
+            .bind(user).bind(admin).fetch_all(&self.ordinary).await?)
+    }
+
+    pub async fn invitation(&self, digest: &[u8]) -> Result<String> {
+        sqlx::query_scalar(
+            "SELECT value::text FROM credit_vouchers
+            WHERE registration_only AND digest=$1 AND revoked_at IS NULL
+            AND redeemed_by IS NULL AND expires_at>clock_timestamp()",
+        )
+        .bind(digest)
+        .fetch_optional(&self.ordinary)
+        .await?
+        .ok_or(Error::Denied)
+    }
+}
+
 impl PgStore {
     pub async fn publish(&self, cmd: Command, p: Publication) -> Result<i64> {
         let mut w = self.begin_admin(cmd).await?;
@@ -45,17 +75,6 @@ impl PgStore {
         }
         w.commit().await?;
         Ok(())
-    }
-
-    pub async fn announcements(&self, user: i64, admin: bool) -> Result<Vec<Announcement>> {
-        Ok(sqlx::query_as("SELECT a.*, r.read_at IS NOT NULL AS seen,
-            CASE WHEN $2 THEN (SELECT count(*) FROM announcement_reads
-                WHERE announcement=a.id AND revision=a.revision) END readers
-            FROM (SELECT * FROM visible_announcements($1) WHERE NOT $2
-                UNION ALL SELECT * FROM announcements WHERE $2 AND withdrawn_at IS NULL) a
-            LEFT JOIN announcement_reads r ON r.announcement=a.id AND r.revision=a.revision AND r.user_id=$1
-            ORDER BY a.published_at DESC,a.id DESC LIMIT 100")
-            .bind(user).bind(admin).fetch_all(&self.ordinary).await?)
     }
 
     pub async fn mark_read(&self, user: i64, id: i64, rev: i64) -> Result<()> {
@@ -126,18 +145,6 @@ impl PgStore {
             Self::redeem_credit(&mut w.tx, owner, digest, false).await?;
         }
         w.commit().await
-    }
-
-    pub async fn invitation(&self, digest: &[u8]) -> Result<String> {
-        sqlx::query_scalar(
-            "SELECT value::text FROM credit_vouchers
-            WHERE registration_only AND digest=$1 AND revoked_at IS NULL
-            AND redeemed_by IS NULL AND expires_at>clock_timestamp()",
-        )
-        .bind(digest)
-        .fetch_optional(&self.ordinary)
-        .await?
-        .ok_or(Error::Denied)
     }
 
     pub(super) async fn redeem_credit(
@@ -228,7 +235,7 @@ pub struct VoucherRecord {
     pub state: String,
 }
 
-impl PgStore {
+impl PgCommunity {
     pub async fn vouchers(
         &self,
         owner: Option<i64>,
@@ -273,7 +280,9 @@ impl PgStore {
         w.commit().await?;
         Ok(())
     }
+}
 
+impl PgCommunity {
     pub async fn voucher_counts(&self) -> Result<(i64, i64, i64, i64)> {
         Ok(sqlx::query_as("SELECT count(*),count(redeemed_by),count(revoked_at),
             count(*) FILTER(WHERE revoked_at IS NULL AND redeemed_by IS NULL AND expires_at<=now()) FROM credit_vouchers")

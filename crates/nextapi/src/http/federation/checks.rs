@@ -324,7 +324,7 @@ pub async fn bind_direct(
         .ok_or(ErrorCode::NotFound)?;
     let platform = provider.upstream().ok_or(ErrorCode::Unsatisfied)?;
     if !app
-        .store
+        .catalog
         .accounts(Some(id))
         .await?
         .iter()

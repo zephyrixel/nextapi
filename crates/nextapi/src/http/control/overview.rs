@@ -125,9 +125,9 @@ pub enum RateChange {
 pub async fn workspace(State(app): State<Services>, User(actor): User) -> Result<Json<Workspace>> {
     let at = Utc::now();
     let (groups, platform_quotas, usage) = tokio::try_join!(
-        app.store.user_groups(actor.id),
+        app.overview.user_groups(actor.id),
         app.store.platform_quotas(actor.id),
-        app.store.usage_buckets(Some(actor.id), at)
+        app.overview.usage_buckets(Some(actor.id), at)
     )?;
     Ok(Json(Workspace {
         platform_quotas,
@@ -152,9 +152,9 @@ pub async fn workspace(State(app): State<Services>, User(actor): User) -> Result
 pub async fn operations(State(app): State<Services>, Admin(_): Admin) -> Result<Json<Operations>> {
     let at = Utc::now();
     let (usage, accounts, cashflow) = tokio::try_join!(
-        app.store.usage_buckets(None, at),
-        app.store.activity(at, &[]),
-        app.store.payment_totals(at)
+        app.overview.usage_buckets(None, at),
+        app.overview.activity(at, &[]),
+        app.overview.payment_totals(at)
     )?;
     Ok(Json(Operations {
         as_of: at.to_rfc3339(),
@@ -180,7 +180,7 @@ pub async fn users(
     Query(query): Query<SearchUsers>,
 ) -> Result<Json<Page<UserRow>>> {
     let mut rows = app
-        .store
+        .overview
         .users(
             query.group_id.as_deref().map(id).transpose()?,
             query.before.as_deref().map(id).transpose()?,
@@ -292,6 +292,6 @@ pub async fn activity(
     if accounts.len() > 100 {
         return Err(ErrorCode::InvalidInput);
     }
-    let rows = app.store.activity(Utc::now(), &accounts).await?;
+    let rows = app.overview.activity(Utc::now(), &accounts).await?;
     Ok(Json(rows.into_iter().map(Into::into).collect()))
 }

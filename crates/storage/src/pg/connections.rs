@@ -1,7 +1,8 @@
 use super::{
-    PgAdjustments, PgAdmission, PgCatalog, PgHoldChanges, PgIdentity, PgImageStores, PgLeases,
-    PgMediaJobs, PgOrders, PgOutputBinding, PgPayments, PgRecovery, PgRefunds, PgReview,
-    PgSettlement, PgStore, Result,
+    PgAdjustments, PgAdmission, PgAffiliates, PgAudit, PgCatalog, PgCommunity, PgEntitlements,
+    PgGrok, PgHoldChanges, PgIdentity, PgImageStores, PgLeases, PgLedger, PgMediaJobs, PgMembers,
+    PgOperations, PgOrders, PgOutputBinding, PgOverview, PgPayments, PgRecovery, PgRefunds,
+    PgReview, PgSettlement, PgStore, Result,
 };
 use sqlx::{
     Connection,
@@ -13,6 +14,15 @@ use std::time::Duration;
 pub struct PgStorage {
     pub store: PgStore,
     pub catalog: PgCatalog,
+    pub audit: PgAudit,
+    pub community: PgCommunity,
+    pub affiliates: PgAffiliates,
+    pub entitlements: PgEntitlements,
+    pub ledger: PgLedger,
+    pub grok: PgGrok,
+    pub members: PgMembers,
+    pub operations: PgOperations,
+    pub overview: PgOverview,
     pub identity: PgIdentity,
     pub adjustments: PgAdjustments,
     pub orders: PgOrders,
@@ -61,6 +71,33 @@ impl PgStorage {
         let recovery = pool(2);
         Self {
             catalog: PgCatalog {
+                ordinary: ordinary.clone(),
+            },
+            audit: PgAudit {
+                ordinary: ordinary.clone(),
+            },
+            community: PgCommunity {
+                ordinary: ordinary.clone(),
+            },
+            affiliates: PgAffiliates {
+                ordinary: ordinary.clone(),
+            },
+            entitlements: PgEntitlements {
+                ordinary: ordinary.clone(),
+            },
+            ledger: PgLedger {
+                ordinary: ordinary.clone(),
+            },
+            grok: PgGrok {
+                ordinary: ordinary.clone(),
+            },
+            members: PgMembers {
+                ordinary: ordinary.clone(),
+            },
+            operations: PgOperations {
+                ordinary: ordinary.clone(),
+            },
+            overview: PgOverview {
                 ordinary: ordinary.clone(),
             },
             identity: PgIdentity {
@@ -131,6 +168,15 @@ mod tests {
         let PgStorage {
             store,
             catalog,
+            audit,
+            community,
+            affiliates,
+            entitlements,
+            ledger,
+            grok,
+            members,
+            operations,
+            overview,
             identity,
             adjustments,
             orders,
@@ -159,6 +205,15 @@ mod tests {
         );
         store.ordinary.close().await;
         assert!(catalog.ordinary.is_closed());
+        assert!(audit.ordinary.is_closed());
+        assert!(community.ordinary.is_closed());
+        assert!(affiliates.ordinary.is_closed());
+        assert!(entitlements.ordinary.is_closed());
+        assert!(ledger.ordinary.is_closed());
+        assert!(grok.ordinary.is_closed());
+        assert!(members.ordinary.is_closed());
+        assert!(operations.ordinary.is_closed());
+        assert!(overview.ordinary.is_closed());
         assert!(identity.ordinary.is_closed());
         assert!(adjustments.ordinary.is_closed());
         assert!(orders.ordinary.is_closed());

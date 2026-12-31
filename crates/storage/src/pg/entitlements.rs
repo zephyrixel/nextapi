@@ -1,5 +1,10 @@
 use super::*;
-use core_types::Amount;
+use core_types::{AccountId, Amount, GroupId, SubscriptionId, UserId};
+
+#[derive(Clone)]
+pub struct PgEntitlements {
+    pub(super) ordinary: PgPool,
+}
 
 pub(super) async fn set_limit(tx: &mut Tx<'_>, grant: i64, limit: Option<Amount>) -> Result<()> {
     // Editing a ceiling does not reset usage. An explicit clear detaches the
@@ -29,12 +34,28 @@ pub(super) async fn set_limit(tx: &mut Tx<'_>, grant: i64, limit: Option<Amount>
 }
 
 #[derive(sqlx::FromRow)]
-pub struct SubscriptionWindow {
+struct SubscriptionWindowRow {
     pub user_id: i64,
     pub revision: i64,
     pub revoked: bool,
     pub id: i64,
     pub group_id: i64,
+    pub valid_until: Time,
+    pub timezone: String,
+    pub dimension: String,
+    pub starts_at: Time,
+    pub ends_at: Time,
+    pub ceiling: String,
+    pub used: String,
+    pub held: String,
+}
+
+pub struct SubscriptionWindow {
+    pub user_id: UserId,
+    pub revision: i64,
+    pub revoked: bool,
+    pub id: SubscriptionId,
+    pub group_id: GroupId,
     pub valid_until: Time,
     pub timezone: String,
     pub dimension: String,
@@ -55,14 +76,14 @@ pub struct SubscriptionGrant {
     pub monthly: Option<Amount>,
 }
 
-impl PgStore {
+impl PgEntitlements {
     pub async fn subscriptions(
         &self,
-        user: Option<i64>,
-        group: Option<i64>,
-        before: Option<i64>,
+        user: Option<UserId>,
+        group: Option<GroupId>,
+        before: Option<SubscriptionId>,
     ) -> Result<Vec<SubscriptionWindow>> {
-        Ok(sqlx::query_as(
+        let rows: Vec<SubscriptionWindowRow> = sqlx::query_as(
             "WITH plans AS (
                 SELECT * FROM subscriptions
                 WHERE ($1::bigint IS NULL OR user_id=$1) AND ($2::bigint IS NULL OR group_id=$2)
@@ -75,13 +96,34 @@ impl PgStore {
             FROM plans s JOIN quota_windows w ON w.scope_kind='subscription' AND w.scope_id=s.id
             WHERE w.starts_at<=now() AND now()<w.ends_at ORDER BY s.id DESC,w.dimension",
         )
-        .bind(user)
-        .bind(group)
-        .bind(before)
+        .bind(user.map(UserId::get))
+        .bind(group.map(GroupId::get))
+        .bind(before.map(SubscriptionId::get))
         .fetch_all(&self.ordinary)
-        .await?)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(SubscriptionWindow {
+                    user_id: row.user_id.try_into()?,
+                    revision: row.revision,
+                    revoked: row.revoked,
+                    id: row.id.try_into()?,
+                    group_id: row.group_id.try_into()?,
+                    valid_until: row.valid_until,
+                    timezone: row.timezone,
+                    dimension: row.dimension,
+                    starts_at: row.starts_at,
+                    ends_at: row.ends_at,
+                    ceiling: row.ceiling,
+                    used: row.used,
+                    held: row.held,
+                })
+            })
+            .collect()
     }
+}
 
+impl PgStore {
     pub async fn set_subscription(&self, cmd: Command, expected: i64, revoked: bool) -> Result<()> {
         let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
@@ -177,19 +219,21 @@ impl PgStore {
     }
 }
 
-impl PgStore {
+impl PgEntitlements {
     /// Start a new generation. Old windows, pending holds and settlement
     /// references remain attached to the generation that admitted the call.
-    pub async fn account_limits(&self, account: i64) -> Result<Vec<(i64, String, String)>> {
+    pub async fn account_limits(&self, account: AccountId) -> Result<Vec<(i64, String, String)>> {
         Ok(sqlx::query_as(
             "SELECT id,dimension,ceiling::text FROM hard_limits
              WHERE scope_kind='account' AND scope_id=$1 ORDER BY dimension",
         )
-        .bind(account)
+        .bind(account.get())
         .fetch_all(&self.ordinary)
         .await?)
     }
+}
 
+impl PgStore {
     pub async fn reset_account_limit(
         &self,
         cmd: Command,

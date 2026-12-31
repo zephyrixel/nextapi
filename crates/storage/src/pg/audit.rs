@@ -24,7 +24,12 @@ pub struct Entry {
     pub created_at: Time,
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgAudit {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgAudit {
     pub async fn audit_entries(
         &self,
         before: Option<i64>,
@@ -51,6 +56,19 @@ impl PgStore {
         )
     }
 
+    pub async fn confirmation(&self, actor: i64, digest: &[u8]) -> Result<Option<Time>> {
+        Ok(sqlx::query_scalar(
+            "SELECT confirmed_at FROM compliance_confirmations
+            WHERE actor=$1 AND notice_digest=$2",
+        )
+        .bind(actor)
+        .bind(digest)
+        .fetch_optional(&self.ordinary)
+        .await?)
+    }
+}
+
+impl PgStore {
     pub async fn save_audit_policy(&self, cmd: Command, policy: AuditPolicy) -> Result<i64> {
         let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
@@ -87,17 +105,6 @@ impl PgStore {
         .execute(&self.ordinary)
         .await?;
         Ok(())
-    }
-
-    pub async fn confirmation(&self, actor: i64, digest: &[u8]) -> Result<Option<Time>> {
-        Ok(sqlx::query_scalar(
-            "SELECT confirmed_at FROM compliance_confirmations
-            WHERE actor=$1 AND notice_digest=$2",
-        )
-        .bind(actor)
-        .bind(digest)
-        .fetch_optional(&self.ordinary)
-        .await?)
     }
 
     pub async fn confirm_notice(&self, actor: &Actor, digest: &[u8]) -> Result<()> {

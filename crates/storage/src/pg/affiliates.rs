@@ -1,5 +1,6 @@
 use super::*;
 use commerce::rebate::rebate;
+use core_types::UserId;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -32,6 +33,11 @@ pub struct AffiliateRule {
     pub code: Option<String>,
     pub basis_points: i32,
     pub freeze_hours: i32,
+}
+
+#[derive(Clone)]
+pub struct PgAffiliates {
+    pub(super) ordinary: PgPool,
 }
 
 pub(super) async fn accrue(tx: &mut Tx<'_>, member: i64, order: i64, minor: i64) -> Result<()> {
@@ -72,23 +78,26 @@ pub(super) async fn reverse(tx: &mut Tx<'_>, refund: i64, minor: i64) -> Result<
     Ok(())
 }
 
-impl PgStore {
+impl PgAffiliates {
     pub async fn affiliates(
         &self,
-        owner: Option<i64>,
-        after: i64,
+        owner: Option<UserId>,
+        after: Option<UserId>,
         search: &str,
     ) -> Result<Vec<Affiliate>> {
         Ok(sqlx::query_as("SELECT * FROM affiliate_summary WHERE ($1::bigint IS NULL OR user_id=$1::text)
-          AND user_id::bigint>$2 AND ($3='' OR user_id=$3 OR position(lower($3) in lower(name))>0 OR code=upper($3))
+          AND user_id::bigint>coalesce($2,0) AND ($3='' OR user_id=$3 OR position(lower($3) in lower(name))>0 OR code=upper($3))
           ORDER BY user_id::bigint LIMIT 50")
-          .bind(owner).bind(after).bind(search).fetch_all(&self.ordinary).await?)
+          .bind(owner.map(UserId::get)).bind(after.map(UserId::get)).bind(search).fetch_all(&self.ordinary).await?)
     }
-    pub async fn earnings(&self, user: i64, before: Option<i64>) -> Result<Vec<Earning>> {
+    pub async fn earnings(&self, user: UserId, before: Option<i64>) -> Result<Vec<Earning>> {
         Ok(sqlx::query_as("SELECT id::text,kind,amount::text,available_at::text,created_at::text FROM affiliate_entries e
          WHERE owner_id=$1 AND ($2::bigint IS NULL OR id<$2) ORDER BY e.id DESC LIMIT 50")
-         .bind(user).bind(before).fetch_all(&self.ordinary).await?)
+         .bind(user.get()).bind(before).fetch_all(&self.ordinary).await?)
     }
+}
+
+impl PgStore {
     pub async fn affiliate_rules(
         &self,
         cmd: Command,

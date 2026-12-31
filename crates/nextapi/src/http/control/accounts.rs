@@ -145,7 +145,7 @@ pub async fn request_email(
             preview(&app, &address, value).await?;
         }
         if let Some(code) = invitation(mailer, body.invitation)? {
-            app.store.invitation(&code).await?;
+            app.community.invitation(&code).await?;
         }
     }
     let purpose = match body.purpose {
@@ -367,7 +367,7 @@ pub async fn check_invitation(
         .filter(|m| m.config.registration_open)
         .ok_or(ErrorCode::Forbidden)?;
     let key = invitation(mailer, Some(body.code))?.ok_or(ErrorCode::InvalidInput)?;
-    Ok(Json(money(app.store.invitation(&key).await?)))
+    Ok(Json(money(app.community.invitation(&key).await?)))
 }
 
 #[derive(Deserialize, ToSchema)]

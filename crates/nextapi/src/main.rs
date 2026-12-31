@@ -16,9 +16,10 @@ use std::sync::Arc;
 #[cfg(feature = "fixtures")]
 use storage::PgHoldChanges;
 use storage::{
-    PgAdjustments, PgAdmission, PgCatalog, PgIdentity, PgImageStores, PgLeases, PgMediaJobs,
-    PgOrders, PgOutputBinding, PgPayments, PgRecovery, PgRefunds, PgReview, PgSettlement, PgStore,
-    RedisWaitRoom,
+    PgAdjustments, PgAdmission, PgAffiliates, PgAudit, PgCatalog, PgCommunity, PgEntitlements,
+    PgGrok, PgIdentity, PgImageStores, PgLeases, PgLedger, PgMediaJobs, PgMembers, PgOperations,
+    PgOrders, PgOutputBinding, PgOverview, PgPayments, PgRecovery, PgRefunds, PgReview,
+    PgSettlement, PgStore, RedisWaitRoom,
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -45,7 +46,16 @@ impl Application {
 pub struct Application {
     deployment: Deployment,
     store: PgStore,
+    audit: PgAudit,
     catalog: PgCatalog,
+    community: PgCommunity,
+    affiliates: PgAffiliates,
+    entitlements: PgEntitlements,
+    grok: PgGrok,
+    ledger: PgLedger,
+    members: PgMembers,
+    operations: PgOperations,
+    overview: PgOverview,
     identity: PgIdentity,
     adjustments: PgAdjustments,
     orders: PgOrders,

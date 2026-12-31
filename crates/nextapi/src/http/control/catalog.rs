@@ -151,7 +151,7 @@ pub async fn capabilities(
         Some(_) => return Err(ErrorCode::Forbidden),
         None => actor.groups,
     };
-    let models = app.store.models(actor.id, &groups, meter).await?;
+    let models = app.catalog.models(actor.id, &groups, meter).await?;
     let strings = |values: &[&str]| values.iter().map(|s| (*s).to_owned()).collect();
     let mut entries = Vec::new();
     for row in models {
@@ -222,7 +222,7 @@ pub async fn list_groups(
     State(app): State<Services>,
     Admin(_): Admin,
 ) -> Result<Json<Page<GroupView>>> {
-    Ok(page(app.store.groups(None).await?.into_iter().map(group)))
+    Ok(page(app.catalog.groups(None).await?.into_iter().map(group)))
 }
 
 #[utoipa::path(
@@ -298,7 +298,7 @@ pub(crate) async fn add_group(
         )
         .await?;
     let row = app
-        .store
+        .catalog
         .groups(Some(id))
         .await?
         .pop()
@@ -319,7 +319,7 @@ pub async fn list_accounts(
     Admin(_): Admin,
 ) -> Result<Json<Page<AccountView>>> {
     Ok(page(
-        app.store.accounts(None).await?.into_iter().map(account),
+        app.catalog.accounts(None).await?.into_iter().map(account),
     ))
 }
 
@@ -564,7 +564,7 @@ fn account(row: Account) -> AccountView {
     }
 }
 async fn read(app: &Services, id: i64) -> Result<AccountView> {
-    app.store
+    app.catalog
         .accounts(Some(id))
         .await?
         .pop()

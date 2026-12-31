@@ -201,7 +201,7 @@ pub(super) async fn invoke(
             return output(app.store.platform_quotas(user).await?);
         }
         UserListGroups => {
-            let groups = app.store.user_groups(user).await?;
+            let groups = app.overview.user_groups(user).await?;
             return output(groups.into_iter().map(|g|
         json!({"id":g.id.to_string(),"name":g.name,"platform":g.platform,"rpm":g.rpm,"price_factor":g.price_factor})).collect::<Vec<_>>());
         }
@@ -230,7 +230,7 @@ pub(super) async fn invoke(
         UserGetUsageStats | AdminGetUsageStats => {
             let scope = (!tool.admin()).then_some(user);
             return output(
-                app.store
+                app.overview
                     .usage_buckets(scope, chrono::Utc::now())
                     .await?
                     .into_iter()
@@ -292,7 +292,7 @@ pub(super) async fn invoke(
         }
         AdminGetGroup => {
             return output(catalog::group(
-                app.store
+                app.catalog
                     .groups(target)
                     .await?
                     .pop()
@@ -361,7 +361,7 @@ pub(super) async fn invoke(
             return Ok(json!({}));
         }
         AdminGetOpsOverview => {
-            let activity = app.store.activity(chrono::Utc::now(), &[]).await?;
+            let activity = app.overview.activity(chrono::Utc::now(), &[]).await?;
             return output(activity.into_iter().map(|a|
         json!({"id":a.id.to_string(),"health":a.health,"active":a.active,"capacity":a.capacity,"attempts":a.attempts,"rejected":a.rejected,"p95_ms":a.p95_ms})).collect::<Vec<_>>());
         }

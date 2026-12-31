@@ -4,11 +4,11 @@
 
 ## 构造与统计口径
 
-- 审计基点有 72 个 PgStore 实现块、335 个实例方法（331 公开、4 非公开）和 9 个关联函数。E4 后有 67 个实现块、282 个实例方法（280 公开、2 非公开）和 6 个非公开关联函数。其他接收者及模块私有函数不计入。
+- 审计基点有 72 个 PgStore 实现块、335 个实例方法（331 公开、4 非公开）和 9 个关联函数。F 第二批后有 65 个实现块、254 个实例方法（252 公开、2 非公开）和 6 个非公开关联函数。其他接收者及模块私有函数不计入。
 - `cli::run` 通过 `PgStorage::connect` 一次建池，拆分能力后装配 Application。旧存储与各能力共享指定池。CLI 维护入口、bootstrap、integrations 和 http/federation/checks 仍使用 PgStore。异步块和宏归属所在 Rust 函数。
 - A3 移除基点的 `mod::connect` 和 `media::image_stores`，旧方法调用分别从 4 处和 1 处降为零。前者由上面的工厂替代，后者的唯一调用方 `http/control/stores::stores` 经 ImageStores 子状态访问 `pg/image_stores::PgImageStores::list`，只读普通池，规则见 V4。管理命令仍在 media 中。
-- `nextapi/src/http/` 按文件和函数去重，直接取应用存储字段的函数 **255** 个，`State<Services>` 参数 **287** 个，交集 **202**，两侧独有 **53** 和 **85**。基点分别为 296、289 和 226。字段统计包含传引用、跨行、self.app 和别名 services，排除请求中的两个同名布尔选项。
-- 按直接调用 PgStore 方法统计为 253 个 HTTP 函数。字段与方法两种口径不同，如 `http/av/mod::client` 仅传出站路由引用，`http/federation/checks::probe` 直接使用传入的 PgStore。
+- `nextapi/src/http/` 按文件和函数去重，直接取应用存储字段的函数 **223** 个，`State<Services>` 参数 **287** 个，交集 **176**，两侧独有 **47** 和 **111**。基点分别为 296、289 和 226。字段统计包含传引用、跨行、self.app 和别名 services，排除请求中的两个同名布尔选项。
+- 按直接调用 PgStore 方法统计为 223 个 HTTP 函数。字段与方法两种口径不同，如 `http/av/mod::client` 仅传出站路由引用，`http/federation/checks::probe` 直接使用传入的 PgStore。
 - `integrations::routed` 消费只读 ProxyRoutes。传递引用的入口仍须随迁。测试文件按直接调用记录，postgres 的迁移探针直接用 SQLx。原始基点的 plan、finish 只被测试调用，import_batch、claim、complete 没有工作区调用者，仍须核对导出后逐项处置。
 - 从仓库根运行 `python3 tools/m0/pgstore.py` 复核声明、逐方法调用者、A0 引用和两个差集。依赖见 [m0 工具清单](../../tools/m0/requirements.txt)，本项用到 `tree-sitter` 和 `tree-sitter-rust`。扫描遵循当前代码的接收者约定，当引入别名或改变调用形态时需同步复核语义。变更前另以 Rust 编译器类型解析交叉核对同名调用。
 
@@ -97,34 +97,22 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 | accounts::set_template | X4 邮件模板 | F-accounts-set_template | 普 | 管理 | http/control/templates::save |
 | accounts::restore_template | X4 邮件模板 | F-accounts-restore_template | 普 | 管理 | http/control/templates::restore |
 | accounts::confirm_binding | X2 身份因子 | F-accounts-confirm_binding | 普 | 本方法 | http/control/accounts::bind |
-| affiliates::affiliates | X3 佣金查询 | F-affiliates-affiliates | 普 | 独立 | http/control/growth::list、http/control/growth::mine |
-| affiliates::earnings | X3 佣金查询 | F-affiliates-earnings | 普 | 独立 | http/control/growth::mine |
 | affiliates::affiliate_rules | O4 佣金兑付 | F-affiliates-affiliate_rules | 普 | 管理 | http/control/growth::rules |
 | affiliates::cash_out | O4 佣金兑付 | F-affiliates-cash_out | 普 | 命令或管理 | http/control/growth::payout、http/control/growth::transfer、pg/tests::session_and_adjustment_authority |
-| audit::audit_entries | X3 审计查询 | F-audit-audit_entries | 普 | 独立 | http/control/audit::get、http/control/audit::list |
-| audit::audit_policy | X3 审计查询 | F-audit-audit_policy | 普 | 独立 | http/control/audit::policy |
 | audit::save_audit_policy | X4 审计治理 | F-audit-save_audit_policy | 普 | 管理 | http/control/audit::update_policy |
 | audit::prune_audit | X4 审计治理 | F-audit-prune_audit | 普 | 独立 | operations::maintain |
-| audit::confirmation | X3 审计查询 | F-audit-confirmation | 普 | 独立 | http/control/audit::compliance |
 | audit::confirm_notice | X4 审计治理 | F-audit-confirm_notice | 普 | 本方法 | http/control/audit::confirm |
-| catalog::groups | S1 目录查询 | F-catalog-groups | 普 | 独立 | http/av/mod::uses_grok、http/control/catalog::add_group、http/control/catalog::list_groups、http/control/pricing::create_price、http/images/mod::submit、http/mcp/tools::invoke |
 | catalog::create_group | X4 目录维护 | F-catalog-create_group | 普 | 管理 | http/control/catalog::add_group |
-| catalog::accounts | S1 目录查询 | F-catalog-accounts | 普 | 独立 | http/control/catalog::list_accounts、http/control/catalog::read、http/federation/checks::bind_direct、http/federation/mod::start |
 | catalog::save_account | S5 账号配置 | F-catalog-save_account | 普 | 管理 | http/control/catalog::create_account、http/control/catalog::edit_account |
 | catalog::add_price | M2 价格发布 | F-catalog-add_price | 普 | 管理 | http/control/pricing::create_price |
-| catalog::models | S1 目录查询 | F-catalog-models | 普 | 独立 | http/control/catalog::capabilities、http/inference/models::discovery |
 | community::publish | X4 公告管理 | F-community-publish | 普 | 管理 | http/control/community::write |
 | community::withdraw | X4 公告管理 | F-community-withdraw | 普 | 管理 | http/control/community::withdraw |
-| community::announcements | X3 公告阅读 | F-community-announcements | 普 | 独立 | http/control/community::list、http/control/community::published |
 | community::mark_read | X3 公告阅读 | F-community-mark_read | 普 | 独立 | http/control/community::read |
 | community::issue_voucher | O6 兑换权益 | F-community-issue_voucher | 普 | 管理 | http/control/community::issue |
 | community::revoke_voucher | O6 兑换权益 | F-community-revoke_voucher | 普 | 管理 | http/control/community::revoke |
 | community::redeem | O6 兑换权益 | F-community-redeem | 普 | 命令 | http/control/community::redeem |
-| community::invitation | O6 兑换权益 | F-community-invitation | 普 | 独立 | http/control/accounts::check_invitation、http/control/accounts::request_email |
 | community::redeem_credit 内 关联 | O6 兑换权益 | 兑换事务内部函数 | 普 | 借入 | pg/accounts::register_email、pg/community::redeem |
-| community::vouchers | O6 兑换权益 | F-community-vouchers | 普 | 独立 | http/control/community::records |
 | community::edit_vouchers | O6 兑换权益 | F-community-edit_vouchers | 普 | 管理 | http/control/community::batch |
-| community::voucher_counts | O6 兑换权益 | F-community-voucher_counts | 普 | 独立 | http/control/community::stats |
 | control::settings | X4 系统配置 | F-control-settings | 普 | 独立 | http/control/identity::public_site、http/control/settings::view |
 | control::configure | X4 系统配置 | F-control-configure | 普 | 管理 | http/control/settings::update_settings |
 | control::preview_schedule | S2 调度预览 | F-control-preview_schedule | 普 | 独立 | http/control/catalog::preview_accounts |
@@ -137,11 +125,9 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 | dispatch::error_rules | I1 错误映射 | F-dispatch-error_rules | 普 | 独立 | http/control/dispatch::get |
 | dispatch::record_retry | S4 换号原因 | F-dispatch-record_retry | 结 | 独立 | http/inference::relay |
 | dispatch::report_error | I1 错误映射 | F-dispatch-report_error | 普 | 独立 | http/inference::start_invocation |
-| entitlements::subscriptions | O5 订阅管理 | F-entitlements-subscriptions | 普 | 独立 | http/control/subscriptions::read |
 | entitlements::set_subscription | O5 订阅管理 | F-entitlements-set_subscription | 普 | 管理 | http/control/subscriptions::set、http/mcp/tools::invoke |
 | entitlements::grant_subscription 内 关联 | O5 订阅管理 | 订阅授予事务内部函数 | 普 | 借入 | pg/community::redeem_credit、pg/entitlements::extend_subscription、pg/entitlements::subscribe |
 | entitlements::subscribe | O5 订阅管理 | F-entitlements-subscribe | 普 | 管理 | http/control/subscriptions::assign_subscription |
-| entitlements::account_limits | M6 额度维护 | F-entitlements-account_limits | 普 | 独立 | http/control/finance::account_limits |
 | entitlements::reset_account_limit | M6 额度维护 | F-entitlements-reset_account_limit | 普 | 管理 | http/control/finance::reset_account_limit |
 | entitlements::add_limit | M6 额度维护 | F-entitlements-add_limit | 普 | 管理 | http/control/finance::create_limit |
 | entitlements::extend_subscription | O5 订阅管理 | F-entitlements-extend_subscription | 普 | 管理 | http/mcp/tools::invoke |
@@ -159,7 +145,6 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 | governance::sample_costs | M6 成本核对 | F-governance-sample_costs | 普 | 管理 | http/control/governance::sample |
 | governance::reconcile_sample | M6 成本核对 | F-governance-reconcile_sample | 普 | 管理 | http/control/governance::reconcile |
 | governance::cost_report | X3 余额与成本 | F-governance-cost_report | 普 | 独立 | cli::maintenance、http/control/governance::costs、http/control/governance::sample |
-| grok::grok_policy | A2 限速策略 | F-grok-grok_policy | 普 | 独立 | http/inference/grok::policy |
 | grok::set_grok_policy | A2 限速策略 | F-grok-set_grok_policy | 普 | 管理 | http/inference/grok::set_policy |
 | identity::migrate | X5 启动装配 | F-identity-migrate | 普 | SQLx 迁移器 | cli::run、pg/tests::setup、tests/accounting::admit、tests/contention::one_permit_one_debit_and_no_resurrection |
 | identity::initialize | X5 启动装配 | F-identity-initialize | 普 | 本方法 | bootstrap::initialize、pg/tests::setup、tests/accounting::admit、tests/contention::one_permit_one_debit_and_no_resurrection |
@@ -173,7 +158,6 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 | identity::change_key | X2 登录与授权 | F-identity-change_key | 普 | 命令 | http/control/identity::edit_key、http/control/identity::remove_key |
 | identity::delegate | X1 委托与作用域 | F-identity-delegate | 普 | 管理 | http/control/identity::set_permissions |
 | import::import_batch | X4 资源导入导出 | F-import-import_batch 导入能力 | 普 | 本方法 | 无 |
-| ledger::wallet | X3 余额与成本 | F-ledger-wallet | 普 | 独立 | http/control/commerce::wallet |
 | ledger::reconcile | M6 钱包调账与核对 | F-ledger-reconcile | 普 | 独立 | http/control/finance::reconcile、pg/tests::session_and_adjustment_authority |
 | management::member_details | X3 管理查询 | F-management-member_details | 普 | 独立 | http/mcp/tools::invoke |
 | management::member_channels | X3 管理查询 | F-management-member_channels | 普 | 独立 | http/mcp/tools::invoke |
@@ -205,9 +189,7 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 | members::create_member | X2 主体管理 | F-members-create_member | 普 | 管理 | http/control/members::create |
 | members::change_members | X2 主体管理 | F-members-change_members | 普 | 管理 | http/control/members::edit_members |
 | members::maintain_member | X2 主体管理 | F-members-maintain_member | 普 | 管理 | http/control/members::delete、http/control/members::rename_member |
-| members::public_prices | S1 目录查询 | F-members-public_prices | 普 | 独立 | http/control/publication::content |
 | members::login_consent | X2 主体管理 | F-members-login_consent | 普 | 独立 | http/control/identity::create_session、http/control/passkeys::authenticate、http/federation/mod::callback |
-| members::is_admin | X2 主体管理 | F-members-is_admin | 普 | 独立 | http/control/identity::issue |
 | metrics::load | X3 运行监控 | F-metrics-load | 普 | 独立 | http/control/metrics::live、http/control/metrics::metrics |
 | metrics::samples | X3 运行监控 | F-metrics-samples | 普 | 独立 | http/control/metrics::metrics |
 | metrics::distribution | X3 运行监控 | F-metrics-distribution | 普 | 独立 | http/control/metrics::metrics |
@@ -245,15 +227,10 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 | oauth::claim_authorization | S5 账号接入与维护 | F-oauth-claim_authorization | 续 | 独立 | http/federation/checks::inspect |
 | oauth::save_rotation | S5 账号接入与维护 | F-oauth-save_rotation | 续 | 独立 | http/federation/checks::probe |
 | oauth::complete_check | S5 账号接入与维护 | F-oauth-complete_check | 续 | 本方法 | http/federation/checks::inspect |
-| operations::backup_status | X4 系统配置 | F-operations-backup_status | 普 | 独立 | http/control/operations::backup_status |
 | operations::request_backup | X4 系统配置 | F-operations-request_backup | 普 | 管理 | http/control/operations::request_backup |
-| operations::log_level | X4 系统配置 | F-operations-log_level | 普 | 独立 | http/control/operations::level、operations::maintain |
 | operations::set_log | X4 系统配置 | F-operations-set_log | 普 | 管理 | http/control/operations::set_level |
-| operations::templates | X4 系统配置 | F-operations-templates | 普 | 独立 | http/control/operations::templates |
 | operations::save_template | X4 系统配置 | F-operations-save_template | 普 | 管理 | http/control/operations::save |
-| operations::probe_impact | X4 系统配置 | F-operations-probe_impact | 普 | 独立 | http/control/operations::impact |
 | operations::apply_template | X4 系统配置 | F-operations-apply_template | 普 | 管理 | http/control/operations::apply |
-| operations::report_settings | X4 系统配置 | F-operations-report_settings | 普 | 独立 | http/control/operations::reports |
 | operations::change_report | X4 系统配置 | F-operations-change_report | 普 | 管理 | http/control/operations::subscribe、http/control/operations::test |
 | operations::schedule_reports | X4 系统配置 | F-operations-schedule_reports | 普 | 独立 | operations::maintain |
 | operations::next_notice | R4 通知投递 | F-operations-next_notice | 普 | 独立 | mail::deliver_notices |
@@ -262,11 +239,6 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 | orders::cancel_order | O3 取消订单 | F-orders-cancel_order | 普 | 独立 | http/control/commerce::cancel_order、pg/tests/checkout::payment_and_refund_replay |
 | orders::orders | O2 订单投影 | F-orders-orders | 普 | 独立 | http/control/commerce::list_admin_orders、pg/tests/checkout::payment_and_refund_replay |
 | orders::restore_fulfillment | O4 履约恢复 | F-orders-restore_fulfillment | 普 | 管理 | http/control/commerce::retry_fulfillment |
-| overview::usage_buckets | X3 管理查询 | F-overview-usage_buckets | 普 | 独立 | http/control/overview::operations、http/control/overview::workspace、http/mcp/tools::invoke |
-| overview::user_groups | X3 管理查询 | F-overview-user_groups | 普 | 独立 | http/control/overview::workspace、http/mcp/tools::invoke |
-| overview::activity | X3 管理查询 | F-overview-activity | 普 | 独立 | http/control/overview::activity、http/control/overview::operations、http/mcp/tools::invoke |
-| overview::payment_totals | X3 管理查询 | F-overview-payment_totals | 普 | 独立 | http/control/overview::operations |
-| overview::users | X3 管理查询 | F-overview-users | 普 | 独立 | http/control/overview::users |
 | overview::change_rpm | A2 限速策略 | F-overview-change_rpm | 普 | 管理 | http/control/overview::set_rpm |
 | overview::set_enabled | X2 主体管理 | F-overview-set_enabled | 普 | 管理 | http/control/overview::set_member_status |
 | payments::begin_wechat | P1 渠道下单 | F-payments-begin_wechat | 普 | 独立 | http/payment::wechat_start |
@@ -375,13 +347,13 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 
 ### 直接访问字段但无根状态参数
 
-- http/av/mod · client、download、uses_grok
+- http/av/mod · client、download
 - http/av/video · grok_video、staged
 - http/av/voice · change、connect、finish、load
 - http/control/accounts · preview、queue
-- http/control/catalog · add_group、edit_account、read
+- http/control/catalog · add_group、edit_account
 - http/control/commerce · read_order
-- http/control/community · records、write
+- http/control/community · write
 - http/control/factors · challenge、consume、reauthenticate、sensitive、verify
 - http/control/governance · validate
 - http/control/identity · edit_key、issue、issue_key、read、remove_key
@@ -390,13 +362,12 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 - http/control/passkeys · devices
 - http/control/pricing · preview
 - http/control/settings · view
-- http/control/subscriptions · assign_subscription、read
+- http/control/subscriptions · assign_subscription
 - http/control/templates · load
 - http/federation/checks · inspect、maintain
 - http/federation/resets · fetch
-- http/images/mod · submit
 - http/inference/history · restore
-- http/inference/models · count_input、discovery
+- http/inference/models · count_input
 - http/inference/objects · resolve
 - http/inference/relay · forward、open
 - http/inference · authenticate、relay、run、start_invocation
@@ -405,25 +376,33 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 
 ### 有根状态参数但未直接访问字段
 
+- http/control/audit · compliance、get、list、policy
+- http/control/operations · backup_status、impact、level、reports、templates
+- http/inference/grok · policy
+
 - http/av/audio · stt、tts
 - http/av/realtime · connect
 - http/av/video · content、file
 - http/av/voice · delete、detail、edit、preview
 - http/boundary · enforce
 - http/common · context、origin
-- http/control/accounts · check_promotion
-- http/control/catalog · create_group、get_account、update_account
+- http/control/accounts · check_promotion、check_invitation、request_email
+- http/control/catalog · create_group、get_account、update_account、capabilities、list_accounts、list_groups
 - http/control/commerce · approve_refund、confirm_order、create_order、get_order、request_refund、simulate_notice
-- http/control/community · edit、export_vouchers、publish、redemptions、vouchers
+- http/control/commerce · wallet
+- http/control/community · edit、export_vouchers、publish、redemptions、vouchers、list、published、stats
 - http/control/governance · protocol
 - http/control/identity · create_key、get_key、refresh_session、revoke_key、update_key
 - http/control/members · change、rename
 - http/control/moderation · preview、probe、publish
-- http/control/overview · set_status
+- http/control/overview · set_status、activity、operations、users
 - http/control/pricing · preview_price、preview_route
 - http/control/publication · document_image
+- http/control/publication · content
 - http/control/settings · get_settings
 - http/control/subscriptions · admin、grant_subscription、list
+- http/control/finance · account_limits
+- http/control/growth · list、mine
 - http/control/templates · get、preview、probe
 - http/control/usage · resolve_review
 - http/federation/checks · check、refresh、refresh_batch

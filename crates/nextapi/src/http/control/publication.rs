@@ -146,7 +146,13 @@ pub async fn content(State(app): State<Services>) -> Result<Json<PublicContent>>
         public.icon = p.icon.clone();
         public.documents = p.published().cloned().collect();
         if !p.public_groups.is_empty() {
-            for row in app.store.public_prices(&p.public_groups).await? {
+            let groups = p
+                .public_groups
+                .iter()
+                .copied()
+                .map(core_types::GroupId::try_from)
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            for row in app.members.public_prices(&groups).await? {
                 let meter =
                     ledger::MeterSpec::named(&row.dimension).ok_or(ErrorCode::InvalidInput)?;
                 if !::inference::CallOperation::NAMED
@@ -156,7 +162,7 @@ pub async fn content(State(app): State<Services>) -> Result<Json<PublicContent>>
                             && gateway::meter::spec(operation) == meter
                             && app
                                 .deployment
-                                .route(row.group_id, &row.platform, &row.model, op)
+                                .route(row.group_id.get(), &row.platform, &row.model, op)
                                 .is_some()
                     })
                 {

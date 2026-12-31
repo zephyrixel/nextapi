@@ -57,7 +57,12 @@ pub struct UserSummary {
     pub rpm: i32,
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgOverview {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgOverview {
     pub async fn usage_buckets(&self, user: Option<i64>, at: Time) -> Result<Vec<UsageBucket>> {
         Ok(sqlx::query_as("WITH source AS (
             SELECT (created_at AT TIME ZONE 'UTC')::date AS day, model,state,units,amount,dimension
@@ -144,7 +149,9 @@ impl PgStore {
               AND ($3::text IS NULL OR strpos(lower(coalesce(u.display_name,u.name)),lower($3))>0)
             ORDER BY u.id DESC LIMIT 51").bind(group).bind(before).bind(name).fetch_all(&self.ordinary).await?)
     }
+}
 
+impl PgStore {
     pub async fn change_rpm(&self, cmd: Command, group: i64, rpm: Option<i32>) -> Result<()> {
         let mut w = self.begin_admin(cmd).await?;
         if w.fresh {

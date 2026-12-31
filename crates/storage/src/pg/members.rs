@@ -1,4 +1,10 @@
 use super::*;
+use core_types::{GroupId, UserId};
+
+#[derive(Clone)]
+pub struct PgMembers {
+    pub(super) ordinary: PgPool,
+}
 
 pub struct MemberChange {
     pub users: Vec<i64>,
@@ -117,7 +123,7 @@ impl PgStore {
 }
 
 #[derive(sqlx::FromRow)]
-pub struct PublicPrice {
+struct PublicPriceRow {
     pub group_id: i64,
     pub platform: String,
     pub model: String,
@@ -127,14 +133,52 @@ pub struct PublicPrice {
     pub output: Option<String>,
     pub cached: Option<String>,
 }
-impl PgStore {
-    pub async fn public_prices(&self, groups: &[i64]) -> Result<Vec<PublicPrice>> {
-        Ok(sqlx::query_as("SELECT DISTINCT p.group_id,coalesce(r.adapter,c.platform) platform,p.model,p.dimension,p.unit_price::text price,p.denominator::text denominator,
+#[derive(Debug)]
+pub struct PublicPrice {
+    pub group_id: GroupId,
+    pub platform: String,
+    pub model: String,
+    pub dimension: String,
+    pub price: String,
+    pub denominator: String,
+    pub output: Option<String>,
+    pub cached: Option<String>,
+}
+
+impl PgMembers {
+    pub async fn public_prices(&self, groups: &[GroupId]) -> Result<Vec<PublicPrice>> {
+        let groups = groups.iter().map(|group| group.get()).collect::<Vec<_>>();
+        let rows: Vec<PublicPriceRow> = sqlx::query_as("SELECT DISTINCT p.group_id,coalesce(r.adapter,c.platform) platform,p.model,p.dimension,p.unit_price::text price,p.denominator::text denominator,
             p.output_unit_price::text output,p.cached_input_unit_price::text cached FROM prices p JOIN channels c ON c.group_id=p.group_id
             JOIN routes r ON r.group_id=p.group_id AND r.model=p.model
             WHERE p.group_id=ANY($1) AND p.starts_at<=now() AND p.ends_at>now() ORDER BY platform,p.model,p.dimension LIMIT 500")
-            .bind(groups).fetch_all(&self.ordinary).await?)
+            .bind(groups).fetch_all(&self.ordinary).await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(PublicPrice {
+                    group_id: row.group_id.try_into()?,
+                    platform: row.platform,
+                    model: row.model,
+                    dimension: row.dimension,
+                    price: row.price,
+                    denominator: row.denominator,
+                    output: row.output,
+                    cached: row.cached,
+                })
+            })
+            .collect()
     }
+    pub async fn is_admin(&self, user: UserId) -> Result<bool> {
+        Ok(
+            sqlx::query_scalar("SELECT admin AND enabled FROM users WHERE id=$1")
+                .bind(user.get())
+                .fetch_one(&self.ordinary)
+                .await?,
+        )
+    }
+}
+
+impl PgStore {
     pub async fn login_consent(&self, user: i64, revision: &str) -> Result<()> {
         sqlx::query(
             "INSERT INTO login_consents(user_id,revision) VALUES($1,$2) ON CONFLICT DO NOTHING",
@@ -144,13 +188,5 @@ impl PgStore {
         .execute(&self.ordinary)
         .await?;
         Ok(())
-    }
-    pub async fn is_admin(&self, user: i64) -> Result<bool> {
-        Ok(
-            sqlx::query_scalar("SELECT admin AND enabled FROM users WHERE id=$1")
-                .bind(user)
-                .fetch_one(&self.ordinary)
-                .await?,
-        )
     }
 }

@@ -31,7 +31,7 @@ async fn discovery(
 ) -> Result<Response> {
     let invocation = material.authenticate(&app, "discovery", 300).await?;
     let models = app
-        .store
+        .catalog
         .models(
             invocation.user.get(),
             &[invocation.group.get()],
