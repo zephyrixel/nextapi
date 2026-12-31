@@ -58,9 +58,8 @@ fn fees_capacity_and_late_receipts_use_the_original_terms() {
     let mut order = Order {
         id,
         terms,
-        created_at: start,
-        state: OrderState::Pending,
-        generation: 1,
+        cancelled_at: None,
+        transaction: None,
     };
     let receipt = |minor, transaction: &str, at| Receipt {
         charge: ChargeRef {
@@ -82,10 +81,7 @@ fn fees_capacity_and_late_receipts_use_the_original_terms() {
         decide(&order, VerifiedFact::Paid(receipt(101, "first", end))),
         Ok(Effect::Late(_, LatePayment::Review))
     ));
-    order.state = OrderState::Paid {
-        receipt: receipt(101, "first", start),
-        late: false,
-    };
+    order.transaction = Some("first".into());
     assert!(matches!(
         decide(&order, VerifiedFact::Paid(receipt(101, "first", end))),
         Ok(Effect::Duplicate)
@@ -103,4 +99,19 @@ fn fees_capacity_and_late_receipts_use_the_original_terms() {
     assert!(matches!(plan(&item), Err(FulfillError::RefundPending)));
     item.state = FulfillmentState::Pending;
     assert!(plan(&item).is_ok());
+}
+
+#[test]
+fn order_status_uses_the_observation_time_and_payment_facts() {
+    use OrderState::*;
+    for (paid, cancel, observed, expected) in [
+        (None, None, 9, Pending),
+        (None, None, 10, Expired),
+        (None, Some(5), 11, Cancelled),
+        (Some(6), Some(5), 7, Late),
+        (Some(10), None, 11, Late),
+        (Some(9), None, 11, Paid),
+    ] {
+        assert_eq!(OrderState::at(paid, cancel, 10, observed), expected);
+    }
 }

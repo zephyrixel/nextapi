@@ -129,8 +129,8 @@ impl PgStore {
             .fetch_all(&self.ordinary).await?;
         Ok((rules, events))
     }
-    pub async fn set_rule(&self, cmd: Command, revision: i64, rule: Rule) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+    pub async fn set_rule(&self, cmd: Command, rule: Rule) -> Result<i64> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             if w.command.target.is_some() {
                 sqlx::query(
@@ -153,8 +153,8 @@ impl PgStore {
         w.commit().await
     }
 
-    pub async fn acknowledge(&self, cmd: Command, revision: i64) -> Result<()> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+    pub async fn acknowledge(&self, cmd: Command) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             let sql = match w.command.action {
                 "resolve_alert" => {

@@ -82,14 +82,8 @@ impl PgStore {
         .await?)
     }
 
-    pub async fn set_subscription(
-        &self,
-        cmd: Command,
-        admin_revision: i64,
-        expected: i64,
-        revoked: bool,
-    ) -> Result<()> {
-        let mut w = self.begin_admin(cmd, admin_revision).await?;
+    pub async fn set_subscription(&self, cmd: Command, expected: i64, revoked: bool) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE subscriptions SET revision=revision+1,
                 revoked_at=CASE WHEN $3 THEN clock_timestamp() END
@@ -167,13 +161,8 @@ impl PgStore {
                 .bind(grant.monthly.as_ref().map(numeric)).execute(&mut **tx).await?;
         Ok(root)
     }
-    pub async fn subscribe(
-        &self,
-        cmd: Command,
-        admin_revision: i64,
-        grant: SubscriptionGrant,
-    ) -> Result<(i64, i64)> {
-        let mut w = self.begin_admin(cmd, admin_revision).await?;
+    pub async fn subscribe(&self, cmd: Command, grant: SubscriptionGrant) -> Result<(i64, i64)> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             let root = Self::grant_subscription(&mut w.tx, w.id, grant).await?;
             sqlx::query("UPDATE operations SET result_id=$4 WHERE principal_id=$1 AND operation=$2 AND operation_id=$3")
@@ -204,11 +193,10 @@ impl PgStore {
     pub async fn reset_account_limit(
         &self,
         cmd: Command,
-        revision: i64,
         account: i64,
         previous: i64,
     ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("SELECT resource_id FROM capacity WHERE kind='account' AND resource_id=capacity_owner($1) FOR UPDATE")
                 .bind(account).fetch_one(&mut *w.tx).await?;
@@ -236,13 +224,12 @@ impl PgStore {
     pub async fn add_limit(
         &self,
         cmd: Command,
-        revision: i64,
         kind: &str,
         scope: i64,
         period: &str,
         ceiling: &core_types::Amount,
     ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             let lock = match kind {
                 "invocation" => "SELECT id FROM grants WHERE id=$1 AND active FOR UPDATE",
@@ -261,14 +248,8 @@ impl PgStore {
 }
 
 impl PgStore {
-    pub async fn extend_subscription(
-        &self,
-        cmd: Command,
-        actor: i64,
-        expected: i64,
-        days: i32,
-    ) -> Result<()> {
-        let mut w = self.begin_admin(cmd, actor).await?;
+    pub async fn extend_subscription(&self, cmd: Command, expected: i64, days: i32) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             // Copy the final generation, even when that period starts in the future.
             // Follow grant_subscription's wallet-before-plan lock order.

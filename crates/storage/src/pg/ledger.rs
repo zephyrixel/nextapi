@@ -54,9 +54,13 @@ impl PgAdjustments {
         operation: Operation,
         adjustment: Adjustment,
     ) -> Result<AdjustmentId> {
-        let cmd = operation.command(adjustment.actor, "adjust");
-        let mut w =
-            command::begin_admin(&self.ordinary, cmd, adjustment.authority_revision).await?;
+        let cmd = operation.command(
+            adjustment.actor.get(),
+            adjustment.authority_revision,
+            "adjust",
+            None,
+        );
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             adjustment.validate().map_err(|_| Error::Invalid)?;
             let owner = adjustment.owner.get();

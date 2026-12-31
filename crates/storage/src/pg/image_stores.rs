@@ -5,7 +5,7 @@ use sqlx::PgPool;
 ///
 /// ```compile_fail,E0599
 /// async fn retire(stores: &storage::PgImageStores, cmd: storage::pg::Command) {
-///     stores.retire_store(cmd, 1).await.unwrap();
+///     stores.retire_store(cmd).await.unwrap();
 /// }
 /// ```
 ///

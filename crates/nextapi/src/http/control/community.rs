@@ -116,7 +116,7 @@ async fn write(
     target: Option<i64>,
     p: Publish,
 ) -> Result<Json<Reference>> {
-    let cmd = command(actor.id, &headers, "publish_announcement", target, &p)?;
+    let cmd = command(&actor, &headers, "publish_announcement", target, &p)?;
     let rev = target.map(|_| revision(&headers)).transpose()?;
     if p.body.trim().is_empty() || p.body.len() > 8192 {
         return Err(ErrorCode::InvalidInput);
@@ -128,7 +128,7 @@ async fn write(
         expires: instant(&p.expires_at)?,
         revision: rev,
     };
-    let key = app.store.publish(cmd, actor.revision, publication).await?;
+    let key = app.store.publish(cmd, publication).await?;
     Ok(Json(Reference {
         id: key.to_string(),
         revision: rev.unwrap_or(0).saturating_add(1).to_string(),
@@ -144,10 +144,8 @@ pub async fn withdraw(
     headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &headers, "withdraw_announcement", Some(id), &())?;
-    app.store
-        .withdraw(cmd, actor.revision, revision(&headers)?)
-        .await?;
+    let cmd = command(&actor, &headers, "withdraw_announcement", Some(id), &())?;
+    app.store.withdraw(cmd, revision(&headers)?).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -185,7 +183,7 @@ pub async fn issue(
     headers: HeaderMap,
     Json(body): Json<VoucherIssue>,
 ) -> Result<(StatusCode, Json<Voucher>)> {
-    let cmd = command(actor.id, &headers, "issue_voucher", None, &body)?;
+    let cmd = command(&actor, &headers, "issue_voucher", None, &body)?;
     if body.registration_only && body.beneficiary.is_some() {
         return Err(ErrorCode::InvalidInput);
     }
@@ -203,7 +201,6 @@ pub async fn issue(
         .store
         .issue_voucher(
             cmd,
-            actor.revision,
             storage::pg::community::VoucherOffer {
                 digest: &digest(&delivery),
                 beneficiary: body.beneficiary.as_deref().map(id).transpose()?,
@@ -233,8 +230,8 @@ pub async fn revoke(
     headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &headers, "revoke_voucher", Some(id), &())?;
-    app.store.revoke_voucher(cmd, actor.revision).await?;
+    let cmd = command(&actor, &headers, "revoke_voucher", Some(id), &())?;
+    app.store.revoke_voucher(cmd).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -250,7 +247,7 @@ pub async fn redeem(
         return Err(ErrorCode::InvalidInput);
     }
     let hash = digest(body.code);
-    let cmd = command(actor.id, &headers, "redeem_voucher", None, &hash)?;
+    let cmd = command(&actor, &headers, "redeem_voucher", None, &hash)?;
     let key = app.store.redeem(cmd, &hash).await?;
     Ok(Json(Reference {
         id: key.to_string(),
@@ -376,7 +373,7 @@ pub async fn batch(
     h: HeaderMap,
     Json(body): Json<VoucherBatch>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &h, "edit_vouchers", None, &body)?;
+    let cmd = command(&actor, &h, "edit_vouchers", None, &body)?;
     let (keys, expires) = match body {
         VoucherBatch::Revoke { ids } => (ids, None),
         VoucherBatch::Expire { ids, expires_at } => (ids, Some(instant(&expires_at)?)),
@@ -384,9 +381,7 @@ pub async fn batch(
     if !(1..=100).contains(&keys.len()) {
         return Err(ErrorCode::InvalidInput);
     }
-    app.store
-        .edit_vouchers(cmd, actor.revision, ids(&keys)?, expires)
-        .await?;
+    app.store.edit_vouchers(cmd, ids(&keys)?, expires).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

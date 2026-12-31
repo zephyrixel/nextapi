@@ -37,12 +37,11 @@ impl PgStore {
     pub async fn save_promotion(
         &self,
         cmd: Command,
-        actor_revision: i64,
         offer: Offer,
         expected: Option<i64>,
         digest: &[u8],
     ) -> Result<(i64, bool)> {
-        let mut w = self.begin_admin(cmd, actor_revision).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             let sql = if expected.is_some() {
                 "UPDATE promotions SET label=$2,domain=$3,reward=$4,starts_at=$5,ends_at=$6,use_limit=$7,revision=revision+1
@@ -69,13 +68,8 @@ impl PgStore {
         Ok((w.commit().await?, fresh))
     }
 
-    pub async fn retire_promotion(
-        &self,
-        cmd: Command,
-        actor_revision: i64,
-        expected: i64,
-    ) -> Result<()> {
-        let mut w = self.begin_admin(cmd, actor_revision).await?;
+    pub async fn retire_promotion(&self, cmd: Command, expected: i64) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query(
                 "UPDATE promotions SET retired_at=clock_timestamp(),revision=revision+1

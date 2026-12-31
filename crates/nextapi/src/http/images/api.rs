@@ -2,8 +2,9 @@
 use super::{Generation, download, submit};
 use crate::http::{common::*, dto::ErrorCode, inference::Credential};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use gateway::media::ImageAction;
 use serde_json::{Value, json};
-use storage::pg::jobs::{Image, ImageAction};
+use storage::pg::jobs::Image;
 use tokio::time::{Duration, sleep};
 
 pub(in crate::http) async fn create(
@@ -46,7 +47,7 @@ async fn generate(
                 (StatusCode::ACCEPTED, Json(json!({"id":batch.to_string()}))).into_response(),
             );
         }
-        let job = app.store.image(&inv, batch, ImageAction::Read).await?;
+        let job = app.media_jobs.image(&inv, batch, ImageAction::Read).await?;
         match job.state.as_str() {
             "sending" | "queued" => continue,
             "completed" => {
@@ -54,7 +55,10 @@ async fn generate(
                     .downloads
                     .try_acquire()
                     .map_err(|_| ErrorCode::Capacity)?;
-                let image = app.store.image(&inv, batch, ImageAction::Content).await?;
+                let image = app
+                    .media_jobs
+                    .image(&inv, batch, ImageAction::Content)
+                    .await?;
                 let data = STANDARD.encode(image.output.ok_or(ErrorCode::NotFound)?);
                 if tool {
                     return Ok(Json(json!({"id":batch.to_string(),"object":"response","status":"completed","created_at":chrono::Utc::now().timestamp(),
@@ -85,7 +89,7 @@ pub(in crate::http) async fn task(
 ) -> Result<Json<Value>> {
     let inv = material.authenticate(&app, "images", 120).await?;
     Ok(Json(metadata(
-        app.store.image(&inv, id, action(method)).await?,
+        app.media_jobs.image(&inv, id, action(method)).await?,
     )))
 }
 pub(in crate::http) async fn batch(
@@ -96,7 +100,7 @@ pub(in crate::http) async fn batch(
 ) -> Result<Json<Vec<Value>>> {
     let inv = material.authenticate(&app, "images", 120).await?;
     Ok(Json(
-        app.store
+        app.media_jobs
             .batch(&inv, id, action(method))
             .await?
             .into_iter()

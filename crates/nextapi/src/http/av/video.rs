@@ -1,8 +1,8 @@
 use super::*;
+use crate::media::video::{ARK, resolution};
 use ::inference::MediaMeasurement;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use tokio::time::{Duration, sleep, timeout};
-const ARK: &str = "/api/v3/contents/generations/tasks";
 
 pub(super) async fn upload(
     State(app): State<Services>,
@@ -48,8 +48,8 @@ pub(super) async fn upload(
     if purpose.as_deref() != Some("user_data") {
         return Err(ErrorCode::InvalidInput);
     }
-    let mut cmd = command(
-        i.user.get(),
+    let mut cmd = invocation_command(
+        &i,
         &headers,
         "stage_video",
         None,
@@ -189,8 +189,8 @@ pub(super) async fn create(
         _ => "generations",
     };
     let (prompt, height, mut duration) = body.validate(op)?;
-    let cmd = command(
-        i.user.get(),
+    let cmd = invocation_command(
+        &i,
         &headers,
         "generate_video",
         None,
@@ -278,13 +278,7 @@ async fn grok_video(
     headers
         .entry("idempotency-key")
         .or_insert_with(|| i.id.get().into());
-    let cmd = command(
-        i.user.get(),
-        &headers,
-        "grok_video",
-        None,
-        &(i.grant.get(), &body),
-    )?;
+    let cmd = invocation_command(i, &headers, "grok_video", None, &(i.grant.get(), &body))?;
     let meter = spec(CallOperation::VideoDuration);
     let bound = meter
         .duration(u64::from(body.duration), 1)
@@ -325,60 +319,13 @@ async fn grok_video(
     }
 }
 
-async fn submit(app: &Services, job: &Job, client: Client, mut input: Value) -> Result<()> {
-    let ark = job.operation == "seedance";
-    let path = if ark {
-        ARK.to_owned()
+async fn submit(app: &Services, job: &Job, client: Client, input: Value) -> Result<()> {
+    let config = app.integrations().ok_or(ErrorCode::Unavailable)?;
+    let send = crate::media::video::submit(config, job, client, input);
+    if gateway::MediaJobs::submit_video(&app.media_jobs, job.id.try_into()?, send).await? {
+        Ok(())
     } else {
-        format!("/v1/videos/{}", job.operation)
-    };
-    input["model"] = json!(job.upstream);
-    let result =
-        async { media::json(client.request(Method::POST, &path)?.json(&input)).await }.await;
-    let reply = match result {
-        Ok(reply) => reply,
-        Err(error) => return failed(app, job.id, error).await,
-    };
-    if rejected(&reply) {
-        return failed(app, job.id, Failure::Rejected).await;
-    }
-    let remote = if ark { "id" } else { "request_id" };
-    if job.meter == MeterSpec::VIDEO && reply.get(remote).is_none() {
-        return publish_grok(app, job, &reply).await;
-    }
-    match media::handle(&reply[remote]) {
-        Ok(handle) => app
-            .media_jobs
-            .handoff(gateway::AcceptedJob {
-                call: job.id.try_into()?,
-                remote: handle,
-            })
-            .await
-            .map_err(Into::into),
-        Err(error) => failed(app, job.id, error).await,
-    }
-}
-
-fn rejected(reply: &Value) -> bool {
-    matches!(
-        reply["status"].as_str(),
-        Some("failed" | "cancelled" | "canceled" | "expired")
-    )
-}
-
-async fn publish_grok(app: &Services, job: &Job, reply: &Value) -> Result<()> {
-    match providers::grok::video_result(&job.model, reply)
-        .ok()
-        .and_then(|(bytes, fact)| {
-            gateway::meter::media_units(job.meter, fact).map(|units| (bytes, units))
-        }) {
-        Some((bytes, units)) => publish(app, job, units, "application/json", bytes).await,
-        None => {
-            app.store
-                .finish_media(job.id, job.claim, ResultData::Unknown)
-                .await?;
-            Ok(())
-        }
+        Err(ErrorCode::Upstream)
     }
 }
 
@@ -404,13 +351,6 @@ fn metadata(key: i64, a: storage::pg::production::Artifact) -> Value {
         }
     }
     data
-}
-
-fn resolution(meter: MeterSpec) -> Option<String> {
-    match meter.dimension() {
-        Dimension::Video { height } => Some(format!("{height}p")),
-        _ => None,
-    }
 }
 
 fn operation(path: &str) -> &'static str {
@@ -456,7 +396,7 @@ pub(super) async fn cancel(
     if a.state == "released" {
         return Ok(StatusCode::NO_CONTENT);
     }
-    let mut job = app.store.media_job(key).await?;
+    let mut job = app.media_jobs.media_job(key).await?;
     let handle = job.remote_id.as_deref().ok_or(ErrorCode::Conflict)?;
     let c = client(
         &app,
@@ -473,100 +413,11 @@ pub(super) async fn cancel(
         .await
         .map_err(|_| ErrorCode::Upstream)?;
     if reply.status() == StatusCode::NO_CONTENT {
-        app.store
-            .finish_media(key, job.claim, ResultData::Rejected)
+        app.media_jobs
+            .finish_media(job.poll_claim()?, ResultData::Cancelled)
             .await?;
     }
     Ok(reply.status())
-}
-
-async fn poll(app: &Services, job: &mut Job) -> Result<()> {
-    let ark = job.operation == "seedance";
-    let grok = job.meter == MeterSpec::VIDEO;
-    let c = client(
-        app,
-        &mut job.access,
-        &job.model,
-        if grok {
-            "video"
-        } else {
-            capability(&job.operation)
-        },
-        Some(&job.upstream),
-    )
-    .await?;
-    let remote = job.remote_id.as_deref().ok_or(ErrorCode::Conflict)?;
-    let path = if ark {
-        format!("{ARK}/{remote}")
-    } else {
-        format!("/v1/videos/{remote}")
-    };
-    let reply = media::json(
-        c.request(Method::GET, &path)
-            .map_err(|_| ErrorCode::Upstream)?,
-    )
-    .await
-    .map_err(|_| ErrorCode::Upstream)?;
-    match reply["status"].as_str() {
-        _ if rejected(&reply) => {
-            app.store
-                .finish_media(job.id, job.claim, ResultData::Rejected)
-                .await?;
-        }
-        Some("done" | "completed" | "succeeded") if grok => publish_grok(app, job, &reply).await?,
-        Some("done" | "completed" | "succeeded") => {
-            let _permit = app
-                .downloads
-                .try_acquire()
-                .map_err(|_| ErrorCode::Capacity)?;
-            let bytes = c
-                .video(&reply, ark)
-                .await
-                .map_err(|_| ErrorCode::Upstream)?;
-            let Some(duration) = media::video_duration(&bytes) else {
-                return app
-                    .store
-                    .finish_media(job.id, job.claim, ResultData::Unknown)
-                    .await
-                    .map_err(Into::into);
-            };
-            let units = if ark {
-                reply["usage"]["completion_tokens"]
-                    .as_u64()
-                    .and_then(|n| u32::try_from(n).ok())
-            } else {
-                let video = &reply["video"];
-                if video["resolution"]
-                    .as_str()
-                    .is_some_and(|s| Some(s) != resolution(job.meter).as_deref())
-                {
-                    None
-                } else {
-                    gateway::meter::media_units(job.meter, duration)
-                }
-            };
-            publish(app, job, units.unwrap_or_default(), "video/mp4", bytes).await?;
-        }
-        _ => app.store.defer_media(job).await?,
-    }
-    Ok(())
-}
-pub(crate) async fn worker(app: Services) {
-    while !app.shutdown.is_cancelled() {
-        if let Ok(Some((key, claim))) = app.store.poll_media(None).await {
-            if let Ok(mut job) = app.store.media_job(key).await
-                && job.claim == claim
-                && !matches!(
-                    timeout(Duration::from_secs(80), poll(&app, &mut job)).await,
-                    Ok(Ok(()))
-                )
-            {
-                let _ = app.store.defer_media(&job).await;
-            }
-        } else {
-            tokio::select! {_=app.shutdown.cancelled()=>break,_=sleep(Duration::from_secs(2))=>{}}
-        }
-    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -622,13 +473,7 @@ pub(in crate::http) async fn read(
         .try_acquire()
         .map_err(|_| ErrorCode::Capacity)?;
     let bytes = staged(app, &i, file.ok_or(ErrorCode::InvalidInput)?).await?;
-    let cmd = command(
-        i.user.get(),
-        headers,
-        "video_read",
-        None,
-        &(i.grant.get(), &input),
-    )?;
+    let cmd = invocation_command(&i, headers, "video_read", None, &(i.grant.get(), &input))?;
     let intent = begin(
         app,
         &i,
@@ -673,8 +518,8 @@ pub(in crate::http) async fn read(
                     .integrations()
                     .ok_or(ErrorCode::Unavailable)?
                     .seal(format!("media/{}", job.id).as_bytes(), data)?;
-                app.store
-                    .finish_media(job.id, 0, ResultData::Response { usage, sealed })
+                app.media_jobs
+                    .finish_media(job.poll_claim()?, ResultData::Response { usage, sealed })
                     .await?;
             }
             Err(error) => failed(app, job.id, error).await?,

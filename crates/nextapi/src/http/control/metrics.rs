@@ -190,10 +190,8 @@ pub async fn disable(
     Path(key): Path<i64>,
     h: HeaderMap,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &h, "remove_alert", Some(key), &())?;
-    app.store
-        .disable_rule(cmd, actor.revision, revision(&h)?)
-        .await?;
+    let cmd = command(&actor, &h, "remove_alert", Some(key), &())?;
+    app.store.disable_rule(cmd, revision(&h)?).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[utoipa::path(put,path="/api/v2/admin/error-visibility",operation_id="showFailures",request_body=bool,
@@ -204,8 +202,8 @@ pub async fn visibility(
     h: HeaderMap,
     Json(show): Json<bool>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &h, "error_visibility", None, &show)?;
-    app.store.show_failures(cmd, actor.revision, show).await?;
+    let cmd = command(&actor, &h, "error_visibility", None, &show)?;
+    app.store.show_failures(cmd, show).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

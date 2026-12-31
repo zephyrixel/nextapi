@@ -69,14 +69,13 @@ impl PgStore {
     pub async fn save_profiles(
         &self,
         cmd: Command,
-        revision: i64,
         fields: Vec<ProfileField>,
         values: Vec<Attribute>,
     ) -> Result<i64> {
         if !(1..=200).contains(&(fields.len() + values.len())) {
             return Err(Error::Invalid);
         }
-        let mut w = self.begin_admin(cmd, revision).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             for f in fields {
                 let rev = number(&f.revision)?;

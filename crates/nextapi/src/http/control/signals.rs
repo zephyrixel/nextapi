@@ -236,11 +236,10 @@ pub async fn set(
         return Err(ErrorCode::InvalidInput);
     }
     let target = rule.id.as_deref().map(id).transpose()?;
-    let cmd = command(actor.id, &headers, "alert_rule", target, &rule)?;
+    let cmd = command(&actor, &headers, "alert_rule", target, &rule)?;
     app.store
         .set_rule(
             cmd,
-            actor.revision,
             storage::pg::signals::Rule {
                 id: target.unwrap_or_default(),
                 revision: rule
@@ -279,8 +278,8 @@ pub async fn acknowledge(
         AlertAction::ResolveError => "resolve_error",
         AlertAction::DeleteRule => "delete_rule",
     };
-    let cmd = command(actor.id, &headers, kind, Some(target), &action)?;
-    app.store.acknowledge(cmd, actor.revision).await?;
+    let cmd = command(&actor, &headers, kind, Some(target), &action)?;
+    app.store.acknowledge(cmd).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

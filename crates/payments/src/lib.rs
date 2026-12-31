@@ -135,12 +135,6 @@ impl Rail {
             channel: config.channel,
         })
     }
-    fn matches(&self, instance: &Instance) -> bool {
-        self.instance.id == instance.id
-            && self.instance.kind == instance.kind
-            && self.instance.merchant == instance.merchant
-            && self.instance.revision == instance.revision
-    }
     fn owns(&self, reference: &ChargeRef) -> bool {
         reference.instance == self.instance.id && reference.merchant == self.instance.merchant
     }
@@ -181,9 +175,8 @@ impl Rail {
                 .map_err(|_| Invalid::Unavailable)?,
         }))
     }
-    fn validate_refund(&self, i: &Instance, r: &RefundRef) -> Result<(), Failure> {
-        if !self.matches(i)
-            || !self.owns(&r.original.charge)
+    fn validate_refund(&self, r: &RefundRef) -> Result<(), Failure> {
+        if !self.owns(&r.original.charge)
             || r.original.amount != self.price
             || !valid_id(&r.original.transaction)
         {
@@ -194,10 +187,39 @@ impl Rail {
 }
 
 impl PaymentRail for Rail {
-    async fn create(&self, i: &Instance, o: ChargeRequest) -> Result<Checkout, Failure> {
-        if !self.matches(i)
-            || !self.instance.accepts_new
-            || !i.accepts_new
+    fn instance(&self) -> &Instance {
+        &self.instance
+    }
+    fn method(&self) -> &str {
+        self.method
+    }
+    fn daily_limit(&self) -> Option<i64> {
+        self.daily_limit_minor
+    }
+    fn price(&self) -> &Tender {
+        &self.price
+    }
+    fn quote(&self) -> Quote {
+        let i = &self.instance;
+        Quote {
+            product_id: self.product.id.clone(),
+            product_revision: self.product_revision.clone(),
+            title: self.product.title.clone(),
+            principal_minor: self.product.principal_minor,
+            bonus_minor: self.product.bonus_minor,
+            rate_ppm: self.product.rate_ppm,
+            fee_bps: self.product.fee_bps,
+            timeout_minutes: self.product.timeout_minutes,
+            instance_id: i.id.0 as i64,
+            merchant: i.merchant.clone(),
+            revision: i.revision as i64,
+            currency: self.price.currency.code().into(),
+            minor: self.price.minor_units as i64,
+        }
+    }
+
+    async fn create(&self, o: ChargeRequest) -> Result<Checkout, Failure> {
+        if !self.instance.accepts_new
             || o.amount != self.price
             || o.expires_at.as_micros() <= Utc::now().timestamp_micros()
         {
@@ -211,10 +233,7 @@ impl PaymentRail for Rail {
             Channel::Wxpay(c) => c.create(self, o).await,
         }
     }
-    async fn verify(&self, i: &Instance, n: BoundedNotice) -> Result<NoticeEvidence, Invalid> {
-        if !self.matches(i) {
-            return Err(Invalid::WrongMerchant);
-        }
+    async fn verify(&self, n: BoundedNotice) -> Result<NoticeEvidence, Invalid> {
         if n.body.len() > 256 * 1024
             || n.raw_query.len() > 8192
             || n.headers.len() > 128
@@ -232,25 +251,20 @@ impl PaymentRail for Rail {
         };
         Ok(NoticeEvidence::Verified(fact))
     }
-    async fn query(&self, i: &Instance, r: ChargeRef) -> Result<VerifiedFact, Failure> {
-        if !self.matches(i) || !self.owns(&r) {
+    async fn query(&self, r: ChargeRef) -> Result<VerifiedFact, Failure> {
+        if !self.owns(&r) {
             return Err(Failure::Rejected);
         }
-        let expected = r.order;
-        let fact = match &self.channel {
-            Channel::Stripe(c) => c.query(self, r).await?,
-            Channel::Airwallex(c) => c.query(self, r).await?,
-            Channel::Easypay(c) => c.query(self, r).await?,
-            Channel::Alipay(c) => c.query(self, r).await?,
-            Channel::Wxpay(c) => c.query(self, r).await?,
-        };
-        if matches!(&fact,VerifiedFact::Paid(receipt) if receipt.charge.order!=expected) {
-            return Err(Failure::Rejected);
+        match &self.channel {
+            Channel::Stripe(c) => c.query(self, r).await,
+            Channel::Airwallex(c) => c.query(self, r).await,
+            Channel::Easypay(c) => c.query(self, r).await,
+            Channel::Alipay(c) => c.query(self, r).await,
+            Channel::Wxpay(c) => c.query(self, r).await,
         }
-        Ok(fact)
     }
-    async fn refund(&self, i: &Instance, r: RefundRequest) -> Result<RefundFact, Failure> {
-        self.validate_refund(i, &r.action)?;
+    async fn refund(&self, r: RefundRequest) -> Result<RefundFact, Failure> {
+        self.validate_refund(&r.action)?;
         if r.amount.currency != self.price.currency
             || r.amount.scale != 2
             || !(1..=self.price.minor_units).contains(&r.amount.minor_units)
@@ -265,8 +279,8 @@ impl PaymentRail for Rail {
             Channel::Wxpay(c) => c.refund(self, r.action, Some(r.amount)).await,
         }
     }
-    async fn query_refund(&self, i: &Instance, r: RefundRef) -> Result<RefundFact, Failure> {
-        self.validate_refund(i, &r)?;
+    async fn query_refund(&self, r: RefundRef) -> Result<RefundFact, Failure> {
+        self.validate_refund(&r)?;
         match &self.channel {
             Channel::Stripe(c) => c.query_refund(self, r).await,
             Channel::Airwallex(c) => c.query_refund(self, r).await,

@@ -92,7 +92,6 @@ impl PgStore {
     pub async fn affiliate_rules(
         &self,
         cmd: Command,
-        revision: i64,
         mut rules: Vec<AffiliateRule>,
         reason: String,
     ) -> Result<i64> {
@@ -100,7 +99,7 @@ impl PgStore {
             return Err(Error::Invalid);
         }
         rules.sort_by(|a, b| a.user_id.cmp(&b.user_id));
-        let mut w = self.begin_admin(cmd, revision).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             let mut seen = std::collections::BTreeSet::new();
             for r in rules {
@@ -137,13 +136,12 @@ impl PgStore {
     pub async fn cash_out(
         &self,
         cmd: Command,
-        revision: i64,
         user: i64,
         value: core_types::Amount,
         receipt: Option<Vec<u8>>,
     ) -> Result<i64> {
         let mut w = if receipt.is_some() {
-            self.begin_admin(cmd, revision).await?
+            self.begin_admin(cmd).await?
         } else {
             if cmd.actor != user {
                 return Err(Error::Forbidden);
@@ -154,12 +152,6 @@ impl PgStore {
             if value.atoms() <= 0 {
                 return Err(Error::Invalid);
             }
-            sqlx::query("SELECT 1 FROM users WHERE id=$1 AND enabled AND revision=$2 FOR SHARE")
-                .bind(w.command.actor)
-                .bind(revision)
-                .fetch_optional(&mut *w.tx)
-                .await?
-                .ok_or(Error::Stale)?;
             // Serialize both destinations with awards and refunds, then read a fresh snapshot.
             sqlx::query("SELECT 1 FROM affiliates WHERE owner_id=$1 FOR UPDATE")
                 .bind(user)

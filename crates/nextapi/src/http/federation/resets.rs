@@ -46,7 +46,7 @@ impl Offer {
             .ok_or(ErrorCode::Unsatisfied)?;
         let tokens = config.tokens(id, source, auth.sealed.clone())?;
         let (provider, _) = config
-            .routed(&app.store, source, &app.store.egress(id).await?)
+            .routed(&app.store.routes, source, &app.store.egress(id).await?)
             .await?;
         let credit = provider.credit(&tokens).await?;
         Ok(Self {
@@ -92,8 +92,8 @@ pub async fn redeem(
     if !body.confirm || body.ticket.len() != 64 {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(actor.id, &headers, "redeem_reset", None, &(account, &body))?;
-    if let Some(id) = app.store.replay(&cmd).await? {
+    let cmd = command(&actor, &headers, "redeem_reset", None, &(account, &body))?;
+    if let Some(id) = app.store.replay_admin(&cmd).await? {
         return Ok(Json(ResetResult {
             outcome: app.store.reset_outcome(id).await?,
         }));
@@ -105,7 +105,7 @@ pub async fn redeem(
     let credit = offer.credit.ok_or(ErrorCode::Conflict)?;
     let (id, fresh) = app
         .store
-        .claim_reset(cmd, actor.revision, &offer.authorization.auth, &body.ticket)
+        .claim_reset(cmd, &offer.authorization.auth, &body.ticket)
         .await?;
     if fresh {
         let outcome = offer

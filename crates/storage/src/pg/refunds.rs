@@ -1,5 +1,15 @@
 use super::*;
-use core_types::{Amount, Currency};
+use commerce::{
+    Approval, ProcessRefund, RefundApplication, RefundDispatch, RefundWriter, Resolution,
+};
+use core_types::RefundId;
+
+#[derive(Clone)]
+pub struct PgRefunds {
+    pub(super) ordinary: PgPool,
+    pub(super) callback: PgPool,
+    pub(super) recovery: PgPool,
+}
 
 impl PgStore {
     pub async fn pending_refunds(
@@ -20,15 +30,20 @@ impl PgStore {
         .fetch_all(&self.ordinary)
         .await?)
     }
+}
 
-    pub async fn request_refund(
-        &self,
-        cmd: Command,
-        order: i64,
-        minor: i64,
-        reason: String,
-    ) -> Result<i64> {
-        let mut w = self.begin(cmd).await?;
+impl RefundWriter for PgRefunds {
+    type Command = Command;
+    type Error = Error;
+
+    async fn request(&self, cmd: Command, request: RefundApplication) -> Result<RefundId> {
+        let RefundApplication {
+            order,
+            minor,
+            reason,
+        } = request;
+        let order = order.get();
+        let mut w = command::begin(&self.ordinary, cmd).await?;
         if w.fresh {
             let total: i64 = sqlx::query_scalar(
                 "SELECT minor_units FROM orders
@@ -49,12 +64,7 @@ impl PgStore {
                     .bind(order)
                     .fetch_optional(&mut *w.tx)
                     .await?;
-            if quote.is_some_and(|q| (i128::from(q) * i128::from(minor)) % i128::from(total) != 0) {
-                return Err(Error::Invalid);
-            }
-            if minor <= 0 || minor > total - claimed {
-                return Err(Error::Conflict);
-            }
+            ProcessRefund::amount(total, claimed, minor, quote)?;
             sqlx::query("INSERT INTO refunds(id,order_id,minor_units,reason) VALUES($1,$2,$3,$4)")
                 .bind(w.id)
                 .bind(order)
@@ -63,21 +73,16 @@ impl PgStore {
                 .execute(&mut *w.tx)
                 .await?;
         }
-        w.commit().await
+        Ok(w.commit_intent(&self.ordinary).await?.0.try_into()?)
     }
 
     /// Reserve the principal before handing the action to the isolated rail.
     /// Replaying the approval returns its action id, even after resolution.
-    pub async fn approve_refund(
-        &self,
-        cmd: Command,
-        actor_revision: i64,
-        order: i64,
-        request: i64,
-        reason: String,
-    ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, actor_revision).await?;
-        // Replays must still be in scope under the current authority.
+    async fn approve(&self, cmd: Command, approval: Approval) -> Result<(RefundId, bool)> {
+        let order = approval.order.get();
+        let request = approval.request.get();
+        let reason = approval.reason;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         let user: i64 = sqlx::query_scalar(
             "SELECT o.owner_id FROM orders o JOIN receipts r ON o.id=r.order_id AND o.instance_id=r.instance_id
              WHERE o.id=$1 AND o.paid_at IS NOT NULL
@@ -85,7 +90,7 @@ impl PgStore {
         )
         .bind(order)
         .bind(w.command.actor)
-        .bind(actor_revision)
+        .bind(w.command.revision)
         .fetch_one(&mut *w.tx)
         .await?;
         if w.fresh {
@@ -129,7 +134,89 @@ impl PgStore {
             .execute(&mut *w.tx)
             .await?;
         }
-        w.commit().await
+        let (id, fresh) = w.commit_intent(&self.ordinary).await?;
+        Ok((id.try_into()?, fresh))
+    }
+
+    // Persist the first dispatch before sending. All later workers may only query.
+    async fn claim(&self, action: RefundId) -> Result<Option<RefundDispatch>> {
+        let action = action.get();
+        let mut tx = self.ordinary.begin().await?;
+        let pending:Option<(i64,i64,i64,bool)>=sqlx::query_as("SELECT r.order_id,
+            r.minor_units,o.minor_units,r.dispatched_at IS NULL
+            FROM refunds r JOIN external_checkouts e ON e.order_id=r.order_id JOIN orders o ON o.id=r.order_id
+            WHERE r.action_id=$1 AND r.settlement_id IS NULL AND r.declined_at IS NULL AND NOT EXISTS(
+                SELECT FROM external_refund_results WHERE action_id=$1) FOR UPDATE OF r")
+            .bind(action).fetch_optional(&mut *tx).await?;
+        let Some((order, minor, total, send)) = pending else {
+            return Ok(None);
+        };
+        let checkout: payments::Checkout =
+            sqlx::query_as("SELECT * FROM external_checkouts WHERE order_id=$1")
+                .bind(order)
+                .fetch_one(&mut *tx)
+                .await?;
+        sqlx::query("UPDATE refunds SET dispatched_at=clock_timestamp() WHERE action_id=$1")
+            .bind(action)
+            .execute(&mut *tx)
+            .await?;
+        let mut job = RefundDispatch {
+            amount: ProcessRefund::amount(total, 0, minor, Some(checkout.quote.minor))?,
+            transaction: checkout.transaction_ref.ok_or(Error::Denied)?,
+            charge: commerce::Charge {
+                order: order.try_into()?,
+                quote: checkout.quote,
+                remote: checkout.remote,
+            },
+            send,
+        };
+        if tx.commit().await.is_err() {
+            let dispatched: bool = sqlx::query_scalar(
+                "SELECT dispatched_at IS NOT NULL FROM refunds WHERE action_id=$1",
+            )
+            .bind(action)
+            .fetch_one(&self.ordinary)
+            .await?;
+            if !dispatched {
+                return Err(Error::CommitUnknown);
+            }
+            job.send = false;
+        }
+        Ok(Some(job))
+    }
+
+    async fn record(&self, action: RefundId, returned: bool) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO external_refund_results(action_id,returned)
+            SELECT r.action_id,$2 FROM refunds r JOIN external_checkouts e USING(order_id)
+            WHERE action_id=$1 AND dispatched_at IS NOT NULL ON CONFLICT DO NOTHING",
+        )
+        .bind(action.get())
+        .bind(returned)
+        .execute(&self.callback)
+        .await?;
+        Ok(())
+    }
+
+    async fn recover(&self, action: RefundId) -> Result<()> {
+        recover_refund(&self.recovery, action.get()).await
+    }
+}
+
+impl PgRefunds {
+    pub async fn pending_external_refunds(&self) -> Result<Vec<RefundId>> {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT r.action_id FROM refunds r JOIN external_checkouts e USING(order_id)
+            WHERE action_id IS NOT NULL AND settlement_id IS NULL AND declined_at IS NULL
+            AND (dispatched_at IS NULL OR dispatched_at<now()-interval '2 minutes')
+            AND NOT EXISTS(SELECT FROM external_refund_results x WHERE x.action_id=r.action_id)
+            ORDER BY dispatched_at NULLS FIRST LIMIT 16",
+        )
+        .fetch_all(&self.recovery)
+        .await?
+        .into_iter()
+        .map(|id| Ok(id.try_into()?))
+        .collect()
     }
 }
 
@@ -158,7 +245,8 @@ pub(super) async fn recover_refund(pool: &PgPool, action: i64) -> Result<()> {
     let Some((request, minor, returned)) = pending else {
         return Ok(());
     };
-    let Some(returned) = returned else {
+    let plan = ProcessRefund::resolve(minor, returned)?;
+    if matches!(plan, Resolution::Review) {
         sqlx::query(
             "UPDATE work SET status='review' WHERE action_kind='refund'
                 AND business_id=$1 AND status='uncertain' AND available_at<=clock_timestamp()",
@@ -167,16 +255,13 @@ pub(super) async fn recover_refund(pool: &PgPool, action: i64) -> Result<()> {
         .execute(&mut *tx)
         .await?;
         return tx.commit().await.map_err(|_| Error::CommitUnknown);
-    };
+    }
     sqlx::query("UPDATE wallets SET held=held-$2::bigint/100::numeric WHERE owner_id=$1")
         .bind(user)
         .bind(minor)
         .execute(&mut *tx)
         .await?;
-    if returned {
-        let currency = Currency::parse("USD").map_err(|_| Error::Invalid)?;
-        let change = Amount::from_atoms(currency, -i128::from(minor) * 1_000_000)
-            .map_err(|_| Error::Invalid)?;
+    let kind = if let Resolution::Reverse(change) = plan {
         let settlement =
             ledger::post(&mut tx, user, "refund", request, "principal", &change).await?;
         affiliates::reverse(&mut tx, request, minor).await?;
@@ -185,24 +270,35 @@ pub(super) async fn recover_refund(pool: &PgPool, action: i64) -> Result<()> {
             .bind(settlement)
             .execute(&mut *tx)
             .await?;
+        "refunded"
     } else {
         sqlx::query("UPDATE refunds SET declined_at=now() WHERE id=$1")
             .bind(request)
             .execute(&mut *tx)
             .await?;
-    }
+        "refund_declined"
+    };
     sqlx::query("DELETE FROM work WHERE action_kind='refund' AND business_id=$1")
         .bind(action)
         .execute(&mut *tx)
         .await?;
     sqlx::query("INSERT INTO outbox(source,kind) VALUES($1,$2)")
         .bind(action)
-        .bind(if returned {
-            "refunded"
-        } else {
-            "refund_declined"
-        })
+        .bind(kind)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await.map_err(|_| Error::CommitUnknown)
+    if tx.commit().await.is_err() {
+        let recorded: bool = sqlx::query_scalar(
+            "SELECT CASE WHEN $2 THEN settlement_id IS NOT NULL ELSE declined_at IS NOT NULL END
+             FROM refunds WHERE action_id=$1",
+        )
+        .bind(action)
+        .bind(returned)
+        .fetch_one(pool)
+        .await?;
+        if !recorded {
+            return Err(Error::CommitUnknown);
+        }
+    }
+    Ok(())
 }

@@ -33,7 +33,7 @@ pub(super) async fn tts(
         "ara" | "rex" | "sal" | "eve" | "leo" => None,
         key => Some(voice::ready(&app, &i, id(key)?).await?),
     };
-    let cmd = command(i.user.get(), &headers, "tts", None, &(i.grant.get(), &body))?;
+    let cmd = invocation_command(&i, &headers, "tts", None, &(i.grant.get(), &body))?;
     let intent = begin(
         &app,
         &i,
@@ -193,8 +193,8 @@ pub(super) async fn stt(
     if audio.name.is_some() {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(
-        i.user.get(),
+    let cmd = invocation_command(
+        &i,
         &headers,
         "stt",
         None,

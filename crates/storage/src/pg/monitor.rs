@@ -81,8 +81,8 @@ impl PgStore {
         Ok((plan, samples))
     }
 
-    pub async fn set_policy(&self, cmd: Command, revision: i64, policy: Policy<'_>) -> Result<()> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+    pub async fn set_policy(&self, cmd: Command, policy: Policy<'_>) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             if let Some(name) = policy.proxy.filter(|n| n.starts_with('@')) {
                 sqlx::query("SELECT id FROM proxy_routes WHERE name=$1 FOR SHARE")
@@ -118,11 +118,10 @@ impl PgStore {
     pub async fn sync_models(
         &self,
         cmd: Command,
-        revision: i64,
         models: Vec<String>,
         sampled: Time,
     ) -> Result<()> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE account_authorizations SET enabled_models=$2,generation=nextval('entity_id')
                 WHERE account_id=$1 AND proposed_models=$2 AND sampled_models_at=$3

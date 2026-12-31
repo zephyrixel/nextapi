@@ -300,7 +300,7 @@ pub async fn update_profile(
     headers: HeaderMap,
     Json(body): Json<Profile>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &headers, "rename", Some(actor.id), &body)?;
+    let cmd = command(&actor, &headers, "rename", Some(actor.id), &body)?;
     if body.avatar.as_deref().is_some_and(|s| {
         !s.is_empty()
             && (s.len() > 512 || !s.starts_with("https://") || reqwest::Url::parse(s).is_err())
@@ -330,7 +330,7 @@ pub async fn unlink(
         .ok_or(ErrorCode::NotFound)?;
     super::factors::sensitive(&app, actor.id, &headers).await?;
     let issuer = client.namespace();
-    let cmd = command(actor.id, &headers, "unlink", Some(actor.id), &issuer)?;
+    let cmd = command(&actor, &headers, "unlink", Some(actor.id), &issuer)?;
     let available: Vec<_> = config
         .oauth
         .values()

@@ -1,20 +1,24 @@
 //! Media admission and retrieval always use the authenticated grant.
 use super::{common::*, dto::ErrorCode, inference::Credential, moderation};
+use crate::media::capability;
 use axum::{
     Router,
     extract::{DefaultBodyLimit, Multipart, OriginalUri},
     http::Method,
     routing::{get, post},
 };
-use gateway::chat::Invocation;
 use gateway::meter::{CallOperation, spec};
-use ledger::{Dimension, MeterSpec};
+use gateway::{
+    chat::Invocation,
+    media::{PollClaim, ResultData, VideoQueue},
+};
+use ledger::MeterSpec;
 use providers::media::{self, Client, Failure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use storage::pg::{
     Command,
-    production::{Access, Job, ResultData},
+    production::{Access, Job},
 };
 
 pub(super) mod audio;
@@ -102,34 +106,15 @@ async fn client(
     operation: &str,
     upstream: Option<&str>,
 ) -> Result<Client> {
-    let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
-    let provider = config
-        .oauth
-        .get(&access.provider)
-        .ok_or(ErrorCode::Unsatisfied)?;
-    let (_, model) = provider
-        .route(alias, operation)
-        .ok_or(ErrorCode::Unsatisfied)?;
-    if upstream.is_some_and(|u| u != model.upstream) {
-        return Err(ErrorCode::Unsatisfied);
-    }
-    let tokens = config.tokens(
-        access.owner_id,
-        provider,
-        std::mem::take(&mut access.sealed),
-    )?;
-    if tokens.expires_at.is_none_or(|at| at <= chrono::Utc::now()) {
-        return Err(ErrorCode::Forbidden);
-    }
-    let (provider, _) = config.routed(&app.store, provider, &access.egress).await?;
-    Ok(Client::new(provider, tokens))
-}
-
-fn capability(operation: &str) -> &str {
-    match operation {
-        "generations" | "extensions" | "edits" => "videos",
-        other => other,
-    }
+    crate::media::client(
+        app.integrations().ok_or(ErrorCode::Unsatisfied)?,
+        &app.store.routes,
+        access,
+        alias,
+        operation,
+        upstream,
+    )
+    .await
 }
 
 struct Request<'a> {
@@ -141,10 +126,7 @@ struct Request<'a> {
     prompt: Option<&'a str>,
 }
 
-struct Intent {
-    id: i64,
-    dispatch: Option<(Job, Client)>,
-}
+type Intent = gateway::media::Launch<(Job, Client)>;
 
 async fn uses_grok(app: &Services, i: &Invocation) -> Result<bool> {
     Ok(app
@@ -217,45 +199,33 @@ async fn begin(app: &Services, i: &Invocation, mut cmd: Command, r: Request<'_>)
         .await?;
     }
     cmd.target = Some(i.id.get());
-    let (id, fresh) = app
-        .store
-        .start_media(
-            cmd,
-            &plan,
-            provider,
-            &model.upstream,
-            r.operation,
-            r.voice.map(|v| v.binding_id),
-        )
-        .await?;
-    if !fresh {
-        return Ok(Intent { id, dispatch: None });
-    }
-    let prepare = async {
-        let mut job = app.store.media_job(id).await?;
+    let start = app.media_jobs.start_media(
+        cmd,
+        &plan,
+        provider,
+        &model.upstream,
+        r.operation,
+        r.voice.map(|v| v.binding_id),
+    );
+    gateway::MediaJobs::launch(&app.media_jobs, i.id, start, async |id| {
+        let mut job = app.media_jobs.media_job(id).await?;
         let c = client(app, &mut job.access, r.model, op, Some(&job.upstream)).await?;
         Ok((job, c))
-    }
-    .await;
-    match prepare {
-        Ok(dispatch) => Ok(Intent {
-            id,
-            dispatch: Some(dispatch),
-        }),
-        Err(e) => {
-            app.store.finish_media(id, 0, ResultData::NotSent).await?;
-            Err(e)
-        }
-    }
+    })
+    .await
 }
 
 async fn failed(app: &Services, id: i64, error: Failure) -> Result<()> {
-    let data = match error {
-        Failure::Rejected => ResultData::Rejected,
-        Failure::NotSent => ResultData::NotSent,
-        Failure::Unknown => ResultData::Unknown,
-    };
-    app.store.finish_media(id, 0, data).await?;
+    let data = crate::media::failure(error).into();
+    app.media_jobs
+        .finish_media(
+            PollClaim {
+                call: id.try_into()?,
+                generation: 0,
+            },
+            data,
+        )
+        .await?;
     Err(ErrorCode::Upstream)
 }
 
@@ -264,10 +234,9 @@ async fn publish(app: &Services, job: &Job, units: u32, mime: &str, data: Vec<u8
         .integrations()
         .ok_or(ErrorCode::Unavailable)?
         .seal(format!("media/{}", job.id).as_bytes(), data)?;
-    app.store
+    app.media_jobs
         .finish_media(
-            job.id,
-            job.claim,
+            job.poll_claim()?,
             ResultData::Output {
                 units,
                 mime,

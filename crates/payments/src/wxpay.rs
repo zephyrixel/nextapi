@@ -32,14 +32,6 @@ impl Jsapi {
     }
 }
 
-pub struct Bridge {
-    pub app_id: String,
-    pub timestamp: String,
-    pub nonce: String,
-    pub package: String,
-    pub signature: String,
-}
-
 impl Rail {
     fn jsapi(&self) -> Result<(&Wxpay, &Jsapi), Failure> {
         let Channel::Wxpay(c) = &self.channel else {
@@ -47,8 +39,10 @@ impl Rail {
         };
         Ok((c, c.jsapi.as_ref().ok_or(Failure::Rejected)?))
     }
+}
 
-    pub fn wechat_url(&self, state: &str) -> Result<String, Failure> {
+impl PayerRail for Rail {
+    fn wechat_url(&self, state: &str) -> Result<String, Failure> {
         let (wx, js) = self.jsapi()?;
         let mut url = reqwest::Url::parse(&js.authorize_url).map_err(|_| Failure::Rejected)?;
         url.query_pairs_mut()
@@ -64,7 +58,7 @@ impl Rail {
         Ok(url.into())
     }
 
-    pub async fn wechat_payer(&self, code: &str) -> Result<String, Failure> {
+    async fn wechat_payer(&self, code: &str) -> Result<String, Failure> {
         let (wx, js) = self.jsapi()?;
         let payload = json_response(self.client.get(&js.token_url).query(&[
             ("appid", wx.app_id.as_str()),
@@ -80,7 +74,7 @@ impl Rail {
         Ok(payer.to_owned())
     }
 
-    pub async fn wechat_prepay(
+    async fn wechat_prepay(
         &self,
         request: ChargeRequest,
         payer: String,

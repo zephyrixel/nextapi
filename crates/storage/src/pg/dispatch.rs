@@ -29,11 +29,10 @@ impl PgStore {
     pub async fn update_dispatch(
         &self,
         cmd: Command,
-        admin_revision: i64,
         policy: DispatchPolicy,
         rules: Vec<PublicRule>,
     ) -> Result<()> {
-        let mut w = self.begin_admin(cmd, admin_revision).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE groups SET min_margin_bps=$2,buffer_bps=$3,oauth_only=$5,privacy_providers=$6,antigravity_only=$7,revision=revision+1 WHERE id=$1 AND revision=$4 RETURNING id")
                 .bind(w.id).bind(policy.min_margin_bps).bind(policy.buffer_bps).bind(policy.revision)
@@ -59,11 +58,10 @@ impl PgStore {
     pub async fn update_factors(
         &self,
         cmd: Command,
-        admin_revision: i64,
         users: &[i64],
         factor: Option<core_types::Amount>,
     ) -> Result<()> {
-        let mut w = self.begin_admin(cmd, admin_revision).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE groups SET revision=revision+1 WHERE id=$1")
                 .bind(w.id)

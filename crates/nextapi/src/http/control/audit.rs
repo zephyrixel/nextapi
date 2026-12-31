@@ -95,11 +95,8 @@ pub async fn update_policy(
     h: HeaderMap,
     Json(body): Json<AuditPolicy>,
 ) -> Result<Json<String>> {
-    let cmd = command(actor.id, &h, "audit_retention", None, &body)?;
-    let id = app
-        .store
-        .save_audit_policy(cmd, actor.revision, body)
-        .await?;
+    let cmd = command(&actor, &h, "audit_retention", None, &body)?;
+    let id = app.store.save_audit_policy(cmd, body).await?;
     Ok(Json(id.to_string()))
 }
 

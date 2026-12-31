@@ -244,8 +244,7 @@ async fn message(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let result =
-                storage::pg::mcp::dispatch(binding, tools::invoke(app, a, tool, args)).await;
+            let result = tools::invoke(app, a, binding, tool, args).await;
             let (failed, value) = match result {
                 Ok(v) => (false, v),
                 Err(e) => (true, json!({"error":e})),

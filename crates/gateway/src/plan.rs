@@ -1,31 +1,10 @@
 use crate::Delivery;
 use crate::chat::{Finish, Lease, Proof, Usage};
-use access::{Grant, Scope};
+use access::Grant;
 use core_types::{CallId, InstantUtc, SettlementId};
-use inference::{Input, OperationKind, Prepared};
+use inference::{OperationKind, Prepared};
 use ledger::{CostEstimate, Quote};
 use pool::Decision;
-
-pub enum Policy {
-    Observe,
-    Required,
-}
-
-pub enum Verdict {
-    Allow,
-    Block,
-    Observe,
-    Indeterminate,
-}
-
-pub trait Moderation: Send + Sync {
-    fn assess(
-        &self,
-        scope: &Scope,
-        input: &Input,
-        policy: Policy,
-    ) -> impl Future<Output = Verdict> + Send;
-}
 
 /// Stages of the in-memory command, never decoded from a calls row.
 pub enum CallPhase {

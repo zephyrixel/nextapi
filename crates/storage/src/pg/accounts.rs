@@ -291,8 +291,8 @@ impl PgStore {
         )
     }
 
-    pub async fn set_template(&self, cmd: Command, revision: i64, t: Template) -> Result<()> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+    pub async fn set_template(&self, cmd: Command, t: Template) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             let saved = if t.revision == 0 {
                 sqlx::query("INSERT INTO mail_templates(id,event,locale,title,body) VALUES($1,$2,$3,$4,$5) RETURNING id")
@@ -313,12 +313,11 @@ impl PgStore {
     pub async fn restore_template(
         &self,
         cmd: Command,
-        revision: i64,
         event: &str,
         locale: &str,
         expected: i64,
     ) -> Result<()> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             let deleted = sqlx::query(
                 "DELETE FROM mail_templates

@@ -7,6 +7,7 @@ pub mod http;
 mod integrations;
 mod mail;
 mod media;
+mod moderation;
 mod operations;
 mod routing;
 mod workers;
@@ -16,13 +17,14 @@ use std::sync::Arc;
 use storage::PgHoldChanges;
 use storage::{
     PgAdjustments, PgAdmission, PgCatalog, PgIdentity, PgImageStores, PgLeases, PgMediaJobs,
-    PgOrders, PgOutputBinding, PgRecovery, PgReview, PgSettlement, PgStore, RedisWaitRoom,
+    PgOrders, PgOutputBinding, PgPayments, PgRecovery, PgRefunds, PgReview, PgSettlement, PgStore,
+    RedisWaitRoom,
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 type Services = Arc<Application>;
 enum Deployment {
-    Integration(Box<integrations::Integrations>),
+    Integration(Arc<integrations::Integrations>),
     #[cfg(feature = "fixtures")]
     Fixtures {
         models: providers::simulated::SimulatedConnector,
@@ -47,6 +49,8 @@ pub struct Application {
     identity: PgIdentity,
     adjustments: PgAdjustments,
     orders: PgOrders,
+    payments: PgPayments,
+    refunds: PgRefunds,
     media_jobs: PgMediaJobs,
     image_stores: PgImageStores,
     admission: PgAdmission,
@@ -63,7 +67,7 @@ pub struct Application {
     rejections: http::Rejections,
     tasks: TaskTracker,
     inflating: tokio::sync::Semaphore,
-    downloads: tokio::sync::Semaphore,
+    downloads: Arc<tokio::sync::Semaphore>,
     login_budget: Arc<tokio::sync::Semaphore>,
     moderation: Arc<tokio::sync::Semaphore>,
     lanes: http::AdmissionLanes,

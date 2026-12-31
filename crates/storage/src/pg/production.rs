@@ -1,7 +1,11 @@
 //! Durable media. Only a fresh committed intent can submit to the provider.
 //! Poll claims can expire. A late claimant cannot overwrite a newer result.
 use super::*;
-use gateway::chat::{Finish, Invocation, Plan, Proof, Usage};
+use gateway::{
+    MediaJobs,
+    chat::{Invocation, Plan},
+    media::{PollClaim, ResultData, VideoQueue},
+};
 use runs::{Staged, stage};
 
 #[derive(sqlx::FromRow)]
@@ -40,42 +44,19 @@ pub struct Artifact {
     pub meter: ::ledger::MeterSpec,
 }
 
-pub enum ResultData<'a> {
-    Rejected,
-    NotSent,
-    Unknown,
-    Output {
-        units: u32,
-        mime: &'a str,
-        sealed: Vec<u8>,
-    },
-    Session(u32),
-    Response {
-        usage: Usage,
-        sealed: Vec<u8>,
-    },
-}
-
-pub struct PgMediaJobs {
-    pub(super) settlement: PgPool,
-}
-
-impl PgMediaJobs {
-    pub async fn handoff(&self, job: gateway::AcceptedJob<'_>) -> Result<()> {
-        // Serialize with finish_media in call -> job order.
-        sqlx::query(
-            "WITH running AS (
-                SELECT id FROM calls WHERE id=$1 AND state='running' FOR UPDATE
-            )
-            UPDATE media_jobs j SET remote_id=$2,next_poll=clock_timestamp()
-            FROM running c WHERE j.call_id=c.id AND j.remote_id IS NULL RETURNING j.call_id",
-        )
-        .bind(job.call.get())
-        .bind(job.remote)
-        .fetch_one(&self.settlement)
-        .await?;
-        Ok(())
+impl Job {
+    pub fn poll_claim(&self) -> Result<PollClaim> {
+        Ok(PollClaim {
+            call: self.id.try_into()?,
+            generation: self.claim,
+        })
     }
+}
+
+#[derive(Clone)]
+pub struct PgMediaJobs {
+    pub(super) ordinary: PgPool,
+    pub(super) settlement: PgPool,
 }
 
 impl PgStore {
@@ -104,7 +85,9 @@ impl PgStore {
             .bind(id).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).fetch_one(&self.ordinary).await?;
         Ok(())
     }
+}
 
+impl PgMediaJobs {
     pub async fn start_media(
         &self,
         cmd: Command,
@@ -114,7 +97,7 @@ impl PgStore {
         operation: &str,
         binding: Option<i64>,
     ) -> Result<(i64, bool)> {
-        let mut w = self.begin(cmd).await?;
+        let mut w = command::begin(&self.ordinary, cmd).await?;
         let fresh = w.fresh;
         if fresh {
             let i = plan.invocation();
@@ -124,11 +107,7 @@ impl PgStore {
             let Staged::Ready(lease, _) = stage(&mut w.tx, plan.attempt(None), None).await? else {
                 return Err(Error::Rate);
             };
-            let ttl = match operation {
-                "tts" | "stt" | "video_read" => 150,
-                "realtime" => i32::try_from(plan.bound()).map_err(|_| Error::Invalid)? + 45,
-                _ => 7200,
-            };
+            let ttl = MediaJobs::ttl(operation, plan.bound()).ok_or(Error::Invalid)?;
             sqlx::query(
                 "INSERT INTO media_jobs(call_id,operation,provider,upstream,binding_id,ceiling)
                 SELECT $1,$2,$3,$4,binding_id,$5 FROM account_authorizations
@@ -150,7 +129,32 @@ impl PgStore {
                 UPDATE slot SET expires_at=expiry.expires_at FROM expiry WHERE holder=$1")
                 .bind(w.id).bind(f64::from(ttl)).execute(&mut *w.tx).await?;
         }
-        Ok((w.commit().await?, fresh))
+        w.commit_intent(&self.ordinary).await
+    }
+
+    pub(super) async fn commit_media(
+        &self,
+        mut tx: Tx<'_>,
+        root: &finish::Root,
+        cmd: gateway::chat::Finish,
+    ) -> Result<()> {
+        let state = finish::apply(&mut tx, root, cmd, gateway::FinishSource::Attempt)
+            .await?
+            .ok_or(Error::Stale)?;
+        if tx.commit().await.is_err() {
+            let recorded: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM calls WHERE id=$1 AND generation=$2 AND state=$3)",
+            )
+            .bind(root.lease.call.get())
+            .bind(root.lease.generation)
+            .bind(state.as_str())
+            .fetch_one(&self.settlement)
+            .await?;
+            if !recorded {
+                return Err(Error::CommitUnknown);
+            }
+        }
+        Ok(())
     }
 
     pub async fn media_job(&self, id: i64) -> Result<Job> {
@@ -167,91 +171,100 @@ impl PgStore {
             .bind(id).fetch_one(&self.ordinary).await?)
     }
 
-    pub async fn poll_media(&self, id: Option<i64>) -> Result<Option<(i64, i64)>> {
-        Ok(sqlx::query_as("WITH due AS (SELECT call_id FROM media_jobs WHERE next_poll<=clock_timestamp()
-             AND ($1::bigint IS NULL OR call_id=$1) ORDER BY next_poll LIMIT 1 FOR UPDATE SKIP LOCKED)
+    pub(super) async fn reserve_poll(&self) -> Result<Option<(i64, i64)>> {
+        Ok(sqlx::query_as(
+            "WITH due AS (SELECT call_id FROM media_jobs WHERE next_poll<=clock_timestamp()
+             ORDER BY next_poll LIMIT 1 FOR UPDATE SKIP LOCKED)
              UPDATE media_jobs j SET claim=claim+1,next_poll=clock_timestamp()+interval '90 seconds'
-             FROM due WHERE j.call_id=due.call_id RETURNING j.call_id,j.claim")
-             .bind(id).fetch_optional(&self.ordinary).await?)
+             FROM due WHERE j.call_id=due.call_id RETURNING j.call_id,j.claim",
+        )
+        .fetch_optional(&self.ordinary)
+        .await?)
     }
-    pub async fn defer_media(&self, job: &Job) -> Result<()> {
+}
+
+impl VideoQueue for PgMediaJobs {
+    type Job = Job;
+    type Error = Error;
+
+    async fn handoff(&self, job: gateway::AcceptedJob<'_>) -> Result<()> {
+        let mut tx = self.settlement.begin().await?;
+        let root = finish::Root::lock(&mut tx, job.call.get()).await?;
+        let bound: bool = sqlx::query_scalar(
+            "SELECT remote_id IS NOT NULL FROM media_jobs WHERE call_id=$1 FOR UPDATE",
+        )
+        .bind(job.call.get())
+        .fetch_one(&mut *tx)
+        .await?;
+        if !MediaJobs::can_bind(root.state, root.expired, bound) {
+            return Err(Error::Missing);
+        }
+        sqlx::query(
+            "UPDATE media_jobs SET remote_id=$2,next_poll=clock_timestamp() WHERE call_id=$1",
+        )
+        .bind(job.call.get())
+        .bind(job.remote)
+        .execute(&mut *tx)
+        .await?;
+        if tx.commit().await.is_err() {
+            let remote: Option<String> =
+                sqlx::query_scalar("SELECT remote_id FROM media_jobs WHERE call_id=$1")
+                    .bind(job.call.get())
+                    .fetch_one(&self.settlement)
+                    .await?;
+            if remote.as_deref() != Some(job.remote) {
+                return Err(Error::CommitUnknown);
+            }
+        }
+        Ok(())
+    }
+
+    async fn poll_media(&self) -> Result<Option<(PollClaim, Job)>> {
+        let Some((id, generation)) = self.reserve_poll().await? else {
+            return Ok(None);
+        };
+        let job = self.media_job(id).await?;
+        if job.claim != generation {
+            return Err(Error::Stale);
+        }
+        Ok(Some((job.poll_claim()?, job)))
+    }
+
+    async fn defer_media(&self, claim: PollClaim) -> Result<()> {
         sqlx::query(
             "UPDATE media_jobs SET next_poll=clock_timestamp()+interval '10 seconds'
-            WHERE call_id=$1 AND claim=$2 AND next_poll IS NOT NULL",
+            WHERE call_id=$1 AND claim=$2 AND next_poll>clock_timestamp() RETURNING call_id",
         )
-        .bind(job.id)
-        .bind(job.claim)
-        .execute(&self.ordinary)
-        .await?;
-        Ok(())
-    }
-
-    pub async fn finish_media(&self, id: i64, claim: i64, data: ResultData<'_>) -> Result<()> {
-        let mut tx = self.settlement.begin().await?;
-        let root = finish::Root::lock(&mut tx, id).await?;
-        let limit: i32 = sqlx::query_scalar(
-            "SELECT ceiling FROM media_jobs j JOIN calls c ON c.id=j.call_id
-            WHERE j.call_id=$1 AND j.claim=$2 AND c.state='running' FOR UPDATE OF j",
-        )
-        .bind(id)
-        .bind(claim)
-        .fetch_optional(&mut *tx)
+        .bind(claim.call.get())
+        .bind(claim.generation)
+        .fetch_optional(&self.ordinary)
         .await?
         .ok_or(Error::Stale)?;
-        let (proof, cause) = match data {
-            ResultData::NotSent => (Proof::NotSent, "media_not_sent"),
-            ResultData::Rejected => (Proof::Rejected, "media_rejected"),
-            ResultData::Unknown => (Proof::Unknown, "media_uncertain"),
-            product => {
-                let (usage, output) = match product {
-                    ResultData::Response { usage, sealed } => {
-                        (usage, Some(("application/json", sealed)))
-                    }
-                    ResultData::Session(units) | ResultData::Output { units, .. } => {
-                        let output = if let ResultData::Output { mime, sealed, .. } = product {
-                            Some((mime, sealed))
-                        } else {
-                            None
-                        };
-                        (
-                            Usage {
-                                total: units,
-                                input: None,
-                                cached_input: None,
-                                cache_written: None,
-                                tier: None,
-                            },
-                            output,
-                        )
-                    }
-                    _ => return Err(Error::Invalid),
-                };
-                if usage.total == 0 || i64::from(usage.total) > i64::from(limit) {
-                    (Proof::Unknown, "media_usage_mismatch")
-                } else {
-                    if let Some((mime, sealed)) = output {
-                        sqlx::query("UPDATE media_jobs SET next_poll=NULL,sealed=$2,mime=$3,retain_until=now()+interval '24 hours' WHERE call_id=$1")
-                            .bind(id).bind(sealed).bind(mime).execute(&mut *tx).await?;
-                    }
-                    (Proof::Complete(usage), "media_complete")
-                }
-            }
-        };
-        finish::apply(
-            &mut tx,
-            &root,
-            Finish {
-                lease: root.lease,
-                proof,
-                cause,
-            },
-            gateway::FinishSource::Attempt,
-        )
-        .await?;
-        tx.commit().await?;
         Ok(())
     }
 
+    async fn finish_media(&self, claim: PollClaim, data: ResultData<'_>) -> Result<()> {
+        let id = claim.call.get();
+        let mut tx = self.settlement.begin().await?;
+        let root = finish::Root::lock(&mut tx, id).await?;
+        let (limit, current, poll_valid): (i32, i64, Option<bool>) =
+            sqlx::query_as("SELECT ceiling,claim,next_poll>clock_timestamp() FROM media_jobs WHERE call_id=$1 FOR UPDATE")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if !MediaJobs::current(root.state, root.expired, current, poll_valid, claim, &data) {
+            return Err(Error::Stale);
+        }
+        let plan = MediaJobs::settle(root.lease, limit, data);
+        if let Some((mime, sealed)) = plan.output {
+            sqlx::query("UPDATE media_jobs SET next_poll=NULL,sealed=$2,mime=$3,retain_until=now()+interval '24 hours' WHERE call_id=$1")
+                .bind(id).bind(sealed).bind(mime).execute(&mut *tx).await?;
+        }
+        self.commit_media(tx, &root, plan.finish).await
+    }
+}
+
+impl PgStore {
     pub async fn artifact(&self, i: &Invocation, id: i64, content: bool) -> Result<Artifact> {
         Ok(sqlx::query_as("SELECT c.state,c.model,j.operation,c.dimension,c.units,j.mime,
             CASE WHEN $5 AND j.retain_until>now() THEN j.sealed END sealed

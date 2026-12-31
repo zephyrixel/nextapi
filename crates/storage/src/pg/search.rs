@@ -38,14 +38,8 @@ impl PgStore {
             WHERE s.provider=$1 AND s.group_id=$2 AND c.state='settled'")
             .bind(provider).bind(group).fetch_one(&self.ordinary).await?)
     }
-    pub async fn reset_search(
-        &self,
-        cmd: Command,
-        revision: i64,
-        provider: &str,
-        group: i64,
-    ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+    pub async fn reset_search(&self, cmd: Command, provider: &str, group: i64) -> Result<i64> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE search_limits SET generation=generation+1 WHERE provider=$1 AND group_id=$2")
                 .bind(provider).bind(group).execute(&mut *w.tx).await?;

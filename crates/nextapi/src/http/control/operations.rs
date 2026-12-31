@@ -80,15 +80,10 @@ pub async fn rebuild(
     h: HeaderMap,
     Json(body): Json<MinuteRange>,
 ) -> Result<Json<String>> {
-    let cmd = command(actor.id, &h, "analytics", None, &body)?;
+    let cmd = command(&actor, &h, "analytics", None, &body)?;
     Ok(Json(
         app.store
-            .rebuild_minutes(
-                cmd,
-                actor.revision,
-                instant(&body.from)?,
-                instant(&body.to)?,
-            )
+            .rebuild_minutes(cmd, instant(&body.from)?, instant(&body.to)?)
             .await?
             .to_string(),
     ))
@@ -107,13 +102,8 @@ pub async fn update(
     h: HeaderMap,
     Json(body): Json<OpsPolicy>,
 ) -> Result<Json<String>> {
-    let cmd = command(actor.id, &h, "operations", None, &("policy", &body))?;
-    Ok(Json(
-        app.store
-            .save_ops(cmd, actor.revision, body)
-            .await?
-            .to_string(),
-    ))
+    let cmd = command(&actor, &h, "operations", None, &("policy", &body))?;
+    Ok(Json(app.store.save_ops(cmd, body).await?.to_string()))
 }
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -134,10 +124,10 @@ pub async fn set_level(
     h: HeaderMap,
     Json(body): Json<LogRequest>,
 ) -> Result<Json<LogLevel>> {
-    let cmd = command(actor.id, &h, "operations", None, &("log", &body))?;
+    let cmd = command(&actor, &h, "operations", None, &("log", &body))?;
     let changed = app
         .store
-        .set_log(cmd, actor.revision, body.level.as_deref(), body.seconds)
+        .set_log(cmd, body.level.as_deref(), body.seconds)
         .await?;
     // A write acknowledges the requested duration. GET reports the live countdown.
     let config = LogLevel {
@@ -185,12 +175,9 @@ pub async fn subscribe(
     } else {
         "moderation"
     };
-    let cmd = command(actor.id, &h, action, None, &("report", &body))?;
+    let cmd = command(&actor, &h, action, None, &("report", &body))?;
     Ok(Json(
-        app.store
-            .change_report(cmd, actor.revision, Some(body))
-            .await?
-            .to_string(),
+        app.store.change_report(cmd, Some(body)).await?.to_string(),
     ))
 }
 #[utoipa::path(post,path="/api/v2/admin/ops/reports",operation_id="testReport",params(("Idempotency-Key"=String,Header)),responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
@@ -199,22 +186,17 @@ pub async fn test(
     User(actor): User,
     h: HeaderMap,
 ) -> Result<Json<String>> {
-    let cmd = command(actor.id, &h, "operations", None, &"test")?;
+    let cmd = command(&actor, &h, "operations", None, &"test")?;
     if !app.integrations().is_some_and(|i| i.email.is_some()) {
         actor.require("operations")?;
         let result = app
             .store
-            .replay(&cmd)
+            .replay_admin(&cmd)
             .await?
             .ok_or(ErrorCode::Unsatisfied)?;
         return Ok(Json(result.to_string()));
     }
-    Ok(Json(
-        app.store
-            .change_report(cmd, actor.revision, None)
-            .await?
-            .to_string(),
-    ))
+    Ok(Json(app.store.change_report(cmd, None).await?.to_string()))
 }
 
 #[utoipa::path(get,path="/api/v2/admin/ops/backup",operation_id="backupStatus",
@@ -239,8 +221,8 @@ pub async fn request_backup(
     h: HeaderMap,
     Json(body): Json<BackupRequest>,
 ) -> Result<(StatusCode, Json<String>)> {
-    let cmd = command(actor.id, &h, "backup", None, &body)?;
-    let id = app.store.request_backup(cmd, actor.revision).await?;
+    let cmd = command(&actor, &h, "backup", None, &body)?;
+    let id = app.store.request_backup(cmd).await?;
     Ok((StatusCode::ACCEPTED, Json(id.to_string())))
 }
 
@@ -273,10 +255,10 @@ pub async fn clean(
     h: HeaderMap,
     Json(body): Json<Retention>,
 ) -> Result<Json<String>> {
-    let cmd = command(actor.id, &h, "operations", None, &("cleanup", &body))?;
+    let cmd = command(&actor, &h, "operations", None, &("cleanup", &body))?;
     Ok(Json(
         app.store
-            .clean_usage(cmd, actor.revision, Some(instant(&body.cutoff)?))
+            .clean_usage(cmd, Some(instant(&body.cutoff)?))
             .await?
             .to_string(),
     ))
@@ -289,13 +271,8 @@ pub async fn cancel(
     h: HeaderMap,
     Path(key): Path<String>,
 ) -> Result<Json<String>> {
-    let cmd = command(actor.id, &h, "operations", Some(id(&key)?), &"cancel")?;
-    Ok(Json(
-        app.store
-            .clean_usage(cmd, actor.revision, None)
-            .await?
-            .to_string(),
-    ))
+    let cmd = command(&actor, &h, "operations", Some(id(&key)?), &"cancel")?;
+    Ok(Json(app.store.clean_usage(cmd, None).await?.to_string()))
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -327,7 +304,7 @@ pub async fn save(
         return Err(ErrorCode::InvalidInput);
     }
     let cmd = command(
-        actor.id,
+        &actor,
         &h,
         "probe_template",
         body.id.as_deref().map(id).transpose()?,
@@ -337,7 +314,6 @@ pub async fn save(
         app.store
             .save_template(
                 cmd,
-                actor.revision,
                 body.revision.as_deref().map(id).transpose()?,
                 body.name.map(text).transpose()?,
                 body.seconds,
@@ -378,7 +354,7 @@ pub async fn apply(
     h: HeaderMap,
     Json(body): Json<ApplicationRequest>,
 ) -> Result<Json<String>> {
-    let cmd = command(actor.id, &h, "apply_probe_template", None, &body)?;
+    let cmd = command(&actor, &h, "apply_probe_template", None, &body)?;
     if !(1..=100).contains(&body.targets.len()) {
         return Err(ErrorCode::InvalidInput);
     }
@@ -396,7 +372,6 @@ pub async fn apply(
         app.store
             .apply_template(
                 cmd,
-                actor.revision,
                 id(&body.template_id)?,
                 id(&body.revision)?,
                 &accounts,

@@ -3,8 +3,8 @@ use super::*;
 impl PgStore {
     /// A projection update never emits a new money entry. Take the source
     /// mutex before reading the view so that a concurrent C cannot be lost.
-    pub async fn rebuild(&self, cmd: Command, revision: i64, user: i64) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+    pub async fn rebuild(&self, cmd: Command, user: i64) -> Result<i64> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("SELECT owner_id FROM wallets WHERE owner_id=$1 FOR UPDATE")
                 .bind(user)
@@ -24,8 +24,8 @@ impl PgStore {
         w.commit().await
     }
 
-    pub async fn archive(&self, cmd: Command, revision: i64, until: Time) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+    pub async fn archive(&self, cmd: Command, until: Time) -> Result<i64> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query(
                 "UPDATE operations SET archived_at=clock_timestamp()
@@ -86,8 +86,8 @@ impl PgStore {
             ORDER BY matched,w.id").bind(actor.id).bind(actor.revision).fetch_all(&self.ordinary).await?)
     }
 
-    pub async fn rebuild_window(&self, cmd: Command, revision: i64, window: i64) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+    pub async fn rebuild_window(&self, cmd: Command, window: i64) -> Result<i64> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("SELECT id FROM quota_windows WHERE id=$1 FOR UPDATE")
                 .bind(window)

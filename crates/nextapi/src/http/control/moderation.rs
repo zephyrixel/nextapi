@@ -1,8 +1,8 @@
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
-    moderation::{detector, word_context, words},
 };
+use crate::moderation;
 use axum::{
     Router,
     routing::{get, post, put},
@@ -71,23 +71,6 @@ pub struct DetectorProbe {
     name: String,
     model: String,
 }
-async fn check(app: &Services, actor: i64, name: &str, model: &str) -> Result<i32> {
-    app.waiting
-        .throttle_subject("moderation_test", actor, 5)
-        .await?;
-    let _permit = app
-        .moderation
-        .try_acquire()
-        .map_err(|_| ErrorCode::Capacity)?;
-    let target = detector(app, name)?;
-    let result = target
-        .detect(model, "Service availability check", None)
-        .await;
-    app.store
-        .checked_detector(actor, name, result.is_ok())
-        .await?;
-    result
-}
 #[utoipa::path(post,path="/api/v2/admin/moderation/test",operation_id="testDetector",request_body=DetectorProbe,
  responses((status=200,body=i32),(status="default",body=ErrorEnvelope)))]
 pub async fn probe(
@@ -96,7 +79,9 @@ pub async fn probe(
     Json(body): Json<DetectorProbe>,
 ) -> Result<Json<i32>> {
     actor.require("moderation")?;
-    Ok(Json(check(&app, actor.id, &body.name, &body.model).await?))
+    Ok(Json(
+        moderation::check(&app, actor.id, &body.name, &body.model).await?,
+    ))
 }
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -114,71 +99,9 @@ pub async fn publish(
     Json(body): Json<GuardUpdate>,
 ) -> Result<Json<String>> {
     actor.require("moderation")?;
-    let cmd = command(actor.id, &h, "moderation", None, &body)?;
-    if let Some(result) = app.store.replay(&cmd).await? {
-        return Ok(Json(result.to_string()));
-    }
-    let mut p = body.policy;
-    let group = id(&p.group_id)?;
-    let excluded = ids(&p.excluded)?;
-    if excluded.len() > 100
-        || (body.replace.is_some() && body.remove.is_some())
-        || p.detector.is_some() != p.model.is_some()
-    {
-        return Err(ErrorCode::InvalidInput);
-    }
-    let mut current = app.store.guard(group, actor.id, None).await?;
-    let data = if body.replace.is_some() || body.remove.is_some() {
-        let mut list = match body.replace {
-            Some(list) => list
-                .into_iter()
-                .map(|v| v.trim().to_lowercase())
-                .collect::<Vec<_>>(),
-            None => {
-                let record = current.as_mut().ok_or(ErrorCode::NotFound)?;
-                let mut list = words(&app, group, &mut record.sealed)?;
-                let index = body.remove.ok_or(ErrorCode::InvalidInput)? as usize;
-                if index >= list.len() {
-                    return Err(ErrorCode::NotFound);
-                }
-                list.remove(index);
-                list
-            }
-        };
-        if list.len() > 256 || list.iter().any(|v| v.is_empty() || v.len() > 128) {
-            return Err(ErrorCode::InvalidInput);
-        }
-        list.sort();
-        list.dedup();
-        p.keyword_count = list.len() as i32;
-        if list.is_empty() {
-            Some(vec![])
-        } else {
-            let plain = serde_json::to_vec(&list).map_err(|_| ErrorCode::InvalidInput)?;
-            Some(
-                app.integrations()
-                    .ok_or(ErrorCode::Unavailable)?
-                    .seal(word_context(group).as_bytes(), plain)
-                    .map_err(|_| ErrorCode::Unavailable)?,
-            )
-        }
-    } else {
-        p.keyword_count = current.map_or(0, |g| g.policy.keyword_count);
-        None
-    };
-    if p.mode != "off" {
-        if let (Some(name), Some(model)) = (&p.detector, &p.model) {
-            if p.scan_images && !detector(&app, name)?.images() {
-                return Err(ErrorCode::Unsatisfied);
-            }
-            check(&app, actor.id, name, model).await?;
-        } else if p.keyword_count == 0 || p.scan_images {
-            return Err(ErrorCode::InvalidInput);
-        }
-    }
+    let cmd = command(&actor, &h, "moderation", None, &body)?;
     Ok(Json(
-        app.store
-            .publish_guard(cmd, actor.revision, group, p, excluded, data)
+        moderation::publish(&app, &actor, cmd, body.policy, body.replace, body.remove)
             .await?
             .to_string(),
     ))
@@ -201,19 +124,8 @@ pub async fn preview(
         return Err(ErrorCode::InvalidInput);
     }
     let group = id(&body.group_id)?;
-    let mut g = app
-        .store
-        .guard(group, actor.id, None)
-        .await?
-        .ok_or(ErrorCode::NotFound)?;
-    let sample = body.sample.to_lowercase();
     Ok(Json(
-        words(&app, group, &mut g.sealed)?
-            .iter()
-            .enumerate()
-            .filter(|(_, k)| sample.contains(*k))
-            .map(|(i, _)| i as u32)
-            .collect(),
+        moderation::preview(&app, actor.id, group, &body.sample).await?,
     ))
 }
 #[utoipa::path(post,path="/api/v2/admin/moderation/events",operation_id="moderationEvents",request_body=EventFilter,
@@ -257,31 +169,15 @@ pub async fn action(
     Json(q): Json<ReviewEvents>,
 ) -> Result<Json<String>> {
     actor.require("moderation")?;
-    if q.action == "purge" {
-        actor.require("purge_events")?;
-    }
-    let cmd = command(actor.id, &h, "moderation", None, &q)?;
-    if !(1..=100).contains(&q.events.len()) {
-        return Err(ErrorCode::InvalidInput);
-    }
-    let reason = text(q.reason)?;
-    if !reason.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
-        return Err(ErrorCode::InvalidInput);
-    }
+    let cmd = command(&actor, &h, "moderation", None, &q)?;
+    let review = moderation::review(
+        id(&q.group_id)?,
+        ids(&q.events)?,
+        &q.action,
+        text(q.reason)?,
+        q.minutes,
+    )?;
     Ok(Json(
-        app.store
-            .moderate_action(
-                cmd,
-                actor.revision,
-                Review {
-                    group: id(&q.group_id)?,
-                    events: ids(&q.events)?,
-                    action: q.action,
-                    reason,
-                    minutes: q.minutes.unwrap_or(0),
-                },
-            )
-            .await?
-            .to_string(),
+        app.store.moderate_action(cmd, review).await?.to_string(),
     ))
 }

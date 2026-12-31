@@ -18,13 +18,20 @@ pub struct Quality {
     pub linked: Vec<i64>,
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct ProxyRoutes {
+    pub(super) ordinary: PgPool,
+}
+
+impl ProxyRoutes {
     pub async fn proxy_route(&self, name: &str) -> Result<Route> {
         Ok(sqlx::query_as("SELECT * FROM proxy_routes WHERE name=$1")
             .bind(name)
             .fetch_one(&self.ordinary)
             .await?)
     }
+}
+impl PgStore {
     pub async fn proxy_routes(&self) -> Result<Vec<Route>> {
         Ok(sqlx::query_as("SELECT * FROM proxy_routes ORDER BY id")
             .fetch_all(&self.ordinary)
@@ -47,14 +54,8 @@ impl PgStore {
             GROUP BY p.name ORDER BY p.name").bind(names).fetch_all(&self.ordinary).await?)
     }
 
-    pub async fn save_proxy(
-        &self,
-        cmd: Command,
-        actor: i64,
-        route: Route,
-        allowed: &[i64],
-    ) -> Result<()> {
-        let mut w = self.begin_admin(cmd, actor).await?;
+    pub async fn save_proxy(&self, cmd: Command, route: Route, allowed: &[i64]) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("LOCK TABLE proxy_routes IN SHARE ROW EXCLUSIVE MODE")
                 .execute(&mut *w.tx)
@@ -73,8 +74,8 @@ impl PgStore {
         w.commit().await?;
         Ok(())
     }
-    pub async fn delete_proxy(&self, cmd: Command, actor: i64, rev: i64) -> Result<()> {
-        let mut w = self.begin_admin(cmd, actor).await?;
+    pub async fn delete_proxy(&self, cmd: Command, rev: i64) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("DELETE FROM proxy_routes p WHERE id=$1 AND revision=$2 AND NOT EXISTS(SELECT FROM accounts WHERE proxy_name=p.name) RETURNING id")
              .bind(w.id).bind(rev).fetch_optional(&mut *w.tx).await?.ok_or(Error::Conflict)?;
@@ -83,8 +84,8 @@ impl PgStore {
         Ok(())
     }
 
-    pub async fn clear_limit(&self, cmd: Command, actor: i64, model: String) -> Result<()> {
-        let mut w = self.begin_admin(cmd, actor).await?;
+    pub async fn clear_limit(&self, cmd: Command, model: String) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("DELETE FROM model_pauses WHERE account_id=$1 AND model=$2 AND reason='limited' RETURNING account_id")
                 .bind(w.id).bind(model).fetch_optional(&mut *w.tx).await?.ok_or(Error::Denied)?;

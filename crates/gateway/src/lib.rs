@@ -21,8 +21,8 @@ pub trait Clock: Send + Sync {
     fn monotonic(&self) -> Instant;
 }
 
-/// The provider accepted a specific call. Polling claims are issued separately.
-pub struct AcceptedJob<'a> {
-    pub call: core_types::CallId,
-    pub remote: &'a str,
-}
+pub mod media;
+pub use media::{AcceptedJob, MediaJobs};
+
+pub mod moderation;
+pub use moderation::ModerationDecision;

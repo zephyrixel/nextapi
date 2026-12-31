@@ -1,7 +1,8 @@
 use super::*;
 use commerce::top_up::{self, Decision, Payment};
-use commerce::{Offers, Place, Placed, Quote};
+use commerce::{Evidence, Offers, OrderWriter, PaymentWriter, Place, Placed, Quote};
 use core_types::OrderId;
+use core_types::{InstantUtc, UserId};
 
 #[derive(sqlx::FromRow)]
 pub struct Order {
@@ -28,24 +29,22 @@ pub struct PgOrders {
     pub(super) ordinary: PgPool,
 }
 
-impl PgOrders {
+impl OrderWriter for PgOrders {
+    type Operation = Operation;
+    type Error = Error;
     /// Resolve replays before entering the payment-method lock shared with publish_product.
-    pub async fn place(
+    async fn place(
         &self,
         operation: Operation,
         place: Place<'_>,
         offers: Offers,
     ) -> Result<Placed> {
-        let cmd = operation.command(place.buyer, "place");
+        let cmd = operation.command(place.buyer.get(), place.authority_revision, "place", None);
         let mut w = command::begin(&self.ordinary, cmd).await?;
-        sqlx::query("SELECT 1 FROM users WHERE id=$1 AND revision=$2 AND enabled FOR SHARE")
-            .bind(place.buyer.get())
-            .bind(place.authority_revision)
-            .fetch_optional(&mut *w.tx)
-            .await?
-            .ok_or(Error::Stale)?;
         if !w.fresh {
-            return Ok(Placed::Existing(w.commit().await?.try_into()?));
+            return Ok(Placed::Existing(
+                w.commit_intent(&self.ordinary).await?.0.try_into()?,
+            ));
         }
         sqlx::query(
             "SELECT 1 FROM operator_settings WHERE section='billing' AND enabled FOR SHARE",
@@ -75,9 +74,9 @@ impl PgOrders {
             ),
             None => (top_up::PRICE_MINOR, 30),
         };
-        sqlx::query(
+        let expires: Time = sqlx::query_scalar(
             "INSERT INTO orders(id,owner_id,instance_id,product,minor_units,currency,expires_at)
-            VALUES ($1,$2,$3,$4,$5,'USD',now()+$6::integer * interval '1 minute')",
+            VALUES ($1,$2,$3,$4,$5,'USD',now()+$6::integer * interval '1 minute') RETURNING expires_at",
         )
         .bind(w.id)
         .bind(w.command.actor)
@@ -85,7 +84,7 @@ impl PgOrders {
         .bind(place.product_id)
         .bind(credit)
         .bind(minutes)
-        .execute(&mut *w.tx)
+        .fetch_one(&mut *w.tx)
         .await?;
         if let Some((_, q)) = &selected {
             sqlx::query("INSERT INTO external_checkouts(order_id,instance_id,merchant,revision,currency,minor,
@@ -96,10 +95,48 @@ impl PgOrders {
                 .bind(q.bonus_minor).bind(q.rate_ppm).bind(q.fee_bps).bind(q.timeout_minutes)
                 .execute(&mut *w.tx).await?;
         }
+        let expires_at =
+            InstantUtc::from_micros(expires.timestamp_micros()).map_err(|_| Error::Invalid)?;
+        let (id, fresh) = w.commit_intent(&self.ordinary).await?;
+        let order = id.try_into()?;
+        if !fresh {
+            return Ok(Placed::Existing(order));
+        }
         Ok(Placed::New {
-            order: w.commit().await?.try_into()?,
+            order,
+            expires_at,
             offer: selected.map(|(index, _)| index),
         })
+    }
+    /// Once this update commits, retries can only query the original transaction.
+    async fn dispatch_wechat(&self, order: OrderId, session: &[u8]) -> Result<InstantUtc> {
+        let expiry:Time=sqlx::query_scalar("UPDATE external_checkouts e SET prepay_dispatched_at=clock_timestamp()
+            FROM orders o JOIN sessions s ON s.user_id=o.owner_id
+            JOIN users u ON u.id=s.user_id AND u.enabled AND u.revision=s.revision
+            WHERE o.id=$1 AND s.digest=$2 AND s.expires_at>clock_timestamp()
+              AND o.paid_at IS NULL AND o.cancelled_at IS NULL AND o.expires_at>clock_timestamp()
+              AND e.order_id=o.id AND e.instance_id=5 AND e.prepay_dispatched_at IS NULL AND e.sealed_action IS NULL
+            RETURNING o.expires_at")
+            .bind(order.get()).bind(session).fetch_optional(&self.ordinary).await?.ok_or(Error::Denied)?;
+        InstantUtc::from_micros(expiry.timestamp_micros()).map_err(|_| Error::Invalid)
+    }
+
+    async fn save_checkout(
+        &self,
+        order: OrderId,
+        remote: Option<String>,
+        action: Vec<u8>,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE external_checkouts SET remote=$2,sealed_action=$3 WHERE order_id=$1
+            AND sealed_action IS NULL AND (remote IS NULL OR remote=$2) RETURNING order_id",
+        )
+        .bind(order.get())
+        .bind(remote)
+        .bind(action)
+        .fetch_one(&self.ordinary)
+        .await?;
+        Ok(())
     }
 }
 
@@ -148,7 +185,15 @@ impl PgStore {
         .await?;
         Ok(())
     }
+}
 
+#[derive(Clone)]
+pub struct PgPayments {
+    pub(super) ordinary: PgPool,
+    pub(super) callback: PgPool,
+}
+
+impl PgPayments {
     /// The simulated payer can complete an already opened checkout after
     /// cancellation. A query alone never creates a successful transaction.
     pub async fn simulate_capture(&self, owner: i64, id: i64) -> Result<Payment> {
@@ -162,20 +207,47 @@ impl PgStore {
         .bind(id)
         .execute(&self.callback)
         .await?;
-        self.capture(owner, id).await?.ok_or(Error::Missing)
+        self.capture(owner.try_into()?, id.try_into()?)
+            .await?
+            .ok_or(Error::Missing)
+    }
+}
+
+impl PaymentWriter for PgPayments {
+    type Error = Error;
+    async fn unpaid(&self, owner: UserId, order: OrderId) -> Result<Option<commerce::Charge>> {
+        let paid: bool = sqlx::query_scalar(
+            "SELECT paid_at IS NOT NULL FROM orders WHERE owner_id=$1 AND id=$2",
+        )
+        .bind(owner.get())
+        .bind(order.get())
+        .fetch_one(&self.ordinary)
+        .await?;
+        if paid {
+            return Ok(None);
+        }
+        let checkout: payments::Checkout =
+            sqlx::query_as("SELECT * FROM external_checkouts WHERE order_id=$1")
+                .bind(order.get())
+                .fetch_one(&self.ordinary)
+                .await?;
+        Ok(Some(commerce::Charge {
+            order,
+            quote: checkout.quote,
+            remote: checkout.remote,
+        }))
     }
 
-    pub async fn capture(&self, owner: i64, id: i64) -> Result<Option<Payment>> {
+    async fn capture(&self, owner: UserId, order: OrderId) -> Result<Option<Payment>> {
         let row: Option<(i64, i64, i64)> = sqlx::query_as(
             "SELECT c.instance_id,c.transaction_id,c.minor_units
             FROM simulated_captures c JOIN orders o ON o.id=c.order_id
             WHERE o.owner_id=$1 AND o.id=$2 AND c.currency=o.currency",
         )
-        .bind(owner)
-        .bind(id)
+        .bind(owner.get())
+        .bind(order.get())
         .fetch_optional(&self.callback)
         .await?;
-        let order = OrderId::try_from(id).map_err(|_| Error::Invalid)?;
         Ok(row.map(|(instance, transaction, minor)| Payment {
             order,
             instance,
@@ -184,7 +256,13 @@ impl PgStore {
         }))
     }
 
-    pub async fn confirm(&self, fact: Payment) -> Result<()> {
+    async fn confirm(&self, evidence: Evidence) -> Result<()> {
+        let fact = match evidence {
+            Evidence::External(receipt, revision) => {
+                return self.confirm_external(receipt, revision).await;
+            }
+            Evidence::Capture(payment) => payment,
+        };
         let mut tx = self.callback.begin().await?;
         let row:Order=sqlx::query_as("SELECT id,owner_id,instance_id,product,minor_units,currency::text,created_at,expires_at,paid_at,cancelled_at FROM orders WHERE id=$1 AND NOT EXISTS(SELECT FROM external_checkouts WHERE order_id=$1) FOR UPDATE")
             .bind(fact.order.get()).fetch_one(&mut *tx).await?;
@@ -209,9 +287,13 @@ impl PgStore {
             Decision::Mismatch => return Err(Error::Conflict),
             Decision::Post(amount) => amount,
         };
-        Self::post_order(tx, row, fact.transaction, principal).await
+        self.post_order(tx, row, fact.transaction, principal).await
     }
+}
+
+impl PgPayments {
     pub(super) async fn post_order(
+        &self,
         mut tx: Tx<'_>,
         row: Order,
         transaction: i64,
@@ -241,7 +323,14 @@ impl PgStore {
         .execute(&mut *tx)
         .await?;
         affiliates::accrue(&mut tx, row.owner_id, row.id, row.minor_units).await?;
-        tx.commit().await.map_err(|_| Error::CommitUnknown)
+        if tx.commit().await.is_err() {
+            let recorded:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM receipts WHERE order_id=$1 AND transaction_id=$2 AND instance_id=$3)")
+                .bind(row.id).bind(transaction).bind(row.instance_id).fetch_one(&self.callback).await?;
+            if !recorded {
+                return Err(Error::CommitUnknown);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -269,7 +358,7 @@ impl PgStore {
     /// Only reconnect a missing projection to the original receipt and
     /// settlement. Absence of a receipt is never payment confirmation.
     pub async fn restore_fulfillment(&self, cmd: Command, order: i64) -> Result<i64> {
-        let mut w = self.begin(cmd).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("SELECT 1 FROM orders WHERE id=$1 FOR UPDATE")
                 .bind(order)

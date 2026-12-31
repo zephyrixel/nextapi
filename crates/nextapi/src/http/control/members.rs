@@ -29,12 +29,9 @@ pub async fn create(
     {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(actor.id, &h, "create_member", None, &name)?;
+    let cmd = command(&actor, &h, "create_member", None, &name)?;
     let verifier = super::accounts::password_hash(&app, input.password, None).await?;
-    let key = app
-        .store
-        .create_member(cmd, actor.revision, name, verifier)
-        .await?;
+    let key = app.store.create_member(cmd, name, verifier).await?;
     Ok((
         StatusCode::CREATED,
         Json(Reference {
@@ -61,7 +58,16 @@ pub async fn change(
     h: HeaderMap,
     Json(input): Json<MemberBatch>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &h, "change_members", None, &input)?;
+    edit_members(&app, WriteRequest::console(&actor, &h), input).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn edit_members(
+    app: &Services,
+    write: WriteRequest<'_>,
+    input: MemberBatch,
+) -> Result<()> {
+    let cmd = write.command("change_members", None, &input)?;
     if !(1..=100).contains(&input.members.len())
         || input.groups.as_ref().is_some_and(|g| g.len() > 100)
         || input.capacity.is_some_and(|v| !(0..=10000).contains(&v))
@@ -73,7 +79,6 @@ pub async fn change(
     app.store
         .change_members(
             cmd,
-            actor.revision,
             storage::pg::members::MemberChange {
                 users: input
                     .members
@@ -91,7 +96,7 @@ pub async fn change(
             },
         )
         .await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 #[utoipa::path(patch,path="/api/v2/admin/users/{id}",operation_id="renameMember",request_body=String,
@@ -103,14 +108,25 @@ pub async fn rename(
     Path(key): Path<i64>,
     Json(name): Json<String>,
 ) -> Result<StatusCode> {
+    rename_member(&app, WriteRequest::console(&actor, &h), key, name).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn rename_member(
+    app: &Services,
+    write: WriteRequest<'_>,
+    key: i64,
+    name: String,
+) -> Result<()> {
     if name.chars().any(char::is_control) {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(actor.id, &h, "rename_member", Some(key), &name)?;
+    let expected = write.revision()?;
+    let cmd = write.command("rename_member", Some(key), &name)?;
     app.store
-        .maintain_member(cmd, actor.revision, revision(&h)?, Some(text(name)?))
+        .maintain_member(cmd, expected, Some(text(name)?))
         .await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 #[utoipa::path(delete,path="/api/v2/admin/users/{id}",operation_id="deleteMember",
@@ -121,10 +137,8 @@ pub async fn delete(
     h: HeaderMap,
     Path(key): Path<i64>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &h, "delete_member", Some(key), &())?;
-    app.store
-        .maintain_member(cmd, actor.revision, revision(&h)?, None)
-        .await?;
+    let cmd = command(&actor, &h, "delete_member", Some(key), &())?;
+    app.store.maintain_member(cmd, revision(&h)?, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

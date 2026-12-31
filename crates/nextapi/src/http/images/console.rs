@@ -99,17 +99,17 @@ pub async fn change(
     Path((grant, id)): Path<(i64, i64)>,
     Json(action): Json<ImageOperation>,
 ) -> Result<StatusCode> {
-    use storage::pg::jobs::ImageAction;
+    use gateway::media::ImageAction;
     let inv = app.store.owned_grant(actor.id, grant, ip).await?;
     match action {
         ImageOperation::CancelBatch => {
-            app.store.batch(&inv, id, ImageAction::Cancel).await?;
+            app.media_jobs.batch(&inv, id, ImageAction::Cancel).await?;
         }
         ImageOperation::DeleteBatch => {
-            app.store.batch(&inv, id, ImageAction::Delete).await?;
+            app.media_jobs.batch(&inv, id, ImageAction::Delete).await?;
         }
         ImageOperation::DeleteOutput => {
-            app.store.image(&inv, id, ImageAction::Delete).await?;
+            app.media_jobs.image(&inv, id, ImageAction::Delete).await?;
         }
     }
     Ok(StatusCode::NO_CONTENT)

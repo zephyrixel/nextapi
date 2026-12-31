@@ -77,8 +77,8 @@ impl PgStore {
            .bind(group).fetch_all(&self.ordinary).await?)
     }
 
-    pub async fn disable_rule(&self, cmd: Command, actor: i64, expected: i64) -> Result<()> {
-        let mut w = self.begin_admin(cmd, actor).await?;
+    pub async fn disable_rule(&self, cmd: Command, expected: i64) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE alert_rules SET enabled=false,revision=revision+1 WHERE enabled AND id=$1 AND revision=$2 RETURNING id")
                 .bind(w.id).bind(expected).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
@@ -86,8 +86,8 @@ impl PgStore {
         w.commit().await?;
         Ok(())
     }
-    pub async fn show_failures(&self, cmd: Command, actor: i64, show: bool) -> Result<()> {
-        let mut w = self.begin_admin(cmd, actor).await?;
+    pub async fn show_failures(&self, cmd: Command, show: bool) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE installation SET show_failures=$1")
                 .bind(show)

@@ -12,7 +12,18 @@ pub async fn grant_subscription(
     headers: HeaderMap,
     Json(body): Json<SubscriptionRequest>,
 ) -> Result<(StatusCode, Json<Reference>)> {
-    let cmd = command(actor.id, &headers, "subscribe", None, &body)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(assign_subscription(&app, WriteRequest::console(&actor, &headers), body).await?),
+    ))
+}
+
+pub(crate) async fn assign_subscription(
+    app: &Services,
+    write: WriteRequest<'_>,
+    body: SubscriptionRequest,
+) -> Result<Reference> {
+    let cmd = write.command("subscribe", None, &body)?;
     let grant = SubscriptionGrant {
         user: id(&body.user_id)?,
         group: id(&body.group_id)?,
@@ -22,14 +33,11 @@ pub async fn grant_subscription(
         weekly: body.weekly.map(amount).transpose()?,
         monthly: body.monthly.map(amount).transpose()?,
     };
-    let (root, revision) = app.store.subscribe(cmd, actor.revision, grant).await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(Reference {
-            id: root.to_string(),
-            revision: revision.to_string(),
-        }),
-    ))
+    let (root, revision) = app.store.subscribe(cmd, grant).await?;
+    Ok(Reference {
+        id: root.to_string(),
+        revision: revision.to_string(),
+    })
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -133,9 +141,9 @@ pub async fn set(
     } else {
         "restore_subscription"
     };
-    let cmd = command(actor.id, &headers, action, Some(plan), &body)?;
+    let cmd = command(&actor, &headers, action, Some(plan), &body)?;
     app.store
-        .set_subscription(cmd, actor.revision, id(&body.revision)?, body.revoked)
+        .set_subscription(cmd, id(&body.revision)?, body.revoked)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

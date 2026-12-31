@@ -1,4 +1,6 @@
 //! Order and benefit decisions. The rail supplies external facts only.
+mod payment;
+pub use payment::*;
 pub mod fulfillment;
 pub mod offer;
 pub mod order;

@@ -42,7 +42,7 @@ pub async fn create_price(
     {
         return Err(ErrorCode::Unsatisfied);
     }
-    let cmd = command(actor.id, &headers, "create_price", None, &body)?;
+    let cmd = command(&actor, &headers, "create_price", None, &body)?;
     for rate in std::iter::once(&body.price.amount).chain(&body.output_unit_price) {
         if ledger::charge::usd(rate)
             .map_err(|_| ErrorCode::InvalidInput)?
@@ -164,11 +164,7 @@ pub async fn create_price(
         from: instant(&body.from)?,
         to: instant(&body.to)?,
     };
-    let id = app
-        .store
-        .add_price(cmd, actor.revision, price)
-        .await?
-        .to_string();
+    let id = app.store.add_price(cmd, price).await?.to_string();
     Ok((
         StatusCode::CREATED,
         Json(Reference {

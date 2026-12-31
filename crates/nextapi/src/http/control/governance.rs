@@ -99,7 +99,7 @@ async fn validate(app: &Services, b: &Transfer) -> Result<()> {
                     return Err(ErrorCode::Forbidden);
                 }
             } else if proxy.starts_with('@') {
-                config.resolve_route(&app.store.proxy_route(proxy).await?, &groups)?;
+                config.resolve_route(&app.store.routes.proxy_route(proxy).await?, &groups)?;
             } else {
                 config.proxy(proxy, &groups)?;
             }
@@ -114,10 +114,10 @@ async fn preview(
     Json(batch): Json<Transfer>,
 ) -> Result<Json<Preview>> {
     validate(&app, &batch).await?;
-    let cmd = command(actor.id, &h, "import_resources", None, &batch)?;
+    let cmd = command(&actor, &h, "import_resources", None, &batch)?;
     Ok(Json(
         app.store
-            .preview_resources(actor.id, &cmd.digest, &batch)
+            .preview_resources(actor.id, cmd.fingerprint(), &batch)
             .await?,
     ))
 }
@@ -134,10 +134,10 @@ async fn import(
     Json(input): Json<Apply>,
 ) -> Result<Json<String>> {
     validate(&app, &input.batch).await?;
-    let cmd = command(actor.id, &h, "import_resources", None, &input.batch)?;
+    let cmd = command(&actor, &h, "import_resources", None, &input.batch)?;
     Ok(Json(
         app.store
-            .import_resources(cmd, actor.revision, id(&input.preview_id)?, input.batch)
+            .import_resources(cmd, id(&input.preview_id)?, input.batch)
             .await?
             .to_string(),
     ))
@@ -162,12 +162,11 @@ async fn shadow(
     {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(actor.id, &h, "create_shadow", None, &(parent, &b))?;
+    let cmd = command(&actor, &h, "create_shadow", None, &(parent, &b))?;
     Ok(Json(
         app.store
             .shadow(
                 cmd,
-                actor.revision,
                 parent,
                 text(b.name)?,
                 b.quota_dimension,
@@ -193,10 +192,8 @@ async fn save_policy(
 ) -> Result<StatusCode> {
     providers::oauth::override_headers(&b.headers, i64::MAX, i64::MAX)?;
     ledger::charge::usd(&b.upstream_rate).map_err(|_| ErrorCode::InvalidInput)?;
-    let cmd = command(actor.id, &h, "account_policy", Some(account), &b)?;
-    app.store
-        .set_account_policy(cmd, actor.revision, revision(&h)?, b)
-        .await?;
+    let cmd = command(&actor, &h, "account_policy", Some(account), &b)?;
+    app.store.set_account_policy(cmd, revision(&h)?, b).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn costs(
@@ -216,10 +213,8 @@ async fn sample(
     if !(1..=100).contains(&accounts.len()) {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(actor.id, &h, "sample_costs", Some(group), &accounts)?;
-    app.store
-        .sample_costs(cmd, actor.revision, group, &ids(&accounts)?)
-        .await?;
+    let cmd = command(&actor, &h, "sample_costs", Some(group), &accounts)?;
+    app.store.sample_costs(cmd, group, &ids(&accounts)?).await?;
     Ok(Json(app.store.cost_report(group).await?))
 }
 #[derive(Deserialize, Serialize)]
@@ -243,15 +238,9 @@ async fn reconcile(
     if paid.atoms() < 0 {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(actor.id, &h, "reconcile_cost", Some(account), &receipt)?;
+    let cmd = command(&actor, &h, "reconcile_cost", Some(account), &receipt)?;
     app.store
-        .reconcile_sample(
-            cmd,
-            actor.revision,
-            id(&receipt.call_id)?,
-            &receipt.invoice_line,
-            &paid,
-        )
+        .reconcile_sample(cmd, id(&receipt.call_id)?, &receipt.invoice_line, &paid)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -269,7 +258,7 @@ async fn publish(
     h: HeaderMap,
     Json(b): Json<Publication>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &h, "publish_routes", Some(group), &b)?;
+    let cmd = command(&actor, &h, "publish_routes", Some(group), &b)?;
     let mut keys = BTreeSet::new();
     if b.rules.len() > 128 || (!b.mixed && !b.rules.is_empty()) {
         return Err(ErrorCode::InvalidInput);
@@ -304,9 +293,7 @@ async fn publish(
             }
         }
     }
-    app.store
-        .publish_routes(cmd, actor.revision, revision(&h)?, b)
-        .await?;
+    app.store.publish_routes(cmd, revision(&h)?, b).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn copy(
@@ -316,10 +303,10 @@ async fn copy(
     h: HeaderMap,
     Json(name): Json<String>,
 ) -> Result<Json<String>> {
-    let cmd = command(actor.id, &h, "copy_group", None, &(group, &name))?;
+    let cmd = command(&actor, &h, "copy_group", None, &(group, &name))?;
     Ok(Json(
         app.store
-            .copy_group(cmd, actor.revision, group, revision(&h)?, &text(name)?)
+            .copy_group(cmd, group, revision(&h)?, &text(name)?)
             .await?
             .to_string(),
     ))
@@ -333,11 +320,10 @@ async fn set_defaults(
     h: HeaderMap,
     Json(b): Json<Defaults>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &h, "routing_defaults", None, &b)?;
+    let cmd = command(&actor, &h, "routing_defaults", None, &b)?;
     app.store
         .set_defaults(
             cmd,
-            actor.revision,
             revision(&h)?,
             b.group_id.as_deref().map(id).transpose()?,
             b.fallback_model,
@@ -368,7 +354,7 @@ async fn authorizations(
         return Err(ErrorCode::InvalidInput);
     }
     super::factors::sensitive(&app, actor.id, &h).await?;
-    let cmd = command(actor.id, &h, "update_authorizations", None, &b)?;
+    let cmd = command(&actor, &h, "update_authorizations", None, &b)?;
     let mut rows = Vec::with_capacity(b.len());
     let mut seen = BTreeSet::new();
     for r in b {
@@ -401,7 +387,7 @@ async fn authorizations(
     }
     Ok(Json(
         app.store
-            .replace_authorizations(cmd, actor.revision, rows)
+            .replace_authorizations(cmd, rows)
             .await?
             .to_string(),
     ))

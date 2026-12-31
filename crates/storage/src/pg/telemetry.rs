@@ -54,7 +54,7 @@ impl PgStore {
         Ok(sqlx::query_as("SELECT revision::text,active,passive,retention_days,slow_ms,hidden_models FROM ops_policy")
           .fetch_one(&self.ordinary).await?)
     }
-    pub async fn save_ops(&self, cmd: Command, revision: i64, policy: OpsPolicy) -> Result<i64> {
+    pub async fn save_ops(&self, cmd: Command, policy: OpsPolicy) -> Result<i64> {
         if policy.hidden_models.len() > 100
             || policy
                 .hidden_models
@@ -63,7 +63,7 @@ impl PgStore {
         {
             return Err(Error::Invalid);
         }
-        let mut w = self.begin_admin(cmd, revision).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE ops_policy SET active=$1,passive=$2,retention_days=$3,slow_ms=$4,hidden_models=$5,revision=revision+1
               WHERE revision::text=$6 RETURNING revision")
@@ -127,17 +127,11 @@ impl PgStore {
           .bind(actor.id).bind(actor.revision).bind(global).bind(scoped).bind(q.users).bind(q.grants)
           .fetch_all(&self.ordinary).await?)
     }
-    pub async fn rebuild_minutes(
-        &self,
-        cmd: Command,
-        revision: i64,
-        from: Time,
-        to: Time,
-    ) -> Result<i64> {
+    pub async fn rebuild_minutes(&self, cmd: Command, from: Time, to: Time) -> Result<i64> {
         if from >= to || to - from > chrono::Duration::days(1) {
             return Err(Error::Invalid);
         }
-        let mut w = self.begin_admin(cmd, revision).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("SELECT 1 FROM ops_policy WHERE $1::timestamptz>=now()-make_interval(days=>retention_days)
              AND $2::timestamptz<=date_trunc('minute',now()) AND $1=date_trunc('minute',$1) AND $2=date_trunc('minute',$2) FOR SHARE")
@@ -219,13 +213,8 @@ impl PgStore {
         Ok(sqlx::query_as("SELECT id::text,cutoff::text,status,removed,created_at::text FROM cleanup_tasks t ORDER BY t.id DESC LIMIT 50")
          .fetch_all(&self.ordinary).await?)
     }
-    pub async fn clean_usage(
-        &self,
-        cmd: Command,
-        revision: i64,
-        cutoff: Option<Time>,
-    ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+    pub async fn clean_usage(&self, cmd: Command, cutoff: Option<Time>) -> Result<i64> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             if let Some(edge) = cutoff {
                 sqlx::query(

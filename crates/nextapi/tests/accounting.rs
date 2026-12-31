@@ -3,7 +3,9 @@ use gateway::chat::{Finish, Lease, Proof, ServiceTier, Start, Usage};
 use serde_json::{Value, json};
 use sqlx::{ConnectOptions, PgPool, postgres::PgConnectOptions};
 use std::net::Ipv4Addr;
-use storage::{PgRecovery, PgReview, PgSettlement, PgStorage, PgStore, StorageError, pg::Command};
+use storage::{
+    PgRecovery, PgReview, PgSettlement, PgStorage, PgStore, StorageError, pg::Operation,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -220,7 +222,7 @@ async fn replay(admin: &PgPool, funding: Funding, start: i64) -> Result<[Value; 
 /// Recovery can release an expired hold without resolving liability.
 /// A later adjudication must use the original lines and frozen multipliers.
 async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
-    let (db, _store, settlement, review, recovery, lease) = admit(admin, funding, 300).await?;
+    let (db, store, settlement, review, recovery, lease) = admit(admin, funding, 300).await?;
     let call = lease.call.get();
     settlement
         .finish_native(
@@ -254,12 +256,11 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
         .fetch_one(&db)
         .await?;
     let digest = rand::random::<[u8; 32]>();
-    let command = |operation: &str| Command {
-        actor,
-        action: "resolve",
-        operation: operation.into(),
-        digest: digest.to_vec(),
-        target: Some(call),
+    let actor = store
+        .issue(actor, 1, &rand::random::<[u8; 32]>(), None, None)
+        .await?;
+    let command = |operation: &str| {
+        Operation::new(operation.into(), digest.to_vec()).by(&actor, "resolve", Some(call))
     };
     let proof = Proof::Complete(Usage {
         total: 8,
@@ -268,7 +269,7 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
         cache_written: None,
         tier: None,
     });
-    let resolve = || review.resolve(command("late decision"), 1, proof, "verified".into());
+    let resolve = || review.resolve(command("late decision"), proof, "verified".into());
 
     // Fail after finalizing the funds. The command and all postings roll back.
     sqlx::query("ALTER TABLE outbox ADD CONSTRAINT reject_event CHECK (kind<>'settled')")
@@ -324,12 +325,7 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
     assert_eq!(resolve().await?, None);
     assert!(matches!(
         review
-            .resolve(
-                command("new decision"),
-                1,
-                Proof::Rejected,
-                "rejected".into()
-            )
+            .resolve(command("new decision"), Proof::Rejected, "rejected".into())
             .await,
         Err(StorageError::Conflict)
     ));

@@ -197,11 +197,23 @@ pub async fn create_key(
     headers: HeaderMap,
     Json(body): Json<KeyCreate>,
 ) -> Result<(StatusCode, Json<KeyCreated>)> {
-    let cmd = command(actor.id, &headers, "create_key", None, &body)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(issue_key(&app, WriteRequest::console(&actor, &headers), body).await?),
+    ))
+}
+
+pub(crate) async fn issue_key(
+    app: &Services,
+    write: WriteRequest<'_>,
+    body: KeyCreate,
+) -> Result<KeyCreated> {
+    let actor = write.actor;
+    let cmd = write.command("create_key", None, &body)?;
     let group = if body.group_ids.is_empty() {
         app.store.default_group(actor.id).await?
     } else {
-        member(&actor, &body.group_ids)?
+        member(actor, &body.group_ids)?
     };
     let expiry = body.expires_at.as_deref().map(instant).transpose()?;
     let delivery = random_value();
@@ -219,14 +231,11 @@ pub async fn create_key(
             &digest(&delivery),
         )
         .await?;
-    let identity = read(&app, actor.id, id).await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(KeyCreated {
-            identity,
-            delivery: fresh.then_some(delivery),
-        }),
-    ))
+    let identity = read(app, actor.id, id).await?;
+    Ok(KeyCreated {
+        identity,
+        delivery: fresh.then_some(delivery),
+    })
 }
 
 #[utoipa::path(
@@ -265,11 +274,23 @@ pub async fn update_key(
     headers: HeaderMap,
     Json(body): Json<KeyPatch>,
 ) -> Result<Response> {
-    let cmd = command(actor.id, &headers, "update_key", Some(id), &body)?;
+    let view = edit_key(&app, WriteRequest::console(&actor, &headers), id, body).await?;
+    Ok(tagged(&view.revision, &view))
+}
+
+pub(crate) async fn edit_key(
+    app: &Services,
+    write: WriteRequest<'_>,
+    id: i64,
+    body: KeyPatch,
+) -> Result<KeyView> {
+    let actor = write.actor;
+    let expected = write.revision()?;
+    let cmd = write.command("update_key", Some(id), &body)?;
     let group = body
         .group_ids
         .as_ref()
-        .map(|v| member(&actor, v))
+        .map(|v| member(actor, v))
         .transpose()?;
     let expiry = match body.expires_at {
         None => None,
@@ -290,11 +311,9 @@ pub async fn update_key(
         expiry,
         revoke: false,
     };
-    app.store
-        .change_key(cmd, revision(&headers)?, change)
-        .await?;
-    let key = read(&app, actor.id, id).await?;
-    Ok(tagged(&key.revision, &key))
+    app.store.change_key(cmd, expected, change).await?;
+    let key = read(app, actor.id, id).await?;
+    Ok(key)
 }
 
 #[utoipa::path(
@@ -314,7 +333,13 @@ pub async fn revoke_key(
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &headers, "revoke_key", Some(id), &())?;
+    remove_key(&app, WriteRequest::console(&actor, &headers), id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn remove_key(app: &Services, write: WriteRequest<'_>, id: i64) -> Result<()> {
+    let expected = write.revision()?;
+    let cmd = write.command("revoke_key", Some(id), &())?;
     let change = GrantChange {
         address_policy: None,
         label: None,
@@ -324,10 +349,8 @@ pub async fn revoke_key(
         quota: None,
         revoke: true,
     };
-    app.store
-        .change_key(cmd, revision(&headers)?, change)
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
+    app.store.change_key(cmd, expected, change).await?;
+    Ok(())
 }
 
 fn me(actor: Actor) -> Me {
@@ -456,11 +479,10 @@ pub async fn set_permissions(
 ) -> Result<Json<Reference>> {
     let expected = revision(&headers)?;
     let next = expected.checked_add(1).ok_or(ErrorCode::InvalidInput)?;
-    let cmd = command(actor.id, &headers, "delegate", Some(id), &(id, &body))?;
+    let cmd = command(&actor, &headers, "delegate", Some(id), &(id, &body))?;
     app.store
         .delegate(
             cmd,
-            actor.revision,
             id,
             expected,
             Permissions {

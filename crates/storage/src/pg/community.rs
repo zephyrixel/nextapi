@@ -21,8 +21,8 @@ pub struct Publication {
 }
 
 impl PgStore {
-    pub async fn publish(&self, cmd: Command, admin_revision: i64, p: Publication) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, admin_revision).await?;
+    pub async fn publish(&self, cmd: Command, p: Publication) -> Result<i64> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             if let Some(rev) = p.revision {
                 sqlx::query("UPDATE announcements SET title=$2,body=$3,group_id=$4,expires_at=$5,
@@ -37,8 +37,8 @@ impl PgStore {
         w.commit().await
     }
 
-    pub async fn withdraw(&self, cmd: Command, admin_revision: i64, rev: i64) -> Result<()> {
-        let mut w = self.begin_admin(cmd, admin_revision).await?;
+    pub async fn withdraw(&self, cmd: Command, rev: i64) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE announcements SET withdrawn_at=now() WHERE id=$1 AND revision=$2 AND withdrawn_at IS NULL RETURNING id")
                 .bind(w.id).bind(rev).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
@@ -81,10 +81,9 @@ impl PgStore {
     pub async fn issue_voucher(
         &self,
         cmd: Command,
-        admin_revision: i64,
         offer: VoucherOffer<'_>,
     ) -> Result<(i64, bool)> {
-        let mut w = self.begin_admin(cmd, admin_revision).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query(
                 "INSERT INTO credit_vouchers(id,digest,beneficiary,value,expires_at,registration_only,concurrency,group_id,days)
@@ -104,8 +103,8 @@ impl PgStore {
         Ok((w.commit().await?, fresh))
     }
 
-    pub async fn revoke_voucher(&self, cmd: Command, admin_revision: i64) -> Result<()> {
-        let mut w = self.begin_admin(cmd, admin_revision).await?;
+    pub async fn revoke_voucher(&self, cmd: Command) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query(
                 "UPDATE credit_vouchers SET revoked_at=now() WHERE id=$1 AND redeemed_by IS NULL
@@ -254,11 +253,10 @@ impl PgStore {
     pub async fn edit_vouchers(
         &self,
         cmd: Command,
-        admin: i64,
         keys: Vec<i64>,
         expires: Option<Time>,
     ) -> Result<()> {
-        let mut w = self.begin_admin(cmd, admin).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             let n=sqlx::query("WITH selected AS (
                 SELECT id FROM credit_vouchers WHERE id=ANY($1) AND redeemed_by IS NULL AND revoked_at IS NULL

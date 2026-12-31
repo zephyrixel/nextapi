@@ -61,10 +61,10 @@ pub async fn transfer(
     h: HeaderMap,
     Json(body): Json<Money>,
 ) -> Result<Json<String>> {
-    let cmd = command(actor.id, &h, "transfer_rebate", None, &body)?;
+    let cmd = command(&actor, &h, "transfer_rebate", None, &body)?;
     Ok(Json(
         app.store
-            .cash_out(cmd, actor.revision, actor.id, amount(body)?, None)
+            .cash_out(cmd, actor.id, amount(body)?, None)
             .await?
             .to_string(),
     ))
@@ -104,10 +104,10 @@ pub async fn rules(
     h: HeaderMap,
     Json(body): Json<RuleChanges>,
 ) -> Result<Json<String>> {
-    let cmd = command(actor.id, &h, "affiliates", None, &body)?;
+    let cmd = command(&actor, &h, "affiliates", None, &body)?;
     Ok(Json(
         app.store
-            .affiliate_rules(cmd, actor.revision, body.rules, text(body.reason)?)
+            .affiliate_rules(cmd, body.rules, text(body.reason)?)
             .await?
             .to_string(),
     ))
@@ -134,17 +134,11 @@ pub async fn payout(
     if !body.confirmed {
         return Err(ErrorCode::PreconditionRequired);
     }
-    let cmd = command(actor.id, &h, "payout", None, &body)?;
+    let cmd = command(&actor, &h, "payout", None, &body)?;
     let receipt = digest(text(body.receipt)?.trim());
     Ok(Json(
         app.store
-            .cash_out(
-                cmd,
-                actor.revision,
-                id(&body.user_id)?,
-                amount(body.amount)?,
-                Some(receipt),
-            )
+            .cash_out(cmd, id(&body.user_id)?, amount(body.amount)?, Some(receipt))
             .await?
             .to_string(),
     ))
@@ -190,10 +184,10 @@ pub async fn save_profiles(
     h: HeaderMap,
     Json(body): Json<Profiles>,
 ) -> Result<Json<String>> {
-    let cmd = command(actor.id, &h, "profiles", None, &body)?;
+    let cmd = command(&actor, &h, "profiles", None, &body)?;
     Ok(Json(
         app.store
-            .save_profiles(cmd, actor.revision, body.fields, body.values)
+            .save_profiles(cmd, body.fields, body.values)
             .await?
             .to_string(),
     ))
@@ -240,11 +234,8 @@ pub async fn change_tariff(
     Json(body): Json<Tariff>,
 ) -> Result<Json<String>> {
     let group = id(&group)?;
-    let cmd = command(actor.id, &h, "tariff", Some(group), &body)?;
+    let cmd = command(&actor, &h, "tariff", Some(group), &body)?;
     Ok(Json(
-        app.store
-            .save_tariff(cmd, actor.revision, group, body)
-            .await?
-            .to_string(),
+        app.store.save_tariff(cmd, group, body).await?.to_string(),
     ))
 }

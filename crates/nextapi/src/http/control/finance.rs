@@ -28,8 +28,8 @@ pub async fn rebuild(
     Path(owner): Path<i64>,
     headers: HeaderMap,
 ) -> Result<Json<Reference>> {
-    let cmd = command(actor.id, &headers, "rebuild", None, &owner)?;
-    let result = app.store.rebuild(cmd, actor.revision, owner).await?;
+    let cmd = command(&actor, &headers, "rebuild", None, &owner)?;
+    let result = app.store.rebuild(cmd, owner).await?;
     Ok(Json(Reference {
         id: result.to_string(),
         revision: "1".into(),
@@ -45,11 +45,8 @@ pub async fn archive(
     Query(q): Query<Until>,
     headers: HeaderMap,
 ) -> Result<Json<Reference>> {
-    let cmd = command(actor.id, &headers, "archive", None, &q.until)?;
-    let result = app
-        .store
-        .archive(cmd, actor.revision, instant(&q.until)?)
-        .await?;
+    let cmd = command(&actor, &headers, "archive", None, &q.until)?;
+    let result = app.store.archive(cmd, instant(&q.until)?).await?;
     Ok(Json(Reference {
         id: result.to_string(),
         revision: "1".into(),
@@ -107,11 +104,8 @@ pub async fn rebuild_window(
     Path(window): Path<i64>,
     headers: HeaderMap,
 ) -> Result<Json<Reference>> {
-    let cmd = command(actor.id, &headers, "rebuild_window", None, &window)?;
-    let id = app
-        .store
-        .rebuild_window(cmd, actor.revision, window)
-        .await?;
+    let cmd = command(&actor, &headers, "rebuild_window", None, &window)?;
+    let id = app.store.rebuild_window(cmd, window).await?;
     Ok(Json(Reference {
         id: id.to_string(),
         revision: "1".into(),
@@ -128,7 +122,7 @@ pub async fn reset_account_limit(
     Path((account, previous)): Path<(i64, i64)>,
 ) -> Result<Json<Reference>> {
     let cmd = command(
-        actor.id,
+        &actor,
         &headers,
         "reset_account_limit",
         None,
@@ -136,7 +130,7 @@ pub async fn reset_account_limit(
     )?;
     let next = app
         .store
-        .reset_account_limit(cmd, actor.revision, account, previous)
+        .reset_account_limit(cmd, account, previous)
         .await?;
     Ok(Json(Reference {
         id: next.to_string(),
@@ -153,12 +147,11 @@ pub async fn create_limit(
     headers: HeaderMap,
     Json(body): Json<HardLimit>,
 ) -> Result<(StatusCode, Json<Reference>)> {
-    let cmd = command(actor.id, &headers, "create_limit", None, &body)?;
+    let cmd = command(&actor, &headers, "create_limit", None, &body)?;
     let limit = app
         .store
         .add_limit(
             cmd,
-            actor.revision,
             &body.scope_kind,
             id(&body.scope_id)?,
             &body.period,

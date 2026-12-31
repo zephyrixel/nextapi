@@ -221,11 +221,20 @@ pub async fn set_status(
     headers: HeaderMap,
     Json(body): Json<UserStatus>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &headers, "user_status", Some(user), &body)?;
-    app.store
-        .set_enabled(cmd, actor.revision, revision(&headers)?, body.enabled)
-        .await?;
+    set_member_status(&app, WriteRequest::console(&actor, &headers), user, body).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn set_member_status(
+    app: &Services,
+    write: WriteRequest<'_>,
+    user: i64,
+    body: UserStatus,
+) -> Result<()> {
+    let expected = write.revision()?;
+    let cmd = write.command("user_status", Some(user), &body)?;
+    app.store.set_enabled(cmd, expected, body.enabled).await?;
+    Ok(())
 }
 
 #[utoipa::path(put,path="/api/v2/admin/users/{id}/groups/{group}/rpm",operation_id="setGroupRpm",request_body=RateChange,
@@ -238,15 +247,13 @@ pub async fn set_rpm(
     headers: HeaderMap,
     Json(body): Json<RateChange>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &headers, "group_rpm", Some(user), &(group, &body))?;
+    let cmd = command(&actor, &headers, "group_rpm", Some(user), &(group, &body))?;
     let rpm = match body {
         RateChange::Set { rpm } if (0..=1_000_000).contains(&rpm) => Some(rpm),
         RateChange::Clear => None,
         _ => return Err(ErrorCode::InvalidInput),
     };
-    app.store
-        .change_rpm(cmd, actor.revision, group, rpm)
-        .await?;
+    app.store.change_rpm(cmd, group, rpm).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

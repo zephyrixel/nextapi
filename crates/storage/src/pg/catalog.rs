@@ -204,12 +204,7 @@ impl PgStore {
             ARRAY(SELECT model FROM routes WHERE group_id=g.id AND display_upstream ORDER BY model) display_upstream,ARRAY(SELECT model FROM routes WHERE group_id=g.id ORDER BY model) models
             FROM groups g JOIN channels c ON c.group_id=g.id WHERE $1::bigint IS NULL OR g.id=$1 ORDER BY g.sort_order,created_at DESC,id DESC").bind(id).fetch_all(&self.ordinary).await?)
     }
-    pub async fn create_group(
-        &self,
-        cmd: Command,
-        group: NewGroup,
-        actor_revision: i64,
-    ) -> Result<i64> {
+    pub async fn create_group(&self, cmd: Command, group: NewGroup) -> Result<i64> {
         let NewGroup {
             name,
             platform,
@@ -219,7 +214,7 @@ impl PgStore {
             adapters,
             display_upstream,
         } = group;
-        let mut w = self.begin_admin(cmd, actor_revision).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("INSERT INTO groups(id,name,composite) VALUES($1,$2,$3)")
                 .bind(w.id)
@@ -260,7 +255,7 @@ impl PgStore {
         revision: Option<i64>,
         change: Change,
     ) -> Result<i64> {
-        let mut w = self.begin(cmd).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             let id = w.id;
             let tx = &mut *w.tx;
@@ -323,8 +318,8 @@ impl PgStore {
         }
         w.commit().await
     }
-    pub async fn add_price(&self, cmd: Command, revision: i64, price: Price) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+    pub async fn add_price(&self, cmd: Command, price: Price) -> Result<i64> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             let steps: Vec<PriceStepRow> = price
                 .rate

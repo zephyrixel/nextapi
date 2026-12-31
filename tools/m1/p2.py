@@ -322,12 +322,14 @@ async def moderation(mock, admin, buyer, group, grant, account, db):
     assert await admin.api(path+"/preview", dict(group_id=group, sample=term.upper())) == [0]
     assert await admin.api(path+"/events", events) == []
     before = len(mock.sent)
+    calls = db.execute("SELECT count(*) FROM calls WHERE group_id=%s", (group,)).fetchone()
     for sample in (term, term.upper(), "hello"):
         body = dict(model="public", max_tokens=16, messages=[dict(role="user", content=sample)])
         async with buyer.client.post(buyer.origin+"/v1/chat/completions", json=body,
                                      headers={"x-api-key": grant["delivery"]}) as reply:
             assert reply.status == 403, reply.status
     assert len(mock.sent) == before
+    assert db.execute("SELECT count(*) FROM calls WHERE group_id=%s", (group,)).fetchone() == calls
     blocked = await admin.api(path+"/events", events)
     assert len(blocked) == 2 and all(e["outcome"] == "blocked" for e in blocked)
     assert term not in str(blocked).lower()
@@ -335,6 +337,7 @@ async def moderation(mock, admin, buyer, group, grant, account, db):
     assert db.execute("""SELECT count(*) FROM ops_mail WHERE kind='moderation' AND source=ANY(%s)""",
                       ([int(key) for key in action["events"]],)).fetchone() == (2,)
     await buyer.api(path+"/actions", dict(action, action="reverse"), status=403)
+    await admin.api(path+"/actions", dict(action, group_id=str(int(group)+1), action="reverse"), status=412)
     await admin.api(path+"/actions", dict(action, action="purge"), status=409)
     await replay(admin, path+"/actions", dict(action, action="reverse"), dict(action, action="purge"))
     assert all(e["reversed"] for e in await admin.api(path+"/events", events))

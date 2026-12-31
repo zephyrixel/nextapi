@@ -51,13 +51,8 @@ impl PgStore {
         )
     }
 
-    pub async fn save_audit_policy(
-        &self,
-        cmd: Command,
-        revision: i64,
-        policy: AuditPolicy,
-    ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+    pub async fn save_audit_policy(&self, cmd: Command, policy: AuditPolicy) -> Result<i64> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query(
                 "UPDATE audit_policy SET retention_days=$1, revision=revision+1

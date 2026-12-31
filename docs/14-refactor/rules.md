@@ -10,7 +10,7 @@
 
 | 编号 | 规则与现状证据 | 唯一决策者 | 唯一写入者与原子边界 | 重复语义及反例 |
 |---|---|---|---|---|
-| X1 | 命令身份、版本、作用域和同义重放，`mod::{replay,begin,begin_admin}`、`mcp::guard` | access 主体授权 | storage 命令事务 Write，查重、主体复核、业务写入、审计同提交 | 两入口同义同号只得一个结果，异义冲突，撤销委托后重放也拒绝 |
+| X1 | 命令身份、版本、作用域和同义重放，`command::{replay_admin,begin,begin_admin}`、`mcp::guard` | access 主体授权 | storage 命令事务 Write，查重、主体复核、业务写入、审计同提交 | 两入口同义同号只得一个结果，异义冲突，撤销委托后重放也拒绝 |
 | X2 | 主体与会话有效性，`PgIdentity::load`、`access::Actor::require`、`accounts`、`presence` | access 主体校验 | PgIdentity 只读会话。凭据消费与主体变更由各写命令同事务提交 | 旧版本主体不得改新资料，已消费挑战不得再生效 |
 | A1 | 请求绑定用户、授权和分组，`runs::{authenticate,revalidate}` | access 调用资格 | PgAdmission 借 stage 在资源锁后复核，失败回滚整个准入 | 首次认证通过后撤销授权，旧计划不应获许可 |
 | A2 | 首次准入、会话轮次去重、限速，`PgAdmission::admit`、`runs::stage`、`reserve.sql`、`grok::admit` | `gateway::chat::Admit` | stage 借事务写轮次、RPM、调用、报价、预留、双槽、首尝试 | 提交未确认不签发许可。重复轮次冲突，钱不足时任何一项都不能留下 |
@@ -42,30 +42,30 @@
 | 编号 | 规则与现状证据 | 唯一决策者 | 唯一写入者与原子边界 | 重复语义及反例 |
 |---|---|---|---|---|
 | O1 | 商品快照、方式、报价与额度，`PgOrders::place`、`payments::publish_product` | `commerce::Quote::published`、`Place::select` | PgOrders 在支付方式锁内以 Write 创建本地订单 | 同义重放返回原单，异义冲突，支付方式并发不超限 |
-| O2 | 付款、取消、过期、迟付的投影，`orders::orders`、`http/control/commerce` 与 `commerce/src/receipt.rs` | commerce::OrderState | 只读，以同一观察时刻过滤和返回 | 现状未付筛选含取消和过期，已付含迟付（4、30）。以到期瞬间和取消后付款区分 |
+| O2 | 付款、取消、过期、迟付的投影，`orders::{order,orders}`、`http/control/commerce` | commerce::OrderState::at | 列表各行共用分页观察时刻，筛选只看付款事实 | 现状未付筛选含取消和过期，已付含迟付（4、30）。以到期瞬间和取消后付款区分 |
 | O3 | 允许取消的主体与时机，`orders::cancel_order` | commerce 订单取消规则 | PgOrders 条件写取消时间，与确认争同一订单 | 跨用户取消失败，重复取消不能抹去收款事实 |
 | O4 | 履约、赠送、佣金及撤销，`orders::{post_order,restore_fulfillment}`、`affiliates::{accrue,reverse}` | commerce 履约计划 | 订单履约执行函数借确认或恢复事务写权益和对应账项 | 一笔收款只能履约一次，重复恢复不得多发赠送或佣金 |
 | O5 | 订阅期限与额度切窗，`entitlements::{grant_subscription,extend_subscription}` | ledger 窗口规则 | grant_subscription 借购买或管理事务写期限与全部窗口 | UTC 14 时日额 10，一次两天得 30，连续两次一天得 20（32），不得默改为等额 |
 | O6 | 兑换、邀请和活动奖励，`community::{redeem,redeem_credit}`、`promotions::award_promotion` | commerce 奖励资格 | 对应兑换或授奖命令在 Write 内核销资格并入账 | 同券并发不应重复入账，撤销后新兑换拒绝 |
-| P1 | 首次渠道创建、跳转和查单，`http/{control/commerce,payment}`、`payments::{dispatch_wechat,save_checkout}` | commerce::PlaceOrder | 本地 O1 先提交，支付适配器在锁外发送，渠道动作由 PgOrders 单独保存 | 非 JSAPI 首发前中断可一直待付，重放不会补建（28）。禁止把查单当新建 |
-| P2 | 本地或渠道收款证据、金额及重复通知，`orders::confirm`、`payments::confirm_external` | commerce::ConfirmPayment | 回调池订单确认事务，post_order 收口收款、账项与 O4 | 同流水重放不得二次到账，异金额冲突。充值专用确认不可套到其他商品 |
-| P3 | 退款基数、整除与冻结，`refunds::{request_refund,approve_refund}`、`payments::claim_refund` | commerce::ProcessRefund | 申请事务登记，审批事务锁定可退额并冻结、登记动作 | 实付 1000 加赠 100 时申请 1000 不整除，申请 1100 才全退（31）。并发审批不得超额 |
-| P4 | 渠道退款发送、核实和结果，`payments::{claim_refund,record_refund}`、`http/payment::refund` | commerce::ProcessRefund | claim_refund 先提交发送标记，网络在锁外，record_refund 单独写渠道事实 | 标记后发送前失败只查不发，结果不明仍冻结，不能凭超时重发（29） |
+| P1 | 首次渠道创建、跳转和查单，`http/{control/commerce,payment}`、`PgOrders::{dispatch_wechat,save_checkout}` | commerce::PlaceOrder | 本地 O1 先提交，支付适配器在锁外发送，渠道动作由 PgOrders 单独保存 | 非 JSAPI 首发前中断可一直待付，重放不会补建（28）。禁止把查单当新建 |
+| P2 | 本地或渠道收款证据、金额及重复通知，`PgPayments::{confirm,confirm_external}` | commerce::ConfirmPayment | 回调池订单确认事务，post_order 收口收款、账项与 O4 | 同流水重放不得二次到账，异金额冲突。充值专用确认不可套到其他商品 |
+| P3 | 退款基数、整除与冻结，`PgRefunds::{request,approve,claim}` | commerce::ProcessRefund | 申请事务登记，审批事务锁定可退额并冻结、登记动作 | 实付 1000 加赠 100 时申请 1000 不整除，申请 1100 才全退（31）。并发审批不得超额 |
+| P4 | 渠道退款发送、核实和结果，`PgRefunds::{claim,record}`、`workers::refunds` | commerce::ProcessRefund | claim 先提交发送标记，网络在锁外，record 单独写渠道事实 | 标记后发送前失败只查不发，结果不明仍冻结，不能凭超时重发（29） |
 | P5 | 退款回收、冲正与复核，`refunds::recover_refund` | commerce::ProcessRefund | 恢复池按动作锁定并提交冻结处理、退款分录、关联冲正和任务状态 | 15 分钟无结论可转复核，非成功不得当作已退款，重读成功证据不重复冲正（29） |
 
 ## 媒体、审核和恢复
 
 | 编号 | 规则与现状证据 | 唯一决策者 | 唯一写入者与原子边界 | 重复语义及反例 |
 |---|---|---|---|---|
-| V1 | 图片与批次准入，`jobs::enqueue_image`、`media::enqueue_batch` | gateway::MediaJobs 入队 | 图片入队 Write 借 stage，占用、任务、还槽同提交 | 批次中途超限应整批回滚。目录和个性化查询共用入队事务（33） |
-| V2 | 图片领取、发送容量与发布，`media::{claim_image,publish_image}`、`nextapi/src/media.rs` | gateway::MediaJobs 图片状态机 | claim_image 先提交领取，publish_image 用结算池写结果与 I3 | 同一容量所有者发送互斥，但可与在线槽并存（34）。领取错误与空队列当前都休眠（36） |
+| V1 | 图片与批次准入，`PgMediaJobs::enqueue` | gateway::MediaJobs 入队 | 图片入队 Write 借 stage，占用、任务、还槽同提交 | 批次中途超限应整批回滚。目录和个性化查询共用入队事务（33） |
+| V2 | 图片领取、发送容量与发布，`media::{claim_image,publish_image}`、`nextapi/src/media.rs` | gateway::MediaJobs 图片状态机 | claim_image 先提交领取，publish_image 用结算池写结果与 I3 | 同一容量所有者发送互斥，但可与在线槽并存（34）。领取错误留痕，空队列休眠（36） |
 | V3 | 图片读取、取消、删除，`jobs::{image,act,load}`、`media::batch` | gateway::MediaJobs 图片操作 | act 借单图或批次事务，取消与调用释放同提交 | 取消已取消任务不再释放，发送中不可当排队取消，跨授权不可读 |
 | V4 | 存储可见数、启用和退役，`image_stores::PgImageStores::list`、`media::{activate_store,retire_store}` | gateway 图片存储保留规则 | PgImageStores 只读，管理命令锁定配置并检查引用后退役 | 仅剩待复核任务时列表数为零而退役冲突（35），查询不得有退役权 |
-| V5 | 视频等媒体首次提交，`production::start_media`、`PgMediaJobs::handoff` | gateway::AcceptedJob | start_media 借 stage 建任务，外部接受后由 handoff 首次绑定远端编号 | 重复绑定、非运行状态均不得改号，提交未知只核实 |
+| V5 | 视频等媒体首次提交，`production::start_media`、`PgMediaJobs::handoff` | gateway::MediaJobs | start_media 借 stage 建任务，外部接受后由 handoff 首次绑定远端编号 | 重复绑定、非运行状态均不得改号，提交未知只核实 |
 | V6 | 媒体轮询、延期及完成，`production::{poll_media,defer_media,finish_media}` | gateway::MediaJobs 轮询决策 | poll_media 原子递增领取代次，finish_media 在结算池同写结果与 I3 | 过期领取不能完成，用量不符转未知，重复轮询不得再扣 |
-| V7 | 批处理文件、远端绑定、轮询与清理，`batch::{submitted_batch,remote_batch,cleaned_batch}` | gateway::MediaJobs 批次状态机 | submitted_batch 同改调用与任务期限、远端号，文件动作锁外，结果走 V2 | 已过期不可续命，重绑失败，现状轮询失败与无任务同被忽略（36） |
+| V7 | 批处理文件、远端绑定、轮询与清理，`PgMediaJobs::{submitted_batch,remote_batch,cleaned_batch}` | gateway::MediaJobs 批次状态机 | submitted_batch 同改调用与任务期限、远端号，文件动作锁外，结果走 V2 | 轮询按领取期限复核，旧领取不得发布或清理，重绑失败 |
 | V8 | 媒体素材、语音和原生对象归属，`production::artifact`、`voices::voice_access`、`provider_objects::lock_object` | gateway 对象访问用例 | 读无写，修改意图由对象命令占用，结果只经 I4 收尾 | 跨授权访问拒绝，重入不得覆盖另一次修改意图 |
-| H1 | 策略范围、豁免、抽样、阈值与故障，`http/moderation::{inspect,scan,provider_refusal}`、`moderation::guard` | gateway 的 ModerationDecision | 纯判定，检测器只报事实，持久化交 H2 | 同分数到阈值即命中。观察模式队列满记录错误但放行，执行模式拒绝 |
+| H1 | 策略范围、豁免、抽样、阈值与故障，`nextapi/src/moderation.rs`、`pg/moderation::guard` | gateway::moderation::Policy | 纯判定，检测器只报事实，持久化交 H2 | 同分数到阈值即命中。观察模式队列满记录错误但放行，执行模式拒绝 |
 | H2 | 事件、累计命中与封禁，`moderation::{record_decision,moderate_action,expire_moderation}` | gateway 审核处置用例 | record_decision 同写事件和处置，人工逆转以管理 Write 复核范围 | 同一调用多事件不能算多次调用，撤销某次不能顺带解除无关封禁 |
 | H3 | 人工账务复核，`finish::resolve` | gateway 的 CallState 复核分支 | PgReview 在管理事务校验范围、写证据、借 apply 和 M5 | 管理员范围变更后重放拒绝，非复核状态不能强制入账 |
 | R1 | 到期扫描、断连重读与领取，`recovery::{supervise,watch_deadlines}` | gateway 恢复编排 | 监听只触发重读，退款交 P5，其余交 recover，绝不按通知直接改账 | 断线错过通知或提交未知时重新读取最早期限，重复唤醒不得二次执行 |

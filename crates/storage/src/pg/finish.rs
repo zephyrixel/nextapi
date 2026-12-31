@@ -28,13 +28,13 @@ struct RootRow {
 
 pub(super) struct Root {
     user: UserId,
-    state: CallState,
+    pub(super) state: CallState,
     pub(super) lease: Lease,
     attempt: i64,
     quote: CallQuote,
     units: Option<i64>,
     bound: bool,
-    expired: bool,
+    pub(super) expired: bool,
 }
 
 impl Root {
@@ -430,16 +430,15 @@ impl PgReview {
     pub async fn resolve(
         &self,
         cmd: Command,
-        actor_revision: i64,
         mut proof: Proof,
         evidence: String,
     ) -> Result<Option<i64>> {
-        let mut w = super::command::begin_admin(&self.ordinary, cmd, actor_revision).await?;
+        let mut w = super::command::begin_admin(&self.ordinary, cmd).await?;
         // Check replays as well as new decisions. begin_admin holds the actor
         // revision and checks the write action until commit.
         sqlx::query("SELECT 1 WHERE review_in_scope($1,$2,$3)")
             .bind(w.command.actor)
-            .bind(actor_revision)
+            .bind(w.command.revision)
             .bind(w.id)
             .fetch_one(&mut *w.tx)
             .await?;

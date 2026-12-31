@@ -241,6 +241,17 @@ pub async fn create_group(
     headers: HeaderMap,
     Json(body): Json<GroupCreate>,
 ) -> Result<(StatusCode, Json<GroupView>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(add_group(&app, WriteRequest::console(&actor, &headers), body).await?),
+    ))
+}
+
+pub(crate) async fn add_group(
+    app: &Services,
+    write: WriteRequest<'_>,
+    body: GroupCreate,
+) -> Result<GroupView> {
     if (!body.mixed && !body.adapters.is_empty())
         || body.models.is_empty()
         || body.member_ids.is_empty()
@@ -270,7 +281,7 @@ pub async fn create_group(
     {
         return Err(ErrorCode::Unsatisfied);
     }
-    let cmd = command(actor.id, &headers, "create_group", None, &body)?;
+    let cmd = write.command("create_group", None, &body)?;
     let id = app
         .store
         .create_group(
@@ -284,7 +295,6 @@ pub async fn create_group(
                 adapters: body.adapters,
                 display_upstream: body.display_upstream,
             },
-            actor.revision,
         )
         .await?;
     let row = app
@@ -293,7 +303,7 @@ pub async fn create_group(
         .await?
         .pop()
         .ok_or(ErrorCode::NotFound)?;
-    Ok((StatusCode::CREATED, Json(group(row))))
+    Ok(group(row))
 }
 
 #[utoipa::path(
@@ -348,7 +358,7 @@ pub async fn create_account(
     {
         return Err(ErrorCode::Unsatisfied);
     }
-    let cmd = command(actor.id, &headers, "create_account", None, &body)?;
+    let cmd = command(&actor, &headers, "create_account", None, &body)?;
     let change = Change {
         direct: body.access_mode == "direct",
         platform: Some(body.platform),
@@ -381,10 +391,21 @@ pub async fn update_account(
     headers: HeaderMap,
     Json(body): Json<AccountPatch>,
 ) -> Result<Response> {
+    let view = edit_account(&app, WriteRequest::console(&actor, &headers), id, body).await?;
+    Ok(tagged(&view.revision, &view))
+}
+
+pub(crate) async fn edit_account(
+    app: &Services,
+    write: WriteRequest<'_>,
+    id: i64,
+    body: AccountPatch,
+) -> Result<AccountView> {
     if body.proxy_id.is_some() {
         return Err(ErrorCode::Unsatisfied);
     }
-    let cmd = command(actor.id, &headers, "update_account", Some(id), &body)?;
+    let expected = write.revision()?;
+    let cmd = write.command("update_account", Some(id), &body)?;
     let change = Change {
         direct: false,
         platform: None,
@@ -398,12 +419,10 @@ pub async fn update_account(
             .map(multiplier)
             .transpose()?,
     };
-    app.store
-        .save_account(cmd, Some(revision(&headers)?), change)
-        .await?;
-    let view = read(&app, id).await?;
+    app.store.save_account(cmd, Some(expected), change).await?;
+    let view = read(app, id).await?;
     app.waiting.wake(id).await;
-    Ok(tagged(&view.revision, &view))
+    Ok(view)
 }
 
 #[utoipa::path(
@@ -480,10 +499,10 @@ pub async fn change_accounts(
     if actor.revision != rev {
         return Err(ErrorCode::RevisionMismatch);
     }
-    let cmd = command(actor.id, &headers, "batch", None, &body)?;
+    let cmd = command(&actor, &headers, "batch", None, &body)?;
     let batch = app
         .store
-        .schedule(cmd, id(&body.snapshot)?, rev, scheduling(body.changes)?)
+        .schedule(cmd, id(&body.snapshot)?, scheduling(body.changes)?)
         .await?;
     let mut results = Vec::new();
     for (id, revision) in batch.ids.into_iter().zip(batch.revisions) {

@@ -78,7 +78,7 @@ pub async fn run() -> Result<(), &'static str> {
         return Err("run init before serving");
     }
     let deployment = match config.integrations {
-        Some(config) => Deployment::Integration(Box::new(config)),
+        Some(config) => Deployment::Integration(std::sync::Arc::new(config)),
         #[cfg(feature = "fixtures")]
         None => {
             let address = match config.model {
@@ -109,6 +109,8 @@ pub async fn run() -> Result<(), &'static str> {
         identity: storage.identity,
         adjustments: storage.adjustments,
         orders: storage.orders,
+        payments: storage.payments,
+        refunds: storage.refunds,
         media_jobs: storage.media_jobs,
         image_stores: storage.image_stores,
         admission: storage.admission,
@@ -126,9 +128,9 @@ pub async fn run() -> Result<(), &'static str> {
         rejections: Default::default(),
         tasks: TaskTracker::new(),
         inflating: tokio::sync::Semaphore::new(32),
-        downloads: tokio::sync::Semaphore::new(4),
+        downloads: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
         login_budget: Arc::new(tokio::sync::Semaphore::new(4)),
-        moderation: http::moderation::queue(),
+        moderation: crate::moderation::queue(),
         lanes: Default::default(),
         admission_budget: Arc::new(tokio::sync::Semaphore::new(2048)),
     });

@@ -75,12 +75,11 @@ impl PgStore {
     pub async fn set_defaults(
         &self,
         cmd: Command,
-        actor: i64,
         revision: i64,
         group: Option<i64>,
         fallback: Option<String>,
     ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, actor).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE routing_defaults SET group_id=$2,fallback_model=$3,revision=revision+1 WHERE revision=$1 AND ($3::text IS NULL OR ($3<>'default' AND NOT EXISTS(SELECT FROM routes WHERE group_id=$2 AND model='default') AND EXISTS(
               SELECT FROM prices WHERE group_id=$2 AND model=$3 AND starts_at<=now() AND ends_at>now() AND dimension='total_tokens'))) RETURNING revision")
@@ -98,11 +97,10 @@ impl PgStore {
     pub async fn publish_routes(
         &self,
         cmd: Command,
-        actor: i64,
         revision: i64,
         policy: Publication,
     ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, actor).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query(
                 "UPDATE groups SET route_rules=$3,composite=$4,sort_order=$5,revision=revision+1
@@ -131,12 +129,11 @@ impl PgStore {
     pub async fn copy_group(
         &self,
         cmd: Command,
-        actor: i64,
         source: i64,
         revision: i64,
         name: &str,
     ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, actor).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             // No memberships, grants, prices or upstream accounts follow a copy.
             sqlx::query("INSERT INTO groups(id,name,sort_order,min_margin_bps,buffer_bps,composite,route_rules,oauth_only,privacy_providers,antigravity_only)

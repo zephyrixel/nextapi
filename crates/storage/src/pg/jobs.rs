@@ -2,7 +2,10 @@
 //! local producer, including after an interrupted handoff.
 use super::*;
 use gateway::chat::{Finish, Invocation, Proof};
-use runs::{Staged, stage};
+use gateway::{
+    MediaJobs,
+    media::{ImageAction, ImageChange, ImageState},
+};
 
 #[derive(sqlx::FromRow)]
 pub struct Image {
@@ -14,60 +17,10 @@ pub struct Image {
     pub output: Option<Vec<u8>>,
 }
 
-impl PgStore {
-    pub async fn enqueue_image(
-        &self,
-        cmd: Command,
-        mut inv: Invocation,
-        model: String,
-    ) -> Result<i64> {
-        let catalog = catalog::catalog_for(
-            &self.ordinary,
-            inv.group,
-            &model,
-            None,
-            gateway::meter::spec(gateway::meter::CallOperation::Image),
-        )
-        .await?;
-        if !matches!(
-            catalog.route.platform,
-            gateway::chat::Platform::Simulated | gateway::chat::Platform::Compatible
-        ) {
-            return Err(Error::Denied);
-        }
-        let mut w = self.begin(cmd).await?;
-        if w.fresh {
-            inv.id = core_types::CallId::try_from(w.id)?;
-            let plan = catalog.into_plan(inv, false, 1, None)?;
-            let Staged::Ready(lease, _) = stage(&mut w.tx, plan.attempt(None), None).await? else {
-                return Err(Error::Rate);
-            };
-            let i = plan.invocation();
-            // The capacity rows are locked by A. A queued job consumes a
-            // separate task allowance and no longer owns HTTP slots.
-            let claimed=sqlx::query("INSERT INTO image_jobs(call_id,batch_id,owner_id,grant_id,group_id,account_id,platform,expires_at,retain_until)
-                SELECT $1,$1,$2,$3,$4,$5,$6,clock_timestamp()+interval '2 seconds',clock_timestamp()+interval '1 day'
-                WHERE (SELECT count(*) FROM image_jobs WHERE owner_id=$2 AND state='queued')
-                    < (SELECT ceiling FROM capacity WHERE kind='user' AND resource_id=$2)
-                AND (SELECT count(*) FROM image_jobs WHERE capacity_owner(account_id)=capacity_owner($5) AND state='queued')
-                    < (SELECT ceiling FROM capacity WHERE kind='account' AND resource_id=capacity_owner($5))")
-                .bind(w.id).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(lease.account.get()).bind(plan.route().platform.as_str())
-                .execute(&mut *w.tx).await?;
-            if claimed.rows_affected() != 1 {
-                return Err(Error::Rate);
-            }
-            slots::release(&mut w.tx, lease, false).await?;
-        } else {
-            // A replay discloses the job id. Apply the same current access
-            // check as a metadata read, without reserving funds again.
-            Image::load(&mut w.tx, &inv, w.id, false).await?;
-        }
-        w.commit().await
-    }
-
+impl PgMediaJobs {
     pub async fn image(&self, inv: &Invocation, job: i64, action: ImageAction) -> Result<Image> {
         let mut tx = self.ordinary.begin().await?;
-        let image = Image::act(&mut tx, inv, job, action).await?;
+        let image = Image::act(&mut tx, inv, job, action, false).await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         Ok(image)
     }
@@ -79,13 +32,17 @@ impl Image {
         inv: &Invocation,
         job: i64,
         action: ImageAction,
+        batch: bool,
     ) -> Result<Self> {
         let root = finish::Root::lock(tx, job).await?;
         let mut image = Image::load(tx, inv, job, matches!(action, ImageAction::Content)).await?;
-        match action {
-            ImageAction::Read | ImageAction::Content => {}
-            ImageAction::Cancel if image.state == "cancelled" => {}
-            ImageAction::Cancel if image.state == "queued" => {
+        let state = image
+            .state
+            .parse::<ImageState>()
+            .map_err(|_| Error::Invalid)?;
+        match MediaJobs::change(state, action, batch).ok_or(Error::Conflict)? {
+            ImageChange::Keep => {}
+            ImageChange::Cancel => {
                 sqlx::query("UPDATE image_jobs SET state='cancelled',sealed=NULL WHERE call_id=$1 AND expires_at>clock_timestamp() RETURNING call_id")
                     .bind(job).fetch_optional(&mut **tx).await?.ok_or(Error::Conflict)?;
                 finish::apply(
@@ -101,7 +58,7 @@ impl Image {
                 .await?;
                 image.state = "cancelled".into();
             }
-            ImageAction::Delete if matches!(image.state.as_str(), "completed" | "deleted") => {
+            ImageChange::Delete => {
                 sqlx::query("UPDATE image_jobs SET state='deleted',output=NULL WHERE call_id=$1")
                     .bind(job)
                     .execute(&mut **tx)
@@ -109,7 +66,6 @@ impl Image {
                 image.output = None;
                 image.state = "deleted".into();
             }
-            _ => return Err(Error::Conflict),
         }
         Ok(image)
     }
@@ -149,66 +105,23 @@ impl Image {
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum ImageAction {
-    Read,
-    Content,
-    Cancel,
-    Delete,
-}
-
 pub(super) async fn complete(tx: &mut Tx<'_>, root: &finish::Root) -> Result<()> {
-    let id = root.lease.call.get();
-    let expired = sqlx::query_scalar::<_, String>(
-        "UPDATE image_jobs SET state=CASE state WHEN 'queued' THEN 'failed' ELSE 'review' END,sealed=NULL
-         WHERE call_id=$1 AND provider IS NOT NULL AND state IN ('queued','sending')
-           AND expires_at<=clock_timestamp() RETURNING state"
-    )
-    .bind(id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    if let Some(state) = expired {
-        let proof = if state == "failed" {
-            Proof::NotSent
-        } else {
-            Proof::Unknown
-        };
-        let cmd = Finish {
-            lease: root.lease,
-            proof,
-            cause: "image_expired",
-        };
-        finish::apply(tx, root, cmd, gateway::FinishSource::Attempt).await?;
-        return Ok(());
-    }
-    // Static test card. No prompt, foreign links or active content.
     const CARD:&[u8]=br##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" fill="#172554"/><circle cx="32" cy="32" r="19" fill="#5eead4"/></svg>"##;
-    let result = sqlx::query(
-        "UPDATE image_jobs SET output=$2,state='completed'
-        WHERE call_id=$1 AND state='queued' AND provider IS NULL AND expires_at<=clock_timestamp()",
-    )
-    .bind(id)
-    .bind(CARD)
-    .execute(&mut **tx)
-    .await?;
-    if result.rows_affected() == 1 {
-        finish::apply(
-            tx,
-            root,
-            Finish {
-                lease: root.lease,
-                proof: Proof::Complete(gateway::chat::Usage {
-                    cache_written: None,
-                    cached_input: None,
-                    tier: None,
-                    total: 1,
-                    input: None,
-                }),
-                cause: "image_produced",
-            },
-            gateway::FinishSource::Attempt,
-        )
-        .await?;
+    let id = root.lease.call.get();
+    let row:Option<(String,bool)>=sqlx::query_as(
+        "SELECT state,provider IS NOT NULL FROM image_jobs WHERE call_id=$1 AND expires_at<=clock_timestamp() FOR UPDATE"
+    ).bind(id).fetch_optional(&mut **tx).await?;
+    if let Some((state, external)) = row {
+        let state = state.parse::<ImageState>().map_err(|_| Error::Invalid)?;
+        if let Some(plan) = MediaJobs::expire_image(root.lease, state, external, CARD) {
+            sqlx::query("UPDATE image_jobs SET output=$2,state=$3,sealed=NULL WHERE call_id=$1")
+                .bind(id)
+                .bind(plan.output)
+                .bind(plan.state.name())
+                .execute(&mut **tx)
+                .await?;
+            finish::apply(tx, root, plan.finish, gateway::FinishSource::Attempt).await?;
+        }
     }
     Ok(())
 }

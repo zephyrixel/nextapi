@@ -12,9 +12,9 @@
 
 | 端口与签名 | 提交结果 |
 |---|---|
-| `Moderation::assess(scope, input, policy) → Verdict` | 放行、阻断、观察、不可判定。强制不可判定即拒绝。付费审核先登记独立内部费用责任 |
+| `moderation::Policy` | 按调用主体、组、豁免、抽样和模式决定是否检测。同步与后台共用阈值和关键词判定。ModerationDecision 区分允许、阻断、观察、待复核和未知，检测器故障保留错误事实 |
 | `Invoke::run(runtime, candidates)` | 统一执行准入、重试、收尾与提交后交付。Runtime 只提供当前调用的适配端口 |
-| `AcceptedJob` | 调用编号与远端任务编号交给 `PgMediaJobs::handoff` 首次绑定。重放已提交的意图不再派发，结果未知转复核 |
+| `MediaJobs` | 编排图片入队、领取、批次和视频轮询、完成、取消与到期。首次交接固定远端号，视频校验领取代次，批次校验领取期限。结果与调用同事务结算，发送结果未知转复核 |
 | `Sink::send(event: Event) → Result<WriteProgress, SinkError>` | 回报已写头、已写业务事件或已关闭。背压期间仍可取消与续租 |
 
 ### 准入与租约

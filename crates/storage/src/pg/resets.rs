@@ -24,11 +24,10 @@ impl PgStore {
     pub async fn claim_reset(
         &self,
         cmd: Command,
-        revision: i64,
         auth: &oauth::Authorization,
         ticket: &str,
     ) -> Result<(i64, bool)> {
-        let mut write = self.begin_admin(cmd, revision).await?;
+        let mut write = self.begin_admin(cmd).await?;
         let fresh = write.fresh;
         if fresh {
             sqlx::query(

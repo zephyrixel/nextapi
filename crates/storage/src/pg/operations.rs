@@ -72,8 +72,8 @@ impl PgStore {
         .await?)
     }
 
-    pub async fn request_backup(&self, cmd: Command, revision: i64) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+    pub async fn request_backup(&self, cmd: Command) -> Result<i64> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE backup_status SET request_id=$1,requested_at=now(),phase='queued',finished_at=NULL
                 WHERE online AND phase NOT IN ('queued','running') RETURNING request_id")
@@ -87,17 +87,11 @@ impl PgStore {
           greatest(0,ceil(extract(epoch FROM log_until-clock_timestamp())))::int seconds FROM ops_policy")
           .fetch_one(&self.ordinary).await?)
     }
-    pub async fn set_log(
-        &self,
-        cmd: Command,
-        rev: i64,
-        level: Option<&str>,
-        seconds: i32,
-    ) -> Result<bool> {
+    pub async fn set_log(&self, cmd: Command, level: Option<&str>, seconds: i32) -> Result<bool> {
         if level.is_some() && !(30..=3600).contains(&seconds) {
             return Err(Error::Invalid);
         }
-        let mut w = self.begin_admin(cmd, rev).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE ops_policy SET log_level=$1,log_until=CASE WHEN $1::text IS NOT NULL THEN clock_timestamp()+make_interval(secs=>$2::int) END")
                 .bind(level).bind(seconds).execute(&mut *w.tx).await?;
@@ -114,12 +108,11 @@ impl PgStore {
     pub async fn save_template(
         &self,
         cmd: Command,
-        rev: i64,
         expected: Option<i64>,
         name: Option<String>,
         seconds: i32,
     ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, rev).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             match (name, expected) {
                 (Some(name), None) => {
@@ -159,13 +152,12 @@ impl PgStore {
     pub async fn apply_template(
         &self,
         cmd: Command,
-        rev: i64,
         template: i64,
         expected: i64,
         accounts: &[i64],
         revisions: &[i64],
     ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, rev).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             let seconds: i32 = sqlx::query_scalar(
                 "SELECT seconds FROM probe_templates WHERE id=$1 AND revision=$2 FOR SHARE",
@@ -201,13 +193,8 @@ impl PgStore {
            .bind(user).fetch_all(&self.ordinary).await?;
         Ok((p, log))
     }
-    pub async fn change_report(
-        &self,
-        cmd: Command,
-        rev: i64,
-        preference: Option<Preference>,
-    ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, rev).await?;
+    pub async fn change_report(&self, cmd: Command, preference: Option<Preference>) -> Result<i64> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             if let Some(p) = preference {
                 sqlx::query("INSERT INTO report_preferences(owner_id,enabled,hour_utc) SELECT id,$2,$3 FROM users

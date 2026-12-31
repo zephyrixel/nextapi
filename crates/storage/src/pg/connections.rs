@@ -1,6 +1,7 @@
 use super::{
     PgAdjustments, PgAdmission, PgCatalog, PgHoldChanges, PgIdentity, PgImageStores, PgLeases,
-    PgMediaJobs, PgOrders, PgOutputBinding, PgRecovery, PgReview, PgSettlement, PgStore, Result,
+    PgMediaJobs, PgOrders, PgOutputBinding, PgPayments, PgRecovery, PgRefunds, PgReview,
+    PgSettlement, PgStore, Result,
 };
 use sqlx::{
     Connection,
@@ -15,6 +16,8 @@ pub struct PgStorage {
     pub identity: PgIdentity,
     pub adjustments: PgAdjustments,
     pub orders: PgOrders,
+    pub payments: PgPayments,
+    pub refunds: PgRefunds,
     pub media_jobs: PgMediaJobs,
     pub image_stores: PgImageStores,
     pub admission: PgAdmission,
@@ -69,7 +72,17 @@ impl PgStorage {
             orders: PgOrders {
                 ordinary: ordinary.clone(),
             },
+            payments: PgPayments {
+                ordinary: ordinary.clone(),
+                callback: callback.clone(),
+            },
+            refunds: PgRefunds {
+                ordinary: ordinary.clone(),
+                callback: callback.clone(),
+                recovery: recovery.clone(),
+            },
             media_jobs: PgMediaJobs {
+                ordinary: ordinary.clone(),
                 settlement: settlement.clone(),
             },
             image_stores: PgImageStores {
@@ -97,10 +110,12 @@ impl PgStorage {
                 recovery: recovery.clone(),
             },
             store: PgStore {
+                routes: super::proxies::ProxyRoutes {
+                    ordinary: ordinary.clone(),
+                },
                 ordinary,
                 renewal,
                 settlement,
-                callback,
                 recovery,
             },
         }
@@ -119,6 +134,8 @@ mod tests {
             identity,
             adjustments,
             orders,
+            payments,
+            refunds,
             media_jobs,
             image_stores,
             admission,
@@ -133,7 +150,7 @@ mod tests {
             &store.ordinary,
             &store.renewal,
             &store.settlement,
-            &store.callback,
+            &payments.callback,
             &store.recovery,
         ];
         assert_eq!(
@@ -145,6 +162,7 @@ mod tests {
         assert!(identity.ordinary.is_closed());
         assert!(adjustments.ordinary.is_closed());
         assert!(orders.ordinary.is_closed());
+        assert!(payments.ordinary.is_closed() && refunds.ordinary.is_closed());
         assert!(image_stores.ordinary.is_closed());
         assert!(admission.ordinary.is_closed());
         assert!(hold_changes.ordinary.is_closed());
@@ -158,6 +176,10 @@ mod tests {
         assert!(!output_binding.settlement.is_closed());
         store.settlement.close().await;
         assert!(output_binding.settlement.is_closed());
-        assert!(media_jobs.settlement.is_closed());
+        assert!(media_jobs.ordinary.is_closed() && media_jobs.settlement.is_closed());
+        payments.callback.close().await;
+        assert!(payments.callback.is_closed() && refunds.callback.is_closed());
+        store.recovery.close().await;
+        assert!(refunds.recovery.is_closed());
     }
 }

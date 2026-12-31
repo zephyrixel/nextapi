@@ -29,6 +29,7 @@ pub struct ChargeRequest {
     pub expires_at: InstantUtc,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub struct ChargeRef {
     pub remote: Option<String>,
     pub order: OrderId,
@@ -42,6 +43,7 @@ pub struct Checkout {
 }
 
 pub enum CheckoutAction {
+    WechatBridge(Bridge),
     QrCode(String),
     Redirect(String),
     Component { reference: String },
@@ -78,8 +80,16 @@ pub struct RailReply {
     pub body: Box<[u8]>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct PaidCharge {
+    pub charge: ChargeRef,
+    pub transaction: String,
+    pub amount: Tender,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct RefundRef {
-    pub original: crate::Receipt,
+    pub original: PaidCharge,
     pub id: RefundId,
 }
 
@@ -113,30 +123,48 @@ pub enum RailError {
 }
 
 pub trait PaymentRail: Send + Sync {
+    fn instance(&self) -> &Instance;
+    fn method(&self) -> &str;
+    fn quote(&self) -> crate::Quote;
+    fn price(&self) -> &crate::Tender;
+    fn daily_limit(&self) -> Option<i64>;
     fn create(
         &self,
-        instance: &Instance,
         order: ChargeRequest,
     ) -> impl Future<Output = Result<Checkout, RailError>> + Send;
     fn verify(
         &self,
-        instance: &Instance,
         notice: BoundedNotice,
     ) -> impl Future<Output = Result<NoticeEvidence, VerifyError>> + Send;
     fn query(
         &self,
-        instance: &Instance,
         reference: ChargeRef,
     ) -> impl Future<Output = Result<VerifiedFact, RailError>> + Send;
     fn refund(
         &self,
-        instance: &Instance,
         request: RefundRequest,
     ) -> impl Future<Output = Result<RefundFact, RailError>> + Send;
     fn query_refund(
         &self,
-        instance: &Instance,
         action: RefundRef,
     ) -> impl Future<Output = Result<RefundFact, RailError>> + Send;
     fn acknowledge(&self, outcome: NoticeOutcome) -> RailReply;
+}
+
+pub struct Bridge {
+    pub app_id: String,
+    pub timestamp: String,
+    pub nonce: String,
+    pub package: String,
+    pub signature: String,
+}
+
+pub trait PayerRail: PaymentRail {
+    fn wechat_url(&self, state: &str) -> Result<String, RailError>;
+    fn wechat_payer(&self, code: &str) -> impl Future<Output = Result<String, RailError>> + Send;
+    fn wechat_prepay(
+        &self,
+        request: ChargeRequest,
+        payer: String,
+    ) -> impl Future<Output = Result<Bridge, RailError>> + Send;
 }

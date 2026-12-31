@@ -1,4 +1,7 @@
 use super::*;
+use gateway::ModerationDecision;
+use gateway::chat::Invocation;
+use gateway::moderation::{Event, Mode, Policy, ReviewAction};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -21,6 +24,32 @@ pub struct ModerationPolicy {
     pub scan_images: bool,
     pub notify: bool,
     pub keyword_count: i32,
+}
+
+impl ModerationPolicy {
+    pub fn policy(&self) -> Result<Policy> {
+        Ok(Policy {
+            group: self
+                .group_id
+                .parse::<i64>()
+                .map_err(|_| Error::Invalid)?
+                .try_into()?,
+            mode: match self.mode.as_str() {
+                "off" => Mode::Off,
+                "block" => Mode::Block,
+                "observe" => Mode::Observe,
+                _ => return Err(Error::Invalid),
+            },
+            threshold: self.threshold,
+            sample_bps: self.sample_bps,
+            excluded: self
+                .excluded
+                .iter()
+                .map(|id| id.parse().map_err(|_| Error::Invalid))
+                .collect::<Result<_>>()?,
+            scan_images: self.scan_images,
+        })
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -66,20 +95,8 @@ pub struct EventSelection {
 pub struct Review {
     pub group: i64,
     pub events: Vec<i64>,
-    pub action: String,
+    pub action: ReviewAction,
     pub reason: String,
-    pub minutes: i32,
-}
-pub struct Decision<'a> {
-    pub group: i64,
-    pub user: i64,
-    pub grant: i64,
-    pub call: i64,
-    pub session: Option<&'a [u8]>,
-    pub revision: i64,
-    pub kind: &'static str,
-    pub outcome: &'static str,
-    pub score: Option<i32>,
 }
 impl PgStore {
     pub async fn guard(
@@ -110,13 +127,12 @@ impl PgStore {
     pub async fn publish_guard(
         &self,
         cmd: Command,
-        rev: i64,
         group: i64,
         p: ModerationPolicy,
         excluded: Vec<i64>,
         words: Option<Vec<u8>>,
     ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, rev).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("SELECT id FROM groups WHERE id=$1 FOR UPDATE")
                 .bind(group)
@@ -152,19 +168,27 @@ impl PgStore {
         }
         w.commit().await
     }
-    pub async fn record_decision(&self, d: Decision<'_>) -> Result<()> {
+    pub async fn record_decision(
+        &self,
+        invocation: &Invocation,
+        revision: i64,
+        session: Option<&[u8]>,
+        fact: Event,
+    ) -> Result<()> {
+        let group = invocation.group.get();
+        let user = invocation.user.get();
         let mut tx = self.ordinary.begin().await?;
-        let blocked = d.outcome == "blocked";
+        let blocked = fact.decision == ModerationDecision::Block;
         if blocked {
             sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
-                .bind(d.user)
+                .bind(user)
                 .fetch_one(&mut *tx)
                 .await?;
         }
         let event:Option<i64>=sqlx::query_scalar("INSERT INTO moderation_events(group_id,user_id,grant_id,call_id,session_hash,revision,kind,outcome,score,expires_at)
           SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+make_interval(days=>retention_days)
           FROM moderation_policies WHERE group_id=$1 AND revision=$6 ON CONFLICT DO NOTHING RETURNING id")
-          .bind(d.group).bind(d.user).bind(d.grant).bind(d.call).bind(d.session).bind(d.revision).bind(d.kind).bind(d.outcome).bind(d.score)
+          .bind(group).bind(user).bind(invocation.grant.get()).bind(invocation.id.get()).bind(session).bind(revision).bind(fact.kind).bind(fact.decision.outcome()).bind(fact.score)
           .fetch_optional(&mut *tx).await?;
         let Some(event) = event else { return Ok(()) };
         if blocked {
@@ -177,11 +201,11 @@ impl PgStore {
               INSERT INTO moderation_blocks SELECT $1,$3,scope,false,clock_timestamp()+make_interval(mins=>minutes),$5 FROM affected
               ON CONFLICT(group_id,user_id,scope) DO UPDATE SET until_at=excluded.until_at,event_id=$5,exempt=false
               WHERE NOT moderation_blocks.exempt OR moderation_blocks.until_at<=now()")
-                .bind(d.group).bind(d.revision).bind(d.user).bind(d.session).bind(event).execute(&mut *tx).await?;
+                .bind(group).bind(revision).bind(user).bind(session).bind(event).execute(&mut *tx).await?;
         }
-        if blocked || d.outcome == "observed" {
+        if blocked || fact.decision == ModerationDecision::Observe {
             sqlx::query("SELECT notify_operators('moderation',$3,format('Moderation event %s',$3::bigint)) FROM moderation_policies
-                WHERE group_id=$1 AND revision=$2 AND notify").bind(d.group).bind(d.revision).bind(event).execute(&mut *tx).await?;
+                WHERE group_id=$1 AND revision=$2 AND notify").bind(group).bind(revision).bind(event).execute(&mut *tx).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -194,15 +218,23 @@ impl PgStore {
             AND (cardinality($5::bigint[])=0 OR id=ANY($5)) AND expires_at>now() ORDER BY e.id DESC LIMIT 100")
           .bind(q.group).bind(q.user).bind(q.outcome).bind(q.before).bind(q.ids).fetch_all(&self.ordinary).await?)
     }
-    pub async fn moderate_action(&self, cmd: Command, rev: i64, review: Review) -> Result<i64> {
+    pub async fn moderate_action(&self, cmd: Command, review: Review) -> Result<i64> {
         let Review {
             group,
             events,
             action,
             reason,
-            minutes,
         } = review;
-        let mut w = self.begin_admin(cmd, rev).await?;
+        let mut w = self.begin_admin(cmd).await?;
+        if action == ReviewAction::Purge {
+            sqlx::query(
+                "SELECT 1 FROM users WHERE id=$1 AND (admin OR 'purge_events'=ANY(scopes))",
+            )
+            .bind(w.command.actor)
+            .fetch_optional(&mut *w.tx)
+            .await?
+            .ok_or(Error::Forbidden)?;
+        }
         if w.fresh {
             sqlx::query("SELECT id FROM users WHERE id IN (SELECT user_id FROM moderation_events WHERE group_id=$1 AND id=ANY($2))
                ORDER BY id FOR UPDATE").bind(group).bind(&events).execute(&mut *w.tx).await?;
@@ -217,8 +249,8 @@ impl PgStore {
             if rows.len() != events.len() || rows.is_empty() {
                 return Err(Error::Stale);
             }
-            match action.as_str() {
-                "purge" => {
+            match action {
+                ReviewAction::Purge => {
                     sqlx::query(
                         "SELECT 1 FROM moderation_blocks WHERE event_id=ANY($1) AND until_at>now()",
                     )
@@ -231,17 +263,14 @@ impl PgStore {
                         .execute(&mut *w.tx)
                         .await?;
                 }
-                "reverse" | "unblock" | "exempt" => {
+                ReviewAction::Reverse | ReviewAction::Unblock | ReviewAction::Exempt(_) => {
                     for (event, user, session) in rows {
-                        if action == "exempt" {
-                            if !(1..=1440).contains(&minutes) {
-                                return Err(Error::Invalid);
-                            }
+                        if let ReviewAction::Exempt(minutes) = action {
                             sqlx::query("INSERT INTO moderation_blocks VALUES($1,$2,$3,true,now()+make_interval(mins=>$4),$5)
                               ON CONFLICT(group_id,user_id,scope) DO UPDATE SET exempt=true,until_at=excluded.until_at,event_id=$5")
                               .bind(group).bind(user).bind(session.ok_or(Error::Invalid)?).bind(minutes).bind(event).execute(&mut *w.tx).await?;
                         } else {
-                            if action == "reverse" {
+                            if action == ReviewAction::Reverse {
                                 sqlx::query("UPDATE moderation_events SET reversed_at=now() WHERE id=$1 AND outcome='blocked' AND reversed_at IS NULL RETURNING id")
                                   .bind(event).fetch_optional(&mut *w.tx).await?.ok_or(Error::Conflict)?;
                             }
@@ -251,17 +280,16 @@ impl PgStore {
                                  WHERE e.id=moderation_blocks.event_id AND p.strikes>0 AND p.strikes<=(
                                   SELECT count(DISTINCT call_id) FROM moderation_events WHERE group_id=$1 AND user_id=$2 AND outcome='blocked'
                                     AND reversed_at IS NULL AND created_at>now()-interval '24 hours' AND expires_at>now()))))")
-                             .bind(group).bind(user).bind(action=="unblock").bind(event).execute(&mut *w.tx).await?;
+                             .bind(group).bind(user).bind(action==ReviewAction::Unblock).bind(event).execute(&mut *w.tx).await?;
                         }
                     }
                 }
-                _ => return Err(Error::Invalid),
             }
             sqlx::query("INSERT INTO moderation_actions VALUES($1,$2,$3,$4,$5,now())")
                 .bind(w.id)
                 .bind(w.command.actor)
                 .bind(reason)
-                .bind(action)
+                .bind(action.name())
                 .bind(&events)
                 .execute(&mut *w.tx)
                 .await?;

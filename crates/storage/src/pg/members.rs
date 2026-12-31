@@ -8,14 +8,8 @@ pub struct MemberChange {
     pub groups: Option<Vec<i64>>,
 }
 impl PgStore {
-    pub async fn create_member(
-        &self,
-        cmd: Command,
-        admin: i64,
-        name: String,
-        verifier: String,
-    ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, admin).await?;
+    pub async fn create_member(&self, cmd: Command, name: String, verifier: String) -> Result<i64> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("INSERT INTO users(id,name,verifier) VALUES($1,$2,$3)")
                 .bind(w.id)
@@ -28,13 +22,8 @@ impl PgStore {
         w.commit().await
     }
 
-    pub async fn change_members(
-        &self,
-        cmd: Command,
-        admin: i64,
-        change: MemberChange,
-    ) -> Result<()> {
-        let mut w = self.begin_admin(cmd, admin).await?;
+    pub async fn change_members(&self, cmd: Command, change: MemberChange) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             let users = change.users;
             let count=sqlx::query("WITH targets AS MATERIALIZED (
@@ -96,11 +85,10 @@ impl PgStore {
     pub async fn maintain_member(
         &self,
         cmd: Command,
-        admin: i64,
         expected: i64,
         name: Option<String>,
     ) -> Result<()> {
-        let mut w = self.begin_admin(cmd, admin).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             let delete = name.is_none();
             sqlx::query(

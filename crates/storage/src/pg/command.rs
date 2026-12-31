@@ -4,33 +4,132 @@ use sqlx::PgPool;
 /// Caller-supplied idempotency key and fingerprint. The use case fixes the
 /// action and the database allocates the result id.
 pub struct Operation {
-    pub key: String,
-    pub digest: Vec<u8>,
+    key: String,
+    digest: Vec<u8>,
+    source: Source,
+}
+
+enum Source {
+    Console,
+    Delegated(Box<mcp::Binding>),
+    Invocation {
+        grant: i64,
+        group: i64,
+        dedicated: bool,
+    },
 }
 
 impl Operation {
-    pub(super) fn command(self, actor: core_types::UserId, action: &'static str) -> Command {
+    pub fn new(key: String, digest: Vec<u8>) -> Self {
+        Self {
+            key,
+            digest,
+            source: Source::Console,
+        }
+    }
+
+    pub fn delegated(self, binding: mcp::Binding) -> Self {
+        // Keep the persisted operation namespace, including historical replays.
+        Self {
+            key: format!("mcp/{}/{}/{}", binding.delegation, binding.tool, self.key),
+            source: Source::Delegated(Box::new(binding)),
+            ..self
+        }
+    }
+
+    pub fn by(
+        self,
+        actor: &access::identity::Actor,
+        action: &'static str,
+        target: Option<i64>,
+    ) -> Command {
+        self.command(actor.id, actor.revision, action, target)
+    }
+
+    pub fn invocation(
+        mut self,
+        i: &gateway::chat::Invocation,
+        action: &'static str,
+        target: Option<i64>,
+    ) -> Command {
+        self.source = Source::Invocation {
+            grant: i.grant.get(),
+            group: i.group.get(),
+            dedicated: i.dedicated,
+        };
+        self.command(i.user.get(), i.revision, action, target)
+    }
+
+    pub(super) fn command(
+        self,
+        actor: i64,
+        revision: i64,
+        action: &'static str,
+        target: Option<i64>,
+    ) -> Command {
         Command {
-            actor: actor.get(),
+            actor,
+            revision,
+            source: self.source,
             action,
             operation: self.key,
             digest: self.digest,
-            target: None,
+            target,
         }
     }
 }
 
-/// A command and its result reference one commit. A competing insert waits
-/// for the first writer before the separate fingerprint read.
 pub struct Command {
-    pub actor: i64,
-    pub action: &'static str,
-    pub operation: String,
-    pub digest: Vec<u8>,
+    pub(super) actor: i64,
+    pub(super) revision: i64,
+    source: Source,
+    pub(super) action: &'static str,
+    pub(super) operation: String,
+    pub(super) digest: Vec<u8>,
     pub target: Option<i64>,
 }
 
 impl Command {
+    pub fn fingerprint(&self) -> &[u8] {
+        &self.digest
+    }
+    async fn check(&self, tx: &mut Tx<'_>, admin: bool) -> Result<()> {
+        match &self.source {
+            Source::Invocation {
+                grant,
+                group,
+                dedicated,
+            } => {
+                if admin {
+                    return Err(Error::Forbidden);
+                }
+                sqlx::query("SELECT 1 FROM grants k JOIN users u ON u.id=k.user_id
+                  JOIN memberships m ON m.user_id=u.id AND m.group_id=k.group_id
+                  JOIN groups g ON g.id=k.group_id
+                  WHERE k.id=$1 AND k.user_id=$2 AND k.group_id=$3 AND k.revision=$4
+                  AND k.active AND NOT k.revoked AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp())
+                  AND u.enabled AND ($5 OR NOT g.antigravity_only) FOR SHARE")
+                    .bind(grant).bind(self.actor).bind(group).bind(self.revision).bind(dedicated)
+                    .fetch_optional(&mut **tx).await?.ok_or(Error::Stale)?;
+                return Ok(());
+            }
+            Source::Delegated(binding) => mcp::guard(tx, self.actor, binding).await?,
+            Source::Console => {}
+        }
+        sqlx::query(
+            "SELECT 1 FROM users WHERE id=$1 AND enabled AND revision=$2
+             AND (NOT $3 OR admin OR $4=ANY(scopes)) FOR SHARE",
+        )
+        .bind(self.actor)
+        .bind(self.revision)
+        .bind(admin)
+        .bind(self.action)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(Error::Stale)?;
+        Ok(())
+    }
+
     async fn result<'a>(&self, db: impl sqlx::PgExecutor<'a>) -> Result<Option<i64>> {
         let row: Option<(i64, bool)> = sqlx::query_as(
             "SELECT result_id,fingerprint=$4 FROM operations
@@ -58,19 +157,16 @@ pub(super) struct Write<'a> {
 }
 
 impl PgStore {
-    /// Check a completed command without opening a transaction. The write path
-    /// still arbitrates concurrent callers in `begin`.
-    pub async fn replay(&self, command: &Command) -> Result<Option<i64>> {
-        command.result(&self.ordinary).await
+    pub async fn replay_admin(&self, command: &Command) -> Result<Option<i64>> {
+        let mut tx = self.ordinary.begin().await?;
+        command.check(&mut tx, true).await?;
+        let result = command.result(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(result)
     }
 
-    /// Hold the administrative revision until this command commits.
-    pub(super) async fn begin_admin(
-        &self,
-        command: Command,
-        revision: i64,
-    ) -> Result<Write<'static>> {
-        begin_admin(&self.ordinary, command, revision).await
+    pub(super) async fn begin_admin(&self, command: Command) -> Result<Write<'static>> {
+        begin_admin(&self.ordinary, command).await
     }
 
     pub(super) async fn begin(&self, command: Command) -> Result<Write<'static>> {
@@ -78,27 +174,17 @@ impl PgStore {
     }
 }
 
-pub(super) async fn begin_admin(
-    pool: &PgPool,
-    command: Command,
-    revision: i64,
-) -> Result<Write<'static>> {
-    let mut write = begin(pool, command).await?;
-    sqlx::query(
-            "SELECT 1 FROM users WHERE id=$1 AND (admin OR $3=ANY(scopes)) AND enabled AND revision=$2 FOR SHARE",
-        )
-        .bind(write.command.actor)
-        .bind(revision)
-        .bind(write.command.action)
-        .fetch_optional(&mut *write.tx)
-        .await?
-        .ok_or(Error::Stale)?;
-    Ok(write)
+pub(super) async fn begin_admin(pool: &PgPool, command: Command) -> Result<Write<'static>> {
+    start(pool, command, true).await
 }
 
-pub(super) async fn begin(pool: &PgPool, mut command: Command) -> Result<Write<'static>> {
+pub(super) async fn begin(pool: &PgPool, command: Command) -> Result<Write<'static>> {
+    start(pool, command, false).await
+}
+
+async fn start(pool: &PgPool, command: Command, admin: bool) -> Result<Write<'static>> {
     let mut tx = pool.begin().await?;
-    mcp::guard(&mut tx, &mut command).await?;
+    command.check(&mut tx, admin).await?;
     let inserted: Option<i64> = sqlx::query_scalar(
             "INSERT INTO operations(principal_id,operation,operation_id,fingerprint,result_id)
              VALUES($1,$2,$3,$4,coalesce($5,nextval('entity_id'))) ON CONFLICT DO NOTHING RETURNING result_id",
@@ -123,7 +209,7 @@ pub(super) async fn begin(pool: &PgPool, mut command: Command) -> Result<Write<'
 }
 
 impl Write<'_> {
-    pub(super) async fn commit(mut self) -> Result<i64> {
+    async fn audit(&mut self) -> Result<()> {
         if self.fresh {
             sqlx::query(
                 "WITH a AS (INSERT INTO audit(actor,action,subject) VALUES($1,$2,$3) RETURNING id)
@@ -135,6 +221,26 @@ impl Write<'_> {
             .execute(&mut *self.tx)
             .await?;
         }
+        Ok(())
+    }
+
+    /// Only a definite first commit conveys the right to dispatch externally.
+    /// A lost reply is looked up using the same scoped operation and fingerprint.
+    pub(super) async fn commit_intent(mut self, pool: &PgPool) -> Result<(i64, bool)> {
+        self.audit().await?;
+        if self.tx.commit().await.is_ok() {
+            return Ok((self.id, self.fresh));
+        }
+        let id = self
+            .command
+            .result(pool)
+            .await?
+            .ok_or(Error::CommitUnknown)?;
+        Ok((id, false))
+    }
+
+    pub(super) async fn commit(mut self) -> Result<i64> {
+        self.audit().await?;
         self.tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         Ok(self.id)
     }

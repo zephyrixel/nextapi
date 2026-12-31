@@ -150,11 +150,11 @@ pub async fn create(
     h: HeaderMap,
     Json(input): Json<PromotionInput>,
 ) -> Result<(StatusCode, Json<super::community::Voucher>)> {
-    let cmd = command(actor.id, &h, "create_promotion", None, &input)?;
+    let cmd = command(&actor, &h, "create_promotion", None, &input)?;
     let code = random_value();
     let (key, fresh) = app
         .store
-        .save_promotion(cmd, actor.revision, input.validate()?, None, &digest(&code))
+        .save_promotion(cmd, input.validate()?, None, &digest(&code))
         .await?;
     Ok((
         StatusCode::CREATED,
@@ -174,15 +174,9 @@ pub async fn edit(
     Path(key): Path<i64>,
     Json(input): Json<PromotionInput>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &h, "edit_promotion", Some(key), &input)?;
+    let cmd = command(&actor, &h, "edit_promotion", Some(key), &input)?;
     app.store
-        .save_promotion(
-            cmd,
-            actor.revision,
-            input.validate()?,
-            Some(revision(&h)?),
-            &[],
-        )
+        .save_promotion(cmd, input.validate()?, Some(revision(&h)?), &[])
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -195,9 +189,7 @@ pub async fn retire(
     h: HeaderMap,
     Path(key): Path<i64>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &h, "retire_promotion", Some(key), &())?;
-    app.store
-        .retire_promotion(cmd, actor.revision, revision(&h)?)
-        .await?;
+    let cmd = command(&actor, &h, "retire_promotion", Some(key), &())?;
+    app.store.retire_promotion(cmd, revision(&h)?).await?;
     Ok(StatusCode::NO_CONTENT)
 }

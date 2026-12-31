@@ -1,9 +1,29 @@
 //! Disposable databases for command and transaction boundaries.
 use super::*;
 use ::ledger::{Adjustment, MeterSpec, charge::usd};
-use commerce::{Offers, Place, Placed, Quote};
+use commerce::{Offers, OrderWriter, Place, Placed, Quote};
 use gateway::AcceptedJob;
-use production::ResultData;
+use gateway::media::{PollClaim, ResultData, VideoQueue};
+
+mod checkout;
+
+fn quote() -> Quote {
+    Quote {
+        product_id: "credit".into(),
+        product_revision: "1".into(),
+        title: "Credit".into(),
+        principal_minor: 200,
+        bonus_minor: 0,
+        rate_ppm: 0,
+        fee_bps: 0,
+        timeout_minutes: 30,
+        instance_id: 6,
+        merchant: "merchant".into(),
+        revision: 7,
+        currency: "USD".into(),
+        minor: 200,
+    }
+}
 
 type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -27,10 +47,7 @@ async fn setup(name: &str) -> TestResult<PgStorage> {
 }
 
 fn operation(key: &str, value: u8) -> Operation {
-    Operation {
-        key: key.into(),
-        digest: vec![value; 32],
-    }
+    Operation::new(key.into(), vec![value; 32])
 }
 
 #[tokio::test]
@@ -95,6 +112,24 @@ async fn session_and_adjustment_authority() -> TestResult {
         Err(Error::Authentication)
     ));
     assert!(matches!(credit().await, Err(Error::Stale)));
+    let grant = identity::NewGrant {
+        group: 10,
+        label: "old".into(),
+        expiry: None,
+        quota: None,
+        address_policy: vec![],
+    };
+    let cmd = |action| operation("stale", 3).by(&actor, action, None);
+    assert!(matches!(
+        store.create_key(cmd("create_key"), grant, b"old").await,
+        Err(Error::Stale)
+    ));
+    assert!(matches!(
+        store
+            .cash_out(cmd("cash_out"), actor.id, usd("1")?, None)
+            .await,
+        Err(Error::Stale)
+    ));
     assert!(matches!(
         adjustments
             .adjust(operation("stale", 3), change(&admin, member.id, "2"))
@@ -146,26 +181,7 @@ async fn placement_serializes_quota_and_replays_before_repricing() -> TestResult
         product_revision: "11:1",
         method: "stripe",
     };
-    let offers = |limit| {
-        Offers::Published(vec![(
-            Quote {
-                product_id: "credit".into(),
-                product_revision: "1".into(),
-                title: "Credit".into(),
-                principal_minor: 200,
-                bonus_minor: 0,
-                rate_ppm: 0,
-                fee_bps: 0,
-                timeout_minutes: 30,
-                instance_id: 6,
-                merchant: "merchant".into(),
-                revision: 7,
-                currency: "USD".into(),
-                minor: 200,
-            },
-            limit,
-        )])
-    };
+    let offers = |limit| Offers::Published(vec![(quote(), limit)]);
     let base = Place {
         product_revision: "1",
         ..place
@@ -187,6 +203,7 @@ async fn placement_serializes_quota_and_replays_before_repricing() -> TestResult
     let Placed::New {
         order,
         offer: Some(0),
+        ..
     } = won?
     else {
         panic!("expected a new checkout")
@@ -232,12 +249,12 @@ async fn placement_serializes_quota_and_replays_before_repricing() -> TestResult
     Ok(())
 }
 
-async fn media_storage(database: &str) -> TestResult<PgStorage> {
+async fn media_storage(database: &str, platform: &str) -> TestResult<PgStorage> {
     let storage = setup(database).await?;
-    sqlx::raw_sql("SELECT setval('entity_id',1000);
+    sqlx::raw_sql(&format!("SELECT setval('entity_id',1000);
         UPDATE wallets SET booked=100;
         INSERT INTO groups(id,name) VALUES(10,'local');
-        INSERT INTO channels VALUES(10,'openai');
+        INSERT INTO channels VALUES(10,'{platform}');
         INSERT INTO routes(id,group_id,model) VALUES(11,10,'media');
         INSERT INTO memberships(user_id,group_id,price_factor) SELECT id,10,1.25 FROM users WHERE name='member';
         INSERT INTO grants(id,user_id,group_id,digest,label) SELECT 14,user_id,10,'key','invoke' FROM memberships;
@@ -245,11 +262,11 @@ async fn media_storage(database: &str) -> TestResult<PgStorage> {
             VALUES (12,10,'media',2,now()-interval '1 hour',now()+interval '1 day','images'),
                    (15,10,'media',1,now()-interval '1 hour',now()+interval '1 day','video');
         INSERT INTO accounts(id,name,enabled,cost_multiplier,platform)
-            VALUES(13,'primary',true,0.5,'openai'),(16,'cheaper',true,0.4,'openai');
+            VALUES(13,'primary',true,0.5,'{platform}'),(16,'cheaper',true,0.4,'{platform}');
         INSERT INTO account_groups VALUES(13,10),(16,10);
         INSERT INTO capacity VALUES('account',13,1,100),('account',16,1,100);
         INSERT INTO account_authorizations(account_id,provider,sealed,health,expires_at,next_check)
-            SELECT id,'provider','material','healthy',now()+interval '1 day',now()+interval '1 hour' FROM accounts;")
+            SELECT id,'provider','material','healthy',now()+interval '1 day',now()+interval '1 hour' FROM accounts;"))
         .execute(&storage.store.ordinary).await?;
     Ok(storage)
 }
@@ -257,7 +274,9 @@ async fn media_storage(database: &str) -> TestResult<PgStorage> {
 #[tokio::test]
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn single_connection_batch_is_atomic() -> TestResult {
-    let store = media_storage("batch").await?.store;
+    let PgStorage {
+        store, media_jobs, ..
+    } = media_storage("batch", "gemini").await?;
     let db = &store.ordinary;
     sqlx::query("ALTER TABLE image_jobs ADD CONSTRAINT first_only CHECK(call_id=batch_id)")
         .execute(db)
@@ -271,16 +290,19 @@ async fn single_connection_batch_is_atomic() -> TestResult {
     )
     .await?;
     let enqueue = || {
-        store.enqueue_batch(
-            operation("batch", 1).command(inv.user, "generate_image"),
+        gateway::MediaJobs::enqueue(
+            &media_jobs,
+            operation("batch", 1).invocation(&inv, "generate_image", None),
             inv.clone(),
-            media::Batch {
+            gateway::media::ImageBatch {
                 alias: "media",
-                provider: "provider",
-                protocol: "images",
-                upstream: "media",
                 count: 2,
-                sealed: vec![1],
+                source: gateway::media::ImageSource::Provider {
+                    provider: "provider",
+                    protocol: "gemini_batch",
+                    upstream: "media",
+                    sealed: vec![1],
+                },
             },
         )
     };
@@ -296,7 +318,8 @@ async fn single_connection_batch_is_atomic() -> TestResult {
     sqlx::query("ALTER TABLE image_jobs DROP CONSTRAINT first_only")
         .execute(db)
         .await?;
-    enqueue().await?;
+    let first = enqueue().await?;
+    assert_eq!(first, enqueue().await?);
     drop(busy);
     let batch: (i64, bool) = sqlx::query_as(
         "SELECT count(*),bool_and(model='media' AND price_factor=1.25 AND account_id=16)
@@ -305,6 +328,60 @@ async fn single_connection_batch_is_atomic() -> TestResult {
     .fetch_one(db)
     .await?;
     assert_eq!(batch, (2, true));
+
+    use gateway::media::{BatchQueue, BatchTask, ImageClaim, ImageQueue, ImageSubmission};
+    let call = first.try_into()?;
+    assert!(
+        gateway::MediaJobs::produce(&media_jobs, async |job| {
+            assert_eq!(job.id, first);
+            media_jobs.index_batch_input(first, "input").await.unwrap();
+            Ok(ImageSubmission::Batch("remote".into()))
+        })
+        .await?
+    );
+    assert!(matches!(
+        media_jobs.submitted_batch(call, "replacement").await,
+        Err(Error::Stale)
+    ));
+    let poll = async || -> Result<ImageClaim> {
+        let job = media_jobs.remote_batch().await?.unwrap();
+        let BatchTask::Poll { remote, until } = job.task else {
+            panic!("expected poll")
+        };
+        assert_eq!(remote, "remote");
+        Ok(ImageClaim::Poll { call, until })
+    };
+    let stale = poll().await?;
+    sqlx::query("UPDATE batch_files SET next_poll=now()")
+        .execute(db)
+        .await?;
+    let claim = poll().await?;
+    let publish = |claim| media_jobs.publish_image(claim, Ok(vec![1, 2, 3]));
+    for invalid in [ImageClaim::Sending(call), stale] {
+        assert!(matches!(publish(invalid).await, Err(Error::Stale)));
+    }
+
+    // Fail settlement after the output update. Neither mutation may escape.
+    sqlx::query("ALTER TABLE calls ADD CONSTRAINT unsettled CHECK(state<>'settled')")
+        .execute(db)
+        .await?;
+    assert!(matches!(publish(claim).await, Err(Error::Invalid)));
+    let states: (String,String,bool) = sqlx::query_as(
+        "SELECT j.state,c.state,j.output IS NULL FROM image_jobs j JOIN calls c ON c.id=j.call_id WHERE c.id=$1"
+    ).bind(first).fetch_one(db).await?;
+    assert_eq!(states, ("sending".into(), "running".into(), true));
+    sqlx::query("ALTER TABLE calls DROP CONSTRAINT unsettled")
+        .execute(db)
+        .await?;
+    publish(claim).await?;
+    assert!(matches!(publish(claim).await, Err(Error::Stale)));
+    let jobs = media_jobs
+        .batch(&inv, first, gateway::media::ImageAction::Cancel)
+        .await?;
+    assert_eq!(
+        [jobs[0].state.as_str(), jobs[1].state.as_str()],
+        ["completed", "cancelled"]
+    );
     Ok(())
 }
 
@@ -316,16 +393,16 @@ async fn media_handoff_and_uncertain_submission() -> TestResult {
         catalog,
         media_jobs,
         ..
-    } = media_storage("video").await?;
+    } = media_storage("video", "openai").await?;
     let db = &store.ordinary;
     for key in ["accepted", "uncertain"] {
         let inv = store
             .authenticate(b"key", std::net::Ipv4Addr::LOCALHOST.into(), false)
             .await?;
         let call = inv.id;
-        let user = inv.user;
+        let subject = inv.clone();
         let cmd = || {
-            let mut cmd = operation(key, 2).command(user, "video");
+            let mut cmd = operation(key, 2).invocation(&subject, "video", None);
             cmd.target = Some(call.get());
             cmd
         };
@@ -333,32 +410,70 @@ async fn media_handoff_and_uncertain_submission() -> TestResult {
             .catalog_for(inv.group, "media", None, MeterSpec::VIDEO)
             .await?
             .into_plan(inv, false, 2, None)?;
-        let start = || store.start_media(cmd(), &plan, "provider", "media", "generations", None);
+        let start =
+            || media_jobs.start_media(cmd(), &plan, "provider", "media", "generations", None);
         let (id, fresh) = start().await?;
         assert!(fresh);
         let handoff = |remote| media_jobs.handoff(AcceptedJob { call, remote });
-        let (remote, claim) = if key == "accepted" {
+        let remote = if key == "accepted" {
             let winner = match tokio::join!(handoff("first"), handoff("other")) {
                 (Ok(()), Err(Error::Missing)) => "first",
                 (Err(Error::Missing), Ok(())) => "other",
                 result => panic!("expected one binding, got {result:?}"),
             };
-            let (_, old) = store.poll_media(Some(id)).await?.unwrap();
+            assert!(matches!(
+                media_jobs
+                    .finish_media(
+                        PollClaim {
+                            call,
+                            generation: 0
+                        },
+                        ResultData::Rejected
+                    )
+                    .await,
+                Err(Error::Stale)
+            ));
+            let (_, old) = media_jobs.reserve_poll().await?.unwrap();
             sqlx::query("UPDATE media_jobs SET next_poll=now() WHERE call_id=$1")
                 .bind(id)
                 .execute(db)
                 .await?;
-            let (_, current) = store.poll_media(Some(id)).await?.unwrap();
-            assert!(matches!(
-                store.finish_media(id, old, ResultData::Rejected).await,
-                Err(Error::Stale)
-            ));
-            (Some(winner), current)
+            assert!(
+                gateway::MediaJobs::poll_video(&media_jobs, async |job| {
+                    assert_eq!(job.remote_id.as_deref(), Some(winner));
+                    assert!(matches!(
+                        media_jobs
+                            .finish_media(
+                                PollClaim {
+                                    call,
+                                    generation: old
+                                },
+                                ResultData::Rejected
+                            )
+                            .await,
+                        Err(Error::Stale)
+                    ));
+                    Some(ResultData::Unknown)
+                })
+                .await?
+            );
+            Some(winner)
         } else {
-            (None, 0)
+            assert!(
+                !gateway::MediaJobs::submit_video(&media_jobs, call, async {
+                    Err(gateway::media::Failure::Unknown)
+                })
+                .await?
+            );
+            None
         };
-        store.finish_media(id, claim, ResultData::Unknown).await?;
-        assert_eq!(start().await?, (id, false));
+        let replay =
+            gateway::MediaJobs::launch::<_, (), Error>(&media_jobs, call, start(), async |_| {
+                panic!("replay dispatched")
+            })
+            .await?;
+        assert_eq!(replay.id, id);
+        assert!(replay.dispatch.is_none());
         assert!(matches!(handoff("late").await, Err(Error::Missing)));
         let state: (Option<String>, String, bool) = sqlx::query_as(
             "SELECT remote_id,c.state,next_poll IS NULL
@@ -370,4 +485,144 @@ async fn media_handoff_and_uncertain_submission() -> TestResult {
         assert_eq!(state, (remote.map(String::from), "review".into(), true));
     }
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
+async fn delegated_replay_keeps_its_scope_across_tasks() -> TestResult {
+    const TOOL: &str = "admin_update_user_balance";
+    let PgStorage {
+        store, adjustments, ..
+    } = setup("delegations").await?;
+    let user = store.login("admin").await?;
+    let admin = store
+        .issue(user.id, user.revision, b"admin", None, None)
+        .await?;
+    let owner = store.login("member").await?.id.try_into()?;
+    let redirect = "https://example.invalid/callback";
+    store
+        .register_mcp("test", "test", &[redirect.into()])
+        .await?;
+    let grant = async |n: u8| -> Result<i64> {
+        store
+            .approve_mcp(
+                &admin,
+                mcp::Approval {
+                    client: "test",
+                    redirect,
+                    challenge: "test",
+                    code: &[n],
+                    scopes: &[TOOL.into()],
+                },
+            )
+            .await?;
+        let exchange = mcp::Exchange::Code {
+            redirect,
+            challenge: "test",
+        };
+        store
+            .exchange_mcp("test", exchange, &[n], &[n], &[n + 2])
+            .await?;
+        let id = store.mcp_access(&[n]).await?.delegation;
+        store.open_mcp(id, &[n], &[n], "test").await?;
+        store.resume_mcp(id, &[n], &[n], None, true, false).await?;
+        Ok(id)
+    };
+    let (a, b) = tokio::try_join!(grant(1), grant(2))?;
+    let post = |delegation, n| {
+        let op = operation("same", 1).delegated(mcp::Binding {
+            delegation,
+            tool: TOOL,
+            session: vec![n],
+            access: vec![n],
+        });
+        let input = Adjustment {
+            actor: admin.id.try_into().unwrap(),
+            authority_revision: admin.revision,
+            owner,
+            change: usd("1").unwrap(),
+            reason: "correction".into(),
+            original: None,
+        };
+        let writer = adjustments.clone();
+        tokio::spawn(async move { writer.adjust(op, input).await })
+    };
+    let (one, two) = tokio::try_join!(post(a, 1), post(b, 2))?;
+    let (one, two) = (one?, two?);
+    assert_ne!(one, two);
+    let previous: i64 =
+        sqlx::query_scalar("SELECT result_id FROM operations WHERE operation_id=$1")
+            .bind(format!("mcp/{a}/{TOOL}/same"))
+            .fetch_one(&store.ordinary)
+            .await?;
+    assert_eq!(one.get(), previous);
+    store.revoke_mcp(Some((admin.id, a)), None, None).await?;
+    assert!(matches!(post(a, 1).await?, Err(Error::Forbidden)));
+    assert_eq!(post(b, 2).await??, two);
+    Ok(())
+}
+
+#[tokio::test]
+async fn moderation_distinguishes_scope_evidence_and_mode() {
+    use gateway::moderation::{
+        Input, Mode, ModerationDecision::*, Policy, Screening, Subject, Unavailable,
+    };
+    let invocation = gateway::chat::Invocation {
+        id: 1.try_into().unwrap(),
+        user: 2.try_into().unwrap(),
+        group: 3.try_into().unwrap(),
+        grant: 4.try_into().unwrap(),
+        dedicated: false,
+        revision: 1,
+    };
+    let subject = || Subject {
+        invocation: &invocation,
+        account: None,
+        blocked: false,
+        exempt: false,
+    };
+    let mut policy = Policy {
+        group: 5.try_into().unwrap(),
+        mode: Mode::Block,
+        threshold: 5000,
+        sample_bps: 10000,
+        excluded: vec![],
+        scan_images: false,
+    };
+    assert_eq!(policy.screen(subject(), 0), Screening::Deny);
+    policy.group = invocation.group;
+    assert_eq!(policy.screen(subject(), 0), Screening::Inline);
+    let input = || Input {
+        text: "example",
+        image: None,
+        words: &[],
+    };
+    let assess = async |p: &Policy, fact| {
+        p.inspect(input(), true, |_| std::future::ready(fact))
+            .await
+            .decision
+    };
+    assert_eq!(assess(&policy, Ok(4999)).await, Allow);
+    assert_eq!(assess(&policy, Ok(5000)).await, Block);
+    assert_eq!(
+        assess(&policy, Err(Unavailable::Detector)).await,
+        Unknown(Unavailable::Detector)
+    );
+    let image = Input {
+        image: Some("image"),
+        ..input()
+    };
+    assert_eq!(
+        policy
+            .inspect(image, true, |_| async { panic!() })
+            .await
+            .decision,
+        Review
+    );
+    policy.mode = Mode::Observe;
+    assert_eq!(policy.screen(subject(), 0), Screening::Background);
+    assert_eq!(assess(&policy, Ok(5000)).await, Observe);
+    let overload = policy.overload();
+    assert_eq!(overload.decision, Observe);
+    assert_eq!(overload.events[0].decision, Unknown(Unavailable::Overload));
 }

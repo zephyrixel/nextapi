@@ -217,7 +217,7 @@ async fn inspect(app: &Services, account: i64, mode: Check) -> Result<Health> {
         }
         quota_source = client.quota_source();
         let policy = app.store.egress(account).await.map_err(|_| Error::Denied)?;
-        let (client, active) = config.routed(&app.store, client, &policy).await?;
+        let (client, active) = config.routed(&app.store.routes, client, &policy).await?;
         proxy = active;
         let tokens = probe(
             &app.store,
@@ -336,7 +336,7 @@ pub async fn bind_direct(
     let tokens = provider.material(binding.material)?;
     let policy = app.store.egress(id).await?;
     config
-        .routed(&app.store, provider, &policy)
+        .routed(&app.store.routes, provider, &policy)
         .await?
         .0
         .check(&tokens)

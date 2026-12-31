@@ -263,20 +263,74 @@ impl FromRequestParts<Services> for Admin {
 }
 
 pub fn command(
-    actor: i64,
+    actor: &Actor,
     headers: &HeaderMap,
     action: &'static str,
     target: Option<i64>,
     body: &impl Serialize,
 ) -> Result<Command> {
-    let Operation { key, digest } = operation(headers, target, body)?;
-    Ok(Command {
-        actor,
-        action,
-        operation: key,
-        digest,
-        target,
-    })
+    WriteRequest::console(actor, headers).command(action, target, body)
+}
+
+pub fn invocation_command(
+    i: &gateway::chat::Invocation,
+    headers: &HeaderMap,
+    action: &'static str,
+    target: Option<i64>,
+    body: &impl Serialize,
+) -> Result<Command> {
+    Ok(operation(headers, target, body)?.invocation(i, action, target))
+}
+
+/// The panel and MCP share input validation and the resulting write, including its fingerprint.
+pub(crate) struct WriteRequest<'a> {
+    pub actor: &'a Actor,
+    headers: &'a HeaderMap,
+    delegation: Option<storage::pg::mcp::Binding>,
+}
+
+impl<'a> WriteRequest<'a> {
+    pub fn console(actor: &'a Actor, headers: &'a HeaderMap) -> Self {
+        Self {
+            actor,
+            headers,
+            delegation: None,
+        }
+    }
+
+    pub fn delegated(
+        actor: &'a Actor,
+        headers: &'a HeaderMap,
+        delegation: storage::pg::mcp::Binding,
+    ) -> Self {
+        Self {
+            actor,
+            headers,
+            delegation: Some(delegation),
+        }
+    }
+
+    pub fn revision(&self) -> Result<i64> {
+        revision(self.headers)
+    }
+
+    pub fn operation(self, target: Option<i64>, body: &impl Serialize) -> Result<Operation> {
+        let op = operation(self.headers, target, body)?;
+        Ok(match self.delegation {
+            Some(binding) => op.delegated(binding),
+            None => op,
+        })
+    }
+
+    pub fn command(
+        self,
+        action: &'static str,
+        target: Option<i64>,
+        body: &impl Serialize,
+    ) -> Result<Command> {
+        let actor = self.actor;
+        Ok(self.operation(target, body)?.by(actor, action, target))
+    }
 }
 
 pub fn operation(
@@ -294,7 +348,7 @@ pub fn operation(
     let digest = digest(
         serde_json::to_vec(&(target, precondition, body)).map_err(|_| ErrorCode::InvalidInput)?,
     );
-    Ok(Operation { key, digest })
+    Ok(Operation::new(key, digest))
 }
 pub fn revision(headers: &HeaderMap) -> Result<i64> {
     let tag = headers

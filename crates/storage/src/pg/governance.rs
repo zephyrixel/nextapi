@@ -14,10 +14,9 @@ impl PgStore {
     pub async fn replace_authorizations(
         &self,
         cmd: Command,
-        actor: i64,
         mut rows: Vec<Replacement>,
     ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, actor).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             rows.sort_by_key(|r| r.account);
             for row in rows {
@@ -142,11 +141,10 @@ impl PgStore {
     pub async fn import_resources(
         &self,
         cmd: Command,
-        revision: i64,
         preview: i64,
         batch: Transfer,
     ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("DELETE FROM transfer_previews WHERE actor=$1 AND id=$2 AND fingerprint=$3 AND expires_at>clock_timestamp() RETURNING id")
                 .bind(w.command.actor).bind(preview).bind(&w.command.digest).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
@@ -188,13 +186,12 @@ impl PgStore {
     pub async fn shadow(
         &self,
         cmd: Command,
-        revision: i64,
         parent: i64,
         name: String,
         dimension: String,
         groups: &[i64],
     ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("INSERT INTO accounts(id,name,platform,cost_multiplier,enabled,parent_id,quota_dimension,proxy_name,direct)
              SELECT $1,$2,platform,cost_multiplier,false,id,$4,proxy_name,direct FROM accounts WHERE id=$3 AND parent_id IS NULL
@@ -210,14 +207,8 @@ impl PgStore {
           'enabled',coalesce(p.enabled,false),'daily_samples',p.daily_samples,'upstream_rate',p.upstream_rate::text)
           FROM accounts a LEFT JOIN cost_policies p ON p.account_id=a.id WHERE id=$1").bind(account).fetch_one(&self.ordinary).await?)
     }
-    pub async fn set_account_policy(
-        &self,
-        cmd: Command,
-        actor: i64,
-        rev: i64,
-        policy: Policy,
-    ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, actor).await?;
+    pub async fn set_account_policy(&self, cmd: Command, rev: i64, policy: Policy) -> Result<i64> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE accounts SET header_overrides=$3,revision=revision+1 WHERE id=$1 AND revision=$2 RETURNING id")
               .bind(w.id).bind(rev).bind(policy.headers).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
@@ -227,14 +218,8 @@ impl PgStore {
         w.commit().await
     }
     // Passive probes sample real settled usage, never submit a synthetic paid inference.
-    pub async fn sample_costs(
-        &self,
-        cmd: Command,
-        revision: i64,
-        group: i64,
-        accounts: &[i64],
-    ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+    pub async fn sample_costs(&self, cmd: Command, group: i64, accounts: &[i64]) -> Result<i64> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             let ids:Vec<i64>=sqlx::query_scalar("SELECT p.account_id FROM cost_policies p JOIN account_groups ag USING(account_id)
                 WHERE p.enabled AND ag.group_id=$1 AND p.account_id=ANY($2) ORDER BY p.account_id FOR UPDATE OF p")
@@ -256,12 +241,11 @@ impl PgStore {
     pub async fn reconcile_sample(
         &self,
         cmd: Command,
-        revision: i64,
         call: i64,
         invoice: &str,
         paid: &core_types::Amount,
     ) -> Result<()> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query(
                 "UPDATE cost_samples SET paid=$3,invoice_line=$4

@@ -2,12 +2,13 @@
 pub(super) mod api;
 pub mod console;
 use crate::http::{common::*, dto::ErrorCode};
-use gateway::chat::Invocation;
-use serde::{Deserialize, Serialize};
-use storage::pg::{
-    jobs::{Image, ImageAction},
-    media::Batch,
+use gateway::{
+    MediaJobs,
+    media::{ImageBatch, ImageSource},
 };
+use gateway::{chat::Invocation, media::ImageAction};
+use serde::{Deserialize, Serialize};
+use storage::pg::jobs::Image;
 use utoipa::ToSchema;
 
 #[derive(Deserialize, Serialize, ToSchema)]
@@ -21,7 +22,7 @@ pub struct Generation {
     source: Option<Vec<u8>>,
 }
 
-pub(crate) const MAX_IMAGES: u8 = 4;
+pub(crate) const MAX_IMAGES: u8 = MediaJobs::MAX_IMAGES;
 pub(crate) const MAX_PROMPT_BYTES: usize = 4096;
 
 async fn submit(
@@ -47,8 +48,8 @@ async fn submit(
         super::moderation::Material::Media(&body.prompt, body.source.as_deref()),
     )
     .await?;
-    let mut cmd = command(
-        inv.user.get(),
+    let mut cmd = invocation_command(
+        &inv,
         headers,
         "generate_image",
         None,
@@ -56,10 +57,17 @@ async fn submit(
     )?;
     let alias = text(body.model)?;
     let Some(config) = app.integrations() else {
-        if count != 1 {
-            return Err(ErrorCode::Unsatisfied);
-        }
-        return Ok(app.store.enqueue_image(cmd, inv, alias).await?);
+        return Ok(MediaJobs::enqueue(
+            &app.media_jobs,
+            cmd,
+            inv,
+            ImageBatch {
+                alias: &alias,
+                count,
+                source: ImageSource::Local,
+            },
+        )
+        .await?);
     };
     let platform = app
         .store
@@ -92,21 +100,22 @@ async fn submit(
         }
         input
     })?;
-    Ok(app
-        .store
-        .enqueue_batch(
-            cmd,
-            inv,
-            Batch {
+    Ok(MediaJobs::enqueue(
+        &app.media_jobs,
+        cmd,
+        inv,
+        ImageBatch {
+            alias: &alias,
+            count,
+            source: ImageSource::Provider {
                 provider,
                 protocol,
-                alias: &alias,
                 upstream: &model.upstream,
-                count,
                 sealed,
             },
-        )
-        .await?)
+        },
+    )
+    .await?)
 }
 
 async fn download(app: &Services, inv: &Invocation, id: i64, batch: bool) -> Result<Response> {
@@ -115,7 +124,7 @@ async fn download(app: &Services, inv: &Invocation, id: i64, batch: bool) -> Res
         .try_acquire()
         .map_err(|_| ErrorCode::Capacity)?;
     let (mime, bytes) = if batch {
-        let items = app.store.batch(inv, id, ImageAction::Content).await?;
+        let items = app.media_jobs.batch(inv, id, ImageAction::Content).await?;
         if items
             .iter()
             .any(|i| matches!(i.state.as_str(), "queued" | "sending"))
@@ -131,7 +140,7 @@ async fn download(app: &Services, inv: &Invocation, id: i64, batch: bool) -> Res
             .map_err(|_| ErrorCode::Unavailable)?;
         ("application/zip", bytes)
     } else {
-        let task = app.store.image(inv, id, ImageAction::Content).await?;
+        let task = app.media_jobs.image(inv, id, ImageAction::Content).await?;
         let mime = if matches!(task.platform.as_str(), "openai" | "grok" | "gemini") {
             "image/png"
         } else {

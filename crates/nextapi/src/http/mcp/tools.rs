@@ -179,12 +179,14 @@ fn output(value: impl serde::Serialize) -> Result<Value> {
 pub(super) async fn invoke(
     app: Services,
     access: Access,
+    binding: Binding,
     tool: &Tool,
     args: Value,
 ) -> Result<Value> {
     let actor = access.actor;
     let user = actor.id;
     let (h, target, args) = tool.parse(args)?;
+    let write = WriteRequest::delegated(&actor, &h, binding);
     let resource = || target.ok_or(ErrorCode::InvalidInput);
     let field = |name: &str| {
         args.get(name)
@@ -210,21 +212,14 @@ pub(super) async fn invoke(
             return output(identity::list_keys(state, User(actor)).await?.0);
         }
         UserGetApiKey => identity::get_key(state, User(actor), Path(resource()?)).await?,
-        UserCreateApiKey => {
-            return output(
-                identity::create_key(state, User(actor), h, Json(input(args)?))
-                    .await?
-                    .1
-                    .0,
-            );
-        }
+        UserCreateApiKey => return output(identity::issue_key(&app, write, input(args)?).await?),
         UserUpdateApiKey => {
-            identity::update_key(state, User(actor), Path(resource()?), h, Json(input(args)?))
-                .await?
+            return output(identity::edit_key(&app, write, resource()?, input(args)?).await?);
         }
-        UserDeleteApiKey => identity::revoke_key(state, User(actor), Path(resource()?), h)
-            .await?
-            .into_response(),
+        UserDeleteApiKey => {
+            identity::remove_key(&app, write, resource()?).await?;
+            return Ok(json!({}));
+        }
         UserListUsage => {
             return output(
                 usage::list_usage(state, User(actor), Query(input(args)?))
@@ -275,32 +270,22 @@ pub(super) async fn invoke(
             {
                 return Err(ErrorCode::InvalidInput);
             }
-            let member = Path(resource()?);
+            let member = resource()?;
+            use crate::http::control::members;
             if let Some(name) = args.get("name") {
-                crate::http::control::members::rename(
-                    state,
-                    Admin(actor),
-                    h,
-                    member,
-                    Json(input(name.clone())?),
-                )
-                .await?
-                .into_response()
+                members::rename_member(&app, write, member, input(name.clone())?).await?;
             } else if fields.contains_key("enabled") {
-                overview::set_status(state, Admin(actor), member, h, Json(input(args)?))
-                    .await?
-                    .into_response()
+                overview::set_member_status(&app, write, member, input(args)?).await?;
             } else {
                 let mut batch = args;
                 batch["members"] =
-                    json!([{"id":member.0.to_string(),"revision":revision(&h)?.to_string()}]);
-                crate::http::control::members::change(state, Admin(actor), h, Json(input(batch)?))
-                    .await?
-                    .into_response()
+                    json!([{"id":member.to_string(),"revision":revision(&h)?.to_string()}]);
+                members::edit_members(&app, write, input(batch)?).await?;
             }
+            return Ok(json!({}));
         }
         AdminUpdateUserBalance => {
-            return output(commerce::adjust(&app.adjustments, &actor, &h, input(args)?).await?);
+            return output(commerce::adjust(&app.adjustments, write, input(args)?).await?);
         }
         AdminListGroups => {
             return output(catalog::list_groups(state, Admin(actor)).await?.0);
@@ -314,31 +299,20 @@ pub(super) async fn invoke(
                     .ok_or(ErrorCode::NotFound)?,
             ));
         }
-        AdminCreateGroup => {
-            return output(
-                catalog::create_group(state, Admin(actor), h, Json(input(args)?))
-                    .await?
-                    .1
-                    .0,
-            );
-        }
+        AdminCreateGroup => return output(catalog::add_group(&app, write, input(args)?).await?),
         AdminUpdateGroup => {
             let name = args
                 .get("name")
                 .map(|v| text(input(v.clone())?))
                 .transpose()?;
             let sort = args.get("sort_order").cloned().map(input).transpose()?;
-            let cmd = command(user, &h, "edit_group", target, &args)?;
-            app.store
-                .edit_group(cmd, actor.revision, revision(&h)?, name, sort)
-                .await?;
+            let cmd = write.command("edit_group", target, &args)?;
+            app.store.edit_group(cmd, revision(&h)?, name, sort).await?;
             return Ok(json!({"id":resource()?.to_string()}));
         }
         AdminDeleteGroup => {
-            let cmd = command(user, &h, "delete_group", target, &())?;
-            app.store
-                .delete_group(cmd, actor.revision, revision(&h)?)
-                .await?;
+            let cmd = write.command("delete_group", target, &())?;
+            app.store.delete_group(cmd, revision(&h)?).await?;
             return Ok(json!({}));
         }
         AdminListAccounts => {
@@ -346,20 +320,11 @@ pub(super) async fn invoke(
         }
         AdminGetAccount => catalog::get_account(state, Admin(actor), Path(resource()?)).await?,
         AdminUpdateAccount | AdminSetAccountSchedulable => {
-            catalog::update_account(
-                state,
-                Admin(actor),
-                Path(resource()?),
-                h,
-                Json(input(args)?),
-            )
-            .await?
+            return output(catalog::edit_account(&app, write, resource()?, input(args)?).await?);
         }
         AdminClearAccountError => {
-            let cmd = command(user, &h, "clear_account_error", target, &())?;
-            app.store
-                .clear_transient(cmd, actor.revision, revision(&h)?)
-                .await?;
+            let cmd = write.command("clear_account_error", target, &())?;
+            app.store.clear_transient(cmd, revision(&h)?).await?;
             return Ok(json!({}));
         }
         AdminListUsage => {
@@ -380,26 +345,19 @@ pub(super) async fn invoke(
             return Ok(app.store.subscription_detail(resource()?).await?);
         }
         AdminAssignSubscription => {
-            return output(
-                subscriptions::grant_subscription(state, Admin(actor), h, Json(input(args)?))
-                    .await?
-                    .1
-                    .0,
-            );
+            return output(subscriptions::assign_subscription(&app, write, input(args)?).await?);
         }
         AdminExtendSubscription => {
             let days = input(args["days"].clone())?;
-            let cmd = command(user, &h, "extend_subscription", target, &days)?;
+            let cmd = write.command("extend_subscription", target, &days)?;
             app.store
-                .extend_subscription(cmd, actor.revision, revision(&h)?, days)
+                .extend_subscription(cmd, revision(&h)?, days)
                 .await?;
             return Ok(json!({}));
         }
         AdminRevokeSubscription => {
-            let cmd = command(user, &h, "revoke_subscription", target, &true)?;
-            app.store
-                .set_subscription(cmd, actor.revision, revision(&h)?, true)
-                .await?;
+            let cmd = write.command("revoke_subscription", target, &true)?;
+            app.store.set_subscription(cmd, revision(&h)?, true).await?;
             return Ok(json!({}));
         }
         AdminGetOpsOverview => {

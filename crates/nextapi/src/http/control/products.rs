@@ -2,9 +2,8 @@
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
-    payment,
 };
-use commerce::{Publication, Quote};
+use commerce::{PaymentRail, Publication, Quote};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -27,7 +26,7 @@ pub async fn publish(
     h: HeaderMap,
     Json(body): Json<ProductChange>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &h, "publish_product", None, &body)?;
+    let cmd = command(&actor, &h, "publish_product", None, &body)?;
     let rail = app
         .integrations()
         .and_then(|c| {
@@ -51,7 +50,6 @@ pub async fn publish(
     app.store
         .publish_product(
             cmd,
-            actor.revision,
             Publication {
                 method: body.method,
                 product: body.product_id,
@@ -108,5 +106,5 @@ pub(crate) fn offer(rail: &payments::Rail, publications: &[Publication]) -> Opti
     let publication = publications
         .iter()
         .find(|p| p.method == rail.method && p.product == rail.product.id);
-    payment::quote(rail).published(publication)
+    rail.quote().published(publication)
 }

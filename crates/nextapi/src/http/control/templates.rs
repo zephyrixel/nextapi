@@ -151,13 +151,12 @@ pub async fn save(
     headers: HeaderMap,
     Json(body): Json<MailTemplate>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &headers, "save_template", None, &body)?;
+    let cmd = command(&actor, &headers, "save_template", None, &body)?;
     defaults(&body.event, &body.locale)?;
     body.render(&app.origin, "")?;
     app.store
         .set_template(
             cmd,
-            actor.revision,
             Template {
                 event: body.event,
                 locale: body.locale,
@@ -193,14 +192,14 @@ pub async fn restore(
         .filter(|revision| *revision >= 0)
         .ok_or(ErrorCode::InvalidInput)?;
     let cmd = command(
-        actor.id,
+        &actor,
         &headers,
         "restore_template",
         None,
         &(event.as_str(), locale.as_str(), expected),
     )?;
     app.store
-        .restore_template(cmd, actor.revision, &event, &locale, expected)
+        .restore_template(cmd, &event, &locale, expected)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -144,10 +144,8 @@ pub async fn connector(
             .await
             .map_err(|_| ErrorCode::Upstream)?;
     } else if method == axum::http::Method::DELETE {
-        let cmd = command(actor.id, &headers, "reset_search", Some(group), &provider)?;
-        app.store
-            .reset_search(cmd, actor.revision, &provider, group)
-            .await?;
+        let cmd = command(&actor, &headers, "reset_search", Some(group), &provider)?;
+        app.store.reset_search(cmd, &provider, group).await?;
     }
     let used = app.store.search_used(&provider, group).await?;
     Ok(Json(

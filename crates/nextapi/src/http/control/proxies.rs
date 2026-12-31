@@ -77,7 +77,7 @@ pub async fn save(
 ) -> Result<StatusCode> {
     let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
     let key = input.id.as_deref().map(id).transpose()?;
-    let cmd = command(actor.id, &h, "save_proxy", key, &input)?;
+    let cmd = command(&actor, &h, "save_proxy", key, &input)?;
     if key.is_some() != input.revision.is_some()
         || !input.name.starts_with('@')
         || !(2..=40).contains(&input.name.len())
@@ -113,9 +113,7 @@ pub async fn save(
         fallback: input.fallback,
         expires_at: input.expires_at.as_deref().map(instant).transpose()?,
     };
-    app.store
-        .save_proxy(cmd, actor.revision, route, &primary.groups)
-        .await?;
+    app.store.save_proxy(cmd, route, &primary.groups).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -127,10 +125,8 @@ pub async fn remove(
     h: HeaderMap,
     Path(key): Path<i64>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &h, "remove_proxy", Some(key), &())?;
-    app.store
-        .delete_proxy(cmd, actor.revision, revision(&h)?)
-        .await?;
+    let cmd = command(&actor, &h, "remove_proxy", Some(key), &())?;
+    app.store.delete_proxy(cmd, revision(&h)?).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[utoipa::path(post,path="/api/v2/admin/accounts/{id}/clear-limit",operation_id="clearModelLimit",request_body=String,
@@ -142,9 +138,7 @@ pub async fn clear(
     Path(key): Path<i64>,
     Json(model): Json<String>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &h, "clear_limit", Some(key), &model)?;
-    app.store
-        .clear_limit(cmd, actor.revision, text(model)?)
-        .await?;
+    let cmd = command(&actor, &h, "clear_limit", Some(key), &model)?;
+    app.store.clear_limit(cmd, text(model)?).await?;
     Ok(StatusCode::NO_CONTENT)
 }

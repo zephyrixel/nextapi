@@ -67,7 +67,7 @@ pub async fn set(
     headers: HeaderMap,
     Json(body): Json<DispatchView>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &headers, "dispatch", Some(group), &body)?;
+    let cmd = command(&actor, &headers, "dispatch", Some(group), &body)?;
     const CAUSES: [&str; 8] = [
         "no_candidate",
         "model_permission",
@@ -128,9 +128,7 @@ pub async fn set(
             retry_seconds: r.retry_seconds,
         })
         .collect();
-    app.store
-        .update_dispatch(cmd, actor.revision, policy, rules)
-        .await?;
+    app.store.update_dispatch(cmd, policy, rules).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -150,7 +148,7 @@ pub async fn factors(
     headers: HeaderMap,
     Json(body): Json<MemberFactors>,
 ) -> Result<StatusCode> {
-    let cmd = command(actor.id, &headers, "price_factor", Some(group), &body)?;
+    let cmd = command(&actor, &headers, "price_factor", Some(group), &body)?;
     if !(1..=100).contains(&body.user_ids.len()) {
         return Err(ErrorCode::InvalidInput);
     }
@@ -161,7 +159,7 @@ pub async fn factors(
         .transpose()
         .map_err(|_| ErrorCode::InvalidInput)?;
     app.store
-        .update_factors(cmd, actor.revision, &ids(&body.user_ids)?, factor)
+        .update_factors(cmd, &ids(&body.user_ids)?, factor)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

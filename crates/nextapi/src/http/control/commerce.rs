@@ -3,7 +3,7 @@ use crate::http::common::*;
 use crate::http::dto::*;
 use crate::http::payment;
 use axum::extract::FromRef;
-use commerce::Offers;
+use commerce::{ConfirmPayment, PlaceOrder, ProcessRefund};
 use storage::PgAdjustments;
 
 pub struct Adjustments(PgAdjustments);
@@ -41,30 +41,15 @@ pub async fn create_order(
         product_id: &body.product_id,
         product_revision: &body.product_revision,
     };
-    let (rails, offers) = if let Some(config) = app.integrations() {
-        let (rails, quotes): (Vec<_>, Vec<_>) = config
-            .rails
-            .iter()
-            .filter(|r| {
-                r.method == method && r.product.id == body.product_id && r.instance.accepts_new
-            })
-            .map(|r| (r, (payment::quote(r), r.daily_limit_minor)))
-            .unzip();
-        (rails, Offers::Published(quotes))
-    } else {
-        (Vec::new(), Offers::Simulated)
-    };
-    let id = match app.orders.place(op, place, offers).await? {
-        commerce::Placed::Existing(id) => id.get(),
-        commerce::Placed::New { order, offer } => {
-            if let Some(index) = offer
-                && method != "wxpay_jsapi"
-            {
-                payment::create(&app, actor.id, order.get(), rails[index]).await?;
-            }
-            order.get()
-        }
-    };
+    let id = PlaceOrder::execute(
+        &app.orders,
+        op,
+        place,
+        payment::rails(&app),
+        |id, action| payment::seal(&app, id, action),
+    )
+    .await?
+    .get();
     let view = read_order(&app, actor.id, id).await?;
     let status = if app.integrations().is_some()
         && matches!(view.next_action, Some(CheckoutAction::Pending))
@@ -109,17 +94,17 @@ pub async fn adjust_balance(
     headers: HeaderMap,
     Json(body): Json<Adjustment>,
 ) -> Result<(StatusCode, Json<Reference>)> {
-    let result = adjust(&adjustments, &actor, &headers, body).await?;
+    let result = adjust(&adjustments, WriteRequest::console(&actor, &headers), body).await?;
     Ok((StatusCode::CREATED, Json(result)))
 }
 
 pub(crate) async fn adjust(
     adjustments: &PgAdjustments,
-    actor: &access::Actor,
-    headers: &HeaderMap,
+    write: WriteRequest<'_>,
     body: Adjustment,
 ) -> Result<Reference> {
-    let op = operation(headers, None, &body)?;
+    let actor = write.actor;
+    let op = write.operation(None, &body)?;
     let adjustment = ledger::Adjustment {
         actor: actor.id.try_into()?,
         authority_revision: actor.revision,
@@ -158,16 +143,18 @@ pub async fn request_refund(
     if body.amount.scale != 2 || body.amount.currency != "USD" {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(actor.id, &headers, "refund_request", None, &(order, &body))?;
-    let row = app
-        .store
-        .request_refund(
-            cmd,
-            order,
-            id(&body.amount.minor_units)?,
-            text(body.reason)?,
-        )
-        .await?;
+    let cmd = command(&actor, &headers, "refund_request", None, &(order, &body))?;
+    let row = ProcessRefund::request(
+        &app.refunds,
+        cmd,
+        commerce::RefundApplication {
+            order: order.try_into()?,
+            minor: id(&body.amount.minor_units)?,
+            reason: text(body.reason)?,
+        },
+    )
+    .await?
+    .get();
     Ok((
         StatusCode::CREATED,
         Json(Reference {
@@ -194,24 +181,23 @@ pub async fn approve_refund(
     Json(body): Json<RefundApproval>,
 ) -> Result<(StatusCode, Json<Reference>)> {
     actor.require("approve_refund")?;
-    let cmd = command(actor.id, &headers, "approve_refund", None, &body)?;
-    let reason = text(body.reason)?;
-    let row = app
-        .store
-        .approve_refund(
-            cmd,
-            actor.revision,
-            id(&body.order_id)?,
-            id(&body.request_id)?,
-            reason,
-        )
-        .await?;
-    if app.integrations().is_some() {
-        let worker = app.clone();
-        app.tasks.spawn(async move {
-            let _ = payment::refund(&worker, row).await;
-        });
-    }
+    let cmd = command(&actor, &headers, "approve_refund", None, &body)?;
+    let approval = commerce::Approval {
+        order: id(&body.order_id)?.try_into()?,
+        request: id(&body.request_id)?.try_into()?,
+        reason: text(body.reason)?,
+    };
+    let row = ProcessRefund::approve(&app.refunds, cmd, approval, |action| {
+        if let Some(c) = app.integrations() {
+            let rails = c.rails.clone();
+            let refunds = app.refunds.clone();
+            app.tasks.spawn(async move {
+                let _ = ProcessRefund::execute(&refunds, &rails, action).await;
+            });
+        }
+    })
+    .await?
+    .get();
     Ok((
         StatusCode::ACCEPTED,
         Json(Reference {
@@ -236,7 +222,7 @@ pub async fn retry_fulfillment(
     Path(order): Path<i64>,
     headers: HeaderMap,
 ) -> Result<(StatusCode, Json<Reference>)> {
-    let cmd = command(actor.id, &headers, "fulfill", None, &order)?;
+    let cmd = command(&actor, &headers, "fulfill", None, &order)?;
     let result = app.store.restore_fulfillment(cmd, order).await?;
     Ok((
         StatusCode::ACCEPTED,
@@ -307,14 +293,14 @@ pub async fn list_admin_orders(
         .filter(|_| more)
         .map(|r| format!("{}|{}|{}", scope, at.to_rfc3339(), r.id));
     Ok(Json(Page {
-        items: rows.into_iter().map(order).collect(),
+        items: rows.into_iter().map(|row| order(row, at)).collect(),
         as_of: at.to_rfc3339(),
         next_cursor,
     }))
 }
 
 async fn read_order(app: &Services, owner: i64, id: i64) -> Result<OrderView> {
-    let mut view = order(app.store.order(owner, id).await?);
+    let mut view = order(app.store.order(owner, id).await?, chrono::Utc::now());
     if view.next_action.is_some()
         && let Some(c) = app.integrations()
         && let Some(checkout) = app.store.checkout(id).await?
@@ -332,38 +318,33 @@ async fn read_order(app: &Services, owner: i64, id: i64) -> Result<OrderView> {
     Ok(view)
 }
 
-fn order(o: storage::read::Order) -> OrderView {
-    let paid = o.paid_at.is_some();
-    let expired = o.expires_at <= chrono::Utc::now();
-    let cancelled = o.cancelled_at.is_some();
+fn order(o: storage::read::Order, observed_at: chrono::DateTime<chrono::Utc>) -> OrderView {
+    use commerce::OrderState;
+    let state = OrderState::at(o.paid_at, o.cancelled_at, o.expires_at, observed_at);
     OrderView {
         id: o.id.to_string(),
         product_id: o.product,
-        status: if o.paid_at.is_some_and(|t| t >= o.expires_at || cancelled) {
-            OrderStatus::Late
-        } else if paid {
-            OrderStatus::Paid
-        } else if cancelled {
-            OrderStatus::Cancelled
-        } else if expired {
-            OrderStatus::Expired
-        } else {
-            OrderStatus::Pending
+        status: match state {
+            OrderState::Pending => OrderStatus::Pending,
+            OrderState::Cancelled => OrderStatus::Cancelled,
+            OrderState::Expired => OrderStatus::Expired,
+            OrderState::Paid => OrderStatus::Paid,
+            OrderState::Late => OrderStatus::Late,
         },
         total: Tender {
             minor_units: o.minor_units.to_string(),
             currency: o.currency,
             scale: 2,
         },
-        fulfillment: if paid {
+        fulfillment: if state.paid() {
             FulfillmentStatus::Granted
         } else {
             FulfillmentStatus::Pending
         },
-        next_action: (!paid && !expired && !cancelled).then_some(CheckoutAction::Pending),
+        next_action: (state == OrderState::Pending).then_some(CheckoutAction::Pending),
         created_at: o.created_at.to_rfc3339(),
         expires_at: o.expires_at.to_rfc3339(),
-        revision: (1 + i32::from(paid) + i32::from(cancelled)).to_string(),
+        revision: (1 + i32::from(state.paid()) + i32::from(o.cancelled_at.is_some())).to_string(),
     }
 }
 #[utoipa::path(post,path="/api/v2/orders/{id}/cancel",operation_id="cancelOrder",params(("id"=String,Path)),
@@ -383,15 +364,13 @@ pub async fn confirm_order(
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<Json<OrderView>> {
-    match &app.deployment {
-        crate::Deployment::Integration(_) => payment::reconcile(&app, actor.id, id).await?,
-        #[cfg(feature = "fixtures")]
-        crate::Deployment::Fixtures { .. } => {
-            if let Some(payment) = app.store.capture(actor.id, id).await? {
-                app.store.confirm(payment).await?;
-            }
-        }
-    }
+    ConfirmPayment::query(
+        &app.payments,
+        payment::rails(&app),
+        actor.id.try_into()?,
+        id.try_into()?,
+    )
+    .await?;
     Ok(Json(read_order(&app, actor.id, id).await?))
 }
 #[cfg(feature = "fixtures")]
@@ -403,7 +382,7 @@ pub async fn simulate_notice(
     let crate::Deployment::Fixtures { rail, .. } = &app.deployment else {
         return Err(ErrorCode::NotFound);
     };
-    let payment = app.store.simulate_capture(actor.id, id).await?;
+    let payment = app.payments.simulate_capture(actor.id, id).await?;
     let proof = rail.issue_notice(payment);
     Ok(Json(SimulatedNotice {
         order_id: id.to_string(),

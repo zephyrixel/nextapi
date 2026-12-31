@@ -39,13 +39,7 @@ pub(super) async fn connect(
     if !(1..=1800).contains(&seconds) {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(
-        i.user.get(),
-        &headers,
-        "realtime",
-        None,
-        &(i.grant.get(), &options),
-    )?;
+    let cmd = invocation_command(&i, &headers, "realtime", None, &(i.grant.get(), &options))?;
     let task = app.tasks.token();
     Ok(ws
         .max_message_size(LIMIT)
@@ -67,6 +61,7 @@ pub(super) async fn connect(
             else {
                 return;
             };
+            let Ok(claim) = job.poll_claim() else { return };
             let mut remote = match upstream(&client, &job.upstream).await {
                 Ok(stream) => stream,
                 Err(err) => {
@@ -80,12 +75,15 @@ pub(super) async fn connect(
             drop(remote);
             let nanos = start.elapsed().min(limit).as_nanos() as u64;
             let Some(elapsed) = job.meter.duration(nanos, 1_000_000_000) else {
-                let _ = app.store.finish_media(job.id, 0, ResultData::Unknown).await;
+                let _ = app
+                    .media_jobs
+                    .finish_media(claim, ResultData::Unknown)
+                    .await;
                 return;
             };
             if app
-                .store
-                .finish_media(job.id, 0, ResultData::Session(elapsed.max(1)))
+                .media_jobs
+                .finish_media(claim, ResultData::Session(elapsed.max(1)))
                 .await
                 .is_err()
             {
@@ -154,7 +152,7 @@ async fn relay(app: &Services, i: &Invocation, local: &mut WebSocket, remote: &m
     loop {
         tokio::select! {
             _=app.shutdown.cancelled()=>break,
-            _=check.tick()=>if app.store.media_job(i.id.get()).await.is_err(){break},
+            _=check.tick()=>if app.media_jobs.media_job(i.id.get()).await.is_err(){break},
             msg=local.recv()=>match msg{
                 Some(Ok(Message::Text(raw)))=>{
                     let Some(event)=input(raw.as_str()) else{break};

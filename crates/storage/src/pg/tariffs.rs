@@ -83,15 +83,9 @@ impl PgStore {
         .fetch_one(&self.ordinary)
         .await?)
     }
-    pub async fn save_tariff(
-        &self,
-        cmd: Command,
-        rev: i64,
-        group: i64,
-        policy: Tariff,
-    ) -> Result<i64> {
+    pub async fn save_tariff(&self, cmd: Command, group: i64, policy: Tariff) -> Result<i64> {
         policy.validate()?;
-        let mut w = self.begin_admin(cmd, rev).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("SELECT 1 FROM groups WHERE id=$1 FOR UPDATE")
                 .bind(group)

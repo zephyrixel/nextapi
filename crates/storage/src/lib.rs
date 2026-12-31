@@ -7,7 +7,7 @@ mod redis;
 
 pub use pg::{
     PgAdjustments, PgAdmission, PgCatalog, PgHoldChanges, PgIdentity, PgImageStores, PgLeases,
-    PgMediaJobs, PgOrders, PgOutputBinding, PgRecovery, PgReview, PgSettlement, PgStorage, PgStore,
-    StorageError,
+    PgMediaJobs, PgOrders, PgOutputBinding, PgPayments, PgRecovery, PgRefunds, PgReview,
+    PgSettlement, PgStorage, PgStore, StorageError,
 };
 pub use redis::RedisWaitRoom;

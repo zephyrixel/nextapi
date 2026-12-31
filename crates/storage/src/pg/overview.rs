@@ -145,14 +145,8 @@ impl PgStore {
             ORDER BY u.id DESC LIMIT 51").bind(group).bind(before).bind(name).fetch_all(&self.ordinary).await?)
     }
 
-    pub async fn change_rpm(
-        &self,
-        cmd: Command,
-        admin_revision: i64,
-        group: i64,
-        rpm: Option<i32>,
-    ) -> Result<()> {
-        let mut w = self.begin_admin(cmd, admin_revision).await?;
+    pub async fn change_rpm(&self, cmd: Command, group: i64, rpm: Option<i32>) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE memberships SET rpm_override=$3 WHERE user_id=$1 AND group_id=$2 RETURNING id")
                 .bind(w.id).bind(group).bind(rpm).fetch_one(&mut *w.tx).await?;
@@ -161,14 +155,8 @@ impl PgStore {
         Ok(())
     }
 
-    pub async fn set_enabled(
-        &self,
-        cmd: Command,
-        admin_revision: i64,
-        revision: i64,
-        enabled: bool,
-    ) -> Result<()> {
-        let mut w = self.begin_admin(cmd, admin_revision).await?;
+    pub async fn set_enabled(&self, cmd: Command, revision: i64, enabled: bool) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE users SET enabled=$3,revision=revision+1,password_generation=password_generation+1
                 WHERE id=$1 AND revision=$2 AND NOT admin AND deleted_at IS NULL AND enabled<>$3 RETURNING id")

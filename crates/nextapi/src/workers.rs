@@ -26,28 +26,27 @@ pub async fn serve(app: Services, listener: TcpListener) -> Result<(), &'static 
     .with_graceful_shutdown(cancel.clone().cancelled_owned())
     .into_future();
     tokio::pin!(server);
-    if app.integrations().is_some() {
-        if app.integrations().is_some_and(|i| {
-            i.oauth.values().any(|p| {
-                p.models().keys().any(|alias| {
-                    ["images", "gemini_batch", "vertex_batch"]
-                        .iter()
-                        .any(|op| p.route(alias, op).is_some())
-                })
-            })
-        }) {
-            tasks.spawn(crate::media::batch_worker(app.clone()));
-            for _ in 0..2 {
-                tasks.spawn(crate::media::worker(app.clone()));
+    match &app.deployment {
+        crate::Deployment::Integration(config) => {
+            crate::media::Runtime {
+                config: config.clone(),
+                jobs: app.media_jobs.clone(),
+                routes: app.store.routes.clone(),
+                downloads: app.downloads.clone(),
+                shutdown: app.shutdown.clone(),
             }
+            .start(&tasks);
+            tasks.spawn(http::federation::checks::maintain(app.clone()));
+            tasks.spawn(refunds(
+                app.refunds.clone(),
+                config.rails.clone(),
+                app.shutdown.clone(),
+            ));
+            tasks.spawn(crate::mail::deliver(app.clone()));
+            println!("integration ready");
         }
-        tasks.spawn(http::media_worker(app.clone()));
-        tasks.spawn(http::federation::checks::maintain(app.clone()));
-        tasks.spawn(http::payment::maintain(app.clone()));
-        tasks.spawn(crate::mail::deliver(app.clone()));
-        println!("integration ready");
-    } else {
-        println!("simulation ready");
+        #[cfg(feature = "fixtures")]
+        crate::Deployment::Fixtures { .. } => println!("simulation ready"),
     }
     let service = app.clone();
     tasks.spawn(async move {
@@ -95,4 +94,24 @@ pub async fn serve(app: Services, listener: TcpListener) -> Result<(), &'static 
         eprintln!("pending calls {pending}")
     }
     result.map_err(|_| "server failed")
+}
+
+async fn refunds(
+    store: storage::PgRefunds,
+    rails: std::sync::Arc<[payments::Rail]>,
+    shutdown: tokio_util::sync::CancellationToken,
+) {
+    let mut tick = tokio::time::interval(Duration::from_secs(45));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {_=shutdown.cancelled()=>return,_=tick.tick()=>{}}
+        if let Ok(ids) = store.pending_external_refunds().await {
+            for action in ids {
+                if shutdown.is_cancelled() {
+                    return;
+                }
+                let _ = commerce::ProcessRefund::execute(&store, &rails, action).await;
+            }
+        }
+    }
 }

@@ -86,15 +86,18 @@ pub fn decide(order: &Order, fact: VerifiedFact) -> Result<Effect, Conflict> {
     if receipt.transaction.trim().is_empty() {
         return Err(Conflict::ConflictingTransaction);
     }
-    match &order.state {
-        OrderState::Paid { receipt: old, .. } if old.transaction == receipt.transaction => {
+    if let Some(previous) = &order.transaction {
+        return if previous == &receipt.transaction {
             Ok(Effect::Duplicate)
-        }
-        OrderState::Paid { .. } => Err(Conflict::ConflictingTransaction),
-        OrderState::UnderReview => Ok(Effect::Review),
-        OrderState::Pending if receipt.confirmed_at < order.terms.expires_at => {
-            Ok(Effect::Confirm(receipt))
-        }
-        _ => Ok(Effect::Late(receipt, product.late_payment)),
+        } else {
+            Err(Conflict::ConflictingTransaction)
+        };
+    }
+    let at = receipt.confirmed_at;
+    if OrderState::at(Some(at), order.cancelled_at, order.terms.expires_at, at) == OrderState::Late
+    {
+        Ok(Effect::Late(receipt, product.late_payment))
+    } else {
+        Ok(Effect::Confirm(receipt))
     }
 }

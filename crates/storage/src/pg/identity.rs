@@ -301,7 +301,6 @@ impl PgStore {
     pub async fn delegate(
         &self,
         cmd: Command,
-        revision: i64,
         subject: i64,
         expected: i64,
         permissions: Permissions,
@@ -339,7 +338,7 @@ impl PgStore {
         setting_sections.dedup();
         scopes.sort();
         scopes.dedup();
-        let mut w = self.begin_admin(cmd, revision).await?;
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("WITH previous AS MATERIALIZED (
                 SELECT id,scopes FROM users WHERE id=$1 AND revision=$2 AND enabled AND NOT admin FOR UPDATE

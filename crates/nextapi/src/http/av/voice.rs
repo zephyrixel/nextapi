@@ -118,8 +118,8 @@ pub(super) async fn create(
                 .find(|(_, p)| p.route(&audio.model, "voices").is_some())
         })
         .ok_or(ErrorCode::Unsatisfied)?;
-    let cmd = command(
-        i.user.get(),
+    let cmd = invocation_command(
+        &i,
         &headers,
         "create_voice",
         None,
@@ -188,7 +188,7 @@ async fn change(
     } else {
         "delete_voice"
     };
-    let cmd = command(i.user.get(), headers, op, Some(key), &(i.grant.get(), name))?;
+    let cmd = invocation_command(i, headers, op, Some(key), &(i.grant.get(), name))?;
     let v = ready(app, i, key).await?;
     let revision = id(&v.revision)?;
     if !app

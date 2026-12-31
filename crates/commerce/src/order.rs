@@ -1,20 +1,41 @@
 use crate::OrderPlan;
 use core_types::{InstantUtc, OrderId, UserId};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OrderState {
     Pending,
     Cancelled,
     Expired,
-    Paid { receipt: crate::Receipt, late: bool },
-    UnderReview,
+    Paid,
+    Late,
+}
+
+impl OrderState {
+    pub fn at<T: Ord>(
+        paid_at: Option<T>,
+        cancelled_at: Option<T>,
+        expires_at: T,
+        observed_at: T,
+    ) -> Self {
+        match paid_at {
+            Some(paid) if cancelled_at.is_some() || paid >= expires_at => Self::Late,
+            Some(_) => Self::Paid,
+            None if cancelled_at.is_some() => Self::Cancelled,
+            None if observed_at >= expires_at => Self::Expired,
+            None => Self::Pending,
+        }
+    }
+
+    pub fn paid(self) -> bool {
+        matches!(self, Self::Paid | Self::Late)
+    }
 }
 
 pub struct Order {
     pub id: OrderId,
     pub terms: OrderPlan,
-    pub created_at: InstantUtc,
-    pub state: OrderState,
-    pub generation: u64,
+    pub cancelled_at: Option<InstantUtc>,
+    pub transaction: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -120,6 +141,7 @@ pub enum Placed {
     New {
         order: OrderId,
         offer: Option<usize>,
+        expires_at: InstantUtc,
     },
     Existing(OrderId),
 }

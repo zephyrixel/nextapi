@@ -473,16 +473,22 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         admission.admit(pending.attempt(None), None).await,
         Err(StorageError::Denied)
     ));
+    let reviewer = store
+        .issue(
+            plan.invocation().user.get(),
+            1,
+            &rand::random::<[u8; 32]>(),
+            None,
+            None,
+        )
+        .await?;
     review
         .resolve(
-            storage::pg::Command {
-                actor: plan.invocation().user.get(),
-                action: "resolve",
-                operation: "clear pending".into(),
-                digest: rand::random::<[u8; 32]>().to_vec(),
-                target: Some(lease.call.get()),
-            },
-            1,
+            storage::pg::Operation::new(
+                "clear pending".into(),
+                rand::random::<[u8; 32]>().to_vec(),
+            )
+            .by(&reviewer, "resolve", Some(lease.call.get())),
             Proof::Rejected,
             "confirmed no execution".into(),
         )

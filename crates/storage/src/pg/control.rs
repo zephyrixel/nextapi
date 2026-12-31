@@ -22,18 +22,12 @@ impl PgStore {
         .ok_or(Error::Forbidden)
     }
 
-    pub async fn configure(
-        &self,
-        cmd: Command,
-        actor_revision: i64,
-        section: &str,
-        edit: Settings,
-    ) -> Result<()> {
-        let mut write = self.begin_admin(cmd, actor_revision).await?;
+    pub async fn configure(&self, cmd: Command, section: &str, edit: Settings) -> Result<()> {
+        let mut write = self.begin_admin(cmd).await?;
         sqlx::query("SELECT 1 WHERE $1 IN (SELECT visible_setting_sections($2,$3))")
             .bind(section)
             .bind(write.command.actor)
-            .bind(actor_revision)
+            .bind(write.command.revision)
             .fetch_optional(&mut *write.tx)
             .await?
             .ok_or(Error::Forbidden)?;
@@ -97,19 +91,13 @@ impl PgStore {
         snapshot.ok_or(Error::Stale)
     }
 
-    pub async fn schedule(
-        &self,
-        cmd: Command,
-        id: i64,
-        revision: i64,
-        edit: Scheduling,
-    ) -> Result<Snapshot> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+    pub async fn schedule(&self, cmd: Command, id: i64, edit: Scheduling) -> Result<Snapshot> {
+        let mut w = self.begin_admin(cmd).await?;
         let batch:Snapshot=sqlx::query_as("SELECT id,expires_at,ids,revisions FROM account_batches
             WHERE id=$1 AND actor=$2 AND revision=$3 AND enabled IS NOT DISTINCT FROM $4
               AND ceiling IS NOT DISTINCT FROM $5 AND (applied_by=$6 OR (applied_by IS NULL AND expires_at>clock_timestamp()))
             FOR UPDATE")
-            .bind(id).bind(w.command.actor).bind(revision).bind(edit.enabled).bind(edit.ceiling).bind(w.id)
+            .bind(id).bind(w.command.actor).bind(w.command.revision).bind(edit.enabled).bind(edit.ceiling).bind(w.id)
             .fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
         if w.fresh {
             let tx = &mut *w.tx;
@@ -126,7 +114,7 @@ impl PgStore {
             // snapshot after waiting for them, before changing any group.
             let allowed: bool = sqlx::query_scalar("SELECT batch_in_scope($1,$2,$3)")
                 .bind(w.command.actor)
-                .bind(revision)
+                .bind(w.command.revision)
                 .bind(&batch.ids)
                 .fetch_one(&mut *tx)
                 .await?;

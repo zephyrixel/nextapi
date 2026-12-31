@@ -219,7 +219,11 @@ pub async fn callback(
     let routed;
     let provider = if let Some(account) = flow.account_id {
         routed = config
-            .routed(&app.store, provider, &app.store.egress(account).await?)
+            .routed(
+                &app.store.routes,
+                provider,
+                &app.store.egress(account).await?,
+            )
             .await?
             .0;
         &routed

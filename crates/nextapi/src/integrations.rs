@@ -18,7 +18,7 @@ struct File {
     openai_bridge: Option<Bridge>,
     protocol: Option<ProtocolPolicy>,
     #[serde(default)]
-    detectors: BTreeMap<String, crate::http::moderation::DetectorConfig>,
+    detectors: BTreeMap<String, crate::moderation::DetectorConfig>,
     #[serde(default)]
     publication: crate::http::control::publication::Publication,
     origin: String,
@@ -82,7 +82,7 @@ pub struct ProtocolPolicy {
 pub struct Integrations {
     openai_bridge: Option<Bridge>,
     pub protocol: Option<ProtocolPolicy>,
-    pub detectors: BTreeMap<String, crate::http::moderation::Detector>,
+    pub detectors: BTreeMap<String, crate::moderation::Detector>,
     pub publication: crate::http::control::publication::Publication,
     pub proxies: BTreeMap<String, Proxy>,
     pub origin: String,
@@ -91,7 +91,7 @@ pub struct Integrations {
     pub exempt_admin_control: bool,
     pub oauth: BTreeMap<String, Provider>,
     pub email: Option<crate::mail::Mailer>,
-    pub rails: Vec<payments::Rail>,
+    pub rails: std::sync::Arc<[payments::Rail]>,
     seal: LessSafeKey,
     namespaces: hmac::Key,
 }
@@ -241,7 +241,7 @@ impl Integrations {
             detectors: file
                 .detectors
                 .into_iter()
-                .map(|(name, c)| Ok((name, crate::http::moderation::Detector::new(c, local)?)))
+                .map(|(name, c)| Ok((name, crate::moderation::Detector::new(c, local)?)))
                 .collect::<Result<_, &str>>()?,
             email: file
                 .email
@@ -255,7 +255,7 @@ impl Integrations {
             proxies,
             seal,
             namespaces,
-            rails,
+            rails: rails.into(),
         })
     }
     pub fn proxy<'a>(
@@ -302,7 +302,7 @@ impl Integrations {
     }
     pub async fn routed(
         &self,
-        store: &storage::PgStore,
+        store: &storage::pg::proxies::ProxyRoutes,
         provider: &Provider,
         egress: &storage::pg::monitor::Egress,
     ) -> Result<(Provider, Option<String>), oauth::Error> {
@@ -376,7 +376,7 @@ impl Integrations {
             .try_into()
             .map_err(|_| oauth::Error::Invalid)?;
         Ok((
-            self.routed(store, client, &egress)
+            self.routed(&store.routes, client, &egress)
                 .await?
                 .0
                 .with_overrides(&headers, account.get(), plan.invocation().id.get())?,

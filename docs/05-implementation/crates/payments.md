@@ -4,15 +4,15 @@
 
 ## 实现一个 PaymentRail
 
-`commerce::PaymentRail` 定义下表语义。`payments` 按实例类型分派。每种渠道在自己的模块完成字段校验、标准 SDK 调用和应答渲染。网络客户端、原实例解析和用途隔离由 nextapi 注入。
+`payments::Rail` 实现 `commerce::PaymentRail`，每个实例持有自己的报价和渠道配置。微信预支付经 `PayerRail` 扩展。渠道只提供外部事实和协议应答，编排见 [commerce](commerce.md)。
 
-| 设计签名 | 输出与约束 |
+| 渠道操作 | 输出与约束 |
 |---|---|
-| `create(instance, order: ChargeRequest) → Result<CheckoutAction, RailError>` | 只用已登记交易的金额及渠道上下文。交付二维码、托管跳转、组件步骤或待确认状态 |
-| `verify(instance, notice: BoundedNotice) → Result<NoticeEvidence, VerifyError>` | 按官方规则核验入口提供的有界原始材料、商户和事件类型。区分可确认事实与仍需原渠道核验的通知。验证后丢弃原文 |
-| `query(instance, reference: ChargeRef) → Result<VerifiedFact, RailError>` | 返回已核实状态、交易归属、金额和币种。没有可靠结果时返回未决，禁止构造失败事实 |
-| `refund(instance, request: RefundRequest) → Result<RefundFact, RailError>`，`query_refund(instance, action: RefundRef) → Result<RefundFact, RailError>` | 只认原实例和原退款号。超时后查原操作。渠道不支持查询时保留待核对 |
-| `acknowledge(outcome: NoticeOutcome) → RailReply` | 根据持久接受、拒绝或需重试生成渠道要求的状态和响应。仅验签成功不能确认接收 |
+| `create` | 只用已登记交易的金额和渠道上下文，返回远端编号与收银动作 |
+| `verify` | 校验商户和事件，区分已核实事实和需主动查询的通知，核验后丢弃原文 |
+| `query` | 查询原订单归属、金额、币种和状态，无可靠结果时返回未决 |
+| `refund`、`query_refund` | 只认原实例和原退款号，超时只查，不支持查询的渠道保留待核对 |
+| `acknowledge` | 按持久接受、拒绝或需重试生成渠道应答 |
 
 ## 逐渠道开通
 

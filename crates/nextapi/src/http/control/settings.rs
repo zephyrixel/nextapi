@@ -72,7 +72,7 @@ pub async fn update_settings(
     actor.require("settings")?;
     let (key, name) = field(&section)?;
     let rev = revision(&headers)?;
-    let cmd = command(actor.id, &headers, "settings", None, &(key, &body))?;
+    let cmd = command(&actor, &headers, "settings", None, &(key, &body))?;
     let [change] = body.fields.as_slice() else {
         return Err(ErrorCode::InvalidInput);
     };
@@ -98,7 +98,6 @@ pub async fn update_settings(
     app.store
         .configure(
             cmd,
-            actor.revision,
             key,
             Settings {
                 revision: rev,

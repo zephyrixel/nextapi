@@ -1,16 +1,19 @@
 use super::*;
-use gateway::chat::{Finish, Invocation, Proof, Usage};
+use core_types::CallId;
+use gateway::chat::Invocation;
+use gateway::{
+    MediaJobs,
+    media::{Failure, ImageAction, ImageBatch, ImageClaim, ImageQueue, ImageSource, InvalidBatch},
+};
 use jobs::Image;
 use runs::{Staged, stage};
 
-pub struct Batch<'a> {
-    pub alias: &'a str,
-    pub provider: &'a str,
-    pub protocol: &'a str,
-    pub upstream: &'a str,
-    pub count: u8,
-    pub sealed: Vec<u8>,
+impl From<InvalidBatch> for Error {
+    fn from(_: InvalidBatch) -> Self {
+        Self::Denied
+    }
 }
+
 #[derive(sqlx::FromRow)]
 pub struct Pending {
     pub id: i64,
@@ -23,91 +26,7 @@ pub struct Pending {
     pub protocol: String,
 }
 
-impl PgStore {
-    pub async fn enqueue_batch(
-        &self,
-        cmd: Command,
-        mut inv: Invocation,
-        batch: Batch<'_>,
-    ) -> Result<i64> {
-        let mut w = self.begin(cmd).await?;
-        if !w.fresh {
-            Image::load(&mut w.tx, &inv, w.id, false).await?;
-            return w.commit().await;
-        }
-        let mut catalog = catalog::catalog_for(
-            &mut *w.tx,
-            inv.group,
-            batch.alias,
-            None,
-            gateway::meter::spec(gateway::meter::CallOperation::Image),
-        )
-        .await?;
-        if catalog
-            .basis_name
-            .as_deref()
-            .is_some_and(|name| name != batch.upstream)
-        {
-            return Err(Error::Denied);
-        }
-        catalog.require_provider(batch.provider);
-        catalog::personalize(&mut *w.tx, &mut catalog, &inv, None, None).await?;
-        let mut plan = catalog.into_plan(inv.clone(), false, 1, None)?;
-        for n in 0..batch.count {
-            inv.id = if n == 0 {
-                w.id
-            } else {
-                sqlx::query_scalar::<_, i64>("SELECT nextval('entity_id')")
-                    .fetch_one(&mut *w.tx)
-                    .await?
-            }
-            .try_into()?;
-            if !plan.set_image_id(inv.id) {
-                return Err(Error::Denied);
-            }
-            let Staged::Ready(lease, _) = stage(&mut w.tx, plan.attempt(None), None).await? else {
-                return Err(Error::Rate);
-            };
-            let result=sqlx::query("WITH expiry AS (
-                UPDATE calls SET expires_at=clock_timestamp()+interval '10 minutes' WHERE id=$1 RETURNING expires_at
-            ) INSERT INTO image_jobs(call_id,batch_id,owner_id,grant_id,group_id,account_id,platform,expires_at,retain_until,provider,upstream,authorization_generation,sealed,storage_profile,binding_id,protocol)
-              SELECT $1,$2,$3,$4,$5,$6,$11,e.expires_at,now()+make_interval(hours=>s.retention_hours),$7,$8,$9,$10,s.id,(SELECT binding_id FROM account_authorizations WHERE account_id=capacity_owner($6) AND generation=$9),$12
-              FROM expiry e CROSS JOIN image_stores s WHERE s.active
-              AND (SELECT count(*) FROM image_jobs WHERE owner_id=$3 AND state IN ('queued','sending'))<16
-              AND (SELECT count(*) FROM image_jobs WHERE capacity_owner(account_id)=capacity_owner($6) AND state IN ('queued','sending'))<64")
-              .bind(inv.id.get()).bind(w.id).bind(inv.user.get()).bind(inv.grant.get()).bind(inv.group.get()).bind(lease.account.get())
-              .bind(batch.provider).bind(batch.upstream).bind(plan.authorization(lease.account)).bind(&batch.sealed).bind(plan.route().platform.as_str()).bind(batch.protocol).execute(&mut *w.tx).await?;
-            if result.rows_affected() != 1 {
-                return Err(Error::Rate);
-            }
-            slots::release(&mut w.tx, lease, false).await?;
-        }
-        w.commit().await
-    }
-
-    pub async fn claim_image(&self) -> Result<Option<Pending>> {
-        let mut tx = self.ordinary.begin().await?;
-        let Some(job)=sqlx::query_as::<_,Pending>("SELECT j.call_id id,j.batch_id,j.account_id account,j.provider,c.model alias,j.upstream,j.sealed,coalesce(j.protocol,'images') protocol
-            FROM image_jobs j JOIN calls c ON c.id=j.call_id
-            WHERE j.provider IS NOT NULL AND j.state='queued' AND c.state='running' AND j.expires_at>clock_timestamp()
-            AND NOT EXISTS(SELECT FROM image_jobs s WHERE capacity_owner(s.account_id)=capacity_owner(j.account_id) AND s.state='sending')
-            ORDER BY j.call_id LIMIT 1 FOR UPDATE OF c SKIP LOCKED")
-            .fetch_optional(&mut *tx).await? else{return Ok(None)};
-        sqlx::query("SELECT 1 FROM accounts WHERE id=capacity_owner($1) FOR NO KEY UPDATE")
-            .bind(job.account)
-            .fetch_one(&mut *tx)
-            .await?;
-        let sent=sqlx::query("WITH dispatch AS (
-            UPDATE image_jobs SET state='sending',sealed=NULL,expires_at=clock_timestamp()+interval '150 seconds'
-            WHERE call_id=$1 AND state='queued' AND expires_at>clock_timestamp()
-              AND NOT EXISTS(SELECT FROM image_jobs WHERE capacity_owner(account_id)=capacity_owner($2) AND state='sending')
-            RETURNING expires_at
-        ) UPDATE calls SET expires_at=dispatch.expires_at FROM dispatch WHERE id=$1")
-            .bind(job.id).bind(job.account).execute(&mut *tx).await?;
-        tx.commit().await?;
-        Ok((sent.rows_affected() == 1).then_some(job))
-    }
-
+impl PgMediaJobs {
     pub async fn image_material(
         &self,
         job: &Pending,
@@ -127,48 +46,152 @@ impl PgStore {
             .bind(job.id).fetch_one(&self.ordinary).await?;
         Ok((root, sealed, monitor::Egress { proxy, groups }, headers))
     }
+}
 
-    pub async fn publish_image(
+impl ImageQueue for PgMediaJobs {
+    type Error = Error;
+    type Image = Pending;
+    type Command = Command;
+    async fn enqueue(
         &self,
-        id: i64,
-        result: std::result::Result<Vec<u8>, Proof>,
-    ) -> Result<()> {
-        let mut tx = self.settlement.begin().await?;
-        let root = finish::Root::lock(&mut tx, id).await?;
-        let (state, output, proof, cause) = match result {
-            Ok(bytes) => (
-                "completed",
-                Some(bytes),
-                Proof::Complete(Usage {
-                    total: 1,
-                    input: None,
-                    cache_written: None,
-                    cached_input: None,
-                    tier: None,
-                }),
-                "image_produced",
-            ),
-            Err(Proof::Unknown) => ("review", None, Proof::Unknown, "image_uncertain"),
-            Err(proof @ (Proof::NotSent | Proof::Rejected)) => {
-                ("failed", None, proof, "image_rejected")
-            }
-            _ => return Err(Error::Invalid),
-        };
-        sqlx::query("UPDATE image_jobs SET state=$2,output=$3,expires_at=now(),retain_until=CASE WHEN platform='gemini' THEN now()+make_interval(hours=>(SELECT retention_hours FROM image_stores WHERE id=storage_profile)) ELSE retain_until END WHERE call_id=$1 AND state='sending' AND expires_at>clock_timestamp() RETURNING call_id")
-            .bind(id).bind(state).bind(output).fetch_optional(&mut *tx).await?.ok_or(Error::Stale)?;
-        finish::apply(
-            &mut tx,
-            &root,
-            Finish {
-                lease: root.lease,
-                proof,
-                cause,
-            },
-            gateway::FinishSource::Attempt,
+        cmd: Command,
+        mut inv: Invocation,
+        batch: ImageBatch<'_>,
+    ) -> Result<i64> {
+        let mut w = command::begin(&self.ordinary, cmd).await?;
+        if !w.fresh {
+            Image::load(&mut w.tx, &inv, w.id, false).await?;
+            return Ok(w.commit_intent(&self.ordinary).await?.0);
+        }
+        let mut catalog = catalog::catalog_for(
+            &mut *w.tx,
+            inv.group,
+            batch.alias,
+            None,
+            gateway::meter::spec(gateway::meter::CallOperation::Image),
         )
         .await?;
-        tx.commit().await?;
-        Ok(())
+        match &batch.source {
+            ImageSource::Provider {
+                provider, upstream, ..
+            } => {
+                if catalog
+                    .basis_name
+                    .as_deref()
+                    .is_some_and(|name| name != *upstream)
+                {
+                    return Err(Error::Denied);
+                }
+                catalog.require_provider(provider);
+                catalog::personalize(&mut *w.tx, &mut catalog, &inv, None, None).await?;
+            }
+            ImageSource::Local
+                if !matches!(
+                    catalog.route.platform,
+                    gateway::chat::Platform::Simulated | gateway::chat::Platform::Compatible
+                ) =>
+            {
+                return Err(Error::Denied);
+            }
+            ImageSource::Local => {}
+        }
+        let mut plan = catalog.into_plan(inv.clone(), false, 1, None)?;
+        for n in 0..batch.count {
+            inv.id = if n == 0 {
+                w.id
+            } else {
+                sqlx::query_scalar::<_, i64>("SELECT nextval('entity_id')")
+                    .fetch_one(&mut *w.tx)
+                    .await?
+            }
+            .try_into()?;
+            if !plan.set_image_id(inv.id) {
+                return Err(Error::Denied);
+            }
+            let Staged::Ready(lease, _) = stage(&mut w.tx, plan.attempt(None), None).await? else {
+                return Err(Error::Rate);
+            };
+            let result=match &batch.source {
+                ImageSource::Local=>sqlx::query("INSERT INTO image_jobs(call_id,batch_id,owner_id,grant_id,group_id,account_id,platform,expires_at,retain_until)
+                SELECT $1,$1,$2,$3,$4,$5,$6,clock_timestamp()+interval '2 seconds',clock_timestamp()+interval '1 day'
+                WHERE (SELECT count(*) FROM image_jobs WHERE owner_id=$2 AND state='queued')
+                    < (SELECT ceiling FROM capacity WHERE kind='user' AND resource_id=$2)
+                AND (SELECT count(*) FROM image_jobs WHERE capacity_owner(account_id)=capacity_owner($5) AND state='queued')
+                    < (SELECT ceiling FROM capacity WHERE kind='account' AND resource_id=capacity_owner($5))")
+                .bind(w.id).bind(inv.user.get()).bind(inv.grant.get()).bind(inv.group.get()).bind(lease.account.get()).bind(plan.route().platform.as_str())
+                .execute(&mut *w.tx).await?,
+                ImageSource::Provider{provider,protocol,upstream,sealed}=>sqlx::query("WITH expiry AS (
+                UPDATE calls SET expires_at=clock_timestamp()+interval '10 minutes' WHERE id=$1 RETURNING expires_at
+            ) INSERT INTO image_jobs(call_id,batch_id,owner_id,grant_id,group_id,account_id,platform,expires_at,retain_until,provider,upstream,authorization_generation,sealed,storage_profile,binding_id,protocol)
+              SELECT $1,$2,$3,$4,$5,$6,$11,e.expires_at,now()+make_interval(hours=>s.retention_hours),$7,$8,$9,$10,s.id,(SELECT binding_id FROM account_authorizations WHERE account_id=capacity_owner($6) AND generation=$9),$12
+              FROM expiry e CROSS JOIN image_stores s WHERE s.active
+              AND (SELECT count(*) FROM image_jobs WHERE owner_id=$3 AND state IN ('queued','sending'))<16
+              AND (SELECT count(*) FROM image_jobs WHERE capacity_owner(account_id)=capacity_owner($6) AND state IN ('queued','sending'))<64")
+              .bind(inv.id.get()).bind(w.id).bind(inv.user.get()).bind(inv.grant.get()).bind(inv.group.get()).bind(lease.account.get())
+              .bind(provider).bind(upstream).bind(plan.authorization(lease.account)).bind(sealed).bind(plan.route().platform.as_str()).bind(protocol).execute(&mut *w.tx).await?,
+            };
+            if result.rows_affected() != 1 {
+                return Err(Error::Rate);
+            }
+            slots::release(&mut w.tx, lease, false).await?;
+        }
+        Ok(w.commit_intent(&self.ordinary).await?.0)
+    }
+
+    async fn claim_image(&self) -> Result<Option<(CallId, Pending)>> {
+        let mut tx = self.ordinary.begin().await?;
+        let Some(job)=sqlx::query_as::<_,Pending>("SELECT j.call_id id,j.batch_id,j.account_id account,j.provider,c.model alias,j.upstream,j.sealed,coalesce(j.protocol,'images') protocol
+            FROM image_jobs j JOIN calls c ON c.id=j.call_id
+            WHERE j.provider IS NOT NULL AND j.state='queued' AND c.state='running' AND j.expires_at>clock_timestamp()
+            AND NOT EXISTS(SELECT FROM image_jobs s WHERE capacity_owner(s.account_id)=capacity_owner(j.account_id) AND s.state='sending')
+            ORDER BY j.call_id LIMIT 1 FOR UPDATE OF c SKIP LOCKED")
+            .fetch_optional(&mut *tx).await? else{return Ok(None)};
+        sqlx::query("SELECT 1 FROM accounts WHERE id=capacity_owner($1) FOR NO KEY UPDATE")
+            .bind(job.account)
+            .fetch_one(&mut *tx)
+            .await?;
+        let sent=sqlx::query("WITH dispatch AS (
+            UPDATE image_jobs SET state='sending',sealed=NULL,expires_at=clock_timestamp()+interval '150 seconds'
+            WHERE call_id=$1 AND state='queued' AND expires_at>clock_timestamp()
+              AND NOT EXISTS(SELECT FROM image_jobs WHERE capacity_owner(account_id)=capacity_owner($2) AND state='sending')
+            RETURNING expires_at
+        ) UPDATE calls SET expires_at=dispatch.expires_at FROM dispatch WHERE id=$1")
+            .bind(job.id).bind(job.account).execute(&mut *tx).await?;
+        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        Ok((sent.rows_affected() == 1).then_some((job.id.try_into()?, job)))
+    }
+
+    async fn submitted_batch(&self, call: CallId, remote: &str) -> Result<()> {
+        batch::bind(&self.ordinary, call, remote).await
+    }
+
+    async fn publish_image(
+        &self,
+        claim: ImageClaim,
+        result: std::result::Result<Vec<u8>, Failure>,
+    ) -> Result<()> {
+        let mut tx = self.settlement.begin().await?;
+        let id = match claim {
+            ImageClaim::Sending(call) | ImageClaim::Poll { call, .. } => call.get(),
+        };
+        let root = finish::Root::lock(&mut tx, id).await?;
+        let until = match claim {
+            ImageClaim::Sending(_) => None,
+            ImageClaim::Poll { until, .. } => Some(batch::time(until)?),
+        };
+        let poll: Option<Time> = sqlx::query_scalar(
+            "SELECT next_poll FROM batch_files WHERE call_id=$1 AND next_poll IS NOT NULL FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if poll != until {
+            return Err(Error::Stale);
+        }
+        let plan = MediaJobs::image_result(root.lease, result);
+        sqlx::query("UPDATE image_jobs SET state=$2,output=$3,expires_at=now(),retain_until=CASE WHEN platform='gemini' THEN now()+make_interval(hours=>(SELECT retention_hours FROM image_stores WHERE id=storage_profile)) ELSE retain_until END WHERE call_id=$1 AND state='sending' AND expires_at>clock_timestamp() AND ($4::timestamptz IS NULL OR $4>clock_timestamp()) RETURNING call_id")
+            .bind(id).bind(plan.state.name()).bind(plan.output).bind(until).fetch_optional(&mut *tx).await?.ok_or(Error::Stale)?;
+        self.commit_media(tx, &root, plan.finish).await
     }
 }
 
@@ -182,14 +205,13 @@ pub struct ImageEntry {
     pub model: String,
 }
 
-impl PgStore {
+impl PgMediaJobs {
     pub async fn batch(
         &self,
         inv: &Invocation,
         batch: i64,
-        action: jobs::ImageAction,
+        action: ImageAction,
     ) -> Result<Vec<Image>> {
-        use jobs::ImageAction;
         let mut tx = self.ordinary.begin().await?;
         let ids:Vec<i64>=sqlx::query_scalar("SELECT j.call_id FROM image_jobs j JOIN calls c ON c.id=j.call_id
             WHERE j.batch_id=$1 AND j.owner_id=$2 AND j.grant_id=$3 AND j.group_id=$4 AND j.retain_until>clock_timestamp()
@@ -200,20 +222,14 @@ impl PgStore {
         }
         let mut items = Vec::with_capacity(ids.len());
         for job in ids {
-            let item =
-                Image::load(&mut tx, inv, job, matches!(action, ImageAction::Content)).await?;
-            if matches!(action, ImageAction::Cancel) && item.state == "queued"
-                || matches!(action, ImageAction::Delete) && item.state == "completed"
-            {
-                items.push(Image::act(&mut tx, inv, job, action).await?)
-            } else {
-                items.push(item)
-            }
+            items.push(Image::act(&mut tx, inv, job, action, true).await?);
         }
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         Ok(items)
     }
+}
 
+impl PgStore {
     pub async fn owned_grant(
         &self,
         user: i64,
@@ -259,14 +275,8 @@ impl PgStore {
             .bind(user).bind(ip.to_canonical().to_string()).bind(batch).fetch_all(&self.ordinary).await?)
     }
 
-    pub async fn activate_store(
-        &self,
-        cmd: Command,
-        revision: i64,
-        name: &str,
-        hours: i32,
-    ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+    pub async fn activate_store(&self, cmd: Command, name: &str, hours: i32) -> Result<i64> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("LOCK TABLE image_stores IN SHARE ROW EXCLUSIVE MODE")
                 .execute(&mut *w.tx)
@@ -287,8 +297,8 @@ impl PgStore {
         w.commit().await
     }
 
-    pub async fn retire_store(&self, cmd: Command, revision: i64) -> Result<()> {
-        let mut w = self.begin_admin(cmd, revision).await?;
+    pub async fn retire_store(&self, cmd: Command) -> Result<()> {
+        let mut w = self.begin_admin(cmd).await?;
         if w.fresh {
             sqlx::query("LOCK TABLE image_stores IN SHARE ROW EXCLUSIVE MODE")
                 .execute(&mut *w.tx)

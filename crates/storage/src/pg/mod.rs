@@ -61,8 +61,9 @@ pub use finish::{PgRecovery, PgReview, PgSettlement};
 pub use identity::PgIdentity;
 pub use image_stores::PgImageStores;
 pub use ledger::PgAdjustments;
-pub use orders::PgOrders;
+pub use orders::{PgOrders, PgPayments};
 pub use production::PgMediaJobs;
+pub use refunds::PgRefunds;
 pub use runs::{PgAdmission, PgOutputBinding};
 pub use slots::PgLeases;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -70,10 +71,10 @@ use sqlx::{PgPool, Postgres, Transaction};
 pub use command::{Command, Operation};
 
 pub struct PgStore {
+    pub routes: proxies::ProxyRoutes,
     ordinary: PgPool,
     renewal: PgPool,
     settlement: PgPool,
-    callback: PgPool,
     recovery: PgPool,
 }
 type Tx<'a> = Transaction<'a, Postgres>;

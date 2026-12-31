@@ -33,24 +33,20 @@ pub struct Binding {
     pub tool: &'static str,
     pub access: Vec<u8>,
 }
-// command::begin locks the delegation and actor through commit, including on replay.
-tokio::task_local! {static TOOL:Binding;}
-pub async fn dispatch<T>(b: Binding, f: impl Future<Output = T>) -> T {
-    TOOL.scope(b, f).await
-}
-pub(super) async fn guard(tx: &mut Tx<'_>, command: &mut Command) -> Result<()> {
-    if let Ok((grant, session, tool, token)) =
-        TOOL.try_with(|b| (b.delegation, b.session.clone(), b.tool, b.access.clone()))
-    {
-        // A public client must not collide with a panel operation or another grant.
-        command.operation = format!("mcp/{grant}/{tool}/{}", command.operation);
-        sqlx::query("SELECT 1 FROM mcp_grants g JOIN users u ON u.id=g.user_id JOIN mcp_sessions s ON s.delegation=g.id
+/// Check the same delegation for a new write and for replay, holding it through commit.
+pub(super) async fn guard(tx: &mut Tx<'_>, actor: i64, binding: &Binding) -> Result<()> {
+    let Binding {
+        delegation,
+        access,
+        session,
+        tool,
+    } = binding;
+    sqlx::query("SELECT 1 FROM mcp_grants g JOIN users u ON u.id=g.user_id JOIN mcp_sessions s ON s.delegation=g.id
         WHERE g.id=$1 AND u.id=$2 AND u.enabled AND g.revision=u.revision AND u.password_generation=g.generation
          AND g.revoked_at IS NULL AND g.access_hash=$3 AND g.access_until>clock_timestamp() AND g.expires_at>clock_timestamp()
          AND $4=ANY(g.scopes) AND (u.admin OR NOT $5) AND s.digest=$6 AND s.ready AND s.expires_at>clock_timestamp() FOR SHARE")
-      .bind(grant).bind(command.actor).bind(token).bind(tool).bind(tool.starts_with("admin_")).bind(session)
+      .bind(delegation).bind(actor).bind(access).bind(tool).bind(tool.starts_with("admin_")).bind(session)
       .fetch_optional(&mut **tx).await?.ok_or(Error::Forbidden)?;
-    }
     Ok(())
 }
 impl PgStore {
