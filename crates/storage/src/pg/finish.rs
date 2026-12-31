@@ -4,7 +4,7 @@ use core_types::{AccountId, Amount, CallId};
 use gateway::chat::{Finish, Lease, Proof, ServiceTier, Usage};
 
 #[derive(sqlx::FromRow)]
-pub(super) struct Root {
+struct RootRow {
     usage_only: bool,
     dimension: String,
     user_id: i64,
@@ -14,7 +14,23 @@ pub(super) struct Root {
     attempt: i64,
     account_id: i64,
     #[sqlx(flatten)]
-    rate: catalog::Rate,
+    rate: catalog::RateRow,
+    multiplier: String,
+    units: Option<i64>,
+    bound: bool,
+    expired: bool,
+}
+
+pub(super) struct Root {
+    usage_only: bool,
+    dimension: String,
+    user_id: i64,
+    subscription_id: Option<i64>,
+    state: String,
+    generation: i64,
+    attempt: i64,
+    account_id: i64,
+    rate: ::ledger::Rate,
     multiplier: String,
     units: Option<i64>,
     bound: bool,
@@ -30,12 +46,29 @@ impl Root {
         }
     }
     pub(super) async fn lock(tx: &mut Tx<'_>, call: i64) -> Result<Self> {
-        Ok(sqlx::query_as("SELECT q.usage_only,c.dimension,q.subscription_id,c.user_id,c.state,c.generation,a.id attempt,a.account_id,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,array_append(p.factors,q.price_factor::text) factors,p.steps,
+        let row: RootRow = sqlx::query_as("SELECT q.usage_only,c.dimension,q.subscription_id,c.user_id,c.state,c.generation,a.id attempt,a.account_id,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,array_append(p.factors,q.price_factor::text) factors,p.steps,
             a.multiplier::text multiplier,c.units,
             c.output_attempt IS NOT NULL bound,c.expires_at<=clock_timestamp() expired
             FROM calls c JOIN attempts a ON a.call_id=c.id AND a.ordinal=c.generation
             JOIN quotes q ON q.id=c.id JOIN prices p ON p.id=q.price_id WHERE c.id=$1 FOR UPDATE OF c")
-            .bind(call).fetch_one(&mut **tx).await?)
+            .bind(call)
+            .fetch_one(&mut **tx)
+            .await?;
+        Ok(Self {
+            usage_only: row.usage_only,
+            dimension: row.dimension,
+            user_id: row.user_id,
+            subscription_id: row.subscription_id,
+            state: row.state,
+            generation: row.generation,
+            attempt: row.attempt,
+            account_id: row.account_id,
+            rate: row.rate.into(),
+            multiplier: row.multiplier,
+            units: row.units,
+            bound: row.bound,
+            expired: row.expired,
+        })
     }
     pub(super) fn lease(&self, id: i64) -> Result<Lease> {
         Ok(Lease {
@@ -140,7 +173,10 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
             {
                 return Err(Error::Invalid);
             }
-            let amount = root.rate.charge(n)?;
+            let amount = root
+                .rate
+                .charge(super::usage(n))
+                .map_err(|_| Error::Invalid)?;
             unhold(tx, id, root.user_id, Some(&numeric(&amount))).await?;
             if root.subscription_id.is_none() && !root.usage_only {
                 let debit = Amount::from_atoms(amount.currency().clone(), -amount.atoms())
@@ -150,7 +186,11 @@ pub(super) async fn apply(tx: &mut Tx<'_>, root: &Root, cmd: Finish, review: boo
             let mut cost_rate = root.rate.clone();
             cost_rate.factors.pop(); // Account costs exclude the member price override.
             cost_rate.factors.push(root.multiplier.clone());
-            spent = Some(numeric(&cost_rate.charge(n)?));
+            spent = Some(numeric(
+                &cost_rate
+                    .charge(super::usage(n))
+                    .map_err(|_| Error::Invalid)?,
+            ));
             billed = Some(if root.usage_only {
                 0.into()
             } else {
@@ -247,7 +287,7 @@ impl PgStore {
              FOR SHARE OF k,u,cfg,ag,a,root,p")
             .bind(id).bind(root.account_id).fetch_optional(&mut *tx).await?.ok_or(Error::Denied)?;
         slots::lock(&mut tx, root.user_id, &[root.account_id], true).await?;
-        let target = root.rate.maximum(units)?;
+        let target = root.rate.maximum(units).map_err(|_| Error::Invalid)?;
         let ok: bool = sqlx::query_scalar("SELECT adjust_hold($1,$2,NULL)")
             .bind(id)
             .bind(numeric(&target))

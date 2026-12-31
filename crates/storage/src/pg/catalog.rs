@@ -1,7 +1,7 @@
 use super::*;
 use ::ledger::Dimension;
 use core_types::{AccountId, Amount};
-use gateway::chat::{Invocation, Plan, Route, ServiceTier, Usage};
+use gateway::chat::{Invocation, Plan, Route};
 use pool::selection::{OptionState, Selection, select};
 
 #[derive(sqlx::FromRow)]
@@ -50,127 +50,46 @@ pub struct Change {
 }
 #[derive(Clone, sqlx::Type)]
 #[sqlx(type_name = "price_step")]
-pub struct PriceStep {
+pub struct PriceStepRow {
     pub units_from: i64,
     pub unit_price: String,
 }
 
 #[derive(sqlx::FromRow, Clone)]
-pub struct Rate {
+pub struct RateRow {
     pub unit: String,
     pub output_unit: Option<String>,
     pub cached_unit: Option<String>,
     pub flex_multiplier: Option<String>,
     pub denominator: i64,
     pub factors: Vec<String>,
-    pub steps: Vec<PriceStep>,
+    pub steps: Vec<PriceStepRow>,
 }
 
-impl Rate {
-    pub fn charge(&self, usage: Usage) -> Result<Amount> {
-        use ::ledger::charge::{scaled, usd, weighted};
-        let units = usage.total;
-        if usage.input.is_some_and(|n| n > units)
-            || usage.cache_written.is_some_and(|n| {
-                usage
-                    .input
-                    .is_none_or(|input| n > input.saturating_sub(usage.cached_input.unwrap_or(0)))
-            })
-            || usage
-                .cached_input
-                .is_some_and(|n| usage.input.is_none_or(|input| n > input))
-        {
-            return Err(Error::Invalid);
-        }
-        let unit = self
-            .steps
-            .iter()
-            .rev()
-            .find(|s| s.units_from <= i64::from(units))
-            .map_or(&self.unit, |step| &step.unit_price);
-        let price = usd(unit).map_err(|_| Error::Invalid)?;
-        let mut factors = self
-            .factors
-            .iter()
-            .map(|s| usd(s))
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|_| Error::Invalid)?;
-        if usage.tier == Some(ServiceTier::Flex)
-            && let Some(discount) = &self.flex_multiplier
-        {
-            factors.push(usd(discount).map_err(|_| Error::Invalid)?);
-        }
-        match &self.output_unit {
-            None => scaled(&price, units, self.denominator, &factors),
-            Some(output) => {
-                let input = usage.input.ok_or(Error::Invalid)?;
-                let output = usd(output).map_err(|_| Error::Invalid)?;
-                let cached = usage.cached_input.unwrap_or(0);
-                let cache_price = self
-                    .cached_unit
-                    .as_deref()
-                    .map(usd)
-                    .transpose()
-                    .map_err(|_| Error::Invalid)?;
-                weighted(
-                    &[
-                        (&price, input - cached),
-                        (cache_price.as_ref().unwrap_or(&price), cached),
-                        (&output, units - input),
-                    ],
-                    self.denominator,
-                    &factors,
-                )
-            }
-        }
-        .map_err(|_| Error::Invalid)
+impl RateRow {
+    pub(super) fn domain(&self) -> ::ledger::Rate {
+        self.clone().into()
     }
+}
 
-    // Reserve before any provider discount.
-    // Volume pricing applies one rate to the full quantity. With discounts
-    // the maximum can be immediately before a boundary, not at the bound.
-    pub fn maximum(&self, bound: u32) -> Result<Amount> {
-        // The prompt size is unknown at admission. For a linear split rate
-        // the maximum over all decompositions lies at one of the two ends.
-        let mut highest = self.charge(Usage {
-            cache_written: None,
-            cached_input: None,
-            tier: None,
-            total: bound,
-            input: Some(bound),
-        })?;
-        if self.output_unit.is_some() {
-            let output = self.charge(Usage {
-                cache_written: None,
-                cached_input: None,
-                tier: None,
-                total: bound,
-                input: Some(0),
-            })?;
-            if output.atoms() > highest.atoms() {
-                highest = output;
-            }
+impl From<RateRow> for ::ledger::Rate {
+    fn from(row: RateRow) -> Self {
+        Self {
+            unit: row.unit,
+            output_unit: row.output_unit,
+            cached_unit: row.cached_unit,
+            flex_multiplier: row.flex_multiplier,
+            denominator: row.denominator,
+            factors: row.factors,
+            steps: row
+                .steps
+                .into_iter()
+                .map(|step| ::ledger::PriceStep {
+                    units_from: step.units_from,
+                    unit_price: step.unit_price,
+                })
+                .collect(),
         }
-        for step in &self.steps {
-            if step.units_from > i64::from(bound) {
-                break;
-            }
-            let end = u32::try_from(step.units_from)
-                .map_err(|_| Error::Invalid)?
-                .checked_sub(1)
-                .ok_or(Error::Invalid)?;
-            let charge = self.charge(Usage {
-                cache_written: None,
-                cached_input: None,
-                tier: None,
-                total: end,
-                input: None,
-            })?;
-            if charge.atoms() > highest.atoms() {
-                highest = charge;
-            }
-        }
-        Ok(highest)
     }
 }
 
@@ -179,7 +98,7 @@ pub struct Price {
     pub basis_name: Option<String>,
     pub group: i64,
     pub model: String,
-    pub rate: Rate,
+    pub rate: ::ledger::Rate,
     pub source: String,
     pub dimension: String,
     pub from: Time,
@@ -231,7 +150,7 @@ pub struct Catalog {
     pub(super) margin: i32,
     authorizations: std::collections::BTreeMap<AccountId, (String, i64)>,
     pub route: Route,
-    pub rate: Rate,
+    pub rate: ::ledger::Rate,
     pub selection: Selection,
 }
 
@@ -427,6 +346,16 @@ impl PgStore {
     pub async fn add_price(&self, cmd: Command, revision: i64, price: Price) -> Result<i64> {
         let mut w = self.begin_admin(cmd, revision).await?;
         if w.fresh {
+            let steps: Vec<PriceStepRow> = price
+                .rate
+                .steps
+                .iter()
+                .cloned()
+                .map(|step| PriceStepRow {
+                    units_from: step.units_from,
+                    unit_price: step.unit_price,
+                })
+                .collect();
             sqlx::query("UPDATE groups SET revision=revision+1 WHERE id=$1")
                 .bind(price.group)
                 .execute(&mut *w.tx)
@@ -438,7 +367,7 @@ impl PgStore {
                 .bind(numeric(&::ledger::charge::usd(&price.rate.unit).map_err(|_|Error::Invalid)?))
                 .bind(price.from)
                 .bind(price.to)
-                .bind(price.rate.denominator).bind(price.rate.factors).bind(price.source).bind(price.dimension).bind(price.rate.steps).bind(price.rate.output_unit).bind(price.rate.flex_multiplier).bind(price.rate.cached_unit).bind(price.basis).bind(price.basis_name)
+                .bind(price.rate.denominator).bind(price.rate.factors).bind(price.source).bind(price.dimension).bind(steps).bind(price.rate.output_unit).bind(price.rate.flex_multiplier).bind(price.rate.cached_unit).bind(price.basis).bind(price.basis_name)
                 .execute(&mut *w.tx)
                 .await?;
         }
@@ -493,7 +422,7 @@ impl PgStore {
             margin: i32,
             cost: String,
             #[sqlx(flatten)]
-            rate: Rate,
+            rate: RateRow,
             id: i64,
             enabled: bool,
             provider: Option<String>,
@@ -556,7 +485,7 @@ impl PgStore {
                 price_id: info.price.try_into()?,
                 dimension,
             },
-            rate: info.rate.clone(),
+            rate: info.rate.clone().into(),
             selection: select(&mut options, None),
         })
     }

@@ -89,7 +89,8 @@ pub fn reserve(snapshot: &Entitlements, demand: Demand) -> Result<HoldPlan, Limi
                 return Err(Limit::MissingEntitlement);
             }
         }
-        Funding::MeterOnly if demand.required.atoms() != 0 => return Err(Limit::InvalidAmount),
+        // Meter-only calls still occupy the configured quota windows. They
+        // simply have no wallet or subscription source to debit.
         Funding::MeterOnly => {}
     }
     let mut lines = Vec::new();

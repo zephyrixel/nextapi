@@ -3,6 +3,7 @@ pub mod affiliates;
 pub mod audit;
 pub mod batch;
 pub mod catalog;
+mod command;
 pub mod community;
 mod connections;
 pub mod control;
@@ -54,6 +55,8 @@ use StorageError as Error;
 pub use connections::PgStorage;
 pub use image_stores::PgImageStores;
 use sqlx::{PgPool, Postgres, Transaction};
+
+pub use command::Command;
 
 pub struct PgStore {
     ordinary: PgPool,
@@ -118,106 +121,19 @@ pub fn numeric(amount: &core_types::Amount) -> sqlx::types::BigDecimal {
     sqlx::types::BigDecimal::new(amount.atoms().into(), core_types::Amount::SCALE)
 }
 
+pub(super) fn usage(value: gateway::chat::Usage) -> ::ledger::Usage {
+    ::ledger::Usage {
+        tier: value.tier.map(|tier| tier.as_str().to_owned()),
+        total: value.total,
+        input: value.input,
+        cached_input: value.cached_input,
+        cache_written: value.cache_written,
+    }
+}
+
 impl PgStore {
     pub async fn ping(&self) -> Result<()> {
         sqlx::query("SELECT 1").execute(&self.ordinary).await?;
         Ok(())
-    }
-}
-
-// A command and its result reference commit together. A competing insert waits
-// for the first writer before the separate fingerprint read.
-pub struct Command {
-    pub actor: i64,
-    pub action: &'static str,
-    pub operation: String,
-    pub digest: Vec<u8>,
-    pub target: Option<i64>,
-}
-
-impl Command {
-    async fn result<'a>(&self, db: impl sqlx::PgExecutor<'a>) -> Result<Option<i64>> {
-        let row: Option<(i64, bool)> = sqlx::query_as(
-            "SELECT result_id,fingerprint=$4 FROM operations
-             WHERE principal_id=$1 AND operation=$2 AND operation_id=$3",
-        )
-        .bind(self.actor)
-        .bind(self.action)
-        .bind(&self.operation)
-        .bind(&self.digest)
-        .fetch_optional(db)
-        .await?;
-        match row {
-            Some((_, false)) => Err(Error::Conflict),
-            Some((id, true)) => Ok(Some(id)),
-            None => Ok(None),
-        }
-    }
-}
-
-struct Write<'a> {
-    tx: Tx<'a>,
-    id: i64,
-    fresh: bool,
-    command: Command,
-}
-
-impl PgStore {
-    // Skip external preflight on a committed retry. begin still arbitrates
-    // concurrent writers after preflight, without holding locks over the network.
-    pub async fn replay(&self, command: &Command) -> Result<Option<i64>> {
-        command.result(&self.ordinary).await
-    }
-
-    // A session snapshot can become stale while an operation waits on
-    // another writer. Hold the admin revision until this command commits.
-    async fn begin_admin(&self, command: Command, revision: i64) -> Result<Write<'static>> {
-        let mut write = self.begin(command).await?;
-        sqlx::query(
-            "SELECT 1 FROM users WHERE id=$1 AND (admin OR $3=ANY(scopes)) AND enabled AND revision=$2 FOR SHARE",
-        )
-        .bind(write.command.actor)
-        .bind(revision).bind(write.command.action)
-        .fetch_optional(&mut *write.tx)
-        .await?
-        .ok_or(Error::Stale)?;
-        Ok(write)
-    }
-
-    async fn begin(&self, mut command: Command) -> Result<Write<'static>> {
-        let mut tx = self.ordinary.begin().await?;
-        mcp::guard(&mut tx, &mut command).await?;
-        let inserted:Option<i64>=sqlx::query_scalar("INSERT INTO operations(principal_id,operation,operation_id,fingerprint,result_id)
-            VALUES($1,$2,$3,$4,coalesce($5,nextval('entity_id'))) ON CONFLICT DO NOTHING RETURNING result_id")
-            .bind(command.actor).bind(command.action).bind(&command.operation).bind(&command.digest).bind(command.target)
-            .fetch_optional(&mut *tx).await?;
-        let id = match inserted {
-            Some(id) => id,
-            None => command.result(&mut *tx).await?.ok_or(Error::Conflict)?,
-        };
-        Ok(Write {
-            tx,
-            id,
-            fresh: inserted.is_some(),
-            command,
-        })
-    }
-}
-
-impl Write<'_> {
-    async fn commit(mut self) -> Result<i64> {
-        if self.fresh {
-            sqlx::query(
-                "WITH a AS (INSERT INTO audit(actor,action,subject) VALUES($1,$2,$3) RETURNING id)
-                INSERT INTO outbox(source,kind) SELECT id,'changed' FROM a",
-            )
-            .bind(self.command.actor)
-            .bind(self.command.action)
-            .bind(self.id)
-            .execute(&mut *self.tx)
-            .await?;
-        }
-        self.tx.commit().await.map_err(|_| Error::CommitUnknown)?;
-        Ok(self.id)
     }
 }

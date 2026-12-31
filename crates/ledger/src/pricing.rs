@@ -2,6 +2,143 @@ use crate::{Dimension, Funding, Meter, Unit, WindowRef};
 use core_types::{Amount, Currency, GroupId, InstantUtc, Period};
 use std::num::NonZeroU64;
 
+/// A provider-independent usage snapshot used by the frozen rate model.
+/// Storage and transport crates convert their wire types at the boundary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Usage {
+    pub tier: Option<String>,
+    pub total: u32,
+    pub input: Option<u32>,
+    pub cached_input: Option<u32>,
+    pub cache_written: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriceStep {
+    pub units_from: i64,
+    pub unit_price: String,
+}
+
+/// The complete customer rate. It is pure domain data. SQL rows are decoded
+/// by storage and converted to this type before any price decision is made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rate {
+    pub unit: String,
+    pub output_unit: Option<String>,
+    pub cached_unit: Option<String>,
+    pub flex_multiplier: Option<String>,
+    pub denominator: i64,
+    pub factors: Vec<String>,
+    pub steps: Vec<PriceStep>,
+}
+
+impl Rate {
+    pub fn charge(&self, usage: Usage) -> Result<Amount, PricingError> {
+        use crate::charge::{scaled, usd, weighted};
+
+        let units = usage.total;
+        if usage.input.is_some_and(|n| n > units)
+            || usage.cache_written.is_some_and(|n| {
+                usage
+                    .input
+                    .is_none_or(|input| n > input.saturating_sub(usage.cached_input.unwrap_or(0)))
+            })
+            || usage
+                .cached_input
+                .is_some_and(|n| usage.input.is_none_or(|input| n > input))
+        {
+            return Err(PricingError::InvalidRule);
+        }
+        let unit = self
+            .steps
+            .iter()
+            .rev()
+            .find(|s| s.units_from <= i64::from(units))
+            .map_or(&self.unit, |step| &step.unit_price);
+        let price = usd(unit).map_err(|_| PricingError::InvalidRule)?;
+        let mut factors = self
+            .factors
+            .iter()
+            .map(|s| usd(s))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| PricingError::InvalidRule)?;
+        if usage.tier.as_deref() == Some("flex")
+            && let Some(discount) = &self.flex_multiplier
+        {
+            factors.push(usd(discount).map_err(|_| PricingError::InvalidRule)?);
+        }
+        match &self.output_unit {
+            None => scaled(&price, units, self.denominator, &factors),
+            Some(output) => {
+                let input = usage.input.ok_or(PricingError::InvalidRule)?;
+                let output = usd(output).map_err(|_| PricingError::InvalidRule)?;
+                let cached = usage.cached_input.unwrap_or(0);
+                let cache_price = self
+                    .cached_unit
+                    .as_deref()
+                    .map(usd)
+                    .transpose()
+                    .map_err(|_| PricingError::InvalidRule)?;
+                weighted(
+                    &[
+                        (&price, input - cached),
+                        (cache_price.as_ref().unwrap_or(&price), cached),
+                        (&output, units - input),
+                    ],
+                    self.denominator,
+                    &factors,
+                )
+            }
+        }
+        .map_err(|_| PricingError::Overflow)
+    }
+
+    /// The largest frozen amount that can be incurred by the admission bound.
+    /// Every tier boundary is checked because a discount can make the maximum
+    /// occur immediately before a step.
+    pub fn maximum(&self, bound: u32) -> Result<Amount, PricingError> {
+        let mut highest = self.charge(Usage {
+            tier: None,
+            total: bound,
+            input: Some(bound),
+            cached_input: None,
+            cache_written: None,
+        })?;
+        if self.output_unit.is_some() {
+            let output = self.charge(Usage {
+                tier: None,
+                total: bound,
+                input: Some(0),
+                cached_input: None,
+                cache_written: None,
+            })?;
+            if output.atoms() > highest.atoms() {
+                highest = output;
+            }
+        }
+        for step in &self.steps {
+            if step.units_from > i64::from(bound) {
+                break;
+            }
+            let end = u32::try_from(step.units_from)
+                .map_err(|_| PricingError::InvalidRule)?
+                .checked_sub(1)
+                .ok_or(PricingError::InvalidRule)?;
+            let charge = self.charge(Usage {
+                tier: None,
+                total: end,
+                input: None,
+                cached_input: None,
+                cache_written: None,
+            })?;
+            if charge.atoms() > highest.atoms() {
+                highest = charge;
+            }
+        }
+        Ok(highest)
+    }
+}
+
 /// Exact ratio before quantization to ledger units.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ratio {

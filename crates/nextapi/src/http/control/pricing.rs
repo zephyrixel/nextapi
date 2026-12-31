@@ -88,12 +88,12 @@ pub async fn create_price(
             return Err(ErrorCode::InvalidInput);
         }
         previous = start;
-        steps.push(storage::pg::catalog::PriceStep {
+        steps.push(ledger::PriceStep {
             units_from: start,
             unit_price: step.unit_price,
         });
     }
-    let rate = storage::pg::catalog::Rate {
+    let rate = ledger::Rate {
         steps,
         unit: body.price.amount,
         output_unit: body.output_unit_price,
@@ -107,7 +107,8 @@ pub async fn create_price(
             "images" | "search_success" => 1,
             "cache_storage" => 3600,
             _ => 30,
-        })?
+        })
+        .map_err(|_| ErrorCode::InvalidInput)?
         .atoms()
         <= 0
     {
@@ -358,8 +359,22 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
         Some(ledger::charge::usd("0").map_err(|_| ErrorCode::InvalidInput)?)
     } else {
         match usage {
-            Some(usage) => Some(customer_rate.charge(usage)?),
-            None if c.rate.output_unit.is_none() => Some(customer_rate.maximum(1)?),
+            Some(usage) => Some(
+                customer_rate
+                    .charge(ledger::Usage {
+                        tier: usage.tier.map(|tier| tier.as_str().to_owned()),
+                        total: usage.total,
+                        input: usage.input,
+                        cached_input: usage.cached_input,
+                        cache_written: usage.cache_written,
+                    })
+                    .map_err(|_| ErrorCode::InvalidInput)?,
+            ),
+            None if c.rate.output_unit.is_none() => Some(
+                customer_rate
+                    .maximum(1)
+                    .map_err(|_| ErrorCode::InvalidInput)?,
+            ),
             None => None,
         }
     };
@@ -367,8 +382,16 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
         let mut costs = c.rate.clone();
         costs.factors.push(factor);
         let cost = match usage {
-            Some(u) => costs.charge(u)?,
-            None => costs.maximum(1)?,
+            Some(u) => costs
+                .charge(ledger::Usage {
+                    tier: u.tier.map(|tier| tier.as_str().to_owned()),
+                    total: u.total,
+                    input: u.input,
+                    cached_input: u.cached_input,
+                    cache_written: u.cache_written,
+                })
+                .map_err(|_| ErrorCode::InvalidInput)?,
+            None => costs.maximum(1).map_err(|_| ErrorCode::InvalidInput)?,
         };
         let margin = core_types::Amount::from_atoms(
             amount.currency().clone(),
