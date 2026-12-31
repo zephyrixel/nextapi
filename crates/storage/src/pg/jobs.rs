@@ -93,11 +93,11 @@ impl Image {
                     tx,
                     &root,
                     Finish {
-                        lease: root.lease(job)?,
+                        lease: root.lease,
                         proof: Proof::Rejected,
                         cause: "cancelled",
                     },
-                    false,
+                    gateway::FinishSource::Attempt,
                 )
                 .await?;
                 image.state = "cancelled".into();
@@ -158,12 +158,29 @@ pub enum ImageAction {
     Delete,
 }
 
-pub(super) async fn complete(tx: &mut Tx<'_>, root: &finish::Root, id: i64) -> Result<()> {
-    if let Some(state)=sqlx::query_scalar::<_,String>("UPDATE image_jobs SET state=CASE state WHEN 'queued' THEN 'failed' ELSE 'review' END,sealed=NULL
-            WHERE call_id=$1 AND provider IS NOT NULL AND state IN ('queued','sending') AND expires_at<=clock_timestamp() RETURNING state")
-            .bind(id).fetch_optional(&mut **tx).await?{
-        let proof=if state=="failed"{Proof::NotSent}else{Proof::Unknown};
-        return finish::apply(tx,root,Finish{lease:root.lease(id)?,proof,cause:"image_expired"},false).await;
+pub(super) async fn complete(tx: &mut Tx<'_>, root: &finish::Root) -> Result<()> {
+    let id = root.lease.call.get();
+    let expired = sqlx::query_scalar::<_, String>(
+        "UPDATE image_jobs SET state=CASE state WHEN 'queued' THEN 'failed' ELSE 'review' END,sealed=NULL
+         WHERE call_id=$1 AND provider IS NOT NULL AND state IN ('queued','sending')
+           AND expires_at<=clock_timestamp() RETURNING state"
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some(state) = expired {
+        let proof = if state == "failed" {
+            Proof::NotSent
+        } else {
+            Proof::Unknown
+        };
+        let cmd = Finish {
+            lease: root.lease,
+            proof,
+            cause: "image_expired",
+        };
+        finish::apply(tx, root, cmd, gateway::FinishSource::Attempt).await?;
+        return Ok(());
     }
     // Static test card. No prompt, foreign links or active content.
     const CARD:&[u8]=br##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" fill="#172554"/><circle cx="32" cy="32" r="19" fill="#5eead4"/></svg>"##;
@@ -180,7 +197,7 @@ pub(super) async fn complete(tx: &mut Tx<'_>, root: &finish::Root, id: i64) -> R
             tx,
             root,
             Finish {
-                lease: root.lease(id)?,
+                lease: root.lease,
                 proof: Proof::Complete(gateway::chat::Usage {
                     cache_written: None,
                     cached_input: None,
@@ -190,7 +207,7 @@ pub(super) async fn complete(tx: &mut Tx<'_>, root: &finish::Root, id: i64) -> R
                 }),
                 cause: "image_produced",
             },
-            false,
+            gateway::FinishSource::Attempt,
         )
         .await?;
     }

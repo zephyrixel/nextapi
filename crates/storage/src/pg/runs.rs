@@ -1,6 +1,6 @@
 use super::*;
-use ::ledger::Dimension;
-use core_types::{AccountId, CallId, GrantId, GroupId, InstantUtc, Period, SubscriptionId, UserId};
+use ::ledger::{Dimension, FundingMode, HoldChange, HoldPlan};
+use core_types::{AccountId, CallId, GrantId, GroupId, UserId};
 use gateway::chat::{Invocation, Lease, Permit, Plan, Start};
 use sqlx::Connection;
 use tokio::time::Instant;
@@ -37,9 +37,7 @@ struct Checked {
 
 impl Checked {
     fn frozen_rate(&self) -> ::ledger::Rate {
-        let mut rate = self.rate.domain();
-        rate.factors.push(self.price_factor.clone());
-        rate
+        self.rate.domain().with_factor(&self.price_factor)
     }
 }
 
@@ -92,10 +90,10 @@ async fn reserve(
     checked: &Checked,
     until: Time,
     account: AccountId,
-    hold: &::ledger::HoldPlan,
+    hold: HoldPlan,
 ) -> Result<()> {
     let i = plan.invocation();
-    let held = numeric(&hold.additional);
+    let held = numeric(&hold.target);
     // A denied reservation returns no row, so no quote or hold can be
     // created. Returning Denied rolls back all partial debits and RPM.
     let lines = sqlx::query(include_str!("reserve.sql"))
@@ -122,7 +120,7 @@ async fn reserve(
         .bind(&checked.price_factor)
         .bind(i.revision)
         .bind(plan.affinity())
-        .bind(checked.usage_only)
+        .bind(hold.funding == FundingMode::MeterOnly)
         .bind(checked.tariff_revision)
         .bind(checked.enforce_grant_window)
         .fetch_optional(&mut **tx)
@@ -133,241 +131,26 @@ async fn reserve(
     Ok(())
 }
 
-#[derive(sqlx::FromRow)]
-struct WindowFact {
-    scope_kind: String,
-    scope_id: i64,
-    dimension: String,
-    generation: i64,
-    starts_at: Time,
-    ends_at: Option<Time>,
-    timezone: String,
-    anchor: Time,
-    ceiling: String,
-    used: String,
-    held: String,
-}
-
-#[derive(sqlx::FromRow)]
-struct SubscriptionFact {
-    id: i64,
-    user_id: i64,
-    group_id: i64,
-    generation: i64,
-    timezone: String,
-    anchor: Time,
-    starts_at: Time,
-    valid_until: Time,
-}
-
-fn instant(value: Time) -> Result<InstantUtc> {
-    InstantUtc::from_micros(value.timestamp_micros()).map_err(|_| Error::Invalid)
-}
-
-fn amount(value: &str) -> Result<core_types::Amount> {
-    ::ledger::charge::usd(value).map_err(|_| Error::Invalid)
-}
-
-fn window_kind(row: &WindowFact) -> Result<::ledger::WindowKind> {
-    let Some(end) = row.ends_at else {
-        return Ok(::ledger::WindowKind::Lifetime);
-    };
-    let hours = (end - row.starts_at).num_hours();
-    Ok(match hours {
-        24 => ::ledger::WindowKind::CalendarDay,
-        168 => ::ledger::WindowKind::SevenDays,
-        720 | 744 => ::ledger::WindowKind::ThirtyDays,
-        _ => ::ledger::WindowKind::Lifetime,
-    })
-}
-
-fn quota_dimension(row: &WindowFact) -> Result<::ledger::QuotaDimension> {
-    Ok(match row.dimension.as_str() {
-        "charge" | "customer_charge" => ::ledger::QuotaDimension::CustomerCharge,
-        "platform_charge" => ::ledger::QuotaDimension::PlatformCharge,
-        "cost" | "account_cost" => ::ledger::QuotaDimension::AccountCost,
-        _ => return Err(Error::Invalid),
-    })
-}
-
-fn subject(row: &WindowFact) -> Result<::ledger::Subject> {
-    Ok(match row.scope_kind.as_str() {
-        "invocation" => ::ledger::Subject::Invocation(GrantId::try_from(row.scope_id)?),
-        "subscription" => ::ledger::Subject::Subscription(SubscriptionId::try_from(row.scope_id)?),
-        "account" => ::ledger::Subject::Account(AccountId::try_from(row.scope_id)?),
-        "platform" => ::ledger::Subject::Platform(row.scope_id.to_string()),
-        _ => return Err(Error::Invalid),
-    })
-}
-
-async fn hold_plan(
+/// Caller has locked the call and policy roots. The database locks and
+/// adjusts the original lines, including when only the account changes.
+pub(super) async fn adjust_hold(
     tx: &mut Tx<'_>,
-    plan: &Plan,
-    checked: &Checked,
-    account: AccountId,
-) -> Result<::ledger::HoldPlan> {
-    let i = plan.invocation();
-    let mut required = checked
-        .frozen_rate()
-        .maximum(plan.bound())
-        .map_err(|_| Error::Invalid)?;
-    // Reads and deletes have zero token-seconds, but still need a positive
-    // provisional hold so the call remains represented in the ledger.
-    if required.atoms() == 0 && plan.route().dimension == Dimension::CacheStorage {
-        required = core_types::Amount::from_atoms(required.currency().clone(), 1)
-            .map_err(|_| Error::Invalid)?;
-    }
-
-    // Match reserve_funds' lock order. Usage-only calls have no wallet or
-    // subscription and proceed directly to the hard-window probe.
-    let wallet = if checked.usage_only {
-        None
-    } else {
-        let row: Option<(String, String)> = sqlx::query_as(
-            "SELECT booked::text,held::text FROM wallets WHERE owner_id=$1 FOR UPDATE",
-        )
-        .bind(i.user.get())
-        .fetch_optional(&mut **tx)
-        .await?;
-        row.map(|(balance, held)| {
-            Ok::<::ledger::Wallet, Error>(::ledger::Wallet {
-                owner: i.user,
-                balance: amount(&balance)?,
-                held: amount(&held)?,
-                revision: 0,
-            })
-        })
-        .transpose()?
-    };
-    let subscription: Option<SubscriptionFact> = if checked.usage_only {
-        None
-    } else {
-        sqlx::query_as(
-            "SELECT s.id,s.user_id,s.group_id,s.generation,s.timezone,s.anchor,
-                    p.starts_at,s.valid_until
-             FROM subscriptions s
-             JOIN subscription_periods p ON p.subscription_id=s.id AND p.generation=s.generation
-             WHERE s.user_id=$1 AND s.group_id=$2 AND s.revoked_at IS NULL
-               AND s.valid_until>clock_timestamp()
-             FOR UPDATE OF s,p",
-        )
-        .bind(i.user.get())
-        .bind(i.group.get())
-        .fetch_optional(&mut **tx)
-        .await?
-    };
-
-    let mut ids = if let Some(subscription) = &subscription {
-        sqlx::query_scalar(
-            "SELECT id FROM quota_windows
-             WHERE scope_kind='subscription' AND scope_id=$1
-               AND starts_at<=clock_timestamp() AND clock_timestamp()<ends_at
-             ORDER BY id",
-        )
-        .bind(subscription.id)
-        .fetch_all(&mut **tx)
-        .await?
-    } else {
-        Vec::new()
-    };
-    // hard_windows is a fact-producing query. It may create the current
-    // window, but remains inside this transaction and is rolled back on deny.
-    let hard: Vec<i64> = sqlx::query_scalar("SELECT hard_windows($1,$2,$3)")
-        .bind(checked.enforce_grant_window.then_some(i.grant.get()))
-        .bind(i.group.get())
-        .bind(account.get())
+    id: CallId,
+    rate: &::ledger::Rate,
+    bound: u32,
+    change: HoldChange,
+) -> Result<()> {
+    let plan = ::ledger::change_hold(rate, bound, change).map_err(|_| Error::Invalid)?;
+    let applied: bool = sqlx::query_scalar("SELECT adjust_hold($1,$2,$3)")
+        .bind(id.get())
+        .bind(numeric(&plan.target))
+        .bind(plan.replacement.map(AccountId::get))
         .fetch_one(&mut **tx)
         .await?;
-    ids.extend(hard);
-    if let Some(window) = checked.window_id {
-        ids.push(window);
+    if !applied {
+        return Err(Error::Denied);
     }
-    ids.sort_unstable();
-    ids.dedup();
-
-    let rows: Vec<WindowFact> = sqlx::query_as(
-        "SELECT scope_kind,scope_id,dimension,generation,starts_at,ends_at,timezone,anchor,
-                ceiling::text,used::text,held::text
-         FROM quota_windows WHERE id=ANY($1::bigint[]) ORDER BY id FOR UPDATE",
-    )
-    .bind(&ids)
-    .fetch_all(&mut **tx)
-    .await?;
-    let at = instant(
-        sqlx::query_scalar::<_, Time>("SELECT clock_timestamp()")
-            .fetch_one(&mut **tx)
-            .await?,
-    )?;
-    let windows = rows
-        .iter()
-        .map(|row| {
-            let start = instant(row.starts_at)?;
-            let end = row.ends_at.map(instant).transpose()?.unwrap_or_else(|| {
-                // SQL NULL means a lifetime window. The snapshot only needs
-                // a finite domain period that contains its sampled instant.
-                InstantUtc::from_micros(at.as_micros().saturating_add(1)).unwrap_or(at)
-            });
-            Ok(::ledger::Window {
-                reference: ::ledger::WindowRef {
-                    subject: subject(row)?,
-                    dimension: quota_dimension(row)?,
-                    kind: window_kind(row)?,
-                    start,
-                    generation: u64::try_from(row.generation).map_err(|_| Error::Invalid)?,
-                },
-                timezone: row.timezone.clone(),
-                anchor: instant(row.anchor)?,
-                valid: Period::new(start, end).map_err(|_| Error::Invalid)?,
-                limit: amount(&row.ceiling)?,
-                used: amount(&row.used)?,
-                held: amount(&row.held)?,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    let subscription_domain = subscription
-        .as_ref()
-        .map(|value| -> Result<::ledger::Subscription> {
-            Ok(::ledger::Subscription {
-                root: SubscriptionId::try_from(value.id)?,
-                user: UserId::try_from(value.user_id)?,
-                group: GroupId::try_from(value.group_id)?,
-                valid: Period::new(instant(value.starts_at)?, instant(value.valid_until)?)
-                    .map_err(|_| Error::Invalid)?,
-                timezone: value.timezone.clone(),
-                anchor: instant(value.anchor)?,
-                generation: u64::try_from(value.generation).map_err(|_| Error::Invalid)?,
-            })
-        })
-        .transpose()?;
-    let funding = match subscription_domain.as_ref() {
-        Some(subscription) => ::ledger::Funding::Subscription {
-            user: subscription.user,
-            group: subscription.group,
-            root: subscription.root,
-        },
-        None if checked.usage_only => ::ledger::Funding::MeterOnly,
-        None => ::ledger::Funding::Wallet(i.user),
-    };
-    let references = windows
-        .iter()
-        .map(|window| window.reference.clone())
-        .collect();
-    ::ledger::reserve(
-        &::ledger::Entitlements {
-            at,
-            wallet,
-            subscription: subscription_domain,
-            windows,
-        },
-        ::ledger::Demand {
-            funding,
-            required,
-            already_held: amount("0")?,
-            windows: references,
-        },
-    )
-    .map_err(|_| Error::Denied)
+    Ok(())
 }
 
 impl PgStore {
@@ -554,24 +337,18 @@ impl PgStore {
             generation: if previous.is_some() { 2 } else { 1 },
             account,
         };
+        let rate = checked.frozen_rate();
         if previous.is_none() {
-            let hold = hold_plan(tx, plan, &checked, account).await?;
-            reserve(tx, plan, &checked, until, account, &hold).await?;
+            let funding = if checked.usage_only {
+                FundingMode::MeterOnly
+            } else {
+                FundingMode::Billable
+            };
+            let hold = ::ledger::reserve(&rate, plan.bound(), &plan.route().dimension, funding)
+                .map_err(|_| Error::Invalid)?;
+            reserve(tx, plan, &checked, until, account, hold).await?;
         } else {
-            let switched: bool = sqlx::query_scalar("SELECT adjust_hold($1,$2,$3)")
-                .bind(id)
-                .bind(numeric(
-                    &checked
-                        .frozen_rate()
-                        .maximum(plan.bound())
-                        .map_err(|_| Error::Invalid)?,
-                ))
-                .bind(account.get())
-                .fetch_one(&mut **tx)
-                .await?;
-            if !switched {
-                return Err(Error::Denied);
-            }
+            adjust_hold(tx, i.id, &rate, plan.bound(), HoldChange::Replace(account)).await?;
             sqlx::query("UPDATE calls SET generation=$2,state='running',expires_at=$3 WHERE id=$1")
                 .bind(id)
                 .bind(lease.generation)

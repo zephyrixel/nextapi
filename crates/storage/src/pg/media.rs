@@ -161,11 +161,11 @@ impl PgStore {
             &mut tx,
             &root,
             Finish {
-                lease: root.lease(id)?,
+                lease: root.lease,
                 proof,
                 cause,
             },
-            false,
+            gateway::FinishSource::Attempt,
         )
         .await?;
         tx.commit().await?;

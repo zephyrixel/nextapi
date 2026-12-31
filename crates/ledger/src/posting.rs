@@ -1,4 +1,6 @@
-use crate::{Meter, Quote, WindowRef};
+mod call;
+pub use call::*;
+
 use core_types::{
     Amount, AttemptId, CallId, GroupId, InstantUtc, ItemId, OrderId, RefundId, SettlementId, UserId,
 };
@@ -80,17 +82,10 @@ pub struct Entry {
     pub original: Option<SettlementId>,
 }
 
-pub struct WindowDelta {
-    pub window: WindowRef,
-    pub used: Amount,
-    pub held: Amount,
-}
-
-pub struct PostingPlan {
+/// Entitlement grants and recoveries never finalize a call's hold.
+pub struct BenefitPlan {
     pub entries: Vec<Entry>,
-    pub windows: Vec<WindowDelta>,
-    pub rounding_difference: Option<Amount>,
-    pub benefit: Option<Benefit>,
+    pub benefit: Benefit,
     pub source: Option<GrantSource>,
 }
 
@@ -152,69 +147,6 @@ pub enum LedgerError {
     CommitUnknown,
 }
 
-pub fn settle(quote: &Quote, meter: &Meter) -> Result<PostingPlan, ReviewReason> {
-    use crate::{Completeness, Funding, ModelBasis};
-    match meter.completeness {
-        Completeness::Complete => {}
-        Completeness::Missing(_) => return Err(ReviewReason::IncompleteMeter),
-        Completeness::Conflicting => return Err(ReviewReason::ConflictingEvidence),
-    }
-    let rule = if matches!(quote.rule.basis, ModelBasis::Response) {
-        let model = meter
-            .response_model
-            .as_ref()
-            .ok_or(ReviewReason::UnexpectedModel)?;
-        quote
-            .allowed_responses
-            .iter()
-            .find(|r| r.model == *model)
-            .ok_or(ReviewReason::UnexpectedModel)?
-    } else {
-        &quote.rule
-    };
-    if meter.confirmed_tier != rule.tier {
-        return Err(ReviewReason::ConflictingEvidence);
-    }
-    let amount = rule.amount(meter).map_err(|err| match err {
-        crate::PricingError::Overflow => ReviewReason::Overflow,
-        _ => ReviewReason::ConflictingEvidence,
-    })?;
-    if amount.atoms() > quote.ceiling.atoms()
-        && (!quote.windows.is_empty() || matches!(rule.basis, ModelBasis::Response))
-    {
-        return Err(ReviewReason::HardCap);
-    }
-    let debit = |value: &Amount| {
-        Amount::from_atoms(value.currency().clone(), -value.atoms())
-            .map_err(|_| ReviewReason::Overflow)
-    };
-    let mut entries = Vec::new();
-    if matches!(quote.funding, Funding::Wallet(_)) {
-        entries.push(Entry {
-            kind: FeeKind::Consumption,
-            amount: debit(&amount)?,
-            original: None,
-        })
-    }
-    let held = debit(&quote.ceiling)?;
-    let windows = quote
-        .windows
-        .iter()
-        .map(|window| WindowDelta {
-            window: window.clone(),
-            used: amount.clone(),
-            held: held.clone(),
-        })
-        .collect();
-    Ok(PostingPlan {
-        entries,
-        windows,
-        rounding_difference: None,
-        benefit: None,
-        source: None,
-    })
-}
-
 impl Benefit {
     fn money(&self) -> Option<(&Amount, FeeKind)> {
         Some(match self {
@@ -228,7 +160,7 @@ impl Benefit {
     }
 }
 
-pub fn grant(source: GrantSource, benefit: Benefit) -> Result<PostingPlan, GrantError> {
+pub fn grant(source: GrantSource, benefit: Benefit) -> Result<BenefitPlan, GrantError> {
     let allowed = matches!(
         (&source, &benefit),
         (
@@ -260,11 +192,9 @@ pub fn grant(source: GrantSource, benefit: Benefit) -> Result<PostingPlan, Grant
     } else if matches!(benefit, Benefit::Subscription { days: 0, .. }) {
         return Err(GrantError::InvalidBenefit);
     }
-    Ok(PostingPlan {
+    Ok(BenefitPlan {
         entries,
-        windows: vec![],
-        rounding_difference: None,
-        benefit: Some(benefit),
+        benefit,
         source: Some(source),
     })
 }
@@ -273,7 +203,7 @@ pub fn reverse(
     original: &OriginalGrant,
     action: ReverseAction,
     share: Benefit,
-) -> Result<PostingPlan, ReverseError> {
+) -> Result<BenefitPlan, ReverseError> {
     let mut entries = vec![];
     if matches!(action, ReverseAction::Refund(_))
         && matches!(share, Benefit::Adjustment(_) | Benefit::Redemption(_))
@@ -322,11 +252,9 @@ pub fn reverse(
             });
         }
     }
-    Ok(PostingPlan {
+    Ok(BenefitPlan {
         entries,
-        windows: vec![],
-        rounding_difference: None,
-        benefit: Some(share),
+        benefit: share,
         source: None,
     })
 }

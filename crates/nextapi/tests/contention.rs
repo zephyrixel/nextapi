@@ -118,12 +118,34 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         .await?;
     assert_eq!(buckets, 3);
     let lease = leases[0];
+    // One atom short cannot fund the increase. At the exact boundary,
+    // two concurrent requests must debit only the six-unit difference.
+    sqlx::query("UPDATE wallets SET booked=35.99999999")
+        .execute(&db)
+        .await?;
+    assert!(matches!(
+        store.extend_hold(lease, 36, None).await,
+        Err(storage::StorageError::Denied)
+    ));
+    let held = || sqlx::query_scalar::<_, bool>("SELECT held=30 FROM wallets").fetch_one(&db);
+    assert!(held().await?);
+    sqlx::query("UPDATE wallets SET booked=36")
+        .execute(&db)
+        .await?;
     let (first, replay) = tokio::join!(
         store.extend_hold(lease, 36, None),
         store.extend_hold(lease, 36, None)
     );
     first?;
     replay?;
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT held=booked FROM wallets")
+            .fetch_one(&db)
+            .await?
+    );
+    sqlx::query("UPDATE wallets SET booked=100")
+        .execute(&db)
+        .await?;
     assert!(matches!(
         store.extend_hold(lease, 49, None).await,
         Err(storage::StorageError::Denied)
@@ -140,6 +162,9 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         .await?;
     let windows = "SELECT count(*),sum(held)::int,sum(used)::int FROM quota_windows";
     let limits = || sqlx::query_as::<_, (i64, i32, i32)>(windows).fetch_one(&db);
+    assert_eq!(limits().await?, (3, 108, 0));
+    // An older/lower target cannot shrink the locked high-water mark.
+    store.extend_hold(lease, 30, None).await?;
     assert_eq!(limits().await?, (3, 108, 0));
     // No extra money is needed for this repeated bound. A new policy
     // still forbids continuing on a hold that never reserved that window.
@@ -163,6 +188,14 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     };
     store.extend_hold(lease, 36, Some(prefix)).await?;
     store.extend_hold(lease, 36, Some(prefix)).await?;
+    let checkpoints: (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*),max(o.evidence_no),max(o.units) FROM observations o
+         JOIN attempts a ON a.id=o.attempt_id WHERE a.call_id=$1 AND o.source='checkpoint'",
+    )
+    .bind(lease.call.get())
+    .fetch_one(&db)
+    .await?;
+    assert_eq!(checkpoints, (1, 36, 14));
     for (bound, total, input) in [(36, 15, 10), (40, 14, 10), (40, 37, 10), (40, 23, 9)] {
         assert!(matches!(
             store
@@ -213,6 +246,12 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         }),
         cause: "metered",
     };
+    for proof in [Proof::NotSent, Proof::Rejected] {
+        assert!(matches!(
+            store.finish(Finish { proof, ..cmd }).await,
+            Err(storage::StorageError::Conflict)
+        ));
+    }
     // A provider's final meter has the same floor as a late review.
     for (total, input, tier, cached_input) in [
         (13, Some(10), None, Some(4)),
@@ -295,6 +334,21 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     .await?;
     assert!(store.renew(lease).await.is_err());
     store.recover(lease.call.get()).await?;
+    let unknown = Finish {
+        lease,
+        proof: Proof::Unknown,
+        cause: "lease_expired",
+    };
+    store.finish(unknown).await?;
+    assert!(matches!(
+        store
+            .finish(Finish {
+                proof: Proof::Rejected,
+                ..unknown
+            })
+            .await,
+        Err(storage::StorageError::Conflict)
+    ));
     assert_eq!(facts().await?, (82, 30, 1, 0));
     sqlx::query("UPDATE holds SET release_by=now() WHERE active")
         .execute(&db)
@@ -334,6 +388,18 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         )
         .await?;
 
+    store
+        .finish(Finish {
+            proof: Proof::Rejected,
+            ..unknown
+        })
+        .await?;
+    assert!(matches!(
+        store.finish(unknown).await,
+        Err(storage::StorageError::Conflict)
+    ));
+    assert_eq!(facts().await?, (82, 0, 1, 0));
+
     // A larger bound on B must move the account line and raise the other
     // lines only by the difference. A denied switch rolls back the old claim.
     sqlx::raw_sql(
@@ -358,16 +424,44 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     let Start::Granted(first) = store.admit(&plan, None, None).await? else {
         panic!("initial claim")
     };
+    let account_lines = || {
+        sqlx::query_as::<_, (i64, i32, i32)>(
+            "SELECT w.scope_id,w.held::int,l.amount::int FROM hold_lines l
+         JOIN quota_windows w ON w.id=l.window_id WHERE l.hold_id=$1 AND w.scope_kind='account'",
+        )
+        .bind(first.lease().call.get())
+        .fetch_all(&db)
+    };
+    let original = vec![(first.lease().account.get(), 24, 24)];
+    assert_eq!(account_lines().await?, original);
     assert!(matches!(
         store.admit(&oversized, Some(first.lease()), None).await,
         Err(storage::StorageError::Denied)
     ));
     assert_eq!(limits().await?, (3, 72, 54));
+    assert_eq!(account_lines().await?, original);
     let Start::Granted(second) = store.admit(&retry, Some(first.lease()), None).await? else {
         panic!("switch")
     };
     assert_ne!(first.lease().account, second.lease().account);
+    assert!(matches!(
+        store
+            .finish(Finish {
+                lease: first.lease(),
+                ..cmd
+            })
+            .await,
+        Err(storage::StorageError::Stale)
+    ));
     assert_eq!(limits().await?, (4, 90, 54));
+    assert_eq!(
+        account_lines().await?,
+        vec![(second.lease().account.get(), 30, 30)]
+    );
+    assert!(matches!(
+        store.extend_hold(first.lease(), 36, None).await,
+        Err(storage::StorageError::Stale)
+    ));
     store
         .finish(Finish {
             lease: second.lease(),

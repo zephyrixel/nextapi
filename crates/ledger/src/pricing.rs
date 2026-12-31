@@ -33,7 +33,20 @@ pub struct Rate {
 }
 
 impl Rate {
+    pub fn with_factor(mut self, factor: &str) -> Self {
+        self.factors.push(factor.to_owned());
+        self
+    }
+
     pub fn charge(&self, usage: Usage) -> Result<Amount, PricingError> {
+        self.charge_with(&usage, None)
+    }
+
+    pub(crate) fn charge_with(
+        &self,
+        usage: &Usage,
+        factor: Option<&str>,
+    ) -> Result<Amount, PricingError> {
         use crate::charge::{scaled, usd, weighted};
 
         let units = usage.total;
@@ -59,7 +72,9 @@ impl Rate {
         let mut factors = self
             .factors
             .iter()
-            .map(|s| usd(s))
+            .map(String::as_str)
+            .chain(factor)
+            .map(usd)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| PricingError::InvalidRule)?;
         if usage.tier.as_deref() == Some("flex")

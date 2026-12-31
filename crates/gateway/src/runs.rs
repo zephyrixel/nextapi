@@ -3,7 +3,7 @@ use access::Grant;
 use core_types::{AccountId, AttemptId, CallId, CapacityId, InstantUtc};
 use getset::{CopyGetters, Getters};
 use inference::Target;
-use ledger::{CostEstimate, Demand, Quote};
+use ledger::{CostEstimate, HoldAdjustment, HoldPlan, Quote};
 use pool::{Revision, WaitPlan};
 use std::time::Instant;
 
@@ -46,7 +46,7 @@ pub struct AdmissionFacts {
     #[getset(get = "pub")]
     quote: Quote,
     #[getset(get = "pub")]
-    demand: Demand,
+    hold: HoldPlan,
     #[getset(get = "pub")]
     first: AttemptPlan,
     #[getset(get_copy = "pub")]
@@ -76,7 +76,7 @@ pub struct RetryFacts {
     pub generation: u64,
     pub from: RetryFrom,
     pub next: AttemptPlan,
-    pub additional: Option<Demand>,
+    pub adjustment: Option<HoldAdjustment>,
     pub deadline: InstantUtc,
 }
 
@@ -90,12 +90,12 @@ impl Admission {
     #[allow(dead_code)]
     pub(crate) fn new(
         call: Call,
-        demand: Demand,
+        hold: HoldPlan,
         first: AttemptPlan,
         mut capacities: Vec<CapacityId>,
         target: Target,
     ) -> Result<Self, AdmitError> {
-        if !first.matches(&target) || call.quote.funding != demand.funding {
+        if !first.matches(&target) || call.quote.funding.mode() != hold.funding {
             return Err(AdmitError::InvalidPlan);
         }
         // Only finite resources are requested. Shared resources are locked once.
@@ -107,7 +107,7 @@ impl Admission {
             generation: call.generation,
             grant: call.grant,
             quote: call.quote,
-            demand,
+            hold,
             first,
             deadline: call.deadline,
             capacities,
@@ -338,7 +338,7 @@ mod tests {
                 material_revision: target.material.revision,
                 cost: CostEstimate::Unknown,
             },
-            additional: None,
+            adjustment: None,
             deadline: InstantUtc::from_micros(20).unwrap(),
         };
         (facts, target)

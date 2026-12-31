@@ -1,10 +1,10 @@
 //! Production accounting behavior before the ledger migration. Run via tools/m0/postgres.py.
-use gateway::chat::{Finish, Proof, ServiceTier, Start, Usage};
+use gateway::chat::{Finish, Lease, Proof, ServiceTier, Start, Usage};
 use ledger::Dimension;
 use serde_json::{Value, json};
 use sqlx::{ConnectOptions, PgPool, postgres::PgConnectOptions};
 use std::net::Ipv4Addr;
-use storage::{PgStorage, StorageError};
+use storage::{PgStorage, PgStore, StorageError, pg::Command};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -124,7 +124,7 @@ fn check(actual: &Value, funding: Funding, settled: bool) {
     assert_eq!(actual.as_object().unwrap().len(), tables.len());
 }
 
-async fn replay(admin: &PgPool, funding: Funding, start: i64) -> Result<[Value; 2]> {
+async fn admit(admin: &PgPool, funding: Funding, start: i64) -> Result<(PgPool, PgStore, Lease)> {
     let name = format!("accounting_{funding:?}_{start}").to_lowercase();
     sqlx::query(&format!("CREATE DATABASE {name} TEMPLATE template0"))
         .execute(admin)
@@ -163,7 +163,11 @@ async fn replay(admin: &PgPool, funding: Funding, start: i64) -> Result<[Value; 
     let Start::Granted(permit) = store.admit(&plan, None, None).await? else {
         panic!("{funding:?} admission was not granted");
     };
-    let lease = permit.lease();
+    Ok((db, store, permit.lease()))
+}
+
+async fn replay(admin: &PgPool, funding: Funding, start: i64) -> Result<[Value; 2]> {
+    let (db, store, lease) = admit(admin, funding, start).await?;
     let call = lease.call.get();
     let admitted = snapshot(&db, call).await?;
     check(&admitted, funding, false);
@@ -199,6 +203,135 @@ async fn replay(admin: &PgPool, funding: Funding, start: i64) -> Result<[Value; 
     Ok([admitted, settled])
 }
 
+/// Recovery can release an expired hold without resolving liability.
+/// A later adjudication must use the original lines and frozen multipliers.
+async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
+    let (db, store, lease) = admit(admin, funding, 300).await?;
+    let call = lease.call.get();
+    store
+        .finish(Finish {
+            lease,
+            proof: Proof::Unknown,
+            cause: "uncertain",
+        })
+        .await?;
+    sqlx::raw_sql(
+        "UPDATE holds SET release_by=now();
+         UPDATE memberships SET price_factor=2;
+         UPDATE accounts SET cost_multiplier=1;",
+    )
+    .execute(&db)
+    .await?;
+    store.recover(call).await?;
+    store.recover(call).await?;
+    let pending = snapshot(&db, call).await?;
+    assert_eq!(pending["wallets"], json!([[true, "USD", "100", "0"]]));
+    assert_eq!(pending["calls"][0]["state"], "review");
+    assert_eq!(pending["attempts"][0]["cost"], Value::Null);
+    assert_eq!(pending["settlements"], json!([]));
+    assert_eq!(pending["outbox"], json!([[true, "review"]]));
+
+    let actor = sqlx::query_scalar("SELECT user_id FROM calls WHERE id=$1")
+        .bind(call)
+        .fetch_one(&db)
+        .await?;
+    let digest = rand::random::<[u8; 32]>();
+    let command = |operation: &str| Command {
+        actor,
+        action: "resolve",
+        operation: operation.into(),
+        digest: digest.to_vec(),
+        target: Some(call),
+    };
+    let proof = Proof::Complete(Usage {
+        total: 8,
+        input: Some(6),
+        cached_input: None,
+        cache_written: None,
+        tier: None,
+    });
+    let resolve = || store.resolve(command("late decision"), 1, proof, "verified".into());
+
+    // Fail after finalizing the funds. The command and all postings roll back.
+    sqlx::query("ALTER TABLE outbox ADD CONSTRAINT reject_event CHECK (kind<>'settled')")
+        .execute(&db)
+        .await?;
+    assert!(matches!(resolve().await, Err(StorageError::Invalid)));
+    assert_eq!(snapshot(&db, call).await?, pending);
+    sqlx::query("ALTER TABLE outbox DROP CONSTRAINT reject_event")
+        .execute(&db)
+        .await?;
+    assert_eq!(resolve().await?, Some(lease.account.get()));
+    let settled = snapshot(&db, call).await?;
+    assert_eq!(settled["attempts"][0]["cost"], "0.9");
+    assert_eq!(
+        settled["calls"][0]["amount"],
+        if funding == Funding::MeterOnly {
+            "0"
+        } else {
+            "2.25"
+        }
+    );
+    assert_eq!(
+        settled["outbox"],
+        json!([[false, "changed"], [true, "review"], [true, "settled"]])
+    );
+    assert_eq!(
+        settled["observations"],
+        json!([[true, "tokens", 1, 8, "review", 6, null, null, null]])
+    );
+    let wallet = funding == Funding::Wallet;
+    assert_eq!(
+        settled["wallets"],
+        json!([[true, "USD", if wallet { "97.75" } else { "100" }, "0"]])
+    );
+    assert_eq!(
+        settled["entries"],
+        if wallet {
+            json!([[true, 1, true, "-2.25"]])
+        } else {
+            json!([])
+        }
+    );
+    let settlements = match funding {
+        Funding::Wallet => json!([["call", true, "usage", "-2.25"]]),
+        Funding::Subscription => json!([["call", true, "subscription", "-2.25"]]),
+        Funding::MeterOnly => json!([]),
+    };
+    assert_eq!(settled["settlements"], settlements);
+    for window in settled["windows"].as_array().unwrap() {
+        assert_eq!(window[5], "0");
+        assert_eq!(window[6], "2.25");
+    }
+    assert_eq!(resolve().await?, None);
+    assert!(matches!(
+        store
+            .resolve(
+                command("new decision"),
+                1,
+                Proof::Rejected,
+                "rejected".into()
+            )
+            .await,
+        Err(StorageError::Conflict)
+    ));
+    store.recover(call).await?;
+    assert_eq!(snapshot(&db, call).await?, settled);
+    let windows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT w.scope_kind,trim_scale(e.charge)::text FROM window_entries e
+         JOIN quota_windows w ON w.id=e.window_id WHERE e.call_id=$1 ORDER BY w.scope_kind",
+    )
+    .bind(call)
+    .fetch_all(&db)
+    .await?;
+    let mut expected = vec![("account".into(), "2.25".into())];
+    if funding == Funding::Subscription {
+        expected.push(("subscription".into(), "2.25".into()));
+    }
+    assert_eq!(windows, expected);
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn exact_accounting_from_admission_to_settlement() -> Result<()> {
@@ -212,6 +345,7 @@ async fn exact_accounting_from_admission_to_settlement() -> Result<()> {
         let first = replay(&admin, funding, 100).await?;
         let second = replay(&admin, funding, 200).await?;
         assert_eq!(first, second, "{funding:?} clean database replay");
+        late_review(&admin, funding).await?;
     }
     Ok(())
 }

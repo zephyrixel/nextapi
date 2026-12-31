@@ -1,5 +1,5 @@
 use core_types::{ItemId, OrderId, SettlementId};
-use ledger::{Benefit, PostingPlan};
+use ledger::{Benefit, BenefitPlan};
 
 pub enum FulfillmentState {
     Pending,
@@ -36,7 +36,7 @@ pub enum FulfillError {
     Unavailable,
 }
 
-pub fn plan(item: &Fulfillment) -> Result<PostingPlan, FulfillError> {
+pub fn plan(item: &Fulfillment) -> Result<BenefitPlan, FulfillError> {
     match item.state {
         FulfillmentState::PausedForRefund => return Err(FulfillError::RefundPending),
         FulfillmentState::Pending | FulfillmentState::Failed => {}
@@ -50,4 +50,87 @@ pub fn plan(item: &Fulfillment) -> Result<PostingPlan, FulfillError> {
         item.benefit.clone(),
     )
     .map_err(|_| FulfillError::InvalidBenefit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_types::{GroupId, RefundId};
+    use ledger::{
+        FeeKind, GrantSource, OriginalGrant, ReverseAction, ReverseError, charge::usd, reverse,
+    };
+
+    fn order(benefit: Benefit) -> Fulfillment {
+        Fulfillment {
+            order: OrderId::try_from(1).unwrap(),
+            item: ItemId::try_from(2).unwrap(),
+            benefit,
+            state: FulfillmentState::Pending,
+        }
+    }
+
+    fn refund() -> ReverseAction {
+        ReverseAction::Refund(RefundId::try_from(3).unwrap())
+    }
+
+    #[test]
+    fn principal_and_reversal_link_to_their_original_business() {
+        let principal = |n| Benefit::Principal(usd(n).unwrap());
+        let item = order(principal("10"));
+        let Ok(grant) = plan(&item) else {
+            panic!("valid principal")
+        };
+        assert!(
+            matches!(grant.source, Some(GrantSource::Order { order, item: id }) if order == item.order && id == item.item)
+        );
+        assert_eq!(grant.entries.len(), 1);
+        assert!(matches!(grant.entries[0].kind, FeeKind::Principal));
+        assert_eq!(grant.entries[0].amount, usd("10").unwrap());
+        let original = OriginalGrant {
+            settlement: SettlementId::try_from(4).unwrap(),
+            benefit: grant.benefit,
+            recovered: principal("6"),
+        };
+        let reversal = reverse(&original, refund(), principal("4")).unwrap();
+        assert!(reversal.source.is_none());
+        assert_eq!(reversal.entries.len(), 1);
+        let entry = &reversal.entries[0];
+        assert!(matches!(entry.kind, FeeKind::Reversal));
+        assert_eq!(entry.original, Some(original.settlement));
+        assert_eq!(entry.amount, usd("-4").unwrap());
+        assert!(matches!(
+            reverse(&original, refund(), principal("5")),
+            Err(ReverseError::ExceedsRemaining)
+        ));
+    }
+
+    #[test]
+    fn subscription_days_do_not_create_wallet_entries() {
+        let days = |days| Benefit::Subscription {
+            group: GroupId::try_from(1).unwrap(),
+            days,
+        };
+        let mut item = order(days(10));
+        let Ok(grant) = plan(&item) else {
+            panic!("valid subscription")
+        };
+        assert!(grant.entries.is_empty());
+        let original = OriginalGrant {
+            settlement: SettlementId::try_from(4).unwrap(),
+            benefit: grant.benefit,
+            recovered: days(6),
+        };
+        assert!(
+            reverse(&original, refund(), days(4))
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        assert!(matches!(
+            reverse(&original, refund(), days(5)),
+            Err(ReverseError::ExceedsRemaining)
+        ));
+        item.state = FulfillmentState::PausedForRefund;
+        assert!(matches!(plan(&item), Err(FulfillError::RefundPending)));
+    }
 }
