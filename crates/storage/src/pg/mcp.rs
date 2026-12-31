@@ -3,6 +3,11 @@ use super::*;
 use access::Actor;
 use serde_json::Value;
 use sqlx::Row;
+
+#[derive(Clone)]
+pub struct PgMcp {
+    pub(super) ordinary: PgPool,
+}
 #[derive(sqlx::FromRow)]
 pub struct Client {
     pub name: String,
@@ -49,7 +54,7 @@ pub(super) async fn guard(tx: &mut Tx<'_>, actor: i64, binding: &Binding) -> Res
       .fetch_optional(&mut **tx).await?.ok_or(Error::Forbidden)?;
     Ok(())
 }
-impl PgStore {
+impl PgMcp {
     pub async fn register_mcp(&self, id: &str, name: &str, uris: &[String]) -> Result<()> {
         // Bound each sweep. A client that still owns a grant is never removed.
         sqlx::query("WITH expired AS (DELETE FROM mcp_grants WHERE id IN

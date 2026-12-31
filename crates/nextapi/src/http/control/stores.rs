@@ -63,18 +63,18 @@ pub async fn set_store(
         } => (None, text(name.clone())?, *retention_hours),
         StoreChange::Delete { id: value } => {
             let cmd = command(&actor, &headers, "retire_store", Some(id(value)?), &body)?;
-            app.store.retire_store(cmd).await?;
+            app.media_jobs.retire_store(cmd).await?;
             return Ok(StatusCode::NO_CONTENT);
         }
         StoreChange::Activate { id: value } => (Some(id(value)?), String::new(), 0),
     };
     let cmd = command(&actor, &headers, "image_store", target, &body)?;
-    app.store.activate_store(cmd, &name, hours).await?;
+    app.media_jobs.activate_store(cmd, &name, hours).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[utoipa::path(post,path="/api/v2/admin/image-stores/check",operation_id="checkImageStore",
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn test_store(State(app): State<Services>, Admin(_): Admin) -> Result<StatusCode> {
-    app.store.test_store().await?;
+    app.media_jobs.test_store().await?;
     Ok(StatusCode::NO_CONTENT)
 }

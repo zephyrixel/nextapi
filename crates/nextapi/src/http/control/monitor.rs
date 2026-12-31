@@ -1,3 +1,5 @@
+use super::proxies::ProxyPolicy;
+use super::state::{AccountReports, Governance, OperationResults, ResourceInventory};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
@@ -48,14 +50,18 @@ pub struct ProxyOption {
 #[utoipa::path(get,path="/api/v2/admin/accounts/{id}/monitor",operation_id="accountMonitor",params(("id"=String,Path)),
  responses((status=200,body=MonitorView),(status="default",body=ErrorEnvelope)))]
 pub async fn monitor(
-    State(app): State<Services>,
+    State(AccountReports(reports)): State<AccountReports>,
+    State(ResourceInventory(inventory)): State<ResourceInventory>,
+    State(policy): State<ProxyPolicy>,
     Admin(_): Admin,
     Path(account): Path<i64>,
 ) -> Result<Json<MonitorView>> {
-    let (plan, samples) = app.store.monitor(account).await?;
+    let (plan, samples) = reports
+        .monitor(account.try_into().map_err(|_| ErrorCode::NotFound)?)
+        .await?;
     let mut proxies = Vec::new();
-    if let Some(config) = app.integrations() {
-        for r in app.store.proxy_routes().await? {
+    if let Some(config) = policy.config() {
+        for r in inventory.proxy_routes().await? {
             if let Ok((active, _)) = config.resolve_route(&r, &plan.groups) {
                 proxies.push(ProxyOption {
                     name: r.name.clone(),
@@ -121,31 +127,33 @@ pub struct AccountPolicy {
 #[utoipa::path(put,path="/api/v2/admin/accounts/policy",operation_id="setAccountPolicy",params(("Idempotency-Key"=String,Header)),request_body=AccountPolicy,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn policy(
-    State(app): State<Services>,
+    State(Governance(governance)): State<Governance>,
+    State(ResourceInventory(inventory)): State<ResourceInventory>,
+    State(OperationResults(results)): State<OperationResults>,
+    State(policy): State<ProxyPolicy>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<AccountPolicy>,
 ) -> Result<StatusCode> {
-    let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
+    let config = policy.configured()?;
     if !(1..=100).contains(&body.accounts.len())
         || body.seconds.is_some_and(|s| !(60..=600).contains(&s))
     {
         return Err(ErrorCode::InvalidInput);
     }
     let cmd = command(&actor, &headers, "set_account_policy", None, &body)?;
-    let mut accounts = Vec::new();
-    let mut revisions = Vec::new();
-    for item in &body.accounts {
-        accounts.push(id(&item.id)?);
-        revisions.push(id(&item.revision)?);
-    }
+    let accounts = body
+        .accounts
+        .iter()
+        .map(|item| Ok((typed_id(&item.id)?, id(&item.revision)?)))
+        .collect::<Result<_>>()?;
     // '*' selects a concrete transport once. set_policy rechecks revisions
     // and the complete membership of every target before committing.
     let proxy_name = if body.proxy.as_deref() == Some("*") {
-        if app.operation_results.replay_admin(&cmd).await?.is_some() {
+        if results.replay_admin(&cmd).await?.is_some() {
             return Ok(StatusCode::NO_CONTENT);
         }
-        let groups = app.store.proxy_groups(&accounts).await?;
+        let groups = inventory.proxy_groups(&accounts).await?;
         let names: Vec<_> = config
             .proxies
             .keys()
@@ -156,8 +164,7 @@ pub async fn policy(
             })
             .cloned()
             .collect();
-        let best = app
-            .store
+        let best = inventory
             .proxy_quality(&names)
             .await?
             .into_iter()
@@ -173,29 +180,16 @@ pub async fn policy(
     } else {
         body.proxy
     };
-    let mut allowed = &[][..];
-    if let Some(name) = &proxy_name {
-        if name.starts_with('@') {
-            let route = app.store.routes.proxy_route(name).await?;
-            let primary = config
-                .proxies
-                .get(&route.transport)
-                .ok_or(ErrorCode::InvalidInput)?;
-            config.resolve_route(&route, &primary.groups)?;
-            allowed = &primary.groups;
-        } else {
-            let proxy = config.proxies.get(name).ok_or(ErrorCode::InvalidInput)?;
-            config.proxy(name, &proxy.groups)?;
-            allowed = &proxy.groups;
-        }
-    }
+    let allowed = match &proxy_name {
+        Some(name) => policy.allowed_groups(name).await?,
+        None => &[],
+    };
     let paused_until = body.paused_until.as_deref().map(instant).transpose()?;
-    app.store
+    governance
         .set_policy(
             cmd,
             storage::pg::monitor::Policy {
                 accounts: &accounts,
-                revisions: &revisions,
                 proxy: proxy_name.as_deref(),
                 allowed,
                 seconds: body.seconds,
@@ -215,14 +209,14 @@ pub struct ModelSync {
 #[utoipa::path(put,path="/api/v2/admin/accounts/{id}/models",operation_id="applyModelDirectory",params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=ModelSync,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn sync(
-    State(app): State<Services>,
+    State(Governance(governance)): State<Governance>,
     Admin(actor): Admin,
     Path(account): Path<i64>,
     headers: HeaderMap,
     Json(body): Json<ModelSync>,
 ) -> Result<StatusCode> {
     let cmd = command(&actor, &headers, "sync_models", Some(account), &body)?;
-    app.store
+    governance
         .sync_models(cmd, body.models, instant(&body.sampled)?)
         .await?;
     Ok(StatusCode::NO_CONTENT)

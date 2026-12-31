@@ -1,6 +1,11 @@
 use super::*;
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgSearch {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgSearch {
     pub async fn search_start(
         &self,
         i: &gateway::chat::Invocation,
@@ -39,7 +44,7 @@ impl PgStore {
             .bind(provider).bind(group).fetch_one(&self.ordinary).await?)
     }
     pub async fn reset_search(&self, cmd: Command, provider: &str, group: i64) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE search_limits SET generation=generation+1 WHERE provider=$1 AND group_id=$2")
                 .bind(provider).bind(group).execute(&mut *w.tx).await?;

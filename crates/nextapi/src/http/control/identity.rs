@@ -13,7 +13,7 @@ use storage::pg::identity::{Grant, GrantChange, NewGrant, Permissions};
     )
 )]
 pub async fn public_site(State(app): State<Services>) -> Result<Response> {
-    let row = app.store.settings("site", None).await?;
+    let row = app.control.settings("site", None).await?;
     let rev = row.revision.to_string();
     Ok(tagged(
         &rev,
@@ -69,14 +69,14 @@ pub async fn create_session(
         .try_acquire_owned()
         .map_err(|_| ErrorCode::RateLimited)?;
     let mailer = app.integrations().and_then(|i| i.email.as_ref());
-    let login = match app.store.login(&input.name).await {
+    let login = match app.identity.login(&input.name).await {
         Err(storage::StorageError::Authentication)
             if mailer.is_some() && input.name.contains('@') =>
         {
             let canonical = mailer
                 .and_then(|m| m.address(&input.name))
                 .ok_or(ErrorCode::Unauthenticated)?;
-            app.store.login(&canonical).await?
+            app.identity.login(&canonical).await?
         }
         result => result?,
     };
@@ -91,7 +91,7 @@ pub async fn create_session(
         return Err(ErrorCode::Unauthenticated);
     }
     if let Some(revision) = input.terms_revision.as_deref() {
-        app.store.login_consent(login.id, revision).await?;
+        app.members.login_consent(login.id, revision).await?;
     }
     if let Some(response) =
         super::factors::challenge(&app, login.id, login.password_generation, false).await?
@@ -157,7 +157,7 @@ pub async fn end_session(
     User(_): User,
     headers: HeaderMap,
 ) -> Result<Response> {
-    app.store.logout(&session_digest(&headers)?).await?;
+    app.identity.logout(&session_digest(&headers)?).await?;
     Ok((
         StatusCode::NO_CONTENT,
         [("set-cookie", cookie("", 0, &app.origin))],
@@ -178,7 +178,11 @@ pub async fn list_keys(
     User(actor): User,
 ) -> Result<Json<Page<KeyView>>> {
     Ok(page(
-        app.store.keys(actor.id, None).await?.into_iter().map(view),
+        app.identity
+            .keys(actor.id, None)
+            .await?
+            .into_iter()
+            .map(view),
     ))
 }
 
@@ -212,14 +216,14 @@ pub(crate) async fn issue_key(
     let actor = write.actor;
     let cmd = write.command("create_key", None, &body)?;
     let group = if body.group_ids.is_empty() {
-        app.store.default_group(actor.id).await?
+        app.routing.default_group(actor.id).await?
     } else {
         member(actor, &body.group_ids)?
     };
     let expiry = body.expires_at.as_deref().map(instant).transpose()?;
     let delivery = random_value();
     let (id, fresh) = app
-        .store
+        .identity
         .create_key(
             cmd,
             NewGrant {
@@ -312,7 +316,7 @@ pub(crate) async fn edit_key(
         expiry,
         revoke: false,
     };
-    app.store.change_key(cmd, expected, change).await?;
+    app.identity.change_key(cmd, expected, change).await?;
     let key = read(app, actor.id, id).await?;
     Ok(key)
 }
@@ -350,7 +354,7 @@ pub(crate) async fn remove_key(app: &Services, write: WriteRequest<'_>, id: i64)
         quota: None,
         revoke: true,
     };
-    app.store.change_key(cmd, expected, change).await?;
+    app.identity.change_key(cmd, expected, change).await?;
     Ok(())
 }
 
@@ -399,7 +403,7 @@ pub(crate) async fn issue(
     }
     let value = random_value();
     let actor = app
-        .store
+        .identity
         .issue(user, revision, &digest(&value), old.as_deref(), generation)
         .await?;
     let status = if old.is_some() {
@@ -460,7 +464,7 @@ fn view(key: Grant) -> KeyView {
     }
 }
 async fn read(app: &Services, user: i64, id: i64) -> Result<KeyView> {
-    app.store
+    app.identity
         .keys(user, Some(id))
         .await?
         .pop()

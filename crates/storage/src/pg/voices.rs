@@ -3,6 +3,12 @@ use gateway::chat::Invocation;
 use production::Access;
 use serde::Serialize;
 
+#[derive(Clone)]
+pub struct PgVoices {
+    pub(super) ordinary: PgPool,
+    pub(super) settlement: PgPool,
+}
+
 #[derive(sqlx::FromRow, Serialize)]
 pub struct Voice {
     pub id: String,
@@ -18,7 +24,7 @@ pub struct Voice {
     pub binding_id: i64,
 }
 
-impl PgStore {
+impl PgVoices {
     pub async fn voices(&self, i: &Invocation, id: Option<i64>) -> Result<Vec<Voice>> {
         Ok(sqlx::query_as("SELECT id::text,model,name,state,revision::text,remote_id,account_id,binding_id FROM voice_profiles
             WHERE owner_id=$1 AND grant_id=$2 AND group_id=$3 AND ($4::bigint IS NULL OR id=$4)
@@ -34,7 +40,7 @@ impl PgStore {
         name: &str,
         provider: &str,
     ) -> Result<(i64, bool)> {
-        let mut w = self.begin(cmd).await?;
+        let mut w = command::begin(&self.ordinary, cmd).await?;
         let fresh = w.fresh;
         if fresh {
             sqlx::query("SELECT 1 FROM users WHERE id=$1 AND enabled FOR NO KEY UPDATE")
@@ -66,7 +72,7 @@ impl PgStore {
         revision: i64,
         delete: bool,
     ) -> Result<bool> {
-        let mut w = self.begin(cmd).await?;
+        let mut w = command::begin(&self.ordinary, cmd).await?;
         let fresh = w.fresh;
         if fresh {
             sqlx::query("UPDATE voice_profiles SET state=$6,revision=revision+1,updated_at=clock_timestamp()

@@ -1,4 +1,5 @@
 use super::*;
+use core_types::{GroupId, UserId};
 use gateway::chat::Invocation;
 
 #[derive(sqlx::FromRow)]
@@ -11,28 +12,41 @@ pub struct DispatchPolicy {
     pub revision: i64,
 }
 
-impl PgStore {
-    pub async fn refresh_candidates(&self, full: bool) -> Result<i64> {
-        Ok(sqlx::query_scalar("SELECT refresh_candidates($1)")
-            .bind(full)
-            .fetch_one(&self.ordinary)
-            .await?)
-    }
-    pub async fn dispatch_policy(&self, group: i64) -> Result<DispatchPolicy> {
+#[derive(sqlx::FromRow)]
+pub struct PublicRule {
+    pub cause: String,
+    pub public_status: i32,
+    pub retry_seconds: Option<i32>,
+}
+
+impl PgRouting {
+    pub async fn dispatch_policy(&self, group: GroupId) -> Result<DispatchPolicy> {
         Ok(
             sqlx::query_as("SELECT oauth_only,privacy_providers,antigravity_only,min_margin_bps,buffer_bps,revision FROM groups WHERE id=$1")
-                .bind(group)
+                .bind(group.get())
                 .fetch_one(&self.ordinary)
                 .await?,
         )
     }
+
+    pub async fn error_rules(&self, group: GroupId) -> Result<Vec<PublicRule>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM error_rules WHERE group_id=$1 ORDER BY cause")
+                .bind(group.get())
+                .fetch_all(&self.ordinary)
+                .await?,
+        )
+    }
+}
+
+impl PgRoutingAdmin {
     pub async fn update_dispatch(
         &self,
         cmd: Command,
         policy: DispatchPolicy,
         rules: Vec<PublicRule>,
     ) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE groups SET min_margin_bps=$2,buffer_bps=$3,oauth_only=$5,privacy_providers=$6,antigravity_only=$7,revision=revision+1 WHERE id=$1 AND revision=$4 RETURNING id")
                 .bind(w.id).bind(policy.min_margin_bps).bind(policy.buffer_bps).bind(policy.revision)
@@ -55,14 +69,18 @@ impl PgStore {
         w.commit().await?;
         Ok(())
     }
+}
+
+impl PgPricing {
     pub async fn update_factors(
         &self,
         cmd: Command,
-        users: &[i64],
+        users: Vec<UserId>,
         factor: Option<core_types::Amount>,
     ) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
+            let users: Vec<_> = users.into_iter().map(UserId::get).collect();
             sqlx::query("UPDATE groups SET revision=revision+1 WHERE id=$1")
                 .bind(w.id)
                 .execute(&mut *w.tx)
@@ -71,7 +89,7 @@ impl PgStore {
                 "UPDATE memberships SET price_factor=$3 WHERE group_id=$1 AND user_id=ANY($2)",
             )
             .bind(w.id)
-            .bind(users)
+            .bind(&users)
             .bind(factor.as_ref().map(numeric))
             .execute(&mut *w.tx)
             .await?;
@@ -82,6 +100,22 @@ impl PgStore {
         w.commit().await?;
         Ok(())
     }
+}
+
+#[derive(Clone)]
+pub struct PgDispatch {
+    pub(super) ordinary: PgPool,
+    pub(super) settlement: PgPool,
+}
+
+impl PgDispatch {
+    pub async fn refresh_candidates(&self, full: bool) -> Result<i64> {
+        Ok(sqlx::query_scalar("SELECT refresh_candidates($1)")
+            .bind(full)
+            .fetch_one(&self.ordinary)
+            .await?)
+    }
+
     pub async fn conversation(&self, i: &Invocation, call: i64, model: &str) -> Result<Vec<u8>> {
         sqlx::query_scalar("SELECT h.sealed FROM conversation_history h JOIN calls c ON c.id=h.call_id
           JOIN attempts a ON a.id=c.output_attempt
@@ -92,23 +126,7 @@ impl PgStore {
             .bind(call).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(model).bind(i.revision)
             .fetch_optional(&self.ordinary).await?.ok_or(Error::Denied)
     }
-}
 
-#[derive(sqlx::FromRow)]
-pub struct PublicRule {
-    pub cause: String,
-    pub public_status: i32,
-    pub retry_seconds: Option<i32>,
-}
-impl PgStore {
-    pub async fn error_rules(&self, group: i64) -> Result<Vec<PublicRule>> {
-        Ok(
-            sqlx::query_as("SELECT * FROM error_rules WHERE group_id=$1 ORDER BY cause")
-                .bind(group)
-                .fetch_all(&self.ordinary)
-                .await?,
-        )
-    }
     pub async fn record_retry(
         &self,
         lease: gateway::chat::Lease,
@@ -124,6 +142,7 @@ impl PgStore {
         .await?;
         Ok(())
     }
+
     pub async fn report_error(
         &self,
         i: &Invocation,

@@ -26,7 +26,7 @@ pub mod proxies;
 pub mod publication;
 pub mod settings;
 pub mod signals;
-mod state;
+pub(super) mod state;
 pub mod stores;
 pub mod subscriptions;
 pub mod templates;

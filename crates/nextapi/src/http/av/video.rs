@@ -60,7 +60,7 @@ pub(super) async fn upload(
         .integrations()
         .ok_or(ErrorCode::Unsatisfied)?
         .seal(format!("video/{}", i.id.get()).as_bytes(), data.to_vec())?;
-    let task = app.store.stage_video(cmd, &i, sealed).await?;
+    let task = app.media_jobs.stage_video(cmd, &i, sealed).await?;
     Ok(Json(
         json!({"id":task.to_string(),"object":"file","purpose":"user_data","bytes":data.len()}),
     ))
@@ -72,12 +72,12 @@ pub(super) async fn delete_file(
     Path(key): Path<i64>,
 ) -> Result<Json<Value>> {
     let i = auth.authenticate(&app, "video_upload", 12).await?;
-    app.store.delete_video(&i, key).await?;
+    app.media_jobs.delete_video(&i, key).await?;
     Ok(Json(json!({"id":key.to_string(),"deleted":true})))
 }
 
 async fn staged(app: &Services, i: &Invocation, key: i64) -> Result<Vec<u8>> {
-    let mut data = app.store.video_file(i, key).await?;
+    let mut data = app.media_jobs.video_file(i, key).await?;
     Ok(app
         .integrations()
         .ok_or(ErrorCode::Unsatisfied)?
@@ -249,7 +249,7 @@ pub(super) async fn create(
     if let Some((job, client)) = intent.dispatch {
         submit(&app, &job, client, input).await?;
     }
-    let record = app.store.artifact(&i, task, false).await?;
+    let record = app.media_jobs.artifact(&i, task, false).await?;
     Ok((StatusCode::ACCEPTED, Json(metadata(task, record))).into_response())
 }
 
@@ -305,7 +305,7 @@ async fn grok_video(
     let wait = headers.get("prefer").is_none_or(|v| v != "respond-async");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
     loop {
-        let artifact = app.store.artifact(i, id, false).await?;
+        let artifact = app.media_jobs.artifact(i, id, false).await?;
         match artifact.state.as_str() {
             "settled" => return download(app, i, id, "videos").await,
             "running" if wait && tokio::time::Instant::now() < deadline => {
@@ -368,7 +368,7 @@ pub(super) async fn status(
     Path(key): Path<i64>,
 ) -> Result<Json<Value>> {
     let i = auth.authenticate(&app, "video_status", 240).await?;
-    let a = app.store.artifact(&i, key, false).await?;
+    let a = app.media_jobs.artifact(&i, key, false).await?;
     if capability(&a.operation) != operation(uri.path()) {
         return Err(ErrorCode::NotFound);
     }
@@ -389,7 +389,7 @@ pub(super) async fn cancel(
     Path(key): Path<i64>,
 ) -> Result<StatusCode> {
     let i = auth.authenticate(&app, "seedance", 30).await?;
-    let a = app.store.artifact(&i, key, false).await?;
+    let a = app.media_jobs.artifact(&i, key, false).await?;
     if a.operation != "seedance" {
         return Err(ErrorCode::NotFound);
     }

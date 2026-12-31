@@ -38,7 +38,7 @@ pub async fn set_policy(
         return Err(ErrorCode::InvalidInput);
     }
     let cmd = command(&actor, &headers, "grok_policy", Some(id), &p)?;
-    app.store
+    app.grok
         .set_grok_policy(cmd, p.media, p.team.map(digest), p.free_calls, p.reset)
         .await?;
     Ok(StatusCode::NO_CONTENT)

@@ -223,7 +223,7 @@ pub async fn retry_fulfillment(
     headers: HeaderMap,
 ) -> Result<(StatusCode, Json<Reference>)> {
     let cmd = command(&actor, &headers, "fulfill", None, &order)?;
-    let result = app.store.restore_fulfillment(cmd, order).await?;
+    let result = app.orders.restore_fulfillment(cmd, order).await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(Reference {
@@ -276,7 +276,7 @@ pub async fn list_admin_orders(
         (chrono::Utc::now(), None)
     };
     let mut rows = app
-        .store
+        .orders
         .orders(
             &actor,
             (before, at),
@@ -300,10 +300,10 @@ pub async fn list_admin_orders(
 }
 
 async fn read_order(app: &Services, owner: i64, id: i64) -> Result<OrderView> {
-    let mut view = order(app.store.order(owner, id).await?, chrono::Utc::now());
+    let mut view = order(app.orders.order(owner, id).await?, chrono::Utc::now());
     if view.next_action.is_some()
         && let Some(c) = app.integrations()
-        && let Some(checkout) = app.store.checkout(id).await?
+        && let Some(checkout) = app.payments.checkout(id).await?
     {
         if let Some(mut sealed) = checkout.sealed_action {
             let context = format!("checkout/{id}");
@@ -354,7 +354,7 @@ pub async fn cancel_order(
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<Json<OrderView>> {
-    app.store.cancel_order(actor.id, id).await?;
+    app.orders.cancel_order(actor.id, id).await?;
     Ok(Json(read_order(&app, actor.id, id).await?))
 }
 #[utoipa::path(post,path="/api/v2/orders/{id}/confirm",operation_id="confirmOrder",params(("id"=String,Path)),
@@ -421,7 +421,7 @@ pub async fn pending_refunds(
     actor.require("read_orders")?;
     actor.require("approve_refund")?;
     Ok(Json(
-        app.store
+        app.refunds
             .pending_refunds(&actor, order)
             .await?
             .into_iter()

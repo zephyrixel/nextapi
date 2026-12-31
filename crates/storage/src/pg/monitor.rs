@@ -51,21 +51,28 @@ pub struct Monitor {
 }
 
 pub struct Policy<'a> {
-    pub accounts: &'a [i64],
-    pub revisions: &'a [i64],
+    pub accounts: &'a control::AccountSelection,
     pub proxy: Option<&'a str>,
     pub allowed: &'a [i64],
     pub seconds: Option<i32>,
     pub paused_until: Option<Time>,
 }
 
-impl PgStore {
-    pub async fn egress(&self, account: i64) -> Result<Egress> {
-        Ok(sqlx::query_as("SELECT proxy_name proxy,ARRAY(SELECT group_id FROM account_groups WHERE account_id=$1) groups FROM accounts WHERE id=$1 AND enabled")
-          .bind(account).fetch_one(&self.ordinary).await?)
-    }
+#[derive(Clone)]
+pub struct PgAccountEgress {
+    pub(super) ordinary: PgPool,
+}
 
-    pub async fn monitor(&self, account: i64) -> Result<(Monitor, Vec<Probe>)> {
+impl PgAccountEgress {
+    pub async fn egress(&self, account: core_types::AccountId) -> Result<Egress> {
+        Ok(sqlx::query_as("SELECT proxy_name proxy,ARRAY(SELECT group_id FROM account_groups WHERE account_id=$1) groups FROM accounts WHERE id=$1 AND enabled")
+          .bind(account.get()).fetch_one(&self.ordinary).await?)
+    }
+}
+
+impl PgAccountReports {
+    pub async fn monitor(&self, account: core_types::AccountId) -> Result<(Monitor, Vec<Probe>)> {
+        let account = account.get();
         let plan=sqlx::query_as("SELECT a.proxy_name proxy,a.revision,a.probe_seconds seconds,a.paused_until,
             v.revision candidate_revision,s.revision snapshot_revision,s.rebuilt_at,
             CASE WHEN isfinite(next_check) THEN next_check END next,enabled_models applied,proposed_models proposed,sampled_models_at sampled,
@@ -80,9 +87,11 @@ impl PgStore {
             .bind(account).fetch_all(&self.ordinary).await?;
         Ok((plan, samples))
     }
+}
 
+impl PgGovernance {
     pub async fn set_policy(&self, cmd: Command, policy: Policy<'_>) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             if let Some(name) = policy.proxy.filter(|n| n.starts_with('@')) {
                 sqlx::query("SELECT id FROM proxy_routes WHERE name=$1 FOR SHARE")
@@ -98,18 +107,18 @@ impl PgStore {
                       SELECT FROM account_groups WHERE account_id=a.id AND group_id<>ALL($4))))
                 ORDER BY a.id FOR UPDATE OF a)
                 UPDATE accounts SET probe_template=NULL,probe_revision=NULL,revision=revision+1,proxy_name=$3,probe_seconds=$5,paused_until=$6 WHERE id IN (SELECT id FROM selected)")
-                .bind(policy.accounts).bind(policy.revisions).bind(policy.proxy).bind(policy.allowed).bind(policy.seconds).bind(policy.paused_until)
+                .bind(&policy.accounts.ids).bind(&policy.accounts.revisions).bind(policy.proxy).bind(policy.allowed).bind(policy.seconds).bind(policy.paused_until)
                 .execute(&mut *w.tx).await?;
-            if updated.rows_affected() != policy.accounts.len() as u64 {
+            if updated.rows_affected() != policy.accounts.ids.len() as u64 {
                 return Err(Error::Stale);
             }
             sqlx::query("UPDATE account_authorizations SET generation=nextval('entity_id'),health='unknown',next_check=now()
                 WHERE account_id=ANY($1) AND leased_until IS NULL")
-                .bind(policy.accounts).execute(&mut *w.tx).await?;
+                .bind(&policy.accounts.ids).execute(&mut *w.tx).await?;
             if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM account_authorizations WHERE account_id=ANY($1) AND leased_until IS NOT NULL)")
-                .bind(policy.accounts).fetch_one(&mut *w.tx).await? {return Err(Error::Conflict)}
+                .bind(&policy.accounts.ids).fetch_one(&mut *w.tx).await? {return Err(Error::Conflict)}
             sqlx::query("INSERT INTO audit(actor,action,subject) SELECT $1,'account_policy',unnest($2::bigint[])")
-                .bind(w.command.actor).bind(policy.accounts).execute(&mut *w.tx).await?;
+                .bind(w.command.actor).bind(&policy.accounts.ids).execute(&mut *w.tx).await?;
         }
         w.commit().await?;
         Ok(())
@@ -121,7 +130,7 @@ impl PgStore {
         models: Vec<String>,
         sampled: Time,
     ) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE account_authorizations SET enabled_models=$2,generation=nextval('entity_id')
                 WHERE account_id=$1 AND proposed_models=$2 AND sampled_models_at=$3

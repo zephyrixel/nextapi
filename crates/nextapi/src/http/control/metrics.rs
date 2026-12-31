@@ -83,7 +83,7 @@ impl FromRef<Services> for RealtimeModels {
     fn from_ref(app: &Services) -> Self {
         let mut aliases = Vec::new();
         if let Some(cfg) = app.integrations() {
-            for (name, client) in &cfg.oauth {
+            for (name, client) in cfg.oauth.iter() {
                 for model in client.models().keys() {
                     if client.route(model, "realtime").is_some() {
                         aliases.push((name.clone(), model.clone()));

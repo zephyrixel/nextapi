@@ -38,7 +38,13 @@ pub struct Challenge<'a> {
     pub sealed: &'a [u8],
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgAccounts {
+    pub(super) ordinary: PgPool,
+    pub(super) recovery: PgPool,
+}
+
+impl PgAccounts {
     /// No account existence result is exposed to the requester. A resend
     /// after the cooldown replaces the verifier and fences the old worker.
     pub async fn challenge(&self, c: Challenge<'_>) -> Result<()> {
@@ -138,7 +144,7 @@ impl PgStore {
             community::redeem_credit(&mut tx, user, code, true).await?;
         }
         if let Some(code) = promotion {
-            Self::award_promotion(&mut tx, user, domain, code).await?;
+            promotions::PgPromotions::award_promotion(&mut tx, user, domain, code).await?;
         }
         if let Some(revision) = terms {
             sqlx::query("INSERT INTO registration_consents(user_id,revision) VALUES($1,$2)")
@@ -221,7 +227,7 @@ impl PgStore {
         issuer: &str,
         available: &[String],
     ) -> Result<()> {
-        let mut w = self.begin(cmd).await?;
+        let mut w = command::begin(&self.ordinary, cmd).await?;
         if w.fresh {
             let local: bool = sqlx::query_scalar(
                 "SELECT verifier<>'' FROM users WHERE id=$1 AND enabled FOR UPDATE",
@@ -275,7 +281,7 @@ pub struct Template {
     pub revision: i64,
 }
 
-impl PgStore {
+impl PgMailTemplates {
     pub async fn template(&self, event: &str, locale: &str) -> Result<Option<Template>> {
         Ok(
             sqlx::query_as("SELECT * FROM mail_templates WHERE event=$1 AND locale=$2")
@@ -345,7 +351,7 @@ impl PgMailTemplates {
     }
 }
 
-impl PgStore {
+impl PgAccounts {
     pub async fn confirm_binding(
         &self,
         user: i64,

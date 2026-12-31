@@ -38,7 +38,7 @@ pub async fn create(
     Json(body): Json<BatchCreate>,
 ) -> Result<(StatusCode, Json<BatchReference>)> {
     let inv = app
-        .store
+        .media_jobs
         .owned_grant(actor.id, id(&body.grant_id)?, ip)
         .await?;
     app.waiting
@@ -66,7 +66,7 @@ pub async fn list(
     Query(q): Query<ImageQuery>,
 ) -> Result<Json<Vec<ImageTask>>> {
     let rows = app
-        .store
+        .media_jobs
         .images(actor.id, ip, q.batch.as_deref().map(id).transpose()?)
         .await?;
     Ok(Json(
@@ -100,7 +100,7 @@ pub async fn change(
     Json(action): Json<ImageOperation>,
 ) -> Result<StatusCode> {
     use gateway::media::ImageAction;
-    let inv = app.store.owned_grant(actor.id, grant, ip).await?;
+    let inv = app.media_jobs.owned_grant(actor.id, grant, ip).await?;
     match action {
         ImageOperation::CancelBatch => {
             app.media_jobs.batch(&inv, id, ImageAction::Cancel).await?;
@@ -123,7 +123,7 @@ pub async fn download(
     Extension(ip): Extension<IpAddr>,
     Path((grant, id, kind)): Path<(i64, i64, String)>,
 ) -> Result<Response> {
-    let inv = app.store.owned_grant(actor.id, grant, ip).await?;
+    let inv = app.media_jobs.owned_grant(actor.id, grant, ip).await?;
     let batch = match kind.as_str() {
         "archive" => true,
         "content" => false,

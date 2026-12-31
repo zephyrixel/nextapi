@@ -229,7 +229,7 @@ pub(super) async fn adjust_hold(
     Ok(())
 }
 
-impl PgStore {
+impl PgAdmission {
     pub async fn authenticate(
         &self,
         digest: &[u8],

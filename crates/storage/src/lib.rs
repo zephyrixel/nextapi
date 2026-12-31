@@ -6,14 +6,18 @@ pub mod read;
 mod redis;
 
 pub use pg::{
-    PgAccountReports, PgAdjustments, PgAdmission, PgAffiliateRules, PgAffiliates, PgAnnouncements,
-    PgAudit, PgCatalog, PgCommunity, PgDelegations, PgEntitlements, PgGovernance, PgGrok,
-    PgHardLimits, PgHoldChanges, PgIdentity, PgImageStores, PgLeases, PgLedger, PgMailTemplates,
-    PgManagement, PgManagementReports, PgMediaJobs, PgMemberAdmin, PgMembers, PgMetrics,
-    PgMonitoring, PgOperationCommands, PgOperationResults, PgOperations, PgOrders, PgOutputBinding,
-    PgOverview, PgPayments, PgPayouts, PgPersonalProfile, PgProfileFields, PgPromotions, PgProxies,
-    PgRebuild, PgReconciliation, PgRecovery, PgRedemptions, PgRefunds, PgReview, PgSettlement,
-    PgSignals, PgStorage, PgStore, PgSubscriptions, PgTelemetry, PgTrafficReports, PgUserSignals,
-    PgVoucherAdmin, StorageError,
+    PgAccountBatches, PgAccountBindings, PgAccountChecks, PgAccountEgress, PgAccountReports,
+    PgAccounts, PgAdjustments, PgAdmission, PgAffiliateRules, PgAffiliates, PgAnnouncements,
+    PgAudit, PgCandidates, PgCatalog, PgCatalogAdmin, PgCommunity, PgControl, PgDelegations,
+    PgDispatch, PgEntitlements, PgFactors, PgGovernance, PgGrok, PgHardLimits, PgHealth,
+    PgHoldChanges, PgIdentity, PgImageStores, PgImport, PgInferenceAccess, PgLeases, PgLedger,
+    PgMailTemplates, PgManagement, PgManagementReports, PgMcp, PgMediaJobs, PgMemberAdmin,
+    PgMembers, PgMetrics, PgModeration, PgMonitoring, PgOAuth, PgOperationCommands,
+    PgOperationResults, PgOperations, PgOrders, PgOutputBinding, PgOverview, PgPayments, PgPayouts,
+    PgPersonalProfile, PgPresence, PgPricing, PgProfileFields, PgPromotions, PgProviderObjects,
+    PgProxies, PgRebuild, PgReconciliation, PgRecovery, PgRedemptions, PgRefunds, PgResets,
+    PgResourceInventory, PgReview, PgRouting, PgRoutingAdmin, PgSearch, PgSettlement, PgSignals,
+    PgStorage, PgStore, PgSubscriptions, PgTariffs, PgTelemetry, PgTrafficReports, PgUsage,
+    PgUserSignals, PgVoices, PgVoucherAdmin, PgWork, ProxyRoutes, StorageError,
 };
 pub use redis::RedisWaitRoom;

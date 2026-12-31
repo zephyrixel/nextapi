@@ -1,4 +1,5 @@
 use crate::{Services, http};
+use axum::extract::FromRef;
 use tokio::{
     net::TcpListener,
     signal,
@@ -31,12 +32,12 @@ pub async fn serve(app: Services, listener: TcpListener) -> Result<(), &'static 
             crate::media::Runtime {
                 config: config.clone(),
                 jobs: app.media_jobs.clone(),
-                routes: app.store.routes.clone(),
+                routes: app.proxy_routes.clone(),
                 downloads: app.downloads.clone(),
                 shutdown: app.shutdown.clone(),
             }
             .start(&tasks);
-            tasks.spawn(http::federation::checks::maintain(app.clone()));
+            tasks.spawn(http::federation::checks::Checks::from_ref(&app).maintain());
             tasks.spawn(refunds(
                 app.refunds.clone(),
                 config.rails.clone(),
@@ -54,10 +55,10 @@ pub async fn serve(app: Services, listener: TcpListener) -> Result<(), &'static 
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {_=service.shutdown.cancelled()=>break,_=tick.tick()=>{}}
-            if service.store.refresh_candidates(false).await.is_err() {
+            if service.dispatch.refresh_candidates(false).await.is_err() {
                 eprintln!("candidate refresh failed")
             }
-            if service.store.maintain_signals().await.is_err() {
+            if service.signals.maintain_signals().await.is_err() {
                 eprintln!("signal processing failed")
             }
         }

@@ -15,7 +15,7 @@ pub mod governance;
 pub mod grok;
 pub mod identity;
 pub mod image_stores;
-mod import;
+pub mod import;
 pub mod jobs;
 pub mod ledger;
 mod management;
@@ -54,46 +54,62 @@ pub mod voices;
 pub mod work;
 
 use StorageError as Error;
-pub use accounts::{PgMailTemplates, PgPersonalProfile};
+pub use accounts::{PgAccounts, PgMailTemplates, PgPersonalProfile};
 pub use affiliates::{PgAffiliateRules, PgAffiliates, PgPayouts};
 pub use audit::PgAudit;
-pub use catalog::PgCatalog;
+pub use catalog::{PgCatalog, PgCatalogAdmin, PgPricing};
 pub use community::{PgAnnouncements, PgCommunity, PgRedemptions, PgVoucherAdmin};
-pub use connections::PgStorage;
+pub use connections::{PgHealth, PgStorage};
+pub use control::{PgAccountBatches, PgControl};
+pub use dispatch::PgDispatch;
 pub use entitlements::{PgEntitlements, PgHardLimits, PgSubscriptions};
+pub use factors::PgFactors;
 pub use finish::PgHoldChanges;
 pub use finish::{PgRecovery, PgReview, PgSettlement};
 pub use governance::{PgAccountReports, PgGovernance};
 pub use grok::PgGrok;
 pub use identity::{PgDelegations, PgIdentity};
 pub use image_stores::PgImageStores;
+pub use import::PgImport;
 pub use ledger::{PgAdjustments, PgLedger, PgReconciliation};
 pub use management::{PgManagement, PgManagementReports};
+pub use mcp::PgMcp;
 pub use members::{PgMemberAdmin, PgMembers};
 pub use metrics::{PgMetrics, PgMonitoring};
+pub use moderation::PgModeration;
+pub use monitor::PgAccountEgress;
+pub use oauth::PgOAuth;
+pub use oauth::{PgAccountBindings, PgAccountChecks, PgInferenceAccess};
 pub use operations::{PgOperationCommands, PgOperations};
 pub use orders::{PgOrders, PgPayments};
 pub use overview::PgOverview;
+pub use presence::PgPresence;
 pub use production::PgMediaJobs;
-pub use profiles::PgProfileFields;
+pub use profiles::{PgCandidates, PgProfileFields};
 pub use promotions::PgPromotions;
-pub use proxies::PgProxies;
+pub use provider_objects::PgProviderObjects;
+pub use proxies::{PgProxies, PgResourceInventory, ProxyRoutes};
 pub use rebuild::PgRebuild;
 pub use refunds::PgRefunds;
+pub use resets::PgResets;
+pub use routing::{PgRouting, PgRoutingAdmin};
 pub use runs::{PgAdmission, PgOutputBinding};
+pub use search::PgSearch;
 pub use signals::{PgSignals, PgUserSignals};
 pub use slots::PgLeases;
 use sqlx::{PgPool, Postgres, Transaction};
+pub use tariffs::PgTariffs;
 pub use telemetry::{PgTelemetry, PgTrafficReports};
+pub use usage::PgUsage;
+pub use voices::PgVoices;
+pub use work::PgWork;
 
 pub use command::{Command, Operation, PgOperationResults};
 
+#[allow(dead_code)]
 pub struct PgStore {
-    pub routes: proxies::ProxyRoutes,
-    ordinary: PgPool,
-    renewal: PgPool,
-    settlement: PgPool,
-    recovery: PgPool,
+    // Retained as an empty composition placeholder until the G1 cleanup.
+    pub(super) ordinary: PgPool,
 }
 type Tx<'a> = Transaction<'a, Postgres>;
 type Result<T> = std::result::Result<T, Error>;
@@ -149,11 +165,4 @@ pub static MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!();
 
 pub fn numeric(amount: &core_types::Amount) -> sqlx::types::BigDecimal {
     sqlx::types::BigDecimal::new(amount.atoms().into(), core_types::Amount::SCALE)
-}
-
-impl PgStore {
-    pub async fn ping(&self) -> Result<()> {
-        sqlx::query("SELECT 1").execute(&self.ordinary).await?;
-        Ok(())
-    }
 }

@@ -70,7 +70,7 @@ async fn discovery(
             .iter()
             .copied()
             .filter(|operation| {
-                app.deployment
+                app.model_routes
                     .discover(&row, operation, material.dedicated)
                     .is_some()
             })
@@ -80,7 +80,7 @@ async fn discovery(
                 supported.push("countTokens");
             }
             if codex
-                && matches!(app.deployment.discover(&row,"responses", material.dedicated),
+                && matches!(app.model_routes.discover(&row,"responses", material.dedicated),
                 Some(routing::Route::Remote{model,..}) if model.pinned)
             {
                 pinned.push(row.model.clone());

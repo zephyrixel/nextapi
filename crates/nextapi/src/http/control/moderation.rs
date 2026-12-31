@@ -43,7 +43,7 @@ pub async fn status(
 ) -> Result<Json<GuardStatus>> {
     actor.require("moderation")?;
     let policy = app
-        .store
+        .moderation_store
         .guard(id(&group)?, actor.id, None)
         .await?
         .map(|g| g.policy);
@@ -140,7 +140,7 @@ pub async fn events(
         return Err(ErrorCode::InvalidInput);
     }
     Ok(Json(
-        app.store
+        app.moderation_store
             .moderation_events(EventSelection {
                 group: id(&q.group_id)?,
                 user: q.user_id.as_deref().map(id).transpose()?,
@@ -178,6 +178,9 @@ pub async fn action(
         q.minutes,
     )?;
     Ok(Json(
-        app.store.moderate_action(cmd, review).await?.to_string(),
+        app.moderation_store
+            .moderate_action(cmd, review)
+            .await?
+            .to_string(),
     ))
 }

@@ -108,7 +108,7 @@ async fn client(
 ) -> Result<Client> {
     crate::media::client(
         app.integrations().ok_or(ErrorCode::Unsatisfied)?,
-        &app.store.routes,
+        &app.proxy_routes,
         access,
         alias,
         operation,
@@ -131,7 +131,7 @@ type Intent = gateway::media::Launch<(Job, Client)>;
 async fn uses_grok(app: &Services, i: &Invocation) -> Result<bool> {
     Ok(app
         .catalog
-        .groups(Some(i.group.get()))
+        .groups(Some(i.group))
         .await?
         .first()
         .is_some_and(|g| g.platform == "grok"))
@@ -252,7 +252,7 @@ async fn download(app: &Services, i: &Invocation, id: i64, operation: &str) -> R
         .downloads
         .try_acquire()
         .map_err(|_| ErrorCode::Capacity)?;
-    let artifact = app.store.artifact(i, id, true).await?;
+    let artifact = app.media_jobs.artifact(i, id, true).await?;
     if capability(&artifact.operation) != operation {
         return Err(ErrorCode::NotFound);
     }

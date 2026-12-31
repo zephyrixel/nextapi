@@ -80,7 +80,7 @@ pub async fn read(
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> Result<StatusCode> {
-    app.store
+    app.community
         .mark_read(actor.id, id, revision(&headers)?)
         .await?;
     Ok(StatusCode::NO_CONTENT)

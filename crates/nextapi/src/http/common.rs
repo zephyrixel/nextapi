@@ -374,6 +374,11 @@ pub fn id(value: &str) -> Result<i64> {
 pub fn typed_id<T: TryFrom<i64, Error = core_types::IdError>>(value: &str) -> Result<T> {
     id(value)?.try_into().map_err(Into::into)
 }
+pub fn typed_ids<T: TryFrom<i64, Error = core_types::IdError>>(
+    values: &[String],
+) -> Result<Vec<T>> {
+    values.iter().map(|s| typed_id(s)).collect()
+}
 pub fn ids(values: &[String]) -> Result<Vec<i64>> {
     values.iter().map(|s| id(s)).collect()
 }
@@ -404,12 +409,18 @@ pub fn cursor_page<T>(
     result
 }
 
+impl<T> FromIterator<T> for Page<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Self {
+        Self {
+            items: items.into_iter().collect(),
+            next_cursor: None,
+            as_of: Utc::now().to_rfc3339(),
+        }
+    }
+}
+
 pub fn page<T>(items: impl IntoIterator<Item = T>) -> Json<Page<T>> {
-    Json(Page {
-        items: items.into_iter().collect(),
-        next_cursor: None,
-        as_of: Utc::now().to_rfc3339(),
-    })
+    Json(items.into_iter().collect())
 }
 
 pub fn amount(money: Money) -> Result<core_types::Amount> {

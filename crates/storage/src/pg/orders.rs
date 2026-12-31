@@ -166,7 +166,7 @@ async fn select_quote(
         .ok_or(Error::Denied)
 }
 
-impl PgStore {
+impl PgOrders {
     pub async fn order(&self, owner: i64, id: i64) -> Result<Order> {
         Ok(sqlx::query_as("SELECT id,owner_id,orders.instance_id,product,coalesce(e.minor,minor_units) minor_units,
              coalesce(e.currency,orders.currency)::text currency,created_at,expires_at,paid_at,cancelled_at
@@ -334,7 +334,7 @@ impl PgPayments {
     }
 }
 
-impl PgStore {
+impl PgOrders {
     pub async fn orders(
         &self,
         actor: &access::Actor,
@@ -358,7 +358,7 @@ impl PgStore {
     /// Only reconnect a missing projection to the original receipt and
     /// settlement. Absence of a receipt is never payment confirmation.
     pub async fn restore_fulfillment(&self, cmd: Command, order: i64) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT 1 FROM orders WHERE id=$1 FOR UPDATE")
                 .bind(order)

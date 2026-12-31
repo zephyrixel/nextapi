@@ -52,7 +52,12 @@ pub enum WorkResult {
     Review,
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgWork {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgWork {
     pub async fn claim(&self, queue: Queue, limit: u32, owner: WorkerId) -> Result<Vec<Claim>> {
         if !(1..=100).contains(&limit) || owner.0 <= 0 {
             return Err(Error::Invalid);

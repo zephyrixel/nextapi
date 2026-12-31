@@ -88,7 +88,7 @@ pub enum Installation {
     Incompatible,
 }
 
-impl PgStore {
+impl PgIdentity {
     pub async fn migrate(&self) -> Result<()> {
         MIGRATIONS
             .run(&self.ordinary)
@@ -243,7 +243,7 @@ impl PgStore {
         grant: NewGrant,
         digest: &[u8],
     ) -> Result<(i64, bool)> {
-        let mut w = self.begin(cmd).await?;
+        let mut w = command::begin(&self.ordinary, cmd).await?;
         if w.fresh {
             let r=sqlx::query("INSERT INTO grants(id,user_id,group_id,label,expires_at,digest,address_policy)
                 SELECT $1,user_id,group_id,$4,$5,$6,$7::text[]::cidr[] FROM memberships WHERE user_id=$2 AND group_id=$3 AND ($5::timestamptz IS NULL OR $5>now())")
@@ -265,7 +265,7 @@ impl PgStore {
         revision: i64,
         change: GrantChange,
     ) -> Result<i64> {
-        let mut w = self.begin(cmd).await?;
+        let mut w = command::begin(&self.ordinary, cmd).await?;
         if w.fresh {
             let (current, revoked): (i64, bool) = sqlx::query_as(
                 "SELECT revision,revoked FROM grants WHERE id=$1 AND user_id=$2 FOR UPDATE",

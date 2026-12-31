@@ -1,5 +1,6 @@
 use super::CapabilityQuery;
 use super::ListQuery;
+use super::state::{AccountBatches, Catalog, CatalogAdmin, Models, Waiting};
 use crate::http::common::*;
 use crate::http::dto::*;
 use gateway::invoke::Route as _;
@@ -139,7 +140,8 @@ pub(crate) fn profiles(operation: &str) -> Result<&'static [InputProfile]> {
     )
 )]
 pub async fn capabilities(
-    State(app): State<Services>,
+    State(Catalog(catalog)): State<Catalog>,
+    State(Models(model_routes)): State<Models>,
     User(actor): User,
     Query(query): Query<CapabilityQuery>,
 ) -> Result<Response> {
@@ -152,11 +154,11 @@ pub async fn capabilities(
         Some(_) => return Err(ErrorCode::Forbidden),
         None => actor.groups,
     };
-    let models = app.catalog.models(actor.id, &groups, meter).await?;
+    let models = catalog.models(actor.id, &groups, meter).await?;
     let strings = |values: &[&str]| values.iter().map(|s| (*s).to_owned()).collect();
     let mut entries = Vec::new();
     for row in models {
-        let Some(route) = app.deployment.discover(&row, operation, false) else {
+        let Some(route) = model_routes.discover(&row, operation, false) else {
             continue;
         };
         let billable = row.billable;
@@ -165,8 +167,8 @@ pub async fn capabilities(
             entries.push(Capability {
                 default_alias: (row.is_fallback && row.billable).then(|| "default".to_owned()),
                 platform: row.platform.clone(),
-                access_mode: if let Some(config) = app.integrations() {
-                    if config.oauth.values().any(|p| {
+                access_mode: if let Some(config) = model_routes.providers() {
+                    if config.values().any(|p| {
                         p.upstream() == Some(&row.platform)
                             && p.direct()
                             && p.models().contains_key(&row.model)
@@ -220,10 +222,14 @@ pub async fn capabilities(
     )
 )]
 pub async fn list_groups(
-    State(app): State<Services>,
+    State(Catalog(catalog)): State<Catalog>,
     Admin(_): Admin,
 ) -> Result<Json<Page<GroupView>>> {
-    Ok(page(app.catalog.groups(None).await?.into_iter().map(group)))
+    Ok(Json(group_page(&catalog).await?))
+}
+
+pub(crate) async fn group_page(catalog: &storage::PgCatalog) -> Result<Page<GroupView>> {
+    Ok(catalog.groups(None).await?.into_iter().map(group).collect())
 }
 
 #[utoipa::path(
@@ -237,19 +243,32 @@ pub async fn list_groups(
     )
 )]
 pub async fn create_group(
-    State(app): State<Services>,
+    State(Catalog(catalog)): State<Catalog>,
+    State(CatalogAdmin(admin)): State<CatalogAdmin>,
+    State(Models(model_routes)): State<Models>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<GroupCreate>,
 ) -> Result<(StatusCode, Json<GroupView>)> {
     Ok((
         StatusCode::CREATED,
-        Json(add_group(&app, WriteRequest::console(&actor, &headers), body).await?),
+        Json(
+            add_group(
+                &catalog,
+                &admin,
+                &model_routes,
+                WriteRequest::console(&actor, &headers),
+                body,
+            )
+            .await?,
+        ),
     ))
 }
 
 pub(crate) async fn add_group(
-    app: &Services,
+    catalog: &storage::PgCatalog,
+    admin: &storage::PgCatalogAdmin,
+    model_routes: &crate::routing::ModelRoutes,
     write: WriteRequest<'_>,
     body: GroupCreate,
 ) -> Result<GroupView> {
@@ -266,45 +285,46 @@ pub(crate) async fn add_group(
                     (body.platform.as_deref(), platform.as_str()),
                     (Some("claude"), "antigravity" | "bedrock") | (Some("gemini"), "antigravity")
                 )
-                || !app.integrations().is_some_and(|c| {
-                    c.oauth.values().any(|p| {
-                        p.upstream() == Some(platform.as_str()) && p.models().contains_key(name)
-                    })
-                })
+                || model_routes.model(platform, name).is_none()
         })
     {
         return Err(ErrorCode::Unsatisfied);
     }
-    if let Some(config) = app.integrations()
-        && !config.oauth.values().any(|client| {
+    if let Some(config) = model_routes.providers()
+        && !config.values().any(|client| {
             client.upstream().is_some() && client.upstream() == body.platform.as_deref()
         })
     {
         return Err(ErrorCode::Unsatisfied);
     }
     let cmd = write.command("create_group", None, &body)?;
-    let id = app
-        .store
+    let id = admin
         .create_group(
             cmd,
             NewGroup {
                 name: text(body.name)?,
                 platform: body.platform.unwrap_or_else(|| "simulated".into()),
                 models: body.models.into_iter().map(text).collect::<Result<_>>()?,
-                members: ids(&body.member_ids)?,
+                members: typed_ids(&body.member_ids)?,
                 mixed: body.mixed,
                 adapters: body.adapters,
                 display_upstream: body.display_upstream,
             },
         )
         .await?;
-    let row = app
-        .catalog
+    group_view(catalog, id).await
+}
+
+pub(crate) async fn group_view(
+    catalog: &storage::PgCatalog,
+    id: core_types::GroupId,
+) -> Result<GroupView> {
+    catalog
         .groups(Some(id))
         .await?
         .pop()
-        .ok_or(ErrorCode::NotFound)?;
-    Ok(group(row))
+        .map(group)
+        .ok_or(ErrorCode::NotFound)
 }
 
 #[utoipa::path(
@@ -316,12 +336,19 @@ pub(crate) async fn add_group(
     )
 )]
 pub async fn list_accounts(
-    State(app): State<Services>,
+    State(Catalog(catalog)): State<Catalog>,
     Admin(_): Admin,
 ) -> Result<Json<Page<AccountView>>> {
-    Ok(page(
-        app.catalog.accounts(None).await?.into_iter().map(account),
-    ))
+    Ok(Json(account_page(&catalog).await?))
+}
+
+pub(crate) async fn account_page(catalog: &storage::PgCatalog) -> Result<Page<AccountView>> {
+    Ok(catalog
+        .accounts(None)
+        .await?
+        .into_iter()
+        .map(account)
+        .collect())
 }
 
 #[utoipa::path(
@@ -335,18 +362,20 @@ pub async fn list_accounts(
     )
 )]
 pub async fn create_account(
-    State(app): State<Services>,
+    State(Catalog(catalog)): State<Catalog>,
+    State(CatalogAdmin(admin)): State<CatalogAdmin>,
+    State(Models(model_routes)): State<Models>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<AccountCreate>,
 ) -> Result<(StatusCode, Json<AccountView>)> {
     let supported = match body.access_mode.as_str() {
         "local" => {
-            app.integrations().is_none()
+            model_routes.providers().is_none()
                 && matches!(body.platform.as_str(), "simulated" | "compatible")
         }
-        "oauth" | "direct" => app.integrations().is_some_and(|i| {
-            i.oauth.values().any(|p| {
+        "oauth" | "direct" => model_routes.providers().is_some_and(|i| {
+            i.values().any(|p| {
                 p.upstream() == Some(&body.platform) && p.direct() == (body.access_mode == "direct")
             })
         }),
@@ -366,11 +395,11 @@ pub async fn create_account(
         name: Some(text(body.name)?),
         enabled: Some(body.enabled),
         capacity: Some(capacity(body.capacity)?),
-        groups: Some(ids(&body.group_ids)?),
+        groups: Some(typed_ids(&body.group_ids)?),
         cost: Some(multiplier(&body.cost_multiplier)?),
     };
-    let id = app.store.save_account(cmd, None, change).await?;
-    Ok((StatusCode::CREATED, Json(read(&app, id).await?)))
+    let id = admin.save_account(cmd, None, change).await?;
+    Ok((StatusCode::CREATED, Json(account_view(&catalog, id).await?)))
 }
 
 #[utoipa::path(
@@ -386,18 +415,30 @@ pub async fn create_account(
     )
 )]
 pub async fn update_account(
-    State(app): State<Services>,
+    State(Catalog(catalog)): State<Catalog>,
+    State(CatalogAdmin(admin)): State<CatalogAdmin>,
+    State(Waiting(waiting)): State<Waiting>,
     Admin(actor): Admin,
     Path(id): Path<i64>,
     headers: HeaderMap,
     Json(body): Json<AccountPatch>,
 ) -> Result<Response> {
-    let view = edit_account(&app, WriteRequest::console(&actor, &headers), id, body).await?;
+    let view = edit_account(
+        &catalog,
+        &admin,
+        &waiting,
+        WriteRequest::console(&actor, &headers),
+        id,
+        body,
+    )
+    .await?;
     Ok(tagged(&view.revision, &view))
 }
 
 pub(crate) async fn edit_account(
-    app: &Services,
+    catalog: &storage::PgCatalog,
+    admin: &storage::PgCatalogAdmin,
+    waiting: &storage::RedisWaitRoom,
     write: WriteRequest<'_>,
     id: i64,
     body: AccountPatch,
@@ -413,16 +454,16 @@ pub(crate) async fn edit_account(
         name: body.name.map(text).transpose()?,
         enabled: body.enabled,
         capacity: body.capacity.map(capacity).transpose()?,
-        groups: body.group_ids.as_deref().map(ids).transpose()?,
+        groups: body.group_ids.as_deref().map(typed_ids).transpose()?,
         cost: body
             .cost_multiplier
             .as_deref()
             .map(multiplier)
             .transpose()?,
     };
-    app.store.save_account(cmd, Some(expected), change).await?;
-    let view = read(app, id).await?;
-    app.waiting.wake(id).await;
+    let account = admin.save_account(cmd, Some(expected), change).await?;
+    let view = account_view(catalog, account).await?;
+    waiting.wake(account.get()).await;
     Ok(view)
 }
 
@@ -435,7 +476,7 @@ pub(crate) async fn edit_account(
     )
 )]
 pub async fn preview_accounts(
-    State(app): State<Services>,
+    State(AccountBatches(batches)): State<AccountBatches>,
     User(actor): User,
     Json(body): Json<BatchPreviewRequest>,
 ) -> Result<Json<BatchPreview>> {
@@ -446,15 +487,12 @@ pub async fn preview_accounts(
     if !(1..=100).contains(&items.len()) {
         return Err(ErrorCode::InvalidInput);
     }
-    let mut ids = Vec::new();
-    let mut revisions = Vec::new();
-    for item in items {
-        ids.push(id(&item.id)?);
-        revisions.push(id(&item.revision)?);
-    }
-    let batch = app
-        .store
-        .preview_schedule(&actor, &ids, &revisions, scheduling(body.changes)?)
+    let accounts = items
+        .iter()
+        .map(|item| Ok((typed_id(&item.id)?, id(&item.revision)?)))
+        .collect::<Result<_>>()?;
+    let batch = batches
+        .preview_schedule(&actor, &accounts, scheduling(body.changes)?)
         .await?;
     Ok(Json(BatchPreview {
         snapshot: batch.id.to_string(),
@@ -490,7 +528,8 @@ fn scheduling(patch: AccountPatch) -> Result<Scheduling> {
     )
 )]
 pub async fn change_accounts(
-    State(app): State<Services>,
+    State(AccountBatches(batches)): State<AccountBatches>,
+    State(Waiting(waiting)): State<Waiting>,
     User(actor): User,
     headers: HeaderMap,
     Json(body): Json<BatchCommand>,
@@ -501,13 +540,12 @@ pub async fn change_accounts(
         return Err(ErrorCode::RevisionMismatch);
     }
     let cmd = command(&actor, &headers, "batch", None, &body)?;
-    let batch = app
-        .store
+    let batch = batches
         .schedule(cmd, id(&body.snapshot)?, scheduling(body.changes)?)
         .await?;
     let mut results = Vec::new();
     for (id, revision) in batch.ids.into_iter().zip(batch.revisions) {
-        app.waiting.wake(id).await;
+        waiting.wake(id).await;
         results.push(BatchResult {
             id: id.to_string(),
             revision: Some((revision + 1).to_string()),
@@ -527,7 +565,7 @@ pub(super) fn multiplier(value: &str) -> Result<core_types::Amount> {
         .filter(|n| (0..=100_000_000).contains(&n.atoms()))
         .ok_or(ErrorCode::InvalidInput)
 }
-pub(crate) fn group(row: Group) -> GroupView {
+fn group(row: Group) -> GroupView {
     GroupView {
         platform: row.platform,
         id: row.id.to_string(),
@@ -564,8 +602,11 @@ fn account(row: Account) -> AccountView {
         platform: row.platform,
     }
 }
-async fn read(app: &Services, id: i64) -> Result<AccountView> {
-    app.catalog
+pub(crate) async fn account_view(
+    catalog: &storage::PgCatalog,
+    id: core_types::AccountId,
+) -> Result<AccountView> {
+    catalog
         .accounts(Some(id))
         .await?
         .pop()
@@ -576,10 +617,10 @@ async fn read(app: &Services, id: i64) -> Result<AccountView> {
 #[utoipa::path(get,path="/api/v2/admin/accounts/{id}",operation_id="getAccount",params(("id"=String,Path)),
  responses((status=200,body=AccountView),(status="default",body=ErrorEnvelope)))]
 pub async fn get_account(
-    State(app): State<Services>,
+    State(Catalog(catalog)): State<Catalog>,
     Admin(_): Admin,
     Path(id): Path<i64>,
 ) -> Result<Response> {
-    let view = read(&app, id).await?;
+    let view = account_view(&catalog, id.try_into().map_err(|_| ErrorCode::NotFound)?).await?;
     Ok(tagged(&view.revision, &view))
 }

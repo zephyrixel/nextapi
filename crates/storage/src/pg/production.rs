@@ -59,9 +59,9 @@ pub struct PgMediaJobs {
     pub(super) settlement: PgPool,
 }
 
-impl PgStore {
+impl PgMediaJobs {
     pub async fn stage_video(&self, cmd: Command, i: &Invocation, sealed: Vec<u8>) -> Result<i64> {
-        let mut w = self.begin(cmd).await?;
+        let mut w = command::begin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT 1 FROM users WHERE id=$1 AND enabled FOR NO KEY UPDATE")
                 .bind(i.user.get())
@@ -264,7 +264,7 @@ impl VideoQueue for PgMediaJobs {
     }
 }
 
-impl PgStore {
+impl PgMediaJobs {
     pub async fn artifact(&self, i: &Invocation, id: i64, content: bool) -> Result<Artifact> {
         Ok(sqlx::query_as("SELECT c.state,c.model,j.operation,c.dimension,c.units,j.mime,
             CASE WHEN $5 AND j.retain_until>now() THEN j.sealed END sealed

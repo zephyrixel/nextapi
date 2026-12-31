@@ -4,7 +4,8 @@ use serde_json::{Value, json};
 use sqlx::{ConnectOptions, PgPool, postgres::PgConnectOptions};
 use std::net::Ipv4Addr;
 use storage::{
-    PgRecovery, PgReview, PgSettlement, PgStorage, PgStore, StorageError, pg::Operation,
+    PgAdmission, PgIdentity, PgRecovery, PgReview, PgSettlement, PgStorage, StorageError,
+    pg::Operation,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -129,26 +130,34 @@ async fn admit(
     admin: &PgPool,
     funding: Funding,
     start: i64,
-) -> Result<(PgPool, PgStore, PgSettlement, PgReview, PgRecovery, Lease)> {
+) -> Result<(
+    PgPool,
+    PgAdmission,
+    PgIdentity,
+    PgSettlement,
+    PgReview,
+    PgRecovery,
+    Lease,
+)> {
     let name = format!("accounting_{funding:?}_{start}").to_lowercase();
     sqlx::query(&format!("CREATE DATABASE {name} TEMPLATE template0"))
         .execute(admin)
         .await?;
     let options = admin.connect_options().as_ref().clone().database(&name);
     let PgStorage {
-        store,
-        catalog: directory,
         admission,
+        identity,
+        catalog: directory,
         settlement,
         review,
         recovery,
         ..
     } = PgStorage::connect(options.to_url_lossy().as_str()).await?;
-    store.migrate().await?;
+    identity.migrate().await?;
     let db = PgPool::connect_with(options).await?;
     let material = rand::random::<[u8; 32]>();
     assert!(
-        store
+        identity
             .initialize(
                 &[("owner".into(), hex::encode(rand::random::<[u8; 32]>()))],
                 &material
@@ -161,7 +170,7 @@ async fn admit(
         .bind(start)
         .execute(&db)
         .await?;
-    let invocation = store
+    let invocation = admission
         .authenticate(&material, Ipv4Addr::LOCALHOST.into(), false)
         .await?;
     let mut catalog = directory
@@ -179,11 +188,20 @@ async fn admit(
     let Start::Granted(permit) = admission.admit(plan.attempt(None), None).await? else {
         panic!("{funding:?} admission was not granted");
     };
-    Ok((db, store, settlement, review, recovery, permit.lease()))
+    Ok((
+        db,
+        admission,
+        identity,
+        settlement,
+        review,
+        recovery,
+        permit.lease(),
+    ))
 }
 
 async fn replay(admin: &PgPool, funding: Funding, start: i64) -> Result<[Value; 2]> {
-    let (db, _store, settlement, _review, _recovery, lease) = admit(admin, funding, start).await?;
+    let (db, _store, _identity, settlement, _review, _recovery, lease) =
+        admit(admin, funding, start).await?;
     let call = lease.call.get();
     let admitted = snapshot(&db, call).await?;
     check(&admitted, funding, false);
@@ -222,7 +240,8 @@ async fn replay(admin: &PgPool, funding: Funding, start: i64) -> Result<[Value; 
 /// Recovery can release an expired hold without resolving liability.
 /// A later adjudication must use the original lines and frozen multipliers.
 async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
-    let (db, store, settlement, review, recovery, lease) = admit(admin, funding, 300).await?;
+    let (db, _store, identity, settlement, review, recovery, lease) =
+        admit(admin, funding, 300).await?;
     let call = lease.call.get();
     settlement
         .finish_native(
@@ -256,7 +275,7 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
         .fetch_one(&db)
         .await?;
     let digest = rand::random::<[u8; 32]>();
-    let actor = store
+    let actor = identity
         .issue(actor, 1, &rand::random::<[u8; 32]>(), None, None)
         .await?;
     let command = |operation: &str| {

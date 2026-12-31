@@ -2,7 +2,7 @@ use super::*;
 use storage::pg::voices::Voice;
 
 async fn load(app: &Services, i: &Invocation, key: i64) -> Result<Voice> {
-    app.store
+    app.voices
         .voices(i, Some(key))
         .await?
         .pop()
@@ -21,7 +21,7 @@ pub(super) async fn list(
     auth: Credential,
 ) -> Result<Json<Vec<Voice>>> {
     let i = auth.authenticate(&app, "voices", 60).await?;
-    Ok(Json(app.store.voices(&i, None).await?))
+    Ok(Json(app.voices.voices(&i, None).await?))
 }
 pub(super) async fn detail(
     State(app): State<Services>,
@@ -32,7 +32,7 @@ pub(super) async fn detail(
     Ok(Json(load(&app, &i, key).await?))
 }
 async fn connect(app: &Services, i: &Invocation, key: i64, model: &str) -> Result<Client> {
-    let mut access = app.store.voice_access(i, key).await?;
+    let mut access = app.voices.voice_access(i, key).await?;
     client(app, &mut access, model, "voices", None).await
 }
 pub(super) async fn preview(
@@ -84,7 +84,7 @@ async fn finish(
         Err(Failure::Unknown) => "review",
         Err(_) => "failed",
     };
-    app.store
+    app.voices
         .voice_result(
             key,
             revision,
@@ -126,7 +126,7 @@ pub(super) async fn create(
         &(i.grant.get(), name, &audio.model, digest(&audio.bytes)),
     )?;
     let (key, fresh) = app
-        .store
+        .voices
         .create_voice(cmd, &i, &audio.model, name, provider)
         .await?;
     if fresh {
@@ -192,7 +192,7 @@ async fn change(
     let v = ready(app, i, key).await?;
     let revision = id(&v.revision)?;
     if !app
-        .store
+        .voices
         .change_voice(cmd, i, revision, name.is_none())
         .await?
     {

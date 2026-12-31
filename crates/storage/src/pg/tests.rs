@@ -5,6 +5,7 @@ use commerce::{Offers, OrderWriter, Place, Placed, Quote};
 use gateway::AcceptedJob;
 use gateway::media::{PollClaim, ResultData, VideoQueue};
 
+mod catalog_boundaries;
 mod checkout;
 
 fn quote() -> Quote {
@@ -35,9 +36,9 @@ async fn setup(name: &str) -> TestResult<PgStorage> {
         .execute(&admin)
         .await?;
     let storage = PgStorage::connect(&format!("{endpoint}/{name}")).await?;
-    storage.store.migrate().await?;
+    storage.identity.migrate().await?;
     storage
-        .store
+        .identity
         .initialize(
             &[("admin".into(), "a".into()), ("member".into(), "b".into())],
             &[1; 32],
@@ -54,7 +55,7 @@ fn operation(key: &str, value: u8) -> Operation {
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn session_and_adjustment_authority() -> TestResult {
     let PgStorage {
-        store,
+        admission,
         identity,
         reconciliation,
         operation_results,
@@ -62,9 +63,9 @@ async fn session_and_adjustment_authority() -> TestResult {
         adjustments,
         ..
     } = setup("authority").await?;
-    let admin = store.login("admin").await?;
-    let member = store.login("member").await?;
-    store
+    let admin = identity.login("admin").await?;
+    let member = identity.login("member").await?;
+    identity
         .issue(admin.id, admin.revision, b"session", None, None)
         .await?;
     let actor = identity.load(b"session").await?;
@@ -90,7 +91,7 @@ async fn session_and_adjustment_authority() -> TestResult {
     assert_eq!(id, replay);
     let settlement: i64 = sqlx::query_scalar("SELECT settlement_id FROM adjustments WHERE id=$1")
         .bind(id.get())
-        .fetch_one(&store.ordinary)
+        .fetch_one(&admission.ordinary)
         .await?;
     let mut wrong_owner = change(&admin, admin.id, "-1");
     wrong_owner.original = Some(settlement.try_into()?);
@@ -119,7 +120,7 @@ async fn session_and_adjustment_authority() -> TestResult {
     assert!(wallets.iter().all(|w| w.matched));
     sqlx::query("UPDATE users SET revision=revision+1 WHERE id=$1")
         .bind(admin.id)
-        .execute(&store.ordinary)
+        .execute(&admission.ordinary)
         .await?;
     assert!(matches!(
         identity.load(b"session").await,
@@ -139,7 +140,7 @@ async fn session_and_adjustment_authority() -> TestResult {
     };
     let cmd = |action| operation("stale", 3).by(&actor, action, None);
     assert!(matches!(
-        store.create_key(cmd("create_key"), grant, b"old").await,
+        identity.create_key(cmd("create_key"), grant, b"old").await,
         Err(Error::Stale)
     ));
     assert!(matches!(
@@ -156,14 +157,14 @@ async fn session_and_adjustment_authority() -> TestResult {
     ));
     sqlx::query("UPDATE users SET admin=false WHERE id=$1")
         .bind(admin.id)
-        .execute(&store.ordinary)
+        .execute(&admission.ordinary)
         .await?;
-    let current = store
+    let current = identity
         .issue(admin.id, admin.revision + 1, b"new", None, None)
         .await?;
     assert!(!current.admin && current.require("adjust").is_err());
     sqlx::query("UPDATE sessions SET expires_at=now()")
-        .execute(&store.ordinary)
+        .execute(&admission.ordinary)
         .await?;
     assert!(matches!(
         identity.load(b"new").await,
@@ -174,7 +175,7 @@ async fn session_and_adjustment_authority() -> TestResult {
         (SELECT count(*) FROM operations), (SELECT count(*) FROM audit WHERE action='adjust'),
         (SELECT sum(booked)::bigint FROM wallets)",
     )
-    .fetch_one(&store.ordinary)
+    .fetch_one(&admission.ordinary)
     .await?;
     assert_eq!(counts, (1, 1, 1, 1));
     Ok(())
@@ -184,12 +185,13 @@ async fn session_and_adjustment_authority() -> TestResult {
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn subscription_replay_keeps_the_original_plan() -> TestResult {
     let PgStorage {
-        store,
+        admission,
+        identity,
         subscriptions,
         ..
     } = setup("renewal").await?;
-    let admin = store.login("admin").await?;
-    let member = store.login("member").await?;
+    let admin = identity.login("admin").await?;
+    let member = identity.login("member").await?;
     let user = member.id.try_into()?;
     let group = 10.try_into()?;
     sqlx::query(
@@ -197,7 +199,7 @@ async fn subscription_replay_keeps_the_original_plan() -> TestResult {
                  INSERT INTO memberships(user_id,group_id) SELECT $1,id FROM g",
     )
     .bind(member.id)
-    .execute(&store.ordinary)
+    .execute(&admission.ordinary)
     .await?;
     let daily = usd("2")?;
     let grant = async |actor: &accounts::Login, key: &str, days: u8| {
@@ -234,7 +236,7 @@ async fn subscription_replay_keeps_the_original_plan() -> TestResult {
                  WHERE a.action='subscribe' AND a.subject=$1)",
     )
     .bind(id.get())
-    .fetch_one(&store.ordinary)
+    .fetch_one(&admission.ordinary)
     .await?;
     assert_eq!(counts, (2, 2, 2));
     Ok(())
@@ -243,9 +245,14 @@ async fn subscription_replay_keeps_the_original_plan() -> TestResult {
 #[tokio::test]
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn placement_serializes_quota_and_replays_before_repricing() -> TestResult {
-    let PgStorage { store, orders, .. } = setup("placement").await?;
-    let member = store.login("member").await?;
-    let db = &store.ordinary;
+    let PgStorage {
+        admission,
+        identity,
+        orders,
+        ..
+    } = setup("placement").await?;
+    let member = identity.login("member").await?;
+    let db = &admission.ordinary;
     sqlx::query(
         "INSERT INTO product_publications(method,product,base_revision,revision,title,bonus_minor,enabled)
          VALUES ('stripe','credit','1',11,'Published',50,true)",
@@ -345,7 +352,7 @@ async fn media_storage(database: &str, platform: &str) -> TestResult<PgStorage> 
         INSERT INTO capacity VALUES('account',13,1,100),('account',16,1,100);
         INSERT INTO account_authorizations(account_id,provider,sealed,health,expires_at,next_check)
             SELECT id,'provider','material','healthy',now()+interval '1 day',now()+interval '1 hour' FROM accounts;"))
-        .execute(&storage.store.ordinary).await?;
+        .execute(&storage.admission.ordinary).await?;
     Ok(storage)
 }
 
@@ -353,7 +360,7 @@ async fn media_storage(database: &str, platform: &str) -> TestResult<PgStorage> 
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn reports_scope_before_pagination() -> TestResult {
     let storage = media_storage("reports", "gemini").await?;
-    let db = &storage.store.ordinary;
+    let db = &storage.admission.ordinary;
     let member: i64 = sqlx::query_scalar(
         "INSERT INTO inbox(owner_id,kind,resource_id,bucket)
          SELECT id,'low_balance',id,now() FROM users WHERE name='member' RETURNING owner_id",
@@ -394,13 +401,15 @@ async fn reports_scope_before_pagination() -> TestResult {
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn single_connection_batch_is_atomic() -> TestResult {
     let PgStorage {
-        store, media_jobs, ..
+        admission,
+        media_jobs,
+        ..
     } = media_storage("batch", "gemini").await?;
-    let db = &store.ordinary;
+    let db = &admission.ordinary;
     sqlx::query("ALTER TABLE image_jobs ADD CONSTRAINT first_only CHECK(call_id=batch_id)")
         .execute(db)
         .await?;
-    let inv = store
+    let inv = admission
         .authenticate(b"key", std::net::Ipv4Addr::LOCALHOST.into(), false)
         .await?;
     // Occupy all but one ordinary connection. Only the second item fails.
@@ -508,14 +517,14 @@ async fn single_connection_batch_is_atomic() -> TestResult {
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn media_handoff_and_uncertain_submission() -> TestResult {
     let PgStorage {
-        store,
+        admission,
         catalog,
         media_jobs,
         ..
     } = media_storage("video", "openai").await?;
-    let db = &store.ordinary;
+    let db = &admission.ordinary;
     for key in ["accepted", "uncertain"] {
-        let inv = store
+        let inv = admission
             .authenticate(b"key", std::net::Ipv4Addr::LOCALHOST.into(), false)
             .await?;
         let call = inv.id;
@@ -611,40 +620,40 @@ async fn media_handoff_and_uncertain_submission() -> TestResult {
 async fn delegated_replay_keeps_its_scope_across_tasks() -> TestResult {
     const TOOL: &str = "admin_update_user_balance";
     let PgStorage {
-        store, adjustments, ..
+        admission,
+        identity,
+        mcp,
+        adjustments,
+        ..
     } = setup("delegations").await?;
-    let user = store.login("admin").await?;
-    let admin = store
+    let user = identity.login("admin").await?;
+    let admin = identity
         .issue(user.id, user.revision, b"admin", None, None)
         .await?;
-    let owner = store.login("member").await?.id.try_into()?;
+    let owner = identity.login("member").await?.id.try_into()?;
     let redirect = "https://example.invalid/callback";
-    store
-        .register_mcp("test", "test", &[redirect.into()])
-        .await?;
+    mcp.register_mcp("test", "test", &[redirect.into()]).await?;
     let grant = async |n: u8| -> Result<i64> {
-        store
-            .approve_mcp(
-                &admin,
-                mcp::Approval {
-                    client: "test",
-                    redirect,
-                    challenge: "test",
-                    code: &[n],
-                    scopes: &[TOOL.into()],
-                },
-            )
-            .await?;
+        mcp.approve_mcp(
+            &admin,
+            mcp::Approval {
+                client: "test",
+                redirect,
+                challenge: "test",
+                code: &[n],
+                scopes: &[TOOL.into()],
+            },
+        )
+        .await?;
         let exchange = mcp::Exchange::Code {
             redirect,
             challenge: "test",
         };
-        store
-            .exchange_mcp("test", exchange, &[n], &[n], &[n + 2])
+        mcp.exchange_mcp("test", exchange, &[n], &[n], &[n + 2])
             .await?;
-        let id = store.mcp_access(&[n]).await?.delegation;
-        store.open_mcp(id, &[n], &[n], "test").await?;
-        store.resume_mcp(id, &[n], &[n], None, true, false).await?;
+        let id = mcp.mcp_access(&[n]).await?.delegation;
+        mcp.open_mcp(id, &[n], &[n], "test").await?;
+        mcp.resume_mcp(id, &[n], &[n], None, true, false).await?;
         Ok(id)
     };
     let (a, b) = tokio::try_join!(grant(1), grant(2))?;
@@ -672,10 +681,10 @@ async fn delegated_replay_keeps_its_scope_across_tasks() -> TestResult {
     let previous: i64 =
         sqlx::query_scalar("SELECT result_id FROM operations WHERE operation_id=$1")
             .bind(format!("mcp/{a}/{TOOL}/same"))
-            .fetch_one(&store.ordinary)
+            .fetch_one(&admission.ordinary)
             .await?;
     assert_eq!(one.get(), previous);
-    store.revoke_mcp(Some((admin.id, a)), None, None).await?;
+    mcp.revoke_mcp(Some((admin.id, a)), None, None).await?;
     assert!(matches!(post(a, 1).await?, Err(Error::Forbidden)));
     assert_eq!(post(b, 2).await??, two);
     Ok(())

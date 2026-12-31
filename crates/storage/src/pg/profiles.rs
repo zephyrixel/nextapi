@@ -37,11 +37,16 @@ fn number(value: &str) -> Result<i64> {
         .ok_or(Error::Invalid)
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgCandidates {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgCandidates {
     pub async fn scoped_candidates(
         &self,
         actor: &access::Actor,
-        group: i64,
+        group: core_types::GroupId,
         model: String,
     ) -> Result<Vec<ScopedCandidate>> {
         actor.require("batch").map_err(|_| Error::Forbidden)?;
@@ -49,12 +54,15 @@ impl PgStore {
             sqlx::query_as("SELECT * FROM scoped_candidates($1,$2,$3,$4)")
                 .bind(actor.id)
                 .bind(actor.revision)
-                .bind(group)
+                .bind(group.get())
                 .bind(model)
                 .fetch_all(&self.ordinary)
                 .await?,
         )
     }
+}
+
+impl PgProfileFields {
     pub async fn fields(&self) -> Result<Vec<ProfileField>> {
         Ok(sqlx::query_as("SELECT id::text,name,kind,position,from_display_name,revision::text FROM profile_fields f ORDER BY position,f.id")
             .fetch_all(&self.ordinary).await?)

@@ -92,7 +92,7 @@ impl MailTemplate {
 }
 async fn load(app: &Services, event: &str, locale: &str) -> Result<MailTemplate> {
     let default = defaults(event, locale)?;
-    let Some(t) = app.store.template(event, locale).await? else {
+    let Some(t) = app.mail_templates.template(event, locale).await? else {
         return Ok(default);
     };
     Ok(MailTemplate {

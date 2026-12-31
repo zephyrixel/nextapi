@@ -1,0 +1,132 @@
+use super::*;
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
+async fn route_publication_is_versioned_and_preserves_selection() -> TestResult {
+    let s = media_storage("publication", "gemini").await?;
+    let admin = s.identity.login("admin").await?;
+    let group = 10.try_into()?;
+    let version = s.routing.dispatch_policy(group).await?.revision;
+    let publish = |key, order| {
+        let cmd = operation(key, 1).command(admin.id, admin.revision, "publish_routes", Some(10));
+        s.routing_admin.publish_routes(
+            cmd,
+            version,
+            routing::Publication {
+                mixed: false,
+                sort_order: order,
+                rules: vec![],
+                display_upstream: Some(vec!["media".into()]),
+            },
+        )
+    };
+    let published = publish("publish", 3).await?;
+    assert_eq!(publish("publish", 3).await?, published);
+    assert!(matches!(publish("conflict", 4).await, Err(Error::Stale)));
+    let policy = s.routing.group_policy(group).await?;
+    assert_eq!(policy["sort_order"], 3);
+    assert_eq!(policy["revision"], (version + 1).to_string());
+    let catalog = s
+        .catalog
+        .catalog_for(group, "media", None, MeterSpec::IMAGES)
+        .await?;
+    assert!(catalog.display_upstream);
+    assert_eq!(
+        catalog.selection.candidates,
+        [16.try_into()?, 13.try_into()?]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
+async fn account_batch_rechecks_scope_before_applying() -> TestResult {
+    let s = media_storage("batch_scope", "gemini").await?;
+    let db = &s.accounts.ordinary;
+    sqlx::raw_sql(
+        "INSERT INTO groups(id,name) VALUES(20,'other');
+        INSERT INTO channels VALUES(20,'gemini');
+        UPDATE users SET scopes='{batch}' WHERE name='member';
+        INSERT INTO authority_changes(subject,revision,actor,previous,granted)
+            SELECT id,revision,id,'{}',scopes FROM users WHERE name='member';
+        INSERT INTO batch_groups SELECT subject,revision,10 FROM authority_changes;",
+    )
+    .execute(db)
+    .await?;
+    let member = s.identity.login("member").await?;
+    let actor = s
+        .identity
+        .issue(member.id, member.revision, b"batch", None, None)
+        .await?;
+    let edit = || control::Scheduling {
+        enabled: Some(false),
+        ceiling: None,
+    };
+    let accounts = [(13.try_into()?, 1), (16.try_into()?, 1)]
+        .into_iter()
+        .collect();
+    let preview = s
+        .account_batches
+        .preview_schedule(&actor, &accounts, edit())
+        .await?;
+    sqlx::query("INSERT INTO account_groups VALUES (16,20)")
+        .execute(db)
+        .await?;
+    let visible = s
+        .candidates
+        .scoped_candidates(&actor, 10.try_into()?, "media".into())
+        .await?;
+    assert_eq!(visible.len(), 1);
+    assert_eq!(serde_json::to_value(&visible[0])?["account_id"], "13");
+    let cmd = operation("batch", 2).by(&actor, "batch", None);
+    assert!(matches!(
+        s.account_batches.schedule(cmd, preview.id, edit()).await,
+        Err(Error::Stale)
+    ));
+    assert!(
+        s.catalog
+            .accounts(None)
+            .await?
+            .iter()
+            .all(|a| a.enabled && a.revision == 1)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
+async fn disconnected_account_rejects_in_flight_probe() -> TestResult {
+    let s = media_storage("probe_scope", "gemini").await?;
+    let admin = s.identity.login("admin").await?;
+    let account = 13.try_into()?;
+    assert_eq!(s.account_egress.egress(account).await?.groups, [10]);
+    let lease = s.account_checks.claim_authorization(account, false).await?;
+    assert!(matches!(
+        s.account_checks.claim_authorization(account, false).await,
+        Err(Error::Conflict)
+    ));
+    s.account_bindings
+        .revoke_authorization(admin.id.try_into()?, admin.revision, account)
+        .await?;
+    let sample = monitor::Sample {
+        origin: "manual",
+        status: "healthy",
+        duration_ms: 1,
+        proxy: None,
+        directory: "disabled",
+        models: None,
+        native: None,
+        quota_source: None,
+        quota: None,
+    };
+    assert!(matches!(
+        s.account_checks.complete_check(&lease, sample).await,
+        Err(Error::Stale)
+    ));
+    assert!(matches!(
+        s.account_reports.authorization_status(account).await,
+        Err(Error::Missing)
+    ));
+    assert!(s.account_reports.monitor(account).await?.1.is_empty());
+    Ok(())
+}

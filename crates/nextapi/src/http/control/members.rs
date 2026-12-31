@@ -149,5 +149,5 @@ pub async fn identities(
     Admin(_): Admin,
     Path(key): Path<i64>,
 ) -> Result<Json<Vec<String>>> {
-    Ok(Json(app.store.identity_issuers(key).await?))
+    Ok(Json(app.oauth.identity_issuers(key).await?))
 }

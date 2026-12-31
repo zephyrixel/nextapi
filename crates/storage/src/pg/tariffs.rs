@@ -54,16 +54,22 @@ impl Tariff {
         Ok(())
     }
 }
-impl PgStore {
-    pub async fn tariff(&self, group: i64) -> Result<Tariff> {
+
+#[derive(Clone)]
+pub struct PgTariffs {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgTariffs {
+    pub async fn tariff(&self, group: core_types::GroupId) -> Result<Tariff> {
         let (revision,usage_only,enforce_grant_window):(Option<i64>,bool,bool)=sqlx::query_as(
           "SELECT t.revision,t.usage_only,t.enforce_grant_window FROM groups g CROSS JOIN tariff_at($1,now()) t WHERE g.id=$1")
-          .bind(group).fetch_one(&self.ordinary).await?;
+          .bind(group.get()).fetch_one(&self.ordinary).await?;
         let periods = sqlx::query_as(
             "SELECT layer,zone,weekdays,start_minute,end_minute,factor::text FROM tariff_periods
           WHERE group_id=$1 AND revision=$2 ORDER BY layer,start_minute",
         )
-        .bind(group)
+        .bind(group.get())
         .bind(revision)
         .fetch_all(&self.ordinary)
         .await?;
@@ -74,33 +80,46 @@ impl PgStore {
             periods,
         })
     }
-    pub async fn time_price(&self, group: i64, at: Option<Time>) -> Result<(String, bool)> {
+
+    pub async fn time_price(
+        &self,
+        group: core_types::GroupId,
+        at: Option<Time>,
+    ) -> Result<(String, bool)> {
         Ok(sqlx::query_as(
             "SELECT factor::ledger_amount::text,usage_only FROM tariff_at($1,coalesce($2,now()))",
         )
-        .bind(group)
+        .bind(group.get())
         .bind(at)
         .fetch_one(&self.ordinary)
         .await?)
     }
-    pub async fn save_tariff(&self, cmd: Command, group: i64, policy: Tariff) -> Result<i64> {
+}
+
+impl PgPricing {
+    pub async fn save_tariff(
+        &self,
+        cmd: Command,
+        group: core_types::GroupId,
+        policy: Tariff,
+    ) -> Result<i64> {
         policy.validate()?;
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT 1 FROM groups WHERE id=$1 FOR UPDATE")
-                .bind(group)
+                .bind(group.get())
                 .fetch_one(&mut *w.tx)
                 .await?;
             let version: i64 = sqlx::query_scalar(
                 "SELECT coalesce(max(revision),0) FROM tariffs WHERE group_id=$1",
             )
-            .bind(group)
+            .bind(group.get())
             .fetch_one(&mut *w.tx)
             .await?;
             if version.to_string() != policy.revision {
                 return Err(Error::Stale);
             }
-            sqlx::query("INSERT INTO tariffs(group_id,revision,usage_only,enforce_grant_window) VALUES($1,$2,$3,$4)").bind(group).bind(version+1).bind(policy.usage_only)
+            sqlx::query("INSERT INTO tariffs(group_id,revision,usage_only,enforce_grant_window) VALUES($1,$2,$3,$4)").bind(group.get()).bind(version+1).bind(policy.usage_only)
                .bind(policy.enforce_grant_window).execute(&mut *w.tx).await?;
             for p in policy.periods {
                 let factor = ::ledger::charge::usd(&p.factor).map_err(|_| Error::Invalid)?;
@@ -108,7 +127,7 @@ impl PgStore {
                     "INSERT INTO tariff_periods SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE EXISTS
                  (SELECT FROM pg_timezone_names WHERE name=$4) RETURNING 1",
                 )
-                .bind(group)
+                .bind(group.get())
                 .bind(version + 1)
                 .bind(p.layer)
                 .bind(p.zone)

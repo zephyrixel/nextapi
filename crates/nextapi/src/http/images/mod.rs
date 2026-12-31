@@ -71,7 +71,7 @@ async fn submit(
     };
     let platform = app
         .catalog
-        .groups(Some(inv.group.get()))
+        .groups(Some(inv.group))
         .await?
         .pop()
         .ok_or(ErrorCode::NotFound)?

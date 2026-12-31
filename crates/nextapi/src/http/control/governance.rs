@@ -1,11 +1,10 @@
 use super::{
     proxies::ProxyPolicy,
-    state::{AccountReports, Governance},
+    state::{AccountReports, Governance, Models, ResourceInventory, Routing, RoutingAdmin},
 };
 use crate::http::{common::*, dto::ErrorCode};
 use axum::{
     Router,
-    extract::FromRef,
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
@@ -34,26 +33,18 @@ pub fn routes() -> Router<Services> {
         .route("/public/protocol", get(protocol))
 }
 
-async fn export(State(app): State<Services>, Admin(_): Admin) -> Result<Json<Transfer>> {
-    Ok(Json(app.store.export_resources().await?))
+async fn export(
+    State(ResourceInventory(inventory)): State<ResourceInventory>,
+    Admin(_): Admin,
+) -> Result<Json<Transfer>> {
+    Ok(Json(inventory.export_resources().await?))
 }
 fn identifier(s: &str) -> bool {
     (1..=80).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
-struct Routes(storage::pg::proxies::ProxyRoutes);
-
-impl FromRef<Services> for Routes {
-    fn from_ref(app: &Services) -> Self {
-        Self(app.store.routes.clone())
-    }
-}
-async fn validate(
-    policy: &ProxyPolicy,
-    routes: &storage::pg::proxies::ProxyRoutes,
-    b: &Transfer,
-) -> Result<()> {
+async fn validate(policy: &ProxyPolicy, b: &Transfer) -> Result<()> {
     let mut names = BTreeSet::new();
     let mut sources = BTreeSet::new();
     let mut proxies = std::collections::BTreeMap::new();
@@ -94,25 +85,24 @@ async fn validate(
                     return Err(ErrorCode::Forbidden);
                 }
             } else {
-                policy.check(routes, proxy, &groups).await?;
+                policy.check(proxy, &groups).await?;
             }
         }
     }
     Ok(())
 }
 async fn preview(
-    State(app): State<Services>,
+    State(Governance(governance)): State<Governance>,
     State(policy): State<ProxyPolicy>,
-    State(Routes(routes)): State<Routes>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(batch): Json<Transfer>,
 ) -> Result<Json<Preview>> {
-    validate(&policy, &routes, &batch).await?;
+    validate(&policy, &batch).await?;
     let cmd = command(&actor, &h, "import_resources", None, &batch)?;
     Ok(Json(
-        app.store
-            .preview_resources(actor.id, cmd.fingerprint(), &batch)
+        governance
+            .preview_resources(actor.id.try_into()?, cmd.fingerprint(), &batch)
             .await?,
     ))
 }
@@ -125,12 +115,11 @@ struct Apply {
 async fn import(
     State(Governance(governance)): State<Governance>,
     State(policy): State<ProxyPolicy>,
-    State(Routes(routes)): State<Routes>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(input): Json<Apply>,
 ) -> Result<Json<String>> {
-    validate(&policy, &routes, &input.batch).await?;
+    validate(&policy, &input.batch).await?;
     let cmd = command(&actor, &h, "import_resources", None, &input.batch)?;
     Ok(Json(
         governance
@@ -232,7 +221,7 @@ struct Receipt {
     paid: String,
 }
 async fn reconcile(
-    State(app): State<Services>,
+    State(Governance(governance)): State<Governance>,
     Admin(actor): Admin,
     Path(account): Path<i64>,
     h: HeaderMap,
@@ -246,20 +235,30 @@ async fn reconcile(
         return Err(ErrorCode::InvalidInput);
     }
     let cmd = command(&actor, &h, "reconcile_cost", Some(account), &receipt)?;
-    app.store
-        .reconcile_sample(cmd, id(&receipt.call_id)?, &receipt.invoice_line, &paid)
+    governance
+        .reconcile_sample(
+            cmd,
+            typed_id(&receipt.call_id)?,
+            &receipt.invoice_line,
+            &paid,
+        )
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn group_policy(
-    State(app): State<Services>,
+    State(Routing(routing)): State<Routing>,
     Admin(_): Admin,
     Path(group): Path<i64>,
 ) -> Result<Json<Value>> {
-    Ok(Json(app.store.group_policy(group).await?))
+    Ok(Json(
+        routing
+            .group_policy(group.try_into().map_err(|_| ErrorCode::NotFound)?)
+            .await?,
+    ))
 }
 async fn publish(
-    State(app): State<Services>,
+    State(RoutingAdmin(routing)): State<RoutingAdmin>,
+    State(Models(model_routes)): State<Models>,
     State(policy): State<ProxyPolicy>,
     Admin(actor): Admin,
     Path(group): Path<i64>,
@@ -289,23 +288,20 @@ async fn publish(
             if b.rules
                 .iter()
                 .any(|other| other.rewrite.is_some() && other.pattern == *alias)
-                || !r.platforms.iter().all(|p| {
-                    app.integrations().is_some_and(|c| {
-                        c.oauth.values().any(|client| {
-                            client.upstream() == Some(p) && client.models().contains_key(alias)
-                        })
-                    })
-                })
+                || !r
+                    .platforms
+                    .iter()
+                    .all(|p| model_routes.model(p, alias).is_some())
             {
                 return Err(ErrorCode::Unsatisfied);
             }
         }
     }
-    app.store.publish_routes(cmd, revision(&h)?, b).await?;
+    routing.publish_routes(cmd, revision(&h)?, b).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn copy(
-    State(app): State<Services>,
+    State(RoutingAdmin(routing)): State<RoutingAdmin>,
     Admin(actor): Admin,
     Path(group): Path<i64>,
     h: HeaderMap,
@@ -313,27 +309,33 @@ async fn copy(
 ) -> Result<Json<String>> {
     let cmd = command(&actor, &h, "copy_group", None, &(group, &name))?;
     Ok(Json(
-        app.store
-            .copy_group(cmd, group, revision(&h)?, &text(name)?)
+        routing
+            .copy_group(
+                cmd,
+                group.try_into().map_err(|_| ErrorCode::RevisionMismatch)?,
+                revision(&h)?,
+                &text(name)?,
+            )
             .await?
+            .get()
             .to_string(),
     ))
 }
-async fn defaults(State(app): State<Services>, Admin(_): Admin) -> Result<Json<Value>> {
-    Ok(Json(app.store.routing_defaults().await?))
+async fn defaults(State(Routing(routing)): State<Routing>, Admin(_): Admin) -> Result<Json<Value>> {
+    Ok(Json(routing.routing_defaults().await?))
 }
 async fn set_defaults(
-    State(app): State<Services>,
+    State(RoutingAdmin(routing)): State<RoutingAdmin>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(b): Json<Defaults>,
 ) -> Result<StatusCode> {
     let cmd = command(&actor, &h, "routing_defaults", None, &b)?;
-    app.store
+    routing
         .set_defaults(
             cmd,
             revision(&h)?,
-            b.group_id.as_deref().map(id).transpose()?,
+            b.group_id.as_deref().map(typed_id).transpose()?,
             b.fallback_model,
         )
         .await?;
@@ -394,7 +396,7 @@ async fn authorizations(
         });
     }
     Ok(Json(
-        app.store
+        app.governance
             .replace_authorizations(cmd, rows)
             .await?
             .to_string(),

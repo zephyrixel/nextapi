@@ -7,7 +7,12 @@ pub struct ResetAuthorization {
     pub binding_id: i64,
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgResets {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgResets {
     pub async fn reset_authorization(&self, account: i64) -> Result<ResetAuthorization> {
         sqlx::query_as(
             "SELECT account_id,provider,sealed,generation,expires_at,binding_id
@@ -27,7 +32,7 @@ impl PgStore {
         auth: &oauth::Authorization,
         ticket: &str,
     ) -> Result<(i64, bool)> {
-        let mut write = self.begin_admin(cmd).await?;
+        let mut write = command::begin_admin(&self.ordinary, cmd).await?;
         let fresh = write.fresh;
         if fresh {
             sqlx::query(

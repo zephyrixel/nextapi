@@ -39,10 +39,20 @@ pub struct Authorization {
     pub expires_at: Time,
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgInferenceAccess {
+    pub(super) ordinary: PgPool,
+}
+
+#[derive(Clone)]
+pub struct PgOAuth {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgInferenceAccess {
     pub async fn inference_material(
         &self,
-        account: i64,
+        account: core_types::AccountId,
         plan: &gateway::chat::Plan,
         generation: i64,
         provider: &str,
@@ -62,7 +72,7 @@ impl PgStore {
               AND k.id=$5 AND k.revision=$6 AND k.active AND k.user_id=$7
               AND (k.expires_at IS NULL OR k.expires_at>now())",
         )
-        .bind(account)
+        .bind(account.get())
         .bind(invocation.group.get())
         .bind(generation)
         .bind(provider)
@@ -75,7 +85,9 @@ impl PgStore {
         .ok_or(Error::Stale)?;
         Ok((root, sealed, monitor::Egress { proxy, groups }, headers))
     }
+}
 
+impl PgOAuth {
     pub async fn start_flow(&self, state: &[u8], browser: &[u8], flow: Flow) -> Result<()> {
         sqlx::query("INSERT INTO authorization_flows(state_digest,browser_digest,provider,verifier,session_digest,account_id,register,return_path)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
@@ -200,12 +212,19 @@ impl PgStore {
         tx.commit().await?;
         Ok(())
     }
+}
 
+#[derive(Clone)]
+pub struct PgAccountBindings {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgAccountBindings {
     pub async fn authorize_account(
         &self,
         session: &[u8],
         platform: &str,
-        account: i64,
+        account: core_types::AccountId,
         provider: &str,
         sealed: &[u8],
         expires: Time,
@@ -214,27 +233,27 @@ impl PgStore {
         let actor:i64=sqlx::query_scalar("SELECT u.id FROM sessions s JOIN users u ON u.id=s.user_id
             JOIN accounts a ON a.id=$2 WHERE s.digest=$1 AND u.enabled AND u.admin AND u.revision=s.revision
             AND s.expires_at>clock_timestamp() AND a.platform=$3 AND a.parent_id IS NULL AND a.enabled FOR SHARE")
-            .bind(session).bind(account).bind(platform).fetch_optional(&mut *tx).await?.ok_or(Error::Forbidden)?;
+            .bind(session).bind(account.get()).bind(platform).fetch_optional(&mut *tx).await?.ok_or(Error::Forbidden)?;
         sqlx::query("INSERT INTO account_authorizations(account_id,provider,sealed,expires_at) VALUES($1,$2,$3,$4)
             ON CONFLICT(account_id) DO UPDATE SET provider=$2,sealed=$3,expires_at=$4,
             binding_id=excluded.binding_id,generation=nextval('entity_id'),leased_until=NULL,checked_at=NULL,health='unknown',next_check=now(),proposed_models=NULL,sampled_models_at=NULL")
-            .bind(account).bind(provider).bind(sealed).bind(expires).execute(&mut *tx).await?;
+            .bind(account.get()).bind(provider).bind(sealed).bind(expires).execute(&mut *tx).await?;
         if platform == "grok" {
             sqlx::query("INSERT INTO grok_access(account_id,authorization_generation) SELECT account_id,generation FROM account_authorizations WHERE account_id=$1
                 ON CONFLICT(account_id) DO UPDATE SET authorization_generation=excluded.authorization_generation,media=false,team=NULL,free_calls=NULL,reset_at=clock_timestamp()")
-                .bind(account).execute(&mut *tx).await?;
+                .bind(account.get()).execute(&mut *tx).await?;
         }
         sqlx::query("DELETE FROM probe_samples WHERE account_id=$1")
-            .bind(account)
+            .bind(account.get())
             .execute(&mut *tx)
             .await?;
         sqlx::query("DELETE FROM model_pauses WHERE account_id=$1 OR account_id IN(SELECT id FROM accounts WHERE parent_id=$1)")
-            .bind(account)
+            .bind(account.get())
             .execute(&mut *tx)
             .await?;
         sqlx::query("INSERT INTO audit(actor,action,subject) VALUES($1,'account_authorize',$2)")
             .bind(actor)
-            .bind(account)
+            .bind(account.get())
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
@@ -243,34 +262,41 @@ impl PgStore {
 
     pub async fn revoke_authorization(
         &self,
-        actor: i64,
+        actor: core_types::UserId,
         revision: i64,
-        account: i64,
+        account: core_types::AccountId,
     ) -> Result<()> {
         sqlx::query("WITH removed AS (DELETE FROM account_authorizations WHERE account_id=$3 AND EXISTS(
             SELECT FROM users WHERE id=$1 AND revision=$2 AND enabled AND admin) RETURNING account_id)
             INSERT INTO audit(actor,action,subject) SELECT $1,'account_disconnect',account_id FROM removed RETURNING id")
-            .bind(actor).bind(revision).bind(account).fetch_one(&self.ordinary).await?;
+            .bind(actor.get()).bind(revision).bind(account.get()).fetch_one(&self.ordinary).await?;
         Ok(())
     }
+}
 
-    pub async fn authorization_status(&self, account: i64) -> Result<(Status, Vec<ModelPause>)> {
+impl PgAccountReports {
+    pub async fn authorization_status(
+        &self,
+        account: core_types::AccountId,
+    ) -> Result<(Status, Vec<ModelPause>)> {
         let status = sqlx::query_as(
             "SELECT CASE WHEN health='healthy' AND (expires_at<=now() OR next_check<=now()) THEN 'unknown' ELSE health END health,expires_at,checked_at FROM account_authorizations WHERE account_id=capacity_owner($1)",
         )
-        .bind(account)
+        .bind(account.get())
         .fetch_one(&self.ordinary)
         .await?;
         let pauses = sqlx::query_as(
             "SELECT model,reason,retry_at FROM model_pauses WHERE account_id=$1
             AND (retry_at IS NULL OR retry_at>now()) ORDER BY model",
         )
-        .bind(account)
+        .bind(account.get())
         .fetch_all(&self.ordinary)
         .await?;
         Ok((status, pauses))
     }
+}
 
+impl PgAccountChecks {
     pub async fn pause_models(
         &self,
         account: i64,
@@ -312,24 +338,34 @@ impl PgStore {
         .await?;
         Ok(())
     }
+}
 
-    pub async fn due_authorizations(&self) -> Result<Vec<i64>> {
+#[derive(Clone)]
+pub struct PgAccountChecks {
+    pub(super) renewal: PgPool,
+}
+
+impl PgAccountChecks {
+    pub async fn due_authorizations(&self) -> Result<Vec<core_types::AccountId>> {
         sqlx::query("DELETE FROM authorization_flows WHERE expires_at<=now()")
             .execute(&self.renewal)
             .await?;
-        Ok(sqlx::query_scalar(
+        sqlx::query_scalar::<_, i64>(
             "SELECT account_id FROM account_authorizations JOIN accounts ON id=account_id
             WHERE enabled AND next_check<=now() AND (leased_until IS NULL OR leased_until<=now())
             ORDER BY next_check LIMIT 32",
         )
         .fetch_all(&self.renewal)
-        .await?)
+        .await?
+        .into_iter()
+        .map(|id| Ok(id.try_into()?))
+        .collect()
     }
 
     // A new lease consumes a unique generation, even across disconnect and reconnect.
     pub async fn claim_authorization(
         &self,
-        account: i64,
+        account: core_types::AccountId,
         scheduled: bool,
     ) -> Result<Authorization> {
         sqlx::query_as(
@@ -338,7 +374,7 @@ impl PgStore {
             WHERE account_id=$1 AND (NOT $2 OR next_check<=clock_timestamp()) AND EXISTS(SELECT FROM accounts WHERE id=$1 AND enabled) AND (leased_until IS NULL OR leased_until<=clock_timestamp())
             RETURNING account_id,provider,sealed,generation,expires_at",
         )
-        .bind(account)
+        .bind(account.get())
         .bind(scheduled)
         .fetch_optional(&self.renewal)
         .await?

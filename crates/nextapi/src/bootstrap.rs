@@ -2,9 +2,9 @@ use crate::http::dto::SessionRequest;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use rand::{Rng, rngs::OsRng};
 use std::io::Read;
-use storage::PgStore;
+use storage::PgIdentity;
 
-pub async fn initialize(store: &PgStore) -> Result<(), &'static str> {
+pub async fn initialize(store: &PgIdentity) -> Result<(), &'static str> {
     let mut users = vec![];
     let input: Vec<SessionRequest> =
         serde_json::from_reader(std::io::stdin().lock().take(32 * 1024))

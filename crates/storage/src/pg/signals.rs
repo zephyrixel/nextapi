@@ -143,7 +143,7 @@ impl PgMonitoring {
     }
 }
 
-impl PgStore {
+impl PgSignals {
     pub async fn maintain_signals(&self) -> Result<()> {
         let mut tx = self.ordinary.begin().await?;
         if !sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock(829145)")

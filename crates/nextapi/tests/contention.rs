@@ -2,7 +2,7 @@
 use gateway::chat::{Finish, Invocation, Lease, Plan, Proof, ServiceTier, Start, Usage};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
-use storage::{PgCatalog, PgLeases, PgOutputBinding, PgStorage, PgStore, StorageError};
+use storage::{PgCatalog, PgIdentity, PgLeases, PgOutputBinding, PgStorage, StorageError};
 use tokio::task::JoinSet;
 
 async fn chat_plan(
@@ -25,21 +25,22 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     );
     let db = PgPool::connect(&endpoint).await?;
     let PgStorage {
-        store,
-        catalog,
         admission,
+        identity,
+        catalog,
         leases,
         output_binding,
         hold_changes,
         settlement,
         review,
         recovery,
+        usage,
         ..
     } = PgStorage::connect(&endpoint).await?;
-    let store = Arc::new(store);
-    store.migrate().await?;
+    let store = Arc::new(admission.clone());
+    identity.migrate().await?;
     let material = rand::random::<[u8; 32]>();
-    store
+    identity
         .initialize(
             &[("owner".into(), hex::encode(rand::random::<[u8; 32]>()))],
             &material,
@@ -82,19 +83,19 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     sqlx::query("UPDATE groups SET min_margin_bps=1000 WHERE id=10")
         .execute(&db)
         .await?;
-    let identity = store
+    let invocation = store
         .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
         .await?;
     let mut mismatched = catalog
-        .catalog_for(identity.group, "chat", None, ledger::MeterSpec::TOKENS)
+        .catalog_for(invocation.group, "chat", None, ledger::MeterSpec::TOKENS)
         .await?;
     mismatched.route.meter = ledger::MeterSpec::VIDEO_TOKENS;
-    let wrong = mismatched.into_plan(identity.clone(), false, 30, None)?;
+    let wrong = mismatched.into_plan(invocation.clone(), false, 30, None)?;
     assert!(matches!(
         admission.admit(wrong.attempt(None), None).await,
         Err(StorageError::Stale)
     ));
-    let stale = chat_plan(&catalog, identity, 30).await?;
+    let stale = chat_plan(&catalog, invocation, 30).await?;
     // Invalidate eligibility after planning, even without a group revision change.
     sqlx::query("UPDATE groups SET privacy_providers='{}' WHERE id=10")
         .execute(&db)
@@ -404,15 +405,15 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         ));
     }
 
-    let identity = store
+    let invocation = store
         .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
         .await?;
-    let plan = chat_plan(&catalog, identity, 30).await?;
+    let plan = chat_plan(&catalog, invocation, 30).await?;
     let Start::Granted(permit) = admission.admit(plan.attempt(None), None).await? else {
         panic!("slot was not freed")
     };
     let lease = permit.lease();
-    renew_under_load(&db, &store, &leases, lease).await?;
+    renew_under_load(&db, &identity, &leases, lease).await?;
     // Expiry of either a single member or the call fences the whole lease.
     sqlx::query("UPDATE slot SET expires_at=now() WHERE kind='account'")
         .execute(&db)
@@ -473,7 +474,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         admission.admit(pending.attempt(None), None).await,
         Err(StorageError::Denied)
     ));
-    let reviewer = store
+    let reviewer = identity
         .issue(
             plan.invocation().user.get(),
             1,
@@ -641,8 +642,8 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
             None,
         )
         .await?;
-    let owner = store.login("owner").await?;
-    let actor = store
+    let owner = identity.login("owner").await?;
+    let actor = identity
         .issue(
             owner.id,
             owner.revision,
@@ -651,7 +652,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
             Some(owner.password_generation),
         )
         .await?;
-    let report = store.diagnostic(&actor, first.lease().call.get()).await?;
+    let report = usage.diagnostic(&actor, first.lease().call.get()).await?;
     assert_eq!(report.attempts.len(), 2);
     for (attempt, lease) in report.attempts.iter().zip([first.lease(), second.lease()]) {
         assert_eq!(attempt.account_id, lease.account.get());
@@ -676,7 +677,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
 
 async fn renew_under_load(
     db: &PgPool,
-    store: &PgStore,
+    identity: &PgIdentity,
     leases: &PgLeases,
     lease: Lease,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -685,7 +686,7 @@ async fn renew_under_load(
     sqlx::query("LOCK users IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *blocker)
         .await?;
-    let readers = futures_util::future::try_join_all((0..24).map(|_| store.login("owner")));
+    let readers = futures_util::future::try_join_all((0..24).map(|_| identity.login("owner")));
     let renew = async {
         let saturated = || {
             sqlx::query_scalar::<_, bool>(

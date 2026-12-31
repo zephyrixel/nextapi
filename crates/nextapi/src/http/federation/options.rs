@@ -47,7 +47,7 @@ pub async fn list(State(app): State<Services>) -> Result<Json<IntegrationOptions
     let mut providers = Vec::new();
     let mut methods = Vec::new();
     if let Some(config) = app.integrations() {
-        for (name, provider) in &config.oauth {
+        for (name, provider) in config.oauth.iter() {
             if provider.direct() || config.publication.admin_only && provider.upstream().is_none() {
                 continue;
             }
@@ -65,9 +65,9 @@ pub async fn list(State(app): State<Services>) -> Result<Json<IntegrationOptions
                         })),
             })
         }
-        let publications = app.store.publications().await?;
+        let publications = app.payments.publications().await?;
         let mut published = std::collections::BTreeSet::new();
-        let enabled = !config.rails.is_empty() && app.store.billing_enabled().await?;
+        let enabled = !config.rails.is_empty() && app.payments.billing_enabled().await?;
         for rail in config
             .rails
             .iter()

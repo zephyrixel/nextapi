@@ -1,3 +1,4 @@
+use super::state::{Catalog, Models, Pricing, Tariffs};
 use crate::http::common::*;
 use crate::http::dto::*;
 use gateway::chat::Usage;
@@ -15,7 +16,9 @@ use ledger::MeterSpec;
     )
 )]
 pub async fn create_price(
-    State(app): State<Services>,
+    State(Catalog(catalog)): State<Catalog>,
+    State(Models(model_routes)): State<Models>,
+    State(Pricing(pricing)): State<Pricing>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<PriceCreate>,
@@ -109,32 +112,22 @@ pub async fn create_price(
     }
     // Bind the mapped name at publication. A later configuration change
     // invalidates that quote instead of charging an unrelated model.
+    let group_id = typed_id(&body.group_id)?;
     let (basis, basis_name) = match body.model_basis {
         ModelBasis::Requested => ("requested", None),
         ModelBasis::Channel | ModelBasis::Upstream | ModelBasis::Response => {
-            let group = app
-                .catalog
-                .groups(Some(id(&body.group_id)?))
+            let group = catalog
+                .groups(Some(group_id))
                 .await?
                 .pop()
                 .ok_or(ErrorCode::NotFound)?;
-            let name = app
-                .integrations()
-                .and_then(|c| {
-                    c.oauth
-                        .values()
-                        .filter(|p| {
-                            p.upstream()
-                                == Some(
-                                    group
-                                        .adapters
-                                        .iter()
-                                        .find(|(m, _)| m == &body.model)
-                                        .map_or(&group.platform, |(_, p)| p),
-                                )
-                        })
-                        .find_map(|p| p.models().get(&body.model))
-                })
+            let platform = group
+                .adapters
+                .iter()
+                .find(|(model, _)| model == &body.model)
+                .map_or(&group.platform, |(_, platform)| platform);
+            let name = model_routes
+                .model(platform, &body.model)
                 .ok_or(ErrorCode::Unsatisfied)?;
             (
                 if matches!(body.model_basis, ModelBasis::Response) {
@@ -157,7 +150,7 @@ pub async fn create_price(
     let price = storage::pg::catalog::Price {
         basis,
         basis_name,
-        group: id(&body.group_id)?,
+        group: group_id,
         model: text(body.model)?,
         rate,
         source: body.source,
@@ -165,7 +158,7 @@ pub async fn create_price(
         from: instant(&body.from)?,
         to: instant(&body.to)?,
     };
-    let id = app.store.add_price(cmd, price).await?.to_string();
+    let id = pricing.add_price(cmd, price).await?.get().to_string();
     Ok((
         StatusCode::CREATED,
         Json(Reference {
@@ -184,11 +177,13 @@ pub async fn create_price(
     )
 )]
 pub async fn preview_route(
-    State(app): State<Services>,
+    State(Catalog(catalog)): State<Catalog>,
+    State(Tariffs(tariffs)): State<Tariffs>,
+    State(Models(model_routes)): State<Models>,
     Admin(_): Admin,
     Json(body): Json<PreviewRequest>,
 ) -> Result<Json<Preview>> {
-    preview(app, body).await
+    preview(&catalog, &tariffs, &model_routes, body).await
 }
 
 #[utoipa::path(
@@ -200,14 +195,21 @@ pub async fn preview_route(
     )
 )]
 pub async fn preview_price(
-    State(app): State<Services>,
+    State(Catalog(catalog)): State<Catalog>,
+    State(Tariffs(tariffs)): State<Tariffs>,
+    State(Models(model_routes)): State<Models>,
     Admin(_): Admin,
     Json(body): Json<PreviewRequest>,
 ) -> Result<Json<Preview>> {
-    preview(app, body).await
+    preview(&catalog, &tariffs, &model_routes, body).await
 }
 
-async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
+async fn preview(
+    catalog: &storage::PgCatalog,
+    tariffs: &storage::PgTariffs,
+    model_routes: &crate::routing::ModelRoutes,
+    body: PreviewRequest,
+) -> Result<Json<Preview>> {
     let operation =
         ::inference::CallOperation::named(&body.operation).ok_or(ErrorCode::Unsatisfied)?;
     let meter = gateway::meter::spec(operation);
@@ -226,13 +228,10 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
     }) {
         return Err(ErrorCode::Unsatisfied);
     }
-    let group = id(&body.group_id)?;
+    let group = typed_id(&body.group_id)?;
     let at = body.at.as_deref().map(instant).transpose()?;
-    let mut c = app
-        .catalog
-        .catalog_for(group.try_into()?, &body.model, at, meter)
-        .await?;
-    let routes = app.deployment.resolve(&mut c, &body.operation, false)?;
+    let mut c = catalog.catalog_for(group, &body.model, at, meter).await?;
+    let routes = model_routes.resolve(&mut c, &body.operation, false)?;
     let matched =
         storage::pg::routing::matching(&c.rules, &c.route.model, &body.operation).map(|r| {
             format!(
@@ -243,7 +242,7 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
                 r.priority
             )
         });
-    let (time_factor, usage_only) = app.store.time_price(group, at).await?;
+    let (time_factor, usage_only) = tariffs.time_price(group, at).await?;
     c.apply_margin(&time_factor)?;
     let cost_factor = c
         .selection
@@ -272,7 +271,7 @@ async fn preview(app: Services, body: PreviewRequest) -> Result<Json<Preview>> {
             rank: i as u32 + 1,
             platform: c
                 .provider(a)
-                .and_then(|p| app.integrations()?.oauth.get(p)?.upstream())
+                .and_then(|p| model_routes.providers()?.get(p)?.upstream())
                 .unwrap_or(c.route.platform.as_str())
                 .into(),
             upstream_model: selected(a)

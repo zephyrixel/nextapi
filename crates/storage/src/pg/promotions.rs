@@ -91,7 +91,7 @@ impl PgPromotions {
     }
 }
 
-impl PgStore {
+impl PgPromotions {
     pub async fn promotions(
         &self,
         target: Option<i64>,

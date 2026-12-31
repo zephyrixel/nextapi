@@ -47,7 +47,7 @@ pub async fn publish(
     {
         return Err(ErrorCode::InvalidInput);
     }
-    app.store
+    app.payments
         .publish_product(
             cmd,
             Publication {
@@ -76,7 +76,7 @@ pub async fn list(
     Admin(_): Admin,
 ) -> Result<Json<Vec<ProductChange>>> {
     let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
-    let publications = app.store.publications().await?;
+    let publications = app.payments.publications().await?;
     let mut products = std::collections::BTreeMap::new();
     for r in config.rails.iter().filter(|r| r.instance.accepts_new) {
         let p = publications

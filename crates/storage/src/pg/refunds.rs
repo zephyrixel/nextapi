@@ -11,7 +11,7 @@ pub struct PgRefunds {
     pub(super) recovery: PgPool,
 }
 
-impl PgStore {
+impl PgRefunds {
     pub async fn pending_refunds(
         &self,
         actor: &access::Actor,

@@ -8,7 +8,7 @@ use rand::{Rng, rngs::OsRng};
 use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::hmac;
 use serde::Deserialize;
-use std::{collections::BTreeMap, fs};
+use std::{collections::BTreeMap, fs, sync::Arc};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -89,7 +89,7 @@ pub struct Integrations {
     pub compliance_notice: Option<String>,
     pub trusted_proxy: Option<std::net::IpAddr>,
     pub exempt_admin_control: bool,
-    pub oauth: BTreeMap<String, Provider>,
+    pub oauth: Arc<BTreeMap<String, Provider>>,
     pub email: Option<crate::mail::Mailer>,
     pub rails: std::sync::Arc<[payments::Rail]>,
     seal: LessSafeKey,
@@ -251,7 +251,7 @@ impl Integrations {
             compliance_notice: file.compliance_notice,
             trusted_proxy: file.trusted_proxy.map(|ip| ip.to_canonical()),
             exempt_admin_control: file.exempt_admin_control,
-            oauth,
+            oauth: Arc::new(oauth),
             proxies,
             seal,
             namespaces,
@@ -302,7 +302,7 @@ impl Integrations {
     }
     pub async fn routed(
         &self,
-        store: &storage::pg::proxies::ProxyRoutes,
+        routes: &storage::ProxyRoutes,
         provider: &Provider,
         egress: &storage::pg::monitor::Egress,
     ) -> Result<(Provider, Option<String>), oauth::Error> {
@@ -311,7 +311,7 @@ impl Integrations {
         };
         let route;
         let (active, proxy) = if name.starts_with('@') {
-            route = store
+            route = routes
                 .proxy_route(name)
                 .await
                 .map_err(|_| oauth::Error::Unavailable)?;
@@ -326,15 +326,16 @@ impl Integrations {
     }
     pub async fn credentials(
         &self,
-        store: &storage::PgStore,
+        access: &storage::PgInferenceAccess,
+        routes: &storage::ProxyRoutes,
         plan: &gateway::chat::Plan,
         account: core_types::AccountId,
         provider: &str,
     ) -> Result<(Provider, oauth::Tokens, AttemptFacts), oauth::Error> {
         let client = self.oauth.get(provider).ok_or(oauth::Error::Unavailable)?;
         let generation = plan.authorization(account).ok_or(oauth::Error::Denied)?;
-        let (root, sealed, mut egress, headers) = store
-            .inference_material(account.get(), plan, generation, provider)
+        let (root, sealed, mut egress, headers) = access
+            .inference_material(account, plan, generation, provider)
             .await
             .map_err(|_| oauth::Error::Unavailable)?;
         // Explicit account routes take precedence. All shadows of a physical
@@ -376,7 +377,7 @@ impl Integrations {
             .try_into()
             .map_err(|_| oauth::Error::Invalid)?;
         Ok((
-            self.routed(&store.routes, client, &egress)
+            self.routed(routes, client, &egress)
                 .await?
                 .0
                 .with_overrides(&headers, account.get(), plan.invocation().id.get())?,

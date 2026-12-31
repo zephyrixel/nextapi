@@ -52,7 +52,7 @@ pub async fn list_usage(
         before,
         limit: i64::from(limit) + 1,
     };
-    let mut rows = app.store.usage(actor.id, None, filter).await?;
+    let mut rows = app.usage.usage(actor.id, None, filter).await?;
     let as_of = as_of.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
     let next_cursor = if rows.len() > limit as usize {
         rows.pop();
@@ -87,7 +87,7 @@ pub async fn get_call(
     Path(id): Path<i64>,
 ) -> Result<Json<CallView>> {
     let call = app
-        .store
+        .usage
         .usage(
             actor.id,
             Some(id),
@@ -116,7 +116,7 @@ pub async fn diagnose_call(
     Path(id): Path<i64>,
 ) -> Result<Json<Diagnostic>> {
     actor.require("read_reviews")?;
-    let d = app.store.diagnostic(&actor, id).await?;
+    let d = app.usage.diagnostic(&actor, id).await?;
     let stages = d
         .attempts
         .iter()
@@ -172,7 +172,7 @@ pub async fn list_reviews(
 ) -> Result<Json<Page<Review>>> {
     actor.require("read_reviews")?;
     Ok(page(
-        app.store.reviews(&actor).await?.into_iter().map(review),
+        app.usage.reviews(&actor).await?.into_iter().map(review),
     ))
 }
 

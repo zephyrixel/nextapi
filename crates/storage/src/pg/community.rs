@@ -84,7 +84,7 @@ impl PgAnnouncements {
     }
 }
 
-impl PgStore {
+impl PgCommunity {
     pub async fn mark_read(&self, user: i64, id: i64, rev: i64) -> Result<()> {
         let visible: bool = sqlx::query_scalar(
             "WITH target AS (

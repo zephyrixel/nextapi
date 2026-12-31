@@ -117,7 +117,7 @@ impl Credential {
         limit: i64,
     ) -> Result<chat::Invocation> {
         let invocation = app
-            .store
+            .admission
             .authenticate(&self.digest, self.source, self.dedicated)
             .await?;
         app.waiting
@@ -312,7 +312,7 @@ pub async fn usage(
         return Err(ErrorCode::InvalidInput);
     }
     let usage = app
-        .store
+        .usage
         .grant_usage(&material.digest, material.source, material.dedicated)
         .await?;
     app.waiting

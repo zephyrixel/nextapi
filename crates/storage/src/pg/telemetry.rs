@@ -134,7 +134,7 @@ impl PgTrafficReports {
     }
 }
 
-impl PgStore {
+impl PgTelemetry {
     pub async fn record_ingress(&self, counts: [i64; 4]) -> Result<()> {
         sqlx::query(
             "INSERT INTO ingress_minutes VALUES(date_trunc('minute',now()),$1,$2,$3,$4)

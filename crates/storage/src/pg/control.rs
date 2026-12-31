@@ -7,7 +7,12 @@ pub struct Settings {
     pub enabled: Option<bool>,
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgControl {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgControl {
     pub async fn settings(&self, section: &str, actor: Option<&access::Actor>) -> Result<Settings> {
         sqlx::query_as(
             "SELECT revision,title,enabled FROM operator_settings WHERE section=$1
@@ -23,7 +28,7 @@ impl PgStore {
     }
 
     pub async fn configure(&self, cmd: Command, section: &str, edit: Settings) -> Result<()> {
-        let mut write = self.begin_admin(cmd).await?;
+        let mut write = command::begin_admin(&self.ordinary, cmd).await?;
         sqlx::query("SELECT 1 WHERE $1 IN (SELECT visible_setting_sections($2,$3))")
             .bind(section)
             .bind(write.command.actor)
@@ -71,12 +76,29 @@ pub struct Scheduling {
     pub ceiling: Option<i32>,
 }
 
-impl PgStore {
+/// Keep each submitted account paired with its expected revision for SQL unnest.
+pub struct AccountSelection {
+    pub(super) ids: Vec<i64>,
+    pub(super) revisions: Vec<i64>,
+}
+
+impl FromIterator<(core_types::AccountId, i64)> for AccountSelection {
+    fn from_iter<I: IntoIterator<Item = (core_types::AccountId, i64)>>(items: I) -> Self {
+        let (ids, revisions) = items.into_iter().map(|(id, rev)| (id.get(), rev)).unzip();
+        Self { ids, revisions }
+    }
+}
+
+#[derive(Clone)]
+pub struct PgAccountBatches {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgAccountBatches {
     pub async fn preview_schedule(
         &self,
         actor: &access::Actor,
-        ids: &[i64],
-        revisions: &[i64],
+        accounts: &AccountSelection,
         edit: Scheduling,
     ) -> Result<Snapshot> {
         let snapshot=sqlx::query_as("INSERT INTO account_batches(actor,revision,ids,revisions,enabled,ceiling)
@@ -86,13 +108,13 @@ impl PgStore {
               AND batch_in_scope($1,$2,$3)
             HAVING count(*)=cardinality($3) AND count(*) BETWEEN 1 AND 100
             RETURNING id,expires_at,ids,revisions")
-            .bind(actor.id).bind(actor.revision).bind(ids).bind(revisions)
+            .bind(actor.id).bind(actor.revision).bind(&accounts.ids).bind(&accounts.revisions)
             .bind(edit.enabled).bind(edit.ceiling).fetch_optional(&self.ordinary).await?;
         snapshot.ok_or(Error::Stale)
     }
 
     pub async fn schedule(&self, cmd: Command, id: i64, edit: Scheduling) -> Result<Snapshot> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         let batch:Snapshot=sqlx::query_as("SELECT id,expires_at,ids,revisions FROM account_batches
             WHERE id=$1 AND actor=$2 AND revision=$3 AND enabled IS NOT DISTINCT FROM $4
               AND ceiling IS NOT DISTINCT FROM $5 AND (applied_by=$6 OR (applied_by IS NULL AND expires_at>clock_timestamp()))

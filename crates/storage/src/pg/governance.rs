@@ -11,13 +11,13 @@ pub struct Replacement {
     pub sealed: Vec<u8>,
     pub expires: Time,
 }
-impl PgStore {
+impl PgGovernance {
     pub async fn replace_authorizations(
         &self,
         cmd: Command,
         mut rows: Vec<Replacement>,
     ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             rows.sort_by_key(|r| r.account);
             for row in rows {
@@ -78,7 +78,7 @@ pub struct Preview {
     pub changes: BTreeMap<String, String>,
 }
 
-impl PgStore {
+impl PgResourceInventory {
     pub async fn export_resources(&self) -> Result<Transfer> {
         // Explicit allowlists. Neither auth rows nor free-form headers are exported.
         let accounts = sqlx::query_scalar::<_, sqlx::types::Json<ImportAccount>>(
@@ -104,10 +104,12 @@ impl PgStore {
             .collect();
         Ok(Transfer { accounts, proxies })
     }
+}
 
+impl PgGovernance {
     pub async fn preview_resources(
         &self,
-        actor: i64,
+        actor: core_types::UserId,
         hash: &[u8],
         batch: &Transfer,
     ) -> Result<Preview> {
@@ -128,7 +130,7 @@ impl PgStore {
         let preview: i64 = sqlx::query_scalar(
             "INSERT INTO transfer_previews(actor,fingerprint) VALUES($1,$2) RETURNING id",
         )
-        .bind(actor)
+        .bind(actor.get())
         .bind(hash)
         .fetch_one(&mut *tx)
         .await?;
@@ -142,18 +144,18 @@ impl PgStore {
     pub async fn reconcile_sample(
         &self,
         cmd: Command,
-        call: i64,
+        call: core_types::CallId,
         invoice: &str,
         paid: &core_types::Amount,
     ) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query(
                 "UPDATE cost_samples SET paid=$3,invoice_line=$4
                 WHERE account_id=$1 AND call_id=$2 AND invoice_line IS NULL RETURNING call_id",
             )
             .bind(w.id)
-            .bind(call)
+            .bind(call.get())
             .bind(numeric(paid))
             .bind(invoice)
             .fetch_optional(&mut *w.tx)
@@ -164,6 +166,7 @@ impl PgStore {
         Ok(())
     }
 }
+
 async fn account_diff(tx: &mut Tx<'_>, a: &ImportAccount) -> Result<String> {
     Ok(sqlx::query_scalar("SELECT coalesce((
         SELECT CASE WHEN name=$3 AND platform=$4 AND capacity=$5 AND cost_multiplier=$6::text::numeric

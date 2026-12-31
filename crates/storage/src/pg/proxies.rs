@@ -18,6 +18,13 @@ pub struct Quality {
     pub linked: Vec<i64>,
 }
 
+/// Outbound requests can resolve one named route without listing the inventory.
+///
+/// ```compile_fail,E0599
+/// async fn list(routes: &storage::ProxyRoutes) {
+///     routes.proxy_routes().await.unwrap();
+/// }
+/// ```
 #[derive(Clone)]
 pub struct ProxyRoutes {
     pub(super) ordinary: PgPool,
@@ -31,17 +38,24 @@ impl ProxyRoutes {
             .await?)
     }
 }
-impl PgStore {
+
+#[derive(Clone)]
+pub struct PgResourceInventory {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgResourceInventory {
     pub async fn proxy_routes(&self) -> Result<Vec<Route>> {
         Ok(sqlx::query_as("SELECT * FROM proxy_routes ORDER BY id")
             .fetch_all(&self.ordinary)
             .await?)
     }
-    pub async fn proxy_groups(&self, accounts: &[i64]) -> Result<Vec<i64>> {
+
+    pub async fn proxy_groups(&self, accounts: &control::AccountSelection) -> Result<Vec<i64>> {
         Ok(sqlx::query_scalar(
             "SELECT DISTINCT group_id FROM account_groups WHERE account_id=ANY($1)",
         )
-        .bind(accounts)
+        .bind(&accounts.ids)
         .fetch_all(&self.ordinary)
         .await?)
     }

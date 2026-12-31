@@ -229,7 +229,7 @@ impl PgMediaJobs {
     }
 }
 
-impl PgStore {
+impl PgMediaJobs {
     pub async fn owned_grant(
         &self,
         user: i64,
@@ -276,7 +276,7 @@ impl PgStore {
     }
 
     pub async fn activate_store(&self, cmd: Command, name: &str, hours: i32) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("LOCK TABLE image_stores IN SHARE ROW EXCLUSIVE MODE")
                 .execute(&mut *w.tx)
@@ -298,7 +298,7 @@ impl PgStore {
     }
 
     pub async fn retire_store(&self, cmd: Command) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("LOCK TABLE image_stores IN SHARE ROW EXCLUSIVE MODE")
                 .execute(&mut *w.tx)

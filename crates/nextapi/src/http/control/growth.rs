@@ -1,4 +1,4 @@
-use super::state::{AffiliateRules, Payouts, ProfileFields};
+use super::state::{AffiliateRules, Candidates, Payouts, Pricing, ProfileFields, Tariffs};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope, Money},
@@ -175,14 +175,14 @@ pub async fn profiles(
 ) -> Result<Json<Profiles>> {
     actor.require("profiles")?;
     let values = if let Some(users) = q.users {
-        app.store
+        app.profile_fields
             .attributes(&users.split(',').map(id).collect::<Result<Vec<_>>>()?)
             .await?
     } else {
         vec![]
     };
     Ok(Json(Profiles {
-        fields: app.store.fields().await?,
+        fields: app.profile_fields.fields().await?,
         values,
     }))
 }
@@ -218,13 +218,13 @@ pub struct MatchQuery {
 #[utoipa::path(get,path="/api/v2/admin/candidates",operation_id="scopedCandidates",params(MatchQuery),
  responses((status=200,body=[ScopedCandidate]),(status="default",body=ErrorEnvelope)))]
 pub async fn candidates(
-    State(app): State<Services>,
+    State(Candidates(candidates)): State<Candidates>,
     User(actor): User,
     Query(q): Query<MatchQuery>,
 ) -> Result<Json<Vec<ScopedCandidate>>> {
     Ok(Json(
-        app.store
-            .scoped_candidates(&actor, id(&q.group_id)?, text(q.model)?)
+        candidates
+            .scoped_candidates(&actor, typed_id(&q.group_id)?, text(q.model)?)
             .await?,
     ))
 }
@@ -233,24 +233,24 @@ use storage::pg::tariffs::Tariff;
 #[utoipa::path(get,path="/api/v2/admin/groups/{id}/tariff",operation_id="getTariff",params(("id"=String,Path)),
  responses((status=200,body=Tariff),(status="default",body=ErrorEnvelope)))]
 pub async fn tariff(
-    State(app): State<Services>,
+    State(Tariffs(tariffs)): State<Tariffs>,
     Admin(_): Admin,
     Path(group): Path<String>,
 ) -> Result<Json<Tariff>> {
-    Ok(Json(app.store.tariff(id(&group)?).await?))
+    Ok(Json(tariffs.tariff(typed_id(&group)?).await?))
 }
 #[utoipa::path(put,path="/api/v2/admin/groups/{id}/tariff",operation_id="saveTariff",params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=Tariff,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn change_tariff(
-    State(app): State<Services>,
+    State(Pricing(pricing)): State<Pricing>,
     Admin(actor): Admin,
     Path(group): Path<String>,
     h: HeaderMap,
     Json(body): Json<Tariff>,
 ) -> Result<Json<String>> {
-    let group = id(&group)?;
-    let cmd = command(&actor, &h, "tariff", Some(group), &body)?;
+    let group: core_types::GroupId = typed_id(&group)?;
+    let cmd = command(&actor, &h, "tariff", Some(group.get()), &body)?;
     Ok(Json(
-        app.store.save_tariff(cmd, group, body).await?.to_string(),
+        pricing.save_tariff(cmd, group, body).await?.to_string(),
     ))
 }

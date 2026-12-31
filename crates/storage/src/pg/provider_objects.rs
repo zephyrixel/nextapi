@@ -1,6 +1,11 @@
 use super::*;
 use gateway::chat::{Invocation, Lease};
 
+#[derive(Clone)]
+pub struct PgProviderObjects {
+    pub(super) ordinary: PgPool,
+}
+
 #[derive(sqlx::FromRow)]
 pub struct Object {
     pub call_id: i64,
@@ -54,7 +59,7 @@ impl Change {
     }
 }
 
-impl PgStore {
+impl PgProviderObjects {
     pub async fn objects(
         &self,
         i: &Invocation,
@@ -88,7 +93,7 @@ impl PgStore {
     }
 }
 
-impl PgStore {
+impl PgProviderObjects {
     pub async fn credit_permission(&self, lease: Lease) -> Result<()> {
         sqlx::query(
             "INSERT INTO ai_credit_permissions(attempt_id,credit_type)

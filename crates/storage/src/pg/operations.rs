@@ -111,7 +111,7 @@ impl PgOperations {
     }
 }
 
-impl PgStore {
+impl PgOperations {
     pub async fn schedule_reports(&self) -> Result<()> {
         sqlx::query("WITH due AS (SELECT r.owner_id,date_trunc('day',now(),'UTC') d FROM report_preferences r
             JOIN users u ON u.id=r.owner_id AND u.enabled AND (u.admin OR 'operations'=ANY(u.scopes))

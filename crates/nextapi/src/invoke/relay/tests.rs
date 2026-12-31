@@ -15,9 +15,9 @@ async fn invoke_without_http() -> Result<(), Box<dyn std::error::Error>> {
     let storage = PgStorage::connect(&endpoint).await?;
     let waiting = RedisWaitRoom::connect(&format!("redis://127.0.0.1:{redis}")).await?;
     let material = rand::random::<[u8; 32]>();
-    storage.store.migrate().await?;
+    storage.identity.migrate().await?;
     storage
-        .store
+        .identity
         .initialize(
             &[("owner".into(), hex::encode(rand::random::<[u8; 32]>()))],
             &material,
@@ -43,7 +43,7 @@ async fn invoke_without_http() -> Result<(), Box<dyn std::error::Error>> {
     let app = crate::cli::application(storage, waiting, deployment, String::new());
     for interrupt in [false, true] {
         let invocation = app
-            .store
+            .admission
             .authenticate(&material, Ipv4Addr::LOCALHOST.into(), false)
             .await?;
         let mut command = Invoke {

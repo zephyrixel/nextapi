@@ -295,19 +295,22 @@ pub(super) async fn invoke(
         AdminUpdateUserBalance => {
             return output(commerce::adjust(&app.adjustments, write, input(args)?).await?);
         }
-        AdminListGroups => {
-            return output(catalog::list_groups(state, Admin(actor)).await?.0);
-        }
+        AdminListGroups => return output(catalog::group_page(&app.catalog).await?),
         AdminGetGroup => {
-            return output(catalog::group(
-                app.catalog
-                    .groups(target)
-                    .await?
-                    .pop()
-                    .ok_or(ErrorCode::NotFound)?,
-            ));
+            return output(catalog::group_view(&app.catalog, resource()?.try_into()?).await?);
         }
-        AdminCreateGroup => return output(catalog::add_group(&app, write, input(args)?).await?),
+        AdminCreateGroup => {
+            return output(
+                catalog::add_group(
+                    &app.catalog,
+                    &app.catalog_admin,
+                    &app.model_routes,
+                    write,
+                    input(args)?,
+                )
+                .await?,
+            );
+        }
         AdminUpdateGroup => {
             let name = args
                 .get("name")
@@ -325,12 +328,22 @@ pub(super) async fn invoke(
             app.management.delete_group(cmd, revision(&h)?).await?;
             return Ok(json!({}));
         }
-        AdminListAccounts => {
-            return output(catalog::list_accounts(state, Admin(actor)).await?.0);
+        AdminListAccounts => return output(catalog::account_page(&app.catalog).await?),
+        AdminGetAccount => {
+            return output(catalog::account_view(&app.catalog, resource()?.try_into()?).await?);
         }
-        AdminGetAccount => catalog::get_account(state, Admin(actor), Path(resource()?)).await?,
         AdminUpdateAccount | AdminSetAccountSchedulable => {
-            return output(catalog::edit_account(&app, write, resource()?, input(args)?).await?);
+            return output(
+                catalog::edit_account(
+                    &app.catalog,
+                    &app.catalog_admin,
+                    &app.waiting,
+                    write,
+                    resource()?,
+                    input(args)?,
+                )
+                .await?,
+            );
         }
         AdminClearAccountError => {
             let cmd = write.command("clear_account_error", target, &())?;

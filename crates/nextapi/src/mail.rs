@@ -221,7 +221,7 @@ impl Mailer {
             .send()
             .await;
         if sent.is_ok_and(|r| r.status().is_success()) {
-            let _ = app.store.delivered_mail(mail.id, mail.attempts).await;
+            let _ = app.accounts.delivered_mail(mail.id, mail.attempts).await;
         }
     }
 }
@@ -264,7 +264,7 @@ async fn notify(app: &Services, n: storage::pg::presence::Notice) {
         .send()
         .await;
     if sent.is_ok_and(|r| r.status().is_success()) {
-        let _ = app.store.complete_notification(&n).await;
+        let _ = app.presence.complete_notification(&n).await;
     }
 }
 
@@ -277,7 +277,7 @@ pub async fn deliver(app: Services) {
         tokio::select! {
             _=app.shutdown.cancelled()=>break,
             _=poll.tick()=> {
-                if let Ok(jobs) = app.store.due_mail().await {
+                if let Ok(jobs) = app.accounts.due_mail().await {
                     let mut workers = tokio::task::JoinSet::new();
                     for job in jobs {
                         let service = app.clone();
@@ -287,7 +287,7 @@ pub async fn deliver(app: Services) {
                             }
                         });
                     }
-                    if let Ok(notices)=app.store.due_notifications().await{
+                    if let Ok(notices)=app.presence.due_notifications().await{
                         for n in notices{
                             let service=app.clone();
                             workers.spawn(async move{notify(&service,n).await;});
@@ -369,7 +369,7 @@ impl Submission {
 impl Mailer {
     pub async fn deliver_notices(&self, app: &Services) -> Result<(), storage::StorageError> {
         for _ in 0..10 {
-            let Some(job) = app.store.next_notice().await? else {
+            let Some(job) = app.operations.next_notice().await? else {
                 break;
             };
             let ok = self
@@ -384,7 +384,7 @@ impl Mailer {
                 .send()
                 .await
                 .is_ok_and(|reply| reply.status().is_success());
-            app.store.sent_notice(&job, ok).await?;
+            app.operations.sent_notice(&job, ok).await?;
         }
         Ok(())
     }

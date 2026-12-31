@@ -6,6 +6,7 @@ use crate::{
 use gateway::invoke::Route as _;
 use providers::adaptation::{Intent, Purpose};
 use providers::connector::{Model, Protocol, Request};
+use std::{collections::BTreeMap, sync::Arc};
 use storage::pg::catalog::Catalog;
 #[cfg(feature = "fixtures")]
 use wire::chat::Format;
@@ -32,7 +33,41 @@ pub(super) enum Target {
     Fixture(Format),
 }
 
-impl Deployment {
+type Providers = BTreeMap<String, providers::oauth::Provider>;
+
+#[derive(Clone)]
+pub(crate) enum ModelRoutes {
+    Integration(Arc<Providers>),
+    #[cfg(feature = "fixtures")]
+    Fixtures,
+}
+
+impl From<&Deployment> for ModelRoutes {
+    fn from(deployment: &Deployment) -> Self {
+        match deployment {
+            Deployment::Integration(config) => Self::Integration(config.oauth.clone()),
+            #[cfg(feature = "fixtures")]
+            Deployment::Fixtures { .. } => Self::Fixtures,
+        }
+    }
+}
+
+impl ModelRoutes {
+    pub(crate) fn providers(&self) -> Option<&Providers> {
+        match self {
+            Self::Integration(providers) => Some(providers),
+            #[cfg(feature = "fixtures")]
+            Self::Fixtures => None,
+        }
+    }
+
+    pub(crate) fn model(&self, platform: &str, alias: &str) -> Option<&Model> {
+        self.providers()?
+            .values()
+            .filter(|p| p.upstream() == Some(platform))
+            .find_map(|p| p.models().get(alias))
+    }
+
     pub(crate) fn route(
         &self,
         group: i64,
@@ -41,7 +76,7 @@ impl Deployment {
         operation: &str,
     ) -> Option<Route<'_>> {
         match self {
-            Self::Integration(config) => config.oauth.iter().find_map(|(name, client)| {
+            Self::Integration(providers) => providers.iter().find_map(|(name, client)| {
                 let upstream = client.upstream()?;
                 if upstream != platform
                     || operation == "proxy_search" && client.search_quota(group).is_none()
@@ -57,7 +92,7 @@ impl Deployment {
                 })
             }),
             #[cfg(feature = "fixtures")]
-            Self::Fixtures { .. } => (matches!(platform, "simulated" | "compatible")
+            Self::Fixtures => (matches!(platform, "simulated" | "compatible")
                 && matches!(
                     operation,
                     "chat" | "messages" | "responses" | "images" | "live"
@@ -162,7 +197,7 @@ impl<'a> Route<'a> {
 
 use storage::pg::routing::{Rule, matching};
 
-impl Deployment {
+impl ModelRoutes {
     fn choices<'a>(
         &'a self,
         group: i64,

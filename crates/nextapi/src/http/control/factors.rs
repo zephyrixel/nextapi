@@ -26,7 +26,7 @@ pub struct Enrollment {
 pub async fn status(State(app): State<Services>, User(actor): User) -> Result<Json<Enrollment>> {
     Ok(Json(Enrollment {
         enabled: app
-            .store
+            .factors
             .factor(Some(actor.id), None, false)
             .await?
             .is_some(),
@@ -50,14 +50,14 @@ pub async fn configure(
                 format!("totp/{}", actor.id).as_bytes(),
                 seed.to_bytes().map_err(|_| ErrorCode::Unavailable)?,
             )?;
-            app.store
+            app.factors
                 .enroll(actor.id, actor.password_generation, sealed)
                 .await?;
             Some(seed.to_encoded().to_string())
         }
         FactorAction::Enable { code } | FactorAction::Disable { code } => {
             let factor = app
-                .store
+                .factors
                 .factor(Some(actor.id), None, enabled)
                 .await?
                 .ok_or(ErrorCode::Unsatisfied)?;
@@ -92,13 +92,13 @@ async fn consume(
     if code.len() != 6 || !totp.check(code, (factor.step * 30) as u64) {
         return Err(ErrorCode::Unauthenticated);
     }
-    Ok(app.store.consume_factor(factor, flow, disable).await?)
+    Ok(app.factors.consume_factor(factor, flow, disable).await?)
 }
 
 pub(super) async fn verify(app: &Services, flow: String, code: String) -> Result<Response> {
     let key = digest(flow);
     let factor = app
-        .store
+        .factors
         .factor(None, Some(&key), false)
         .await?
         .ok_or(ErrorCode::Unauthenticated)?;
@@ -107,7 +107,7 @@ pub(super) async fn verify(app: &Services, flow: String, code: String) -> Result
 }
 
 pub(crate) async fn sensitive(app: &Services, user: i64, h: &HeaderMap) -> Result<()> {
-    if let Some(factor) = app.store.factor(Some(user), None, false).await? {
+    if let Some(factor) = app.factors.factor(Some(user), None, false).await? {
         let code = h
             .get("x-authenticator-code")
             .and_then(|v| v.to_str().ok())
@@ -125,7 +125,7 @@ pub(crate) async fn challenge(
 ) -> Result<Option<Response>> {
     let flow_id = random_value();
     if app
-        .store
+        .factors
         .start_factor(user, generation, digest(&flow_id))
         .await?
     {
@@ -166,7 +166,7 @@ pub(crate) async fn reauthenticate(
     password: String,
 ) -> Result<()> {
     app.waiting.throttle_subject("reauth", actor.id, 5).await?;
-    let current = app.store.login(&actor.name).await?;
+    let current = app.identity.login(&actor.name).await?;
     if !(12..=256).contains(&password.len()) {
         return Err(ErrorCode::InvalidInput);
     }

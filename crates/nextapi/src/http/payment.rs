@@ -113,8 +113,12 @@ pub async fn wechat_start(
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    app.store.order(actor.id, id).await?;
-    let checkout = app.store.checkout(id).await?.ok_or(ErrorCode::NotFound)?;
+    app.orders.order(actor.id, id).await?;
+    let checkout = app
+        .payments
+        .checkout(id)
+        .await?
+        .ok_or(ErrorCode::NotFound)?;
     let rail = commerce::original(rails(&app).ok_or(ErrorCode::NotFound)?, &checkout.quote)
         .map_err(storage::StorageError::from)?;
     let state = random_value();
@@ -122,7 +126,7 @@ pub async fn wechat_start(
     let url = rail
         .wechat_url(&state)
         .map_err(|_| ErrorCode::Unsatisfied)?;
-    app.store
+    app.payments
         .begin_wechat(
             id,
             &session_digest(&headers)?,
@@ -149,11 +153,11 @@ pub async fn wechat_callback(
     let browser = cookie(&headers, "payment_flow")?.ok_or(ErrorCode::Unauthenticated)?;
     let current = cookie(&headers, "session")?.map(digest);
     let (id, session) = app
-        .store
+        .payments
         .take_wechat(&digest(query.state), &digest(browser), current.as_deref())
         .await?;
     let actor = app.identity.load(&session).await?;
-    app.store.order(actor.id, id).await?;
+    app.orders.order(actor.id, id).await?;
     let redirect = axum::response::Redirect::to(&format!("/checkout/{id}"));
     let Some(code) = query
         .code
@@ -161,7 +165,11 @@ pub async fn wechat_callback(
     else {
         return Ok(redirect.into_response());
     };
-    let checkout = app.store.checkout(id).await?.ok_or(ErrorCode::NotFound)?;
+    let checkout = app
+        .payments
+        .checkout(id)
+        .await?
+        .ok_or(ErrorCode::NotFound)?;
     let rail = commerce::original(rails(&app).ok_or(ErrorCode::NotFound)?, &checkout.quote)
         .map_err(storage::StorageError::from)?;
     PlaceOrder::prepay(

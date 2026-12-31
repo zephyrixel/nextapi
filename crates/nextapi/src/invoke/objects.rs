@@ -34,7 +34,7 @@ pub(super) async fn resolve(
         _ => return Ok(None),
     };
     let mut row = app
-        .store
+        .provider_objects
         .objects(i, kind, Some(call), None, 1)
         .await?
         .pop()

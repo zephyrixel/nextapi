@@ -1,4 +1,4 @@
-use super::state::ProxyCommands;
+use super::state::{ProxyCommands, ResourceInventory};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
@@ -10,17 +10,23 @@ use std::sync::Arc;
 use storage::pg::proxies::Route;
 use utoipa::ToSchema;
 
-pub struct ProxyPolicy(Option<Arc<Integrations>>);
+pub struct ProxyPolicy {
+    config: Option<Arc<Integrations>>,
+    routes: storage::ProxyRoutes,
+}
 
 impl FromRef<Services> for ProxyPolicy {
     fn from_ref(app: &Services) -> Self {
-        Self(app.integrations().cloned())
+        Self {
+            config: app.integrations().cloned(),
+            routes: app.proxy_routes.clone(),
+        }
     }
 }
 
 impl ProxyPolicy {
     pub(super) fn supports(&self, name: &str) -> bool {
-        match &self.0 {
+        match self.config() {
             Some(c) => c
                 .oauth
                 .values()
@@ -29,8 +35,12 @@ impl ProxyPolicy {
         }
     }
 
-    fn configured(&self) -> Result<&Integrations> {
-        self.0.as_deref().ok_or(ErrorCode::Unsatisfied)
+    pub(super) fn config(&self) -> Option<&Integrations> {
+        self.config.as_deref()
+    }
+
+    pub(super) fn configured(&self) -> Result<&Integrations> {
+        self.config().ok_or(ErrorCode::Unsatisfied)
     }
 
     pub(super) fn groups(&self, transport: &str, fallback: Option<&str>) -> Result<&[i64]> {
@@ -47,15 +57,24 @@ impl ProxyPolicy {
         Ok(&primary.groups)
     }
 
-    pub(super) async fn check(
-        &self,
-        routes: &storage::pg::proxies::ProxyRoutes,
-        name: &str,
-        groups: &[i64],
-    ) -> Result<()> {
+    pub(super) async fn allowed_groups(&self, name: &str) -> Result<&[i64]> {
         let config = self.configured()?;
         if name.starts_with('@') {
-            config.resolve_route(&routes.proxy_route(name).await?, groups)?;
+            let route = self.routes.proxy_route(name).await?;
+            let groups = self.groups(&route.transport, None)?;
+            config.resolve_route(&route, groups)?;
+            Ok(groups)
+        } else {
+            let groups = self.groups(name, None)?;
+            config.proxy(name, groups)?;
+            Ok(groups)
+        }
+    }
+
+    pub(super) async fn check(&self, name: &str, groups: &[i64]) -> Result<()> {
+        let config = self.configured()?;
+        if name.starts_with('@') {
+            config.resolve_route(&self.routes.proxy_route(name).await?, groups)?;
         } else {
             config.proxy(name, groups)?;
         }
@@ -89,16 +108,20 @@ pub struct ProxyDirectory {
 
 #[utoipa::path(get,path="/api/v2/admin/proxies",operation_id="proxyDirectory",
  responses((status=200,body=ProxyDirectory),(status="default",body=ErrorEnvelope)))]
-pub async fn list(State(app): State<Services>, Admin(_): Admin) -> Result<Json<ProxyDirectory>> {
-    let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
-    let routes = app.store.proxy_routes().await?;
+pub async fn list(
+    State(ResourceInventory(inventory)): State<ResourceInventory>,
+    State(policy): State<ProxyPolicy>,
+    Admin(_): Admin,
+) -> Result<Json<ProxyDirectory>> {
+    let config = policy.configured()?;
+    let routes = inventory.proxy_routes().await?;
     let names: Vec<_> = config
         .proxies
         .keys()
         .cloned()
         .chain(routes.iter().map(|r| r.name.clone()))
         .collect();
-    let quality = app.store.proxy_quality(&names).await?;
+    let quality = inventory.proxy_quality(&names).await?;
     Ok(Json(ProxyDirectory {
         routes: routes
             .into_iter()

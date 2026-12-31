@@ -1,7 +1,12 @@
 use super::*;
 use crate::migration::{Batch, BatchKind, Counts, ImportError, MigrationRun};
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgImport {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgImport {
     pub async fn import_batch(
         &self,
         run: &MigrationRun,

@@ -169,7 +169,7 @@ impl<'a> Planner for Request<'a> {
     }
 
     async fn declared(&self, group: GroupId, model: &str) -> Result<bool> {
-        Ok(self.app.store.declares_model(group.get(), model).await?)
+        Ok(self.app.catalog.declares_model(group, model).await?)
     }
 
     async fn object(&mut self, invocation: &Invocation) -> Result<Option<Binding>> {
@@ -195,7 +195,7 @@ impl<'a> Planner for Request<'a> {
         operation: &str,
         dedicated: bool,
     ) -> Result<Vec<Route<'a>>> {
-        self.app.deployment.resolve(catalog, operation, dedicated)
+        self.app.model_routes.resolve(catalog, operation, dedicated)
     }
 
     async fn personalize(
@@ -224,7 +224,11 @@ impl<'a> Planner for Request<'a> {
             return Err(ErrorCode::InvalidInput);
         };
         let call = call.get();
-        let mut sealed = self.app.store.conversation(invocation, call, model).await?;
+        let mut sealed = self
+            .app
+            .dispatch
+            .conversation(invocation, call, model)
+            .await?;
         let raw = self
             .app
             .integrations()
@@ -283,7 +287,13 @@ impl Request<'_> {
                 .ok_or(ErrorCode::InvalidInput);
         }
         let (client, tokens, facts) = config
-            .credentials(&app.store, &plan, account, provider)
+            .credentials(
+                &app.inference_access,
+                &app.proxy_routes,
+                &plan,
+                account,
+                provider,
+            )
             .await?;
         client
             .count_tokens(&tokens, &request, &facts, model)
@@ -377,7 +387,7 @@ impl Request<'_> {
                     ),
                 };
                 let ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
-                match services.store.report_error(&audit, cause, ms).await {
+                match services.dispatch.report_error(&audit, cause, ms).await {
                     Ok(Some(rule)) => {
                         error.code = match rule.public_status {
                             422 => ErrorCode::Unsatisfied,
@@ -409,7 +419,7 @@ impl Runtime for Call {
     }
 
     async fn record_retry(&self, lease: Lease, cause: &'static str) {
-        let _ = self.app.store.record_retry(lease, cause).await;
+        let _ = self.app.dispatch.record_retry(lease, cause).await;
     }
 
     async fn finish(&self, cmd: Finish) -> Result<(), CommitError<DeliveryError>> {

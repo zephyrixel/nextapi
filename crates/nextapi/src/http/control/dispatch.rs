@@ -1,3 +1,4 @@
+use super::state::{Models, Pricing, Routing, RoutingAdmin};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
@@ -31,13 +32,13 @@ pub struct DispatchView {
 #[utoipa::path(get,path="/api/v2/admin/groups/{id}/dispatch",operation_id="getDispatch",params(("id"=String,Path)),
  responses((status=200,body=DispatchView),(status="default",body=ErrorEnvelope)))]
 pub async fn get(
-    State(app): State<Services>,
+    State(Routing(routing)): State<Routing>,
     Admin(_): Admin,
     Path(group): Path<i64>,
 ) -> Result<Json<DispatchView>> {
-    let p = app.store.dispatch_policy(group).await?;
-    let rules = app
-        .store
+    let group = group.try_into().map_err(|_| ErrorCode::NotFound)?;
+    let p = routing.dispatch_policy(group).await?;
+    let rules = routing
         .error_rules(group)
         .await?
         .into_iter()
@@ -61,7 +62,8 @@ pub async fn get(
 #[utoipa::path(put,path="/api/v2/admin/groups/{id}/dispatch",operation_id="setDispatch",params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=DispatchView,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn set(
-    State(app): State<Services>,
+    State(RoutingAdmin(routing)): State<RoutingAdmin>,
+    State(Models(model_routes)): State<Models>,
     Admin(actor): Admin,
     Path(group): Path<i64>,
     headers: HeaderMap,
@@ -101,9 +103,9 @@ pub async fn set(
         if names.len() > 128
             || names.iter().any(|name| {
                 !seen.insert(name)
-                    || app
-                        .integrations()
-                        .and_then(|c| c.oauth.get(name))
+                    || model_routes
+                        .providers()
+                        .and_then(|c| c.get(name))
                         .and_then(|p| p.upstream())
                         .is_none()
             })
@@ -128,7 +130,7 @@ pub async fn set(
             retry_seconds: r.retry_seconds,
         })
         .collect();
-    app.store.update_dispatch(cmd, policy, rules).await?;
+    routing.update_dispatch(cmd, policy, rules).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -142,7 +144,7 @@ pub struct MemberFactors {
 #[utoipa::path(put,path="/api/v2/admin/groups/{id}/factors",operation_id="setMemberFactors",params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=MemberFactors,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn factors(
-    State(app): State<Services>,
+    State(Pricing(pricing)): State<Pricing>,
     Admin(actor): Admin,
     Path(group): Path<i64>,
     headers: HeaderMap,
@@ -158,8 +160,8 @@ pub async fn factors(
         .map(ledger::charge::usd)
         .transpose()
         .map_err(|_| ErrorCode::InvalidInput)?;
-    app.store
-        .update_factors(cmd, &ids(&body.user_ids)?, factor)
+    pricing
+        .update_factors(cmd, typed_ids(&body.user_ids)?, factor)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -167,5 +169,5 @@ pub async fn factors(
 #[utoipa::path(post,path="/api/v2/admin/candidates/rebuild",operation_id="rebuildCandidates",
  responses((status=200,content_type="application/json",body=i64),(status="default",body=ErrorEnvelope)))]
 pub async fn rebuild(State(app): State<Services>, Admin(_): Admin) -> Result<Json<i64>> {
-    Ok(Json(app.store.refresh_candidates(true).await?))
+    Ok(Json(app.dispatch.refresh_candidates(true).await?))
 }

@@ -38,7 +38,7 @@ struct Offer {
 impl Offer {
     async fn fetch(app: &Services, id: i64) -> Result<Self> {
         let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
-        let authorization = app.store.reset_authorization(id).await?;
+        let authorization = app.resets.reset_authorization(id).await?;
         let auth = &authorization.auth;
         let source = config
             .oauth
@@ -46,7 +46,13 @@ impl Offer {
             .ok_or(ErrorCode::Unsatisfied)?;
         let tokens = config.tokens(id, source, auth.sealed.clone())?;
         let (provider, _) = config
-            .routed(&app.store.routes, source, &app.store.egress(id).await?)
+            .routed(
+                &app.proxy_routes,
+                source,
+                &app.account_egress
+                    .egress(id.try_into().map_err(|_| ErrorCode::NotFound)?)
+                    .await?,
+            )
             .await?;
         let credit = provider.credit(&tokens).await?;
         Ok(Self {
@@ -95,7 +101,7 @@ pub async fn redeem(
     let cmd = command(&actor, &headers, "redeem_reset", None, &(account, &body))?;
     if let Some(id) = app.operation_results.replay_admin(&cmd).await? {
         return Ok(Json(ResetResult {
-            outcome: app.store.reset_outcome(id).await?,
+            outcome: app.resets.reset_outcome(id).await?,
         }));
     }
     let offer = Offer::fetch(&app, account).await?;
@@ -104,7 +110,7 @@ pub async fn redeem(
     }
     let credit = offer.credit.ok_or(ErrorCode::Conflict)?;
     let (id, fresh) = app
-        .store
+        .resets
         .claim_reset(cmd, &offer.authorization.auth, &body.ticket)
         .await?;
     if fresh {
@@ -113,9 +119,9 @@ pub async fn redeem(
             .redeem(&offer.tokens, credit, &body.ticket)
             .await
             .unwrap_or("review");
-        app.store.finish_reset(id, outcome).await?;
+        app.resets.finish_reset(id, outcome).await?;
     }
     Ok(Json(ResetResult {
-        outcome: app.store.reset_outcome(id).await?,
+        outcome: app.resets.reset_outcome(id).await?,
     }))
 }

@@ -26,7 +26,7 @@ impl PgGrok {
     }
 }
 
-impl PgStore {
+impl PgGrok {
     pub async fn set_grok_policy(
         &self,
         cmd: Command,
@@ -35,7 +35,7 @@ impl PgStore {
         limit: Option<i32>,
         reset: bool,
     ) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("INSERT INTO grok_access(account_id,authorization_generation,media,team,free_calls)
                 SELECT a.id,h.generation,$2,$3,$4 FROM accounts a JOIN account_authorizations h ON a.id=h.account_id

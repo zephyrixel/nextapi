@@ -30,10 +30,10 @@ fn site(app: &Services) -> Result<(Webauthn, String)> {
 }
 async fn list(State(app): State<Services>, User(actor): User) -> Result<Json<Vec<Value>>> {
     let (_, rp) = site(&app)?;
-    Ok(Json(app.store.devices(actor.id).await?.into_iter().map(|d|json!({"id":d.id.to_string(),"name":d.name,"rp":d.rp,"matches_site":d.rp==rp,"used_at":d.used_at})).collect()))
+    Ok(Json(app.presence.devices(actor.id).await?.into_iter().map(|d|json!({"id":d.id.to_string(),"name":d.name,"rp":d.rp,"matches_site":d.rp==rp,"used_at":d.used_at})).collect()))
 }
 async fn devices(app: &Services, user: i64, rp: &str) -> Result<Vec<(Device, Passkey)>> {
-    app.store
+    app.presence
         .devices(user)
         .await?
         .into_iter()
@@ -53,7 +53,7 @@ async fn register(
     super::factors::sensitive(&app, actor.id, &h).await?;
     let (auth, rp) = site(&app)?;
     let handle = app
-        .store
+        .presence
         .passkey_handle(actor.id, &rand::random::<[u8; 16]>())
         .await?;
     let exclude = devices(&app, actor.id, &rp)
@@ -70,7 +70,7 @@ async fn register(
         )
         .map_err(|_| ErrorCode::Unavailable)?;
     let flow = random_value();
-    app.store
+    app.presence
         .start_ceremony(
             &digest(&flow),
             &app.origin,
@@ -99,7 +99,7 @@ async fn enroll(
     Json(b): Json<Enrollment>,
 ) -> Result<StatusCode> {
     let c = app
-        .store
+        .presence
         .take_ceremony(&digest(b.flow), &app.origin, Some(&session_digest(&h)?))
         .await?;
     if c.user_id != actor.id {
@@ -110,7 +110,7 @@ async fn enroll(
     let key = auth
         .finish_passkey_registration(&b.credential, &state)
         .map_err(|_| ErrorCode::Forbidden)?;
-    app.store
+    app.presence
         .register_device(
             actor.id,
             &session_digest(&h)?,
@@ -132,7 +132,7 @@ async fn login(State(app): State<Services>, Json(b): Json<Login>) -> Result<Json
     if let Some(cfg) = app.integrations() {
         cfg.publication.check(b.terms_revision.as_deref())?;
     }
-    let user = app.store.login(&b.name).await?;
+    let user = app.identity.login(&b.name).await?;
     app.waiting.throttle_subject("passkey", user.id, 20).await?;
     let (auth, rp) = site(&app)?;
     let keys: Vec<_> = devices(&app, user.id, &rp)
@@ -147,7 +147,7 @@ async fn login(State(app): State<Services>, Json(b): Json<Login>) -> Result<Json
         .start_passkey_authentication(&keys)
         .map_err(|_| ErrorCode::Unauthenticated)?;
     let flow = random_value();
-    app.store
+    app.presence
         .start_ceremony(
             &digest(&flow),
             &app.origin,
@@ -170,7 +170,7 @@ struct Assertion {
 }
 async fn authenticate(State(app): State<Services>, Json(b): Json<Assertion>) -> Result<Response> {
     let c = app
-        .store
+        .presence
         .take_ceremony(&digest(b.flow), &app.origin, None)
         .await?;
     let (auth, rp) = site(&app)?;
@@ -190,7 +190,7 @@ async fn authenticate(State(app): State<Services>, Json(b): Json<Assertion>) -> 
     if !result.user_verified() || key.update_credential(&result).is_none() {
         return Err(ErrorCode::Unauthenticated);
     }
-    app.store
+    app.presence
         .used_device(
             c.user_id,
             &device,
@@ -200,7 +200,7 @@ async fn authenticate(State(app): State<Services>, Json(b): Json<Assertion>) -> 
         )
         .await?;
     if let Some(terms) = terms {
-        app.store.login_consent(c.user_id, &terms).await?;
+        app.members.login_consent(c.user_id, &terms).await?;
     }
     if let Some(challenge) = super::factors::challenge(&app, c.user_id, c.generation, false).await?
     {
@@ -214,7 +214,7 @@ async fn rename(
     Path(id): Path<i64>,
     Json(name): Json<String>,
 ) -> Result<StatusCode> {
-    app.store
+    app.presence
         .edit_device(actor.id, id, Some(text(name)?))
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -226,6 +226,6 @@ async fn remove(
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
     super::factors::sensitive(&app, actor.id, &h).await?;
-    app.store.edit_device(actor.id, id, None).await?;
+    app.presence.edit_device(actor.id, id, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }

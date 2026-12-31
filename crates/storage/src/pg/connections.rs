@@ -1,23 +1,48 @@
 use super::{
-    PgAccountReports, PgAdjustments, PgAdmission, PgAffiliateRules, PgAffiliates, PgAnnouncements,
-    PgAudit, PgCatalog, PgCommunity, PgDelegations, PgEntitlements, PgGovernance, PgGrok,
-    PgHardLimits, PgHoldChanges, PgIdentity, PgImageStores, PgLeases, PgLedger, PgMailTemplates,
-    PgManagement, PgManagementReports, PgMediaJobs, PgMemberAdmin, PgMembers, PgMetrics,
-    PgMonitoring, PgOperationCommands, PgOperationResults, PgOperations, PgOrders, PgOutputBinding,
-    PgOverview, PgPayments, PgPayouts, PgPersonalProfile, PgProfileFields, PgPromotions, PgProxies,
-    PgRebuild, PgReconciliation, PgRecovery, PgRedemptions, PgRefunds, PgReview, PgSettlement,
-    PgSignals, PgStore, PgSubscriptions, PgTelemetry, PgTrafficReports, PgUserSignals,
-    PgVoucherAdmin, Result,
+    PgAccountBatches, PgAccountBindings, PgAccountChecks, PgAccountEgress, PgAccountReports,
+    PgAccounts, PgAdjustments, PgAdmission, PgAffiliateRules, PgAffiliates, PgAnnouncements,
+    PgAudit, PgCandidates, PgCatalog, PgCatalogAdmin, PgCommunity, PgControl, PgDelegations,
+    PgDispatch, PgEntitlements, PgFactors, PgGovernance, PgGrok, PgHardLimits, PgHoldChanges,
+    PgIdentity, PgImageStores, PgImport, PgInferenceAccess, PgLeases, PgLedger, PgMailTemplates,
+    PgManagement, PgManagementReports, PgMcp, PgMediaJobs, PgMemberAdmin, PgMembers, PgMetrics,
+    PgModeration, PgMonitoring, PgOAuth, PgOperationCommands, PgOperationResults, PgOperations,
+    PgOrders, PgOutputBinding, PgOverview, PgPayments, PgPayouts, PgPersonalProfile, PgPresence,
+    PgPricing, PgProfileFields, PgPromotions, PgProviderObjects, PgProxies, PgRebuild,
+    PgReconciliation, PgRecovery, PgRedemptions, PgRefunds, PgResets, PgResourceInventory,
+    PgReview, PgRouting, PgRoutingAdmin, PgSearch, PgSettlement, PgSignals, PgStore,
+    PgSubscriptions, PgTariffs, PgTelemetry, PgTrafficReports, PgUsage, PgUserSignals, PgVoices,
+    PgVoucherAdmin, PgWork, ProxyRoutes, Result,
 };
 use sqlx::{
-    Connection,
+    Connection, PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use std::time::Duration;
 
+#[derive(Clone)]
+pub struct PgHealth {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgHealth {
+    pub async fn ping(&self) -> Result<()> {
+        sqlx::query("SELECT 1").execute(&self.ordinary).await?;
+        Ok(())
+    }
+}
+
 /// Split these capabilities at startup. Only the composition root needs the whole set.
 pub struct PgStorage {
     pub store: PgStore,
+    pub presence: PgPresence,
+    pub resets: PgResets,
+    pub search: PgSearch,
+    pub work: PgWork,
+    pub health: PgHealth,
+    pub accounts: PgAccounts,
+    pub control: PgControl,
+    pub dispatch: PgDispatch,
+    pub factors: PgFactors,
     pub personal_profile: PgPersonalProfile,
     pub mail_templates: PgMailTemplates,
     pub affiliate_rules: PgAffiliateRules,
@@ -32,6 +57,19 @@ pub struct PgStorage {
     pub profile_fields: PgProfileFields,
     pub promotions: PgPromotions,
     pub catalog: PgCatalog,
+    pub account_bindings: PgAccountBindings,
+    pub account_checks: PgAccountChecks,
+    pub account_egress: PgAccountEgress,
+    pub account_batches: PgAccountBatches,
+    pub candidates: PgCandidates,
+    pub catalog_admin: PgCatalogAdmin,
+    pub inference_access: PgInferenceAccess,
+    pub pricing: PgPricing,
+    pub proxy_routes: ProxyRoutes,
+    pub resource_inventory: PgResourceInventory,
+    pub routing: PgRouting,
+    pub routing_admin: PgRoutingAdmin,
+    pub tariffs: PgTariffs,
     pub audit: PgAudit,
     pub community: PgCommunity,
     pub affiliates: PgAffiliates,
@@ -55,6 +93,7 @@ pub struct PgStorage {
     pub proxies: PgProxies,
     pub management: PgManagement,
     pub governance: PgGovernance,
+    pub moderation: PgModeration,
     pub overview: PgOverview,
     pub identity: PgIdentity,
     pub adjustments: PgAdjustments,
@@ -70,12 +109,18 @@ pub struct PgStorage {
     pub settlement: PgSettlement,
     pub review: PgReview,
     pub recovery: PgRecovery,
+    pub oauth: PgOAuth,
+    pub import: PgImport,
+    pub mcp: PgMcp,
+    pub usage: PgUsage,
+    pub provider_objects: PgProviderObjects,
+    pub voices: PgVoices,
 }
 
 impl PgStorage {
     pub async fn connect(endpoint: &str) -> Result<Self> {
         let storage = Self::from_options(endpoint.parse()?);
-        storage.store.ping().await?;
+        storage.health.ping().await?;
         Ok(storage)
     }
 
@@ -103,6 +148,23 @@ impl PgStorage {
         let callback = pool(2);
         let recovery = pool(2);
         Self {
+            health: PgHealth {
+                ordinary: ordinary.clone(),
+            },
+            accounts: PgAccounts {
+                ordinary: ordinary.clone(),
+                recovery: recovery.clone(),
+            },
+            control: PgControl {
+                ordinary: ordinary.clone(),
+            },
+            dispatch: PgDispatch {
+                ordinary: ordinary.clone(),
+                settlement: settlement.clone(),
+            },
+            factors: PgFactors {
+                ordinary: ordinary.clone(),
+            },
             personal_profile: PgPersonalProfile {
                 ordinary: ordinary.clone(),
             },
@@ -140,6 +202,45 @@ impl PgStorage {
                 ordinary: ordinary.clone(),
             },
             promotions: PgPromotions {
+                ordinary: ordinary.clone(),
+            },
+            account_bindings: PgAccountBindings {
+                ordinary: ordinary.clone(),
+            },
+            account_checks: PgAccountChecks {
+                renewal: renewal.clone(),
+            },
+            account_egress: PgAccountEgress {
+                ordinary: ordinary.clone(),
+            },
+            account_batches: PgAccountBatches {
+                ordinary: ordinary.clone(),
+            },
+            candidates: PgCandidates {
+                ordinary: ordinary.clone(),
+            },
+            catalog_admin: PgCatalogAdmin {
+                ordinary: ordinary.clone(),
+            },
+            inference_access: PgInferenceAccess {
+                ordinary: ordinary.clone(),
+            },
+            pricing: PgPricing {
+                ordinary: ordinary.clone(),
+            },
+            proxy_routes: ProxyRoutes {
+                ordinary: ordinary.clone(),
+            },
+            resource_inventory: PgResourceInventory {
+                ordinary: ordinary.clone(),
+            },
+            routing: PgRouting {
+                ordinary: ordinary.clone(),
+            },
+            routing_admin: PgRoutingAdmin {
+                ordinary: ordinary.clone(),
+            },
+            tariffs: PgTariffs {
                 ordinary: ordinary.clone(),
             },
             catalog: PgCatalog {
@@ -214,6 +315,9 @@ impl PgStorage {
             governance: PgGovernance {
                 ordinary: ordinary.clone(),
             },
+            moderation: PgModeration {
+                ordinary: ordinary.clone(),
+            },
             overview: PgOverview {
                 ordinary: ordinary.clone(),
             },
@@ -263,15 +367,38 @@ impl PgStorage {
             recovery: PgRecovery {
                 recovery: recovery.clone(),
             },
-            store: PgStore {
-                routes: super::proxies::ProxyRoutes {
-                    ordinary: ordinary.clone(),
-                },
-                ordinary,
-                renewal,
-                settlement,
-                recovery,
+            oauth: PgOAuth {
+                ordinary: ordinary.clone(),
             },
+            import: PgImport {
+                ordinary: ordinary.clone(),
+            },
+            mcp: PgMcp {
+                ordinary: ordinary.clone(),
+            },
+            usage: PgUsage {
+                ordinary: ordinary.clone(),
+            },
+            provider_objects: PgProviderObjects {
+                ordinary: ordinary.clone(),
+            },
+            voices: PgVoices {
+                ordinary: ordinary.clone(),
+                settlement: settlement.clone(),
+            },
+            presence: PgPresence {
+                ordinary: ordinary.clone(),
+            },
+            resets: PgResets {
+                ordinary: ordinary.clone(),
+            },
+            search: PgSearch {
+                ordinary: ordinary.clone(),
+            },
+            work: PgWork {
+                ordinary: ordinary.clone(),
+            },
+            store: PgStore { ordinary },
         }
     }
 }
@@ -296,10 +423,10 @@ mod tests {
         } = &storage;
         let pools = [
             &store.ordinary,
-            &store.renewal,
-            &store.settlement,
+            &storage.account_checks.renewal,
+            &storage.settlement.settlement,
             &payments.callback,
-            &store.recovery,
+            &storage.recovery.recovery,
         ];
         assert_eq!(
             pools.map(|p| p.options().get_max_connections()),
@@ -307,6 +434,10 @@ mod tests {
         );
         store.ordinary.close().await;
         let ordinary = [
+            &storage.accounts.ordinary,
+            &storage.control.ordinary,
+            &storage.dispatch.ordinary,
+            &storage.factors.ordinary,
             &storage.personal_profile.ordinary,
             &storage.mail_templates.ordinary,
             &storage.affiliate_rules.ordinary,
@@ -321,6 +452,18 @@ mod tests {
             &storage.profile_fields.ordinary,
             &storage.promotions.ordinary,
             &storage.catalog.ordinary,
+            &storage.account_bindings.ordinary,
+            &storage.account_egress.ordinary,
+            &storage.account_batches.ordinary,
+            &storage.candidates.ordinary,
+            &storage.catalog_admin.ordinary,
+            &storage.inference_access.ordinary,
+            &storage.pricing.ordinary,
+            &storage.proxy_routes.ordinary,
+            &storage.resource_inventory.ordinary,
+            &storage.routing.ordinary,
+            &storage.routing_admin.ordinary,
+            &storage.tariffs.ordinary,
             &storage.audit.ordinary,
             &storage.community.ordinary,
             &storage.affiliates.ordinary,
@@ -361,15 +504,17 @@ mod tests {
         assert!(!recovery.recovery.is_closed());
         assert!(pools[1..].iter().all(|p| !p.is_closed()));
         assert!(!leases.renewal.is_closed());
-        store.renewal.close().await;
+        assert!(!storage.account_checks.renewal.is_closed());
+        storage.account_checks.renewal.close().await;
         assert!(leases.renewal.is_closed());
+        assert!(storage.account_checks.renewal.is_closed());
         assert!(!output_binding.settlement.is_closed());
-        store.settlement.close().await;
+        storage.settlement.settlement.close().await;
         assert!(output_binding.settlement.is_closed());
         assert!(media_jobs.settlement.is_closed());
         payments.callback.close().await;
         assert!(payments.callback.is_closed() && refunds.callback.is_closed());
-        store.recovery.close().await;
+        storage.recovery.recovery.close().await;
         assert!(refunds.recovery.is_closed());
     }
 }

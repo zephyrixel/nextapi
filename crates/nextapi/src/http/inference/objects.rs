@@ -119,7 +119,7 @@ pub async fn list(
     }
     let before = page.page_token.as_deref().map(id).transpose()?;
     let rows = app
-        .store
+        .provider_objects
         .objects(&i, "cache", None, before, size + 1)
         .await?;
     let mut response = json!({"cachedContents":rows.iter().take(size as usize).map(|r|json!({

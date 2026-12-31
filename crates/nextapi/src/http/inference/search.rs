@@ -145,9 +145,9 @@ pub async fn connector(
             .map_err(|_| ErrorCode::Upstream)?;
     } else if method == axum::http::Method::DELETE {
         let cmd = command(&actor, &headers, "reset_search", Some(group), &provider)?;
-        app.store.reset_search(cmd, &provider, group).await?;
+        app.search.reset_search(cmd, &provider, group).await?;
     }
-    let used = app.store.search_used(&provider, group).await?;
+    let used = app.search.search_used(&provider, group).await?;
     Ok(Json(
         json!({"provider":provider,"group_id":group.to_string(),"quota":quota,"used":used}),
     ))

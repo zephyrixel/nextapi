@@ -217,7 +217,7 @@ impl PgMembers {
     }
 }
 
-impl PgStore {
+impl PgMembers {
     pub async fn login_consent(&self, user: i64, revision: &str) -> Result<()> {
         sqlx::query(
             "INSERT INTO login_consents(user_id,revision) VALUES($1,$2) ON CONFLICT DO NOTHING",

@@ -148,7 +148,13 @@ impl Call {
         ) {
             (crate::Deployment::Integration(config), Target::Remote { provider, request }) => {
                 let (client, tokens, facts) = config
-                    .credentials(&self.app.store, &self.plan, account, provider)
+                    .credentials(
+                        &self.app.inference_access,
+                        &self.app.proxy_routes,
+                        &self.plan,
+                        account,
+                        provider,
+                    )
                     .await
                     .map_err(|_| stale())?;
                 let bound = client.bind(&tokens, request, &facts).map_err(|_| {
@@ -174,7 +180,7 @@ impl Call {
                         None
                     };
                     self.app
-                        .store
+                        .search
                         .search_start(i, provider, a.kind.operation(), a.native, quota)
                         .await
                         .map_err(|e| Interrupted::new(Proof::NotSent, "search_limit", e.into()))?;
@@ -189,14 +195,14 @@ impl Call {
                     )
                 {
                     self.app
-                        .store
+                        .provider_objects
                         .lock_object(a.reference.ok_or_else(stale)?, a.version, lease)
                         .await
                         .map_err(|_| stale())?;
                 }
                 if request.allow_ai_credits {
                     self.app
-                        .store
+                        .provider_objects
                         .credit_permission(lease)
                         .await
                         .map_err(|_| stale())?;
@@ -241,7 +247,7 @@ impl Call {
                         Failure::Rejected => {
                             let _ = self
                                 .app
-                                .store
+                                .account_checks
                                 .recheck_authorization(account.get(), generation)
                                 .await;
                             None
@@ -257,7 +263,7 @@ impl Call {
                         };
                         let _ = self
                             .app
-                            .store
+                            .account_checks
                             .pause_models(account.get(), generation, &affected, pause)
                             .await;
                     }
@@ -480,7 +486,7 @@ impl relay::Stream for Stream<'_> {
         {
             self.call
                 .app
-                .store
+                .provider_objects
                 .credit_observation(lease, credits)
                 .await
                 .map_err(|_| Interrupted::unknown("credit_evidence"))?;

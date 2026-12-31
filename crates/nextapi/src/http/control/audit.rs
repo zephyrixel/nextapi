@@ -96,7 +96,7 @@ pub async fn update_policy(
     Json(body): Json<AuditPolicy>,
 ) -> Result<Json<String>> {
     let cmd = command(&actor, &h, "audit_retention", None, &body)?;
-    let id = app.store.save_audit_policy(cmd, body).await?;
+    let id = app.audit.save_audit_policy(cmd, body).await?;
     Ok(Json(id.to_string()))
 }
 
@@ -146,6 +146,6 @@ pub async fn confirm(
     if body.revision != hex::encode(&revision) {
         return Err(ErrorCode::RevisionMismatch);
     }
-    app.store.confirm_notice(&actor, &revision).await?;
+    app.audit.confirm_notice(&actor, &revision).await?;
     Ok(StatusCode::NO_CONTENT)
 }

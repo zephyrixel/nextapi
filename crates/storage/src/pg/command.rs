@@ -1,4 +1,4 @@
-use super::{Error, PgStore, Result, Tx, mcp};
+use super::{Error, Result, Tx, mcp};
 use core_types::UserId;
 use sqlx::PgPool;
 
@@ -174,16 +174,6 @@ impl PgOperationResults {
         let result = command.result(&mut *tx).await?;
         tx.commit().await?;
         Ok(result)
-    }
-}
-
-impl PgStore {
-    pub(super) async fn begin_admin(&self, command: Command) -> Result<Write<'static>> {
-        begin_admin(&self.ordinary, command).await
-    }
-
-    pub(super) async fn begin(&self, command: Command) -> Result<Write<'static>> {
-        begin(&self.ordinary, command).await
     }
 }
 

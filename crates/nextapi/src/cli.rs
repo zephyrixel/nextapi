@@ -36,7 +36,7 @@ pub async fn run() -> Result<(), &'static str> {
     let storage = PgStorage::connect(&config.database)
         .await
         .map_err(|_| "database unavailable")?;
-    let store = &storage.store;
+    let identity = &storage.identity;
     let waiting = RedisWaitRoom::connect(&config.redis)
         .await
         .map_err(|_| "wait service unavailable")?;
@@ -47,9 +47,9 @@ pub async fn run() -> Result<(), &'static str> {
             .map_err(|_| "wait service unavailable")?;
     }
     if command == "init" {
-        store.migrate().await.map_err(|_| "migration failed")?;
+        identity.migrate().await.map_err(|_| "migration failed")?;
     }
-    let state = store
+    let state = identity
         .preflight()
         .await
         .map_err(|_| "unrecognized installation")?;
@@ -72,7 +72,7 @@ pub async fn run() -> Result<(), &'static str> {
             println!("already initialized");
             return Ok(());
         }
-        return bootstrap::initialize(store).await;
+        return bootstrap::initialize(identity).await;
     }
     if !installed {
         return Err("run init before serving");
@@ -88,7 +88,7 @@ pub async fn run() -> Result<(), &'static str> {
             Deployment::Fixtures {
                 models: providers::simulated::SimulatedConnector::local(address)?,
                 rail: Box::new(payments::simulated::Simulated::new(
-                    &store
+                    &identity
                         .rail_material()
                         .await
                         .map_err(|_| "run init before serving")?,
@@ -117,7 +117,14 @@ pub(crate) fn application(
     origin: String,
 ) -> Services {
     Arc::new(Application {
-        store: storage.store,
+        presence: storage.presence,
+        resets: storage.resets,
+        search: storage.search,
+        health: storage.health,
+        accounts: storage.accounts,
+        control: storage.control,
+        dispatch: storage.dispatch,
+        factors: storage.factors,
         personal_profile: storage.personal_profile,
         mail_templates: storage.mail_templates,
         affiliate_rules: storage.affiliate_rules,
@@ -133,6 +140,19 @@ pub(crate) fn application(
         promotions: storage.promotions,
         audit: storage.audit,
         catalog: storage.catalog,
+        account_bindings: storage.account_bindings,
+        account_checks: storage.account_checks,
+        account_egress: storage.account_egress,
+        account_batches: storage.account_batches,
+        candidates: storage.candidates,
+        catalog_admin: storage.catalog_admin,
+        inference_access: storage.inference_access,
+        pricing: storage.pricing,
+        proxy_routes: storage.proxy_routes,
+        resource_inventory: storage.resource_inventory,
+        routing: storage.routing,
+        routing_admin: storage.routing_admin,
+        tariffs: storage.tariffs,
         community: storage.community,
         affiliates: storage.affiliates,
         entitlements: storage.entitlements,
@@ -155,6 +175,7 @@ pub(crate) fn application(
         proxies: storage.proxies,
         management: storage.management,
         governance: storage.governance,
+        moderation_store: storage.moderation,
         overview: storage.overview,
         identity: storage.identity,
         adjustments: storage.adjustments,
@@ -169,9 +190,15 @@ pub(crate) fn application(
         settlement: storage.settlement,
         review: storage.review,
         recovery: storage.recovery,
+        oauth: storage.oauth,
+        mcp: storage.mcp,
+        usage: storage.usage,
+        provider_objects: storage.provider_objects,
+        voices: storage.voices,
         #[cfg(feature = "fixtures")]
         hold_changes: storage.hold_changes,
-        waiting,
+        waiting: Arc::new(waiting),
+        model_routes: routing::ModelRoutes::from(&deployment),
         deployment,
         origin,
         shutdown: CancellationToken::new(),
@@ -189,13 +216,14 @@ pub(crate) fn application(
 async fn maintenance(command: &str, args: Vec<String>) -> Result<(), &'static str> {
     let database = std::env::var("NEXTAPI_DATABASE").map_err(|_| "missing database")?;
     let PgStorage {
-        store,
+        telemetry,
+        identity,
         account_reports,
         ..
     } = PgStorage::connect(&database)
         .await
         .map_err(|_| "database unavailable")?;
-    if !matches!(store.preflight().await, Ok(Installation::Ready)) {
+    if !matches!(identity.preflight().await, Ok(Installation::Ready)) {
         return Err("incompatible installation");
     }
     match (command, args.as_slice()) {
@@ -213,7 +241,7 @@ async fn maintenance(command: &str, args: Vec<String>) -> Result<(), &'static st
         }
         ("cleanup-ingress", [] | [_]) if args.first().is_none_or(|s| s == "--apply") => {
             let apply = !args.is_empty();
-            let buckets = store
+            let buckets = telemetry
                 .expired_ingress(apply)
                 .await
                 .map_err(|_| "cleanup unavailable")?;

@@ -36,7 +36,7 @@ impl sqlx::FromRow<'_, PgRow> for Checkout {
     }
 }
 
-impl PgStore {
+impl PgPayments {
     pub async fn begin_wechat(
         &self,
         order: i64,
@@ -151,7 +151,7 @@ pub(super) fn publication(row: PgRow) -> sqlx::Result<Publication> {
     })
 }
 
-impl PgStore {
+impl PgPayments {
     pub async fn publications(&self) -> Result<Vec<Publication>> {
         Ok(sqlx::query("SELECT * FROM product_publications")
             .try_map(publication)
@@ -159,7 +159,7 @@ impl PgStore {
             .await?)
     }
     pub async fn publish_product(&self, cmd: Command, p: Publication) -> Result<()> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT 1 FROM simulated_instances WHERE method=$1 FOR UPDATE")
                 .bind(&p.method)

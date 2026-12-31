@@ -10,6 +10,9 @@
 | `pg/image_stores` | `PgImageStores::list` | 仅持有普通池句柄。按编号返回未退役的图片存储，统计已完成、发送中和排队中的对象。退役约束由管理命令独立校验 |
 | `pg/identity` | `PgIdentity::load` | 只读普通池。会话未过期、用户启用且版本一致才返回 `access::Actor` |
 | `pg/catalog` | `PgCatalog` | 按组、模型、计量规范和时点读取目录。个性化沿用会员倍率与亲和记录。批次入队的两项查询均借用命令事务 |
+| `pg/catalog`、`pg/routing`、`pg/dispatch`、`pg/tariffs` | `PgCatalogAdmin`、`PgRouting`、`PgRoutingAdmin`、`PgTariffs`、`PgPricing` | 分开维护目录、路由和价格。发布按组版本校验，候选顺序与别名解析沿用调用路径 |
+| `pg/control`、`pg/profiles` | `PgCandidates`、`PgAccountBatches` | 候选受主体和组范围限制。批量预览保存账号和版本，提交时锁定账号并重新核对完整范围 |
+| `pg/monitor`、`pg/oauth`、`pg/proxies` | `PgAccountEgress`、`ProxyRoutes`、`PgInferenceAccess`、`PgAccountBindings`、`PgAccountChecks` | 普通池按账号读取出站策略、按名查询代理或变更绑定。续租池领取探测并按代次提交，解绑后旧结果失效 |
 | `pg/runs` | `PgAdmission`、`PgOutputBinding` | 准入在普通池按[事务锁序](../transactions.md)执行，确认提交后才发许可。图片和视频入队借外层事务执行同一阶段。流式绑定在结算池原子选定本代输出来源 |
 | `pg/slots` | `PgLeases` | 仅借续租池，等锁后复核调用及所有持有槽的期限，换号等待期间只续用户槽 |
 | `pg/finish` | `PgHoldChanges`、`PgSettlement`、`PgReview`、`PgRecovery` | 扩额和复核使用普通池，在线收尾与交付确认使用结算池，到期恢复使用恢复池 |

@@ -77,18 +77,19 @@ impl PaymentRail for Rail {
 async fn payment_and_refund_replay() -> TestResult {
     let PgStorage {
         store,
+        identity,
         orders,
         payments,
         refunds,
         ..
     } = setup("checkout").await?;
     let db = &store.ordinary;
-    let user = store.login("member").await?;
-    let buyer = store
+    let user = identity.login("member").await?;
+    let buyer = identity
         .issue(user.id, user.revision, b"buyer", None, None)
         .await?;
-    let user = store.login("admin").await?;
-    let admin = store
+    let user = identity.login("admin").await?;
+    let admin = identity
         .issue(user.id, user.revision, b"admin", None, None)
         .await?;
     let terms = quote();
@@ -126,7 +127,7 @@ async fn payment_and_refund_replay() -> TestResult {
     };
     let order = buy().await?;
     assert_eq!(buy().await?, order);
-    store.cancel_order(buyer.id, order.get()).await?;
+    orders.cancel_order(buyer.id, order.get()).await?;
     let notify = || {
         ConfirmPayment::notify(
             &payments,
@@ -146,9 +147,9 @@ async fn payment_and_refund_replay() -> TestResult {
         notify()
     )?;
     notify().await?;
-    let row = store.order(buyer.id, order.get()).await?;
+    let row = orders.order(buyer.id, order.get()).await?;
     let at = chrono::Utc::now();
-    let list = store
+    let list = orders
         .orders(&admin, (None, at), None, None, Some(true), 10)
         .await?;
     for item in [&row, &list[0]] {

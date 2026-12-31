@@ -160,7 +160,7 @@ struct Scan {
 }
 impl Scan {
     async fn record(&self, app: &Services, event: Event) -> Result<()> {
-        app.store
+        app.moderation_store
             .record_decision(
                 &self.invocation,
                 self.revision,
@@ -178,7 +178,7 @@ pub async fn provider_refusal(
     session: Option<&[u8]>,
 ) -> Result<()> {
     if let Some(g) = app
-        .store
+        .moderation_store
         .guard(i.group.get(), i.user.get(), session)
         .await?
         && let Some(event) = g.policy.policy()?.refusal(Subject {
@@ -210,7 +210,7 @@ pub async fn inspect(
     material: Material<'_>,
 ) -> Result<()> {
     let Some(mut guard) = app
-        .store
+        .moderation_store
         .guard(i.group.get(), i.user.get(), session)
         .await?
     else {
@@ -315,7 +315,7 @@ pub async fn check(app: &Services, actor: i64, name: &str, model: &str) -> Resul
     let result = target
         .detect(model, "Service availability check", None)
         .await;
-    app.store
+    app.moderation_store
         .checked_detector(actor, name, result.is_ok())
         .await?;
     result
@@ -344,7 +344,7 @@ pub async fn publish(
     }
     let policy = p.policy()?;
     let group = policy.group.get();
-    let mut current = app.store.guard(group, actor.id, None).await?;
+    let mut current = app.moderation_store.guard(group, actor.id, None).await?;
     let before = if remove.is_some() {
         words(
             app,
@@ -384,14 +384,14 @@ pub async fn publish(
         }
     };
     Ok(app
-        .store
+        .moderation_store
         .publish_guard(cmd, group, p, policy.excluded, data)
         .await?)
 }
 
 pub async fn preview(app: &Services, actor: i64, group: i64, sample: &str) -> Result<Vec<u32>> {
     let mut g = app
-        .store
+        .moderation_store
         .guard(group, actor, None)
         .await?
         .ok_or(ErrorCode::NotFound)?;

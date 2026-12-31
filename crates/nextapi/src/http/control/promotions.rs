@@ -92,7 +92,7 @@ pub async fn list(
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Page<Promotion>>> {
     let rows = app
-        .store
+        .promotions
         .promotions(None, q.cursor.as_deref().map(id).transpose()?)
         .await?;
     Ok(cursor_page(rows.into_iter().map(Promotion::from), |p| {
@@ -108,7 +108,7 @@ pub async fn get(
     Path(key): Path<i64>,
 ) -> Result<Json<Promotion>> {
     Ok(Json(
-        app.store
+        app.promotions
             .promotions(Some(key), None)
             .await?
             .pop()
@@ -127,7 +127,7 @@ pub async fn uses(
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Page<PromotionUse>>> {
     let rows = app
-        .store
+        .promotions
         .awards(key, q.cursor.as_deref().map(id).transpose()?)
         .await?;
     Ok(cursor_page(

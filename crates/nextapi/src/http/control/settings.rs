@@ -13,7 +13,7 @@ fn field(section: &Section) -> Result<(&'static str, &'static str)> {
 
 async fn view(app: &Services, actor: &Actor, section: Section) -> Result<Response> {
     let (key, name) = field(&section)?;
-    let row = app.store.settings(key, Some(actor)).await?;
+    let row = app.control.settings(key, Some(actor)).await?;
     let value = match (row.title, row.enabled) {
         (Some(title), None) => SettingValue::Text(title),
         (None, Some(enabled)) => SettingValue::Flag(enabled),
@@ -95,7 +95,7 @@ pub async fn update_settings(
         ) => (None, Some(*b)),
         _ => return Err(ErrorCode::InvalidInput),
     };
-    app.store
+    app.control
         .configure(
             cmd,
             key,

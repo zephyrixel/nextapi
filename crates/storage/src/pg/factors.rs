@@ -8,7 +8,12 @@ pub struct Factor {
     pub step: i64,
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgFactors {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgFactors {
     pub async fn enroll(&self, user: i64, password_generation: i64, sealed: Vec<u8>) -> Result<()> {
         sqlx::query("INSERT INTO authenticators(user_id,sealed)
           SELECT id,$3 FROM users WHERE id=$1 AND enabled AND password_generation=$2

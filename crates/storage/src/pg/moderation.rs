@@ -98,7 +98,13 @@ pub struct Review {
     pub action: ReviewAction,
     pub reason: String,
 }
-impl PgStore {
+
+#[derive(Clone)]
+pub struct PgModeration {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgModeration {
     pub async fn guard(
         &self,
         group: i64,
@@ -132,7 +138,7 @@ impl PgStore {
         excluded: Vec<i64>,
         words: Option<Vec<u8>>,
     ) -> Result<i64> {
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT id FROM groups WHERE id=$1 FOR UPDATE")
                 .bind(group)
@@ -225,7 +231,7 @@ impl PgStore {
             action,
             reason,
         } = review;
-        let mut w = self.begin_admin(cmd).await?;
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if action == ReviewAction::Purge {
             sqlx::query(
                 "SELECT 1 FROM users WHERE id=$1 AND (admin OR 'purge_events'=ANY(scopes))",

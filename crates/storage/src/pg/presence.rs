@@ -18,7 +18,12 @@ pub struct Device {
     pub used_at: Option<Time>,
 }
 
-impl PgStore {
+#[derive(Clone)]
+pub struct PgPresence {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgPresence {
     pub async fn devices(&self, user: i64) -> Result<Vec<Device>> {
         Ok(sqlx::query_as("SELECT id,name,rp,public_data,revision,used_at FROM passkeys WHERE user_id=$1 ORDER BY id")
       .bind(user).fetch_all(&self.ordinary).await?)
@@ -127,7 +132,7 @@ pub struct Notice {
     pub kind: String,
     pub verified: Time,
 }
-impl PgStore {
+impl PgPresence {
     pub async fn mailboxes(&self, user: i64) -> Result<Vec<Value>> {
         Ok(sqlx::query_scalar("SELECT jsonb_build_object('id',id::text,'address',address,'enabled',enabled,
        'verified_at',verified_at,'unsubscribed',unsubscribed_at IS NOT NULL) FROM notification_addresses WHERE user_id=$1 ORDER BY id")

@@ -3,7 +3,7 @@ use axum::extract::FromRef;
 
 macro_rules! states {
     ($($name:ident($ty:ty) => $field:ident;)+) => {$(
-        pub struct $name(pub $ty);
+        pub struct $name(pub(crate) $ty);
 
         impl FromRef<Services> for $name {
             fn from_ref(app: &Services) -> Self {
@@ -14,6 +14,18 @@ macro_rules! states {
 }
 
 states! {
+    Catalog(storage::PgCatalog) => catalog;
+    AccountBindings(storage::PgAccountBindings) => account_bindings;
+    AccountBatches(storage::PgAccountBatches) => account_batches;
+    Candidates(storage::PgCandidates) => candidates;
+    CatalogAdmin(storage::PgCatalogAdmin) => catalog_admin;
+    Pricing(storage::PgPricing) => pricing;
+    ResourceInventory(storage::PgResourceInventory) => resource_inventory;
+    Routing(storage::PgRouting) => routing;
+    RoutingAdmin(storage::PgRoutingAdmin) => routing_admin;
+    Tariffs(storage::PgTariffs) => tariffs;
+    Waiting(std::sync::Arc<storage::RedisWaitRoom>) => waiting;
+    Models(crate::routing::ModelRoutes) => model_routes;
     PersonalProfile(storage::PgPersonalProfile) => personal_profile;
     MailTemplates(storage::PgMailTemplates) => mail_templates;
     AffiliateRules(storage::PgAffiliateRules) => affiliate_rules;

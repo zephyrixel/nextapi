@@ -89,7 +89,7 @@ pub(super) async fn queue(
         &digest,
         serde_json::to_vec(&body).map_err(|_| ErrorCode::Unavailable)?,
     )?;
-    app.store
+    app.accounts
         .challenge(Challenge {
             user: if matches!(purpose, "bind" | "notify") {
                 Some(id(flow)?)
@@ -210,7 +210,7 @@ pub async fn confirm_email(
             }
             let code = invitation(mailer, body.invitation)?;
             let promotion = body.promotion.map(promotion_digest).transpose()?;
-            app.store
+            app.accounts
                 .register_email(storage::pg::accounts::Registration {
                     digest: &digest,
                     address: &address,
@@ -228,7 +228,7 @@ pub async fn confirm_email(
             if body.promotion.is_some() {
                 return Err(ErrorCode::InvalidInput);
             }
-            app.store
+            app.accounts
                 .reset_password(&digest, &address, &verifier)
                 .await?
         }
@@ -255,7 +255,7 @@ pub async fn verify_session(
         return Err(ErrorCode::Unauthenticated);
     }
     let key = digest(format!("{}/{}", body.flow_id, body.code));
-    let (user, revision, generation) = app.store.verify_login(&key).await?;
+    let (user, revision, generation) = app.accounts.verify_login(&key).await?;
     super::identity::issue(&app, user, revision, None, Some(generation)).await
 }
 
@@ -268,7 +268,7 @@ pub async fn change_password(
     Json(body): Json<PasswordChange>,
 ) -> Result<StatusCode> {
     super::factors::sensitive(&app, actor.id, &h).await?;
-    let login = app.store.login(&actor.name).await?;
+    let login = app.identity.login(&actor.name).await?;
     app.waiting.throttle_subject("login", actor.id, 20).await?;
     let verifier = password_hash(
         app.login_budget.clone(),
@@ -276,7 +276,7 @@ pub async fn change_password(
         Some((body.current_password, login.verifier)),
     )
     .await?;
-    app.store
+    app.accounts
         .change_password(actor.id, actor.password_generation, Some(&verifier))
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -285,7 +285,7 @@ pub async fn change_password(
 #[utoipa::path(delete,path="/api/v2/sessions",operation_id="endAllSessions",
     responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn end_all(State(app): State<Services>, User(actor): User) -> Result<StatusCode> {
-    app.store
+    app.accounts
         .change_password(actor.id, actor.password_generation, None)
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -336,7 +336,9 @@ pub async fn unlink(
         .filter(|p| p.upstream().is_none())
         .map(|p| p.namespace())
         .collect();
-    app.store.unlink_identity(cmd, &issuer, &available).await?;
+    app.accounts
+        .unlink_identity(cmd, &issuer, &available)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -385,7 +387,7 @@ fn promotion_digest(code: String) -> Result<Vec<u8>> {
 async fn preview(app: &Services, address: &str, code: String) -> Result<crate::http::dto::Money> {
     let (_, domain) = address.split_once('@').ok_or(ErrorCode::InvalidInput)?;
     Ok(money(
-        app.store
+        app.promotions
             .promotion_reward(domain, &promotion_digest(code)?)
             .await?,
     ))
@@ -424,7 +426,7 @@ pub async fn domain(
         return Err(ErrorCode::InvalidInput);
     }
     Ok(Json(DomainStatus {
-        users: app.store.domain_users(&domain).await?,
+        users: app.promotions.domain_users(&domain).await?,
         limit: mailer.config.domain_limit,
         allowed: mailer.allowed(&format!("@{domain}")),
     }))
@@ -456,7 +458,7 @@ pub async fn bind(
         BindEmail::Request { password, .. } => {
             if !password.is_empty()
                 || !app
-                    .store
+                    .presence
                     .can_complete_email(&session_digest(&h)?, actor.id)
                     .await?
             {
@@ -477,7 +479,7 @@ pub async fn bind(
             if code.len() != 64 {
                 return Err(ErrorCode::InvalidInput);
             }
-            app.store
+            app.accounts
                 .confirm_binding(
                     actor.id,
                     &address,

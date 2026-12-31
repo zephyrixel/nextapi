@@ -1,4 +1,9 @@
 use super::*;
+
+#[derive(Clone)]
+pub struct PgUsage {
+    pub(super) ordinary: PgPool,
+}
 #[derive(sqlx::FromRow)]
 pub struct Call {
     pub id: i64,
@@ -56,7 +61,7 @@ pub struct Filter {
     pub limit: i64,
 }
 
-impl PgStore {
+impl PgUsage {
     pub async fn usage(&self, user: i64, id: Option<i64>, f: Filter) -> Result<Vec<Call>> {
         Ok(sqlx::query_as("SELECT * FROM metered_calls
             WHERE user_id=$1 AND ($2::bigint IS NULL OR id=$2)
@@ -130,7 +135,7 @@ pub struct GrantUsage {
 // PostgreSQL record fields in the order projected by the limits array.
 pub type GrantLimit = (String, String, String, String, String, Option<Time>);
 
-impl PgStore {
+impl PgUsage {
     /// One snapshot for eligibility, today's settled charges and current
     /// limits. Never include a shared wallet, platform or account balance.
     pub async fn grant_usage(

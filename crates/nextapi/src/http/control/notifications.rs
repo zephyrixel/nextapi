@@ -19,10 +19,10 @@ async fn organizations(
     User(actor): User,
     h: HeaderMap,
 ) -> Result<Json<Value>> {
-    let organizations = app.store.organizations(actor.id).await?;
+    let organizations = app.presence.organizations(actor.id).await?;
     let complete = !organizations.is_empty()
         && app
-            .store
+            .presence
             .can_complete_email(&session_digest(&h)?, actor.id)
             .await?;
     Ok(Json(
@@ -30,7 +30,7 @@ async fn organizations(
     ))
 }
 async fn list(State(app): State<Services>, User(actor): User) -> Result<Json<Vec<Value>>> {
-    Ok(Json(app.store.mailboxes(actor.id).await?))
+    Ok(Json(app.presence.mailboxes(actor.id).await?))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,7 +53,7 @@ async fn verify(
         .filter(|s| mailer.accepts_domain(s))
         .ok_or(ErrorCode::InvalidInput)?;
     if let Some(code) = b.code {
-        app.store
+        app.presence
             .verify_mailbox(actor.id, &address, &digest(format!("{}/{code}", actor.id)))
             .await?;
     } else {
@@ -76,7 +76,7 @@ async fn change(
     Path(id): Path<i64>,
     Json(enabled): Json<bool>,
 ) -> Result<StatusCode> {
-    app.store
+    app.presence
         .change_mailbox(actor.id, id, Some(enabled))
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -86,7 +86,7 @@ async fn remove(
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
-    app.store.change_mailbox(actor.id, id, None).await?;
+    app.presence.change_mailbox(actor.id, id, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[derive(Deserialize)]
@@ -110,6 +110,6 @@ async fn unsubscribe(
         .ok_or(ErrorCode::Unavailable)?
         .open(b"unsubscribe", &mut proof)?;
     let (id, at) = serde_json::from_slice(bytes).map_err(|_| ErrorCode::InvalidInput)?;
-    app.store.unsubscribe(id, at).await?;
+    app.presence.unsubscribe(id, at).await?;
     Ok("已退订")
 }

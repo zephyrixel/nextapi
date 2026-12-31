@@ -53,7 +53,7 @@ pub async fn identities(
     let Some(config) = app.integrations() else {
         return Ok(Json(Vec::new()));
     };
-    let linked = app.store.identity_issuers(actor.id).await?;
+    let linked = app.oauth.identity_issuers(actor.id).await?;
     Ok(Json(
         config
             .oauth
@@ -123,7 +123,7 @@ pub async fn start(
             let account = id(&account_id)?;
             if !app
                 .catalog
-                .accounts(Some(account))
+                .accounts(Some(account.try_into()?))
                 .await?
                 .iter()
                 .any(|row| {
@@ -141,7 +141,7 @@ pub async fn start(
     };
     let (state, browser, verifier) = (random_value(), random_value(), random_value());
     let url = provider.authorize(&state, &verifier).into();
-    app.store
+    app.oauth
         .start_flow(
             &digest(&state),
             &digest(&browser),
@@ -192,7 +192,7 @@ pub async fn callback(
         .is_some_and(|s| s.contains("text/html"));
     let namespace = provider.namespace();
     let mut flow = app
-        .store
+        .oauth
         .take_flow(
             &digest(&query.state),
             &digest(browser),
@@ -229,9 +229,9 @@ pub async fn callback(
     let provider = if let Some(account) = flow.account_id {
         routed = config
             .routed(
-                &app.store.routes,
+                &app.proxy_routes,
                 provider,
-                &app.store.egress(account).await?,
+                &app.account_egress.egress(account.try_into()?).await?,
             )
             .await?
             .0;
@@ -248,11 +248,11 @@ pub async fn callback(
             context.as_bytes(),
             serde_json::to_vec(&tokens).map_err(|_| ErrorCode::Unavailable)?,
         )?;
-        app.store
+        app.account_bindings
             .authorize_account(
                 &session,
                 platform,
-                account,
+                account.try_into()?,
                 &name,
                 &sealed,
                 tokens.expires_at.ok_or(ErrorCode::InvalidInput)?,
@@ -264,7 +264,7 @@ pub async fn callback(
         let subject = external.subject;
         let display = external.display;
         if let Some(session) = flow.session_digest {
-            app.store
+            app.oauth
                 .bind_identity(
                     &session,
                     &namespace,
@@ -288,7 +288,7 @@ pub async fn callback(
                 return Err(ErrorCode::Forbidden);
             }
             let (user, revision, generation) = app
-                .store
+                .oauth
                 .external_login(
                     &namespace,
                     &subject,
@@ -299,7 +299,7 @@ pub async fn callback(
                 )
                 .await?;
             if let Some(rev) = config.publication.revision() {
-                app.store.login_consent(user, &rev).await?;
+                app.members.login_consent(user, &rev).await?;
             }
             if let Some(challenge) =
                 super::control::factors::challenge(&app, user, generation, browser_return).await?

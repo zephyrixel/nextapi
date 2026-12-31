@@ -8,8 +8,10 @@
 |---|---|
 | `config::load(source) → Result<Config, ConfigError>` | 校验用途隔离的出站策略、可信代理、公共地址、队列容量、时限、必需依赖和功能开关。生产与仿真装配互斥 |
 | `bootstrap::initialize(config) → Result<InstallState, InitError>` | 初始化态互斥检查数据库、Redis 与迁移版本，创建首个管理员。重复启动不覆盖。完成后卸载写路由 |
-| `cli::run` | 通过 `PgStorage::connect` 一次建池，将查询、写命令与迁移中的 PgStore 分别装配到 Application。创建 RedisWaitRoom 和按需对象客户端，分别注入模型与支付网络。只在此适配授权材料读取、刷新提交与渠道实例加载 |
-| `http/control/state` | 通过 `FromRef` 提取控制台命令所需的能力。成员编辑与订阅授予由 HTTP 和 MCP 传入同一写能力及各自的 `WriteRequest` |
+| `cli::run` | 通过 `PgStorage::connect` 一次建池，将查询、写命令与迁移中的 PgStore 分别装配到 Application。创建 RedisWaitRoom 和按需对象客户端，分别注入模型与支付网络 |
+| `http/control/state` | 通过 `FromRef` 提取查询和命令所需的能力。HTTP 与 MCP 共用组和账号视图，写入传入对应能力及各自的 `WriteRequest` |
+| `routing::ModelRoutes` | 模型发现、预览和实际调用共用路由规则与渠道映射 |
+| `http/federation/checks::Checks` | 手动、批量和后台探测共用出站查询、探测租约与停机信号。出站请求在领取事务结束后执行 |
 | `http::routes(services) → Router`，`contract() → OpenApi` | 拆控制面、推理、MCP、身份回调、支付、健康和静态站点。各模块拿最小依赖，路由与 Rust DTO 同源生成契约 |
 | `http::infer(request, context) → Response` | 限体、解析端点、取得主体，wire 解码后交 gateway。写端把事件编码为成品或流，回报交付进度。连接关闭只通知监督任务 |
 | `workers::start(handles, budgets) → Supervisor`，`drain(deadline) → DrainReport` | 管理期限、续租、恢复、投影、通知与停止顺序，记录未交接责任。HTTP 取消不能中断已发生费用的收尾 |

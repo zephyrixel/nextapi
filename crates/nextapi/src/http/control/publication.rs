@@ -161,7 +161,7 @@ pub async fn content(State(app): State<Services>) -> Result<Json<PublicContent>>
                         op != "live"
                             && gateway::meter::spec(operation) == meter
                             && app
-                                .deployment
+                                .model_routes
                                 .route(row.group_id.get(), &row.platform, &row.model, op)
                                 .is_some()
                     })

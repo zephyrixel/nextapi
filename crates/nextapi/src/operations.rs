@@ -53,13 +53,13 @@ pub async fn maintain(app: Services) {
         if let Ok(policy) = app.operations.log_level().await {
             update(&policy)
         }
-        if app.store.prune_media().await.is_err() {
+        if app.media_jobs.prune_media().await.is_err() {
             eprintln!("media retention failed")
         }
-        if app.store.prune_audit().await.is_err() {
+        if app.audit.prune_audit().await.is_err() {
             eprintln!("audit retention failed")
         }
-        if app.store.expire_moderation().await.is_err() {
+        if app.moderation_store.expire_moderation().await.is_err() {
             eprintln!("moderation expiry failed")
         }
         let current = app.rejections.snapshot();
@@ -68,15 +68,15 @@ pub async fn maintain(app: Services) {
             // Keep the request path independent of storage. These are telemetry
             // counts, so a failed write must never trigger an ambiguous replay.
             reported = current;
-            if app.store.record_ingress(counts).await.is_err() {
+            if app.telemetry.record_ingress(counts).await.is_err() {
                 eprintln!("ingress reporting failed");
             }
         }
-        if app.store.maintain_minutes().await.is_err() {
+        if app.telemetry.maintain_minutes().await.is_err() {
             eprintln!("minute aggregation failed")
         }
         if let Some(mailer) = app.integrations().and_then(|i| i.email.as_ref())
-            && (app.store.schedule_reports().await.is_err()
+            && (app.operations.schedule_reports().await.is_err()
                 || mailer.deliver_notices(&app).await.is_err())
         {
             eprintln!("report processing failed")

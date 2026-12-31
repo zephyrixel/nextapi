@@ -60,11 +60,7 @@ pub(super) async fn register(State(app): State<Services>, Json(b): Json<Registra
         return failure("invalid_client_metadata");
     }
     let client = random_value();
-    if let Err(e) = app
-        .store
-        .register_mcp(&client, &name, &b.redirect_uris)
-        .await
-    {
+    if let Err(e) = app.mcp.register_mcp(&client, &name, &b.redirect_uris).await {
         return ErrorCode::from(e).into_response();
     }
     (StatusCode::CREATED,Json(json!({"client_id":client,"client_name":name,"redirect_uris":b.redirect_uris,
@@ -92,7 +88,7 @@ pub(super) async fn consent(
     h: HeaderMap,
     Json(b): Json<Consent>,
 ) -> Result<Json<Value>> {
-    let client = app.store.mcp_client(&b.client_id).await?;
+    let client = app.mcp.mcp_client(&b.client_id).await?;
     let mut url = redirect(&b.redirect_uri).ok_or(ErrorCode::InvalidInput)?;
     if b.response_type != "code"
         || !client.redirects.contains(&b.redirect_uri)
@@ -156,7 +152,7 @@ pub(super) async fn consent(
             factors::sensitive(&app, actor.id, &h).await?;
         }
         let code = random_value();
-        app.store
+        app.mcp
             .approve_mcp(
                 &actor,
                 Approval {
@@ -222,7 +218,7 @@ pub(super) async fn token(State(app): State<Services>, Form(b): Form<Token>) -> 
     };
     let access = random_value();
     let refresh = random_value();
-    match app.store.exchange_mcp(&b.client_id,exchange,&digest(raw),&digest(&access),&digest(&refresh)).await{
+    match app.mcp.exchange_mcp(&b.client_id,exchange,&digest(raw),&digest(&access),&digest(&refresh)).await{
     Ok(scopes)=>Json(json!({"access_token":access,"token_type":"Bearer","expires_in":3600,"refresh_token":refresh,"scope":scopes.join(" ")})).into_response(),
     Err(storage::StorageError::Authentication)=>failure("invalid_grant"),
     Err(e)=>ErrorCode::from(e).into_response()
@@ -237,7 +233,7 @@ pub(super) async fn revoke(
     State(app): State<Services>,
     Form(b): Form<Revoke>,
 ) -> Result<StatusCode> {
-    app.store
+    app.mcp
         .revoke_mcp(None, b.client_id.as_deref(), Some(&digest(b.token)))
         .await?;
     Ok(StatusCode::OK)
@@ -247,13 +243,11 @@ pub(super) async fn connections(
     User(actor): User,
 ) -> Result<Json<Value>> {
     Ok(Json(
-        json!({"endpoint":format!("{}/api/v2/mcp",app.origin),"connections":app.store.connections(actor.id).await?,"scopes":tools::names().into_iter().filter(|s|actor.admin||!s.starts_with("admin_")).collect::<Vec<_>>()}),
+        json!({"endpoint":format!("{}/api/v2/mcp",app.origin),"connections":app.mcp.connections(actor.id).await?,"scopes":tools::names().into_iter().filter(|s|actor.admin||!s.starts_with("admin_")).collect::<Vec<_>>()}),
     ))
 }
 pub(super) async fn purge(State(app): State<Services>, User(actor): User) -> Result<Json<Value>> {
-    Ok(Json(
-        json!({"removed":app.store.purge_mcp(actor.id).await?}),
-    ))
+    Ok(Json(json!({"removed":app.mcp.purge_mcp(actor.id).await?})))
 }
 
 pub(super) async fn remove(
@@ -261,9 +255,7 @@ pub(super) async fn remove(
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
-    app.store
-        .revoke_mcp(Some((actor.id, id)), None, None)
-        .await?;
+    app.mcp.revoke_mcp(Some((actor.id, id)), None, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

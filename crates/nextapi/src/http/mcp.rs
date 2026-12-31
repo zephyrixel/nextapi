@@ -52,7 +52,7 @@ async fn access(app: &Services, h: &HeaderMap) -> Result<(Access, Vec<u8>), Resp
         return Err(challenge(app));
     };
     let hash = digest(raw.1);
-    let a = app.store.mcp_access(&hash).await.map_err(|e| match e {
+    let a = app.mcp.mcp_access(&hash).await.map_err(|e| match e {
         storage::StorageError::Authentication => challenge(app),
         _ => ErrorCode::from(e).into_response(),
     })?;
@@ -96,7 +96,7 @@ async fn stream(State(app): State<Services>, h: HeaderMap) -> Result<Response, R
     let key = session(&h).map_err(IntoResponse::into_response)?;
     let version = header(&h, "mcp-protocol-version").map_err(IntoResponse::into_response)?;
     let (_, revision) = app
-        .store
+        .mcp
         .resume_mcp(a.delegation, &key, &hash, version, false, true)
         .await
         .map_err(|e| ErrorCode::from(e).into_response())?;
@@ -108,10 +108,7 @@ async fn stream(State(app): State<Services>, h: HeaderMap) -> Result<Response, R
         |(app, key, hash, revision, first)| async move {
             if !first {
                 tokio::select! {_=app.shutdown.cancelled()=>return None,_=tokio::time::sleep(std::time::Duration::from_secs(20))=>{}}
-                if !matches!(
-                    app.store.stream_active(&key, &hash, revision).await,
-                    Ok(true)
-                ) {
+                if !matches!(app.mcp.stream_active(&key, &hash, revision).await, Ok(true)) {
                     return None;
                 }
             }
@@ -128,7 +125,7 @@ async fn stream(State(app): State<Services>, h: HeaderMap) -> Result<Response, R
 async fn close(State(app): State<Services>, h: HeaderMap) -> Result<StatusCode, Response> {
     let (a, hash) = access(&app, &h).await?;
     let version = header(&h, "mcp-protocol-version").map_err(IntoResponse::into_response)?;
-    app.store
+    app.mcp
         .close_mcp(
             a.delegation,
             &session(&h).map_err(IntoResponse::into_response)?,
@@ -178,7 +175,7 @@ async fn message(
             PROTOCOLS[0]
         };
         let key = random_value();
-        app.store
+        app.mcp
             .open_mcp(a.delegation, &hash, &digest(&key), version)
             .await
             .map_err(|e| ErrorCode::from(e).into_response())?;
@@ -190,7 +187,7 @@ async fn message(
     let session = session(&h).map_err(IntoResponse::into_response)?;
     let version = header(&h, "mcp-protocol-version").map_err(IntoResponse::into_response)?;
     let (ready, _) = app
-        .store
+        .mcp
         .resume_mcp(
             a.delegation,
             &session,
@@ -226,7 +223,7 @@ async fn message(
                 return Ok(rpc_error(id, -32602, "Unknown tool"));
             };
             let allowed = tool.allowed(a.actor.admin, &a.tools);
-            app.store
+            app.mcp
                 .audit_tool(a.actor.id, a.delegation, tool.name, allowed)
                 .await
                 .map_err(|e| ErrorCode::from(e).into_response())?;
