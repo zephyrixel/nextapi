@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { ColumnDef, SortingState } from '@tanstack/react-table'
 import { useTranslation } from 'react-i18next'
+import { formatInstant } from '@/shared/format'
 import { Link, useLocation } from 'react-router'
 import type { Schema } from '@/api/http'
 import { Button } from '@/shared/ui/Button'
@@ -52,7 +53,7 @@ export function KeyTable({ rows, groups, refreshing }: {
     { id: 'quota', header: () => <span className="block text-right">{t('limit')}</span>, cell: ({ row: { original } }) =>
       <span className="block text-right tabular-nums">{original.quota ? original.quota.amount + ' ' + original.quota.currency : t('unlimited')}</span> },
     { id: 'expires', header: t('expires'), cell: ({ row: { original } }) => original.expires_at
-      ? <time dateTime={original.expires_at}>{new Date(original.expires_at).toLocaleString(i18n.language, { timeZone: 'UTC' })}</time> : t('never') },
+      ? <time dateTime={original.expires_at}>{formatInstant(original.expires_at, i18n.language, 'UTC')}</time> : t('never') },
   ]
   return <section className="panel grid min-w-0 gap-3">
     <div className="max-w-lg">
@@ -60,11 +61,13 @@ export function KeyTable({ rows, groups, refreshing }: {
         onChange={e => { setFilter(e.target.value); setPage(0) }} />} />
     </div>
     <div className="min-w-0 [&_table]:min-w-[38rem]">
-      <DataTable caption={t('results', { count: matches.length })} columns={columns}
+      <DataTable filtered={!!search} caption={t('results', { count: matches.length })} columns={columns}
         rows={matches.slice(offset, offset + size)} getRowId={item => item.id} sort={sort}
         onSortChange={next => { setSort(next); setPage(0) }} state={refreshing ? 'refreshing' : 'ready'} />
     </div>
-    {!matches.length && search && <Button intent="secondary" label={t('reset')} onClick={() => setFilter('')} />}
+    {!refreshing && !matches.length && (search
+      ? <Button intent="secondary" label={t('reset')} onClick={() => setFilter('')} />
+      : <Link className="justify-self-center" to="/keys?create=1">{t('firstKey')}</Link>)}
     {matches.length > size && <nav className="flex flex-wrap items-center justify-end gap-3" aria-label={t('title')}>
       <span role="status" className="text-sm tabular-nums">{offset + 1}–{Math.min(offset + size, matches.length)}</span>
       <Button intent="secondary" label={t('prev')} disabled={!offset} onClick={() => setPage(offset / size - 1)} />

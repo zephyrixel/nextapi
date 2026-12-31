@@ -53,7 +53,8 @@ function Breakdown({ rows }: { rows: Bucket[] }) {
 }
 
 export function Summary({ usage, as_of }: Schema['Workspace']) {
-  const { t } = useTranslation('usage')
+  const { t, i18n } = useTranslation('usage')
+  const compact = new Intl.NumberFormat(i18n.language, { notation: 'compact', maximumFractionDigits: 0 })
   const daily = usage.filter(row => row.day && !row.model).sort((a, b) => String(a.day).localeCompare(String(b.day)))
   const models = usage.filter(row => row.model && !row.day).sort((a, b) => b.calls - a.calls)
   const peak = Math.max(1, ...daily.map(row => row.calls))
@@ -61,16 +62,21 @@ export function Summary({ usage, as_of }: Schema['Workspace']) {
   return <div className="grid min-w-0 gap-4 lg:grid-cols-3">
     <section className="panel grid content-start gap-4 lg:col-span-2">
       <h2 className="text-lg font-semibold">{t('app:byDay')} · UTC</h2>
-      <ol className="grid grid-cols-7 gap-1 text-center text-xs tabular-nums sm:gap-2">
+      <ol className="@container grid grid-cols-7 gap-1 text-center text-xs tabular-nums sm:gap-2">
         {weekEnding(as_of).days.map(date => {
           const row = daily.find(item => item.day === date)
           return <li key={date} className="grid grid-rows-[1fr_8rem_auto] items-end gap-1">
-            <span>{row ? row.calls : <span aria-label={t('unknown')}>—</span>}</span>
+            <span className="whitespace-nowrap" title={row && String(row.calls)}>
+              {row ? <>
+                <span aria-hidden className="@md:hidden">{compact.format(row.calls)}</span>
+                <span className="sr-only @md:not-sr-only">{row.calls}</span>
+              </> : <span aria-label={t('unknown')}>—</span>}
+            </span>
             <div aria-hidden className="flex h-full items-end justify-center border-b border-input">
               {row && <span className="w-3/5 max-w-12 rounded-t bg-chart-1 forced-colors:bg-[Highlight]"
                 style={{ height: 100 * row.calls / peak + '%' }} />}
             </div>
-            <time dateTime={date}>{date.slice(5)}</time>
+            <time dateTime={date} title={date}>{date.slice(5).replace('-', '/')}</time>
           </li>
         })}
       </ol>

@@ -47,7 +47,7 @@ export function SiteHome() {
     {content.isSuccess && <>
       <nav className="grid gap-4 md:grid-cols-3" aria-label={t('explore')}>
         {destinations.map(({ path, title, description, icon: Icon }) => <Link to={path} key={path}
-          className="panel grid content-start gap-3 hover:border-input">
+          className="nav-card panel grid content-start gap-3 hover:border-input">
           <Icon aria-hidden className="size-5" />
           <span className="flex items-center justify-between gap-2 font-medium">
             {t(title)}<ArrowRight className="size-4 shrink-0" aria-hidden />

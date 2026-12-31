@@ -1,5 +1,6 @@
 import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { formatInstant } from '@/shared/format'
 import type { Schema } from '@/api/http'
 import { Button } from '@/shared/ui/Button'
 import { Field } from '@/shared/ui/Field'
@@ -45,7 +46,7 @@ export function AlertInbox() {
 }
 
 function Rule({ rule, close }: { rule: Schema['AlertRule'] | undefined; close: () => void }) {
-  const { t } = useTranslation('ops')
+  const { t, i18n } = useTranslation('ops')
   const { id, revision } = rule ?? {}
   return <Section title={rule ? t('rulesTab') + ' #' + id : t('add')}>
     <Command op="setAlert" label={t('save')} action="alert_rule" onDone={close} invalidate={['listAlerts']}
@@ -60,7 +61,7 @@ function Rule({ rule, close }: { rule: Schema['AlertRule'] | undefined; close: (
         <Field label={t('group_id')} control={<Input name="group_id" required pattern="[1-9][0-9]*" defaultValue={rule?.group_id} readOnly={!!rule} />} />
         <Field label={t('threshold')} control={<Input name="threshold" type="number" required min={1} max={1000000} defaultValue={rule?.threshold ?? 5} />} />
         <Field label={t('mute')} control={<select className="control" name="mute">
-          {rule?.muted_until && Date.parse(rule.muted_until) > Date.now() && <option value="-1">{new Date(rule.muted_until).toLocaleString()}</option>}
+          {rule?.muted_until && Date.parse(rule.muted_until) > Date.now() && <option value="-1">{formatInstant(rule.muted_until, i18n.language)}</option>}
           <option value="0">{t('active')}</option><option value="60">1 h</option><option value="1440">24 h</option>
         </select>} />
       </div>

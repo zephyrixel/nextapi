@@ -1,5 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { formatInstant } from '@/shared/format'
 import { Link } from 'react-router'
 import { Button } from '@/shared/ui/Button'
 import { RequestStatus } from '@/shared/ui/RequestStatus'
@@ -30,7 +31,7 @@ export function Delegations() {
         <h2 className="text-lg font-semibold"><bdi>{grant.name}</bdi></h2>
         <p>{t('returnTo')} · <bdi>{grant.redirect}</bdi></p>
         <p>{t('scopes')} · {grant.scopes}</p>
-        <time dateTime={grant.expires}>{t('until')} {new Date(grant.expires).toLocaleString(i18n.language)}</time>
+        <time dateTime={grant.expires}>{t('until')} {formatInstant(grant.expires, i18n.language)}</time>
         <Confirm label={t('revokeConnection')} description={t('revokePrompt', { name: grant.name })}
           busy={revoke.isPending || grants.isFetching} onConfirm={() => revoke.mutate(grant.id)} />
       </article>)}

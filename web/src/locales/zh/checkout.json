@@ -46,7 +46,8 @@
   "query": "核实付款",
   "refresh": "刷新订单状态",
   "scan": "扫码付款",
-  "scanHelp": "请用所选支付应用扫码，付款后点击「核实付款」。",
+  "orderDetails": "订单详情",
+  "scanHelp": "请在另一台设备上用所选支付应用扫码，付款后在此核实付款。",
   "actions": {
     "redirect": "前往付款",
     "component": "打开付款页面",

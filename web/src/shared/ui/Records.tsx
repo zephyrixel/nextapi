@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { CellContext, SortingState } from '@tanstack/react-table'
 import type { Selection } from '@/shared/tables'
-import { DataTable, type DataTableProps } from '@/shared/ui/DataTable'
-import { Button } from '@/shared/ui/Button'
+import { DataTable, type DataTableProps } from './DataTable'
+import { Button } from './Button'
 
-type Props<T> = Pick<DataTableProps<T>, 'caption' | 'columns' | 'rows' | 'getRowId'> & {
+type Props<T> = Pick<DataTableProps<T>, 'caption' | 'columns' | 'rows' | 'getRowId' | 'filtered'> & {
+  getRowLabel?: (row: T) => string
   selection?: Extract<Selection, { kind: 'explicit' }>
   revision?: (row: T) => string
   onSelect?: (revisions: ReadonlyMap<string, string>) => void
@@ -24,8 +25,8 @@ function defaultCell<T>({ getValue }: CellContext<T, unknown>) {
   return String(value)
 }
 
-export function Records<T>({ selection, revision, onSelect, sortBy, pageSize, refreshing, focusId, ...table }: Props<T>) {
-  const { t, i18n } = useTranslation('ops')
+export function Records<T>({ selection, getRowLabel, revision, onSelect, sortBy, pageSize, refreshing, focusId, ...table }: Props<T>) {
+  const { t, i18n } = useTranslation('app')
   const container = useRef<HTMLDivElement>(null)
   const [page, setPage] = useState(() => {
     const position = focusId && pageSize ? table.rows.findIndex(row => table.getRowId(row) === focusId) : -1
@@ -46,11 +47,11 @@ export function Records<T>({ selection, revision, onSelect, sortBy, pageSize, re
   const pages = pageSize ? Math.ceil(rows.length / pageSize) : 1
   const index = Math.max(0, Math.min(page, pages - 1))
   const visible = pageSize ? ordered.slice(index * pageSize, (index + 1) * pageSize) : ordered
-  const selectable = selection && revision && onSelect ? {
-    selection, getRowRevision: revision,
+  const selectable = selection && getRowLabel && revision && onSelect ? {
+    selection, getRowLabel, getRowRevision: revision,
     onSelectionChange: (value: Selection) => { if (value.kind === 'explicit') onSelect(value.revisions) },
   } : {}
-  return <div ref={container} className="grid min-w-0 grid-cols-1 gap-3 wrap-anywhere tabular-nums [&_td]:py-2 [&_td]:align-top [&_th]:font-medium [&_th]:whitespace-nowrap [&_td]:max-w-80">
+  return <div ref={container} className="grid min-w-0 grid-cols-1 gap-3 wrap-anywhere tabular-nums [&_tr]:h-row [&_td]:py-[calc((var(--row-height)-1.5rem)/4)] [&_td]:align-middle [&_th]:font-medium [&_th]:whitespace-nowrap [&_td]:max-w-80">
     <DataTable {...table} {...selectable} rows={visible}
       columns={columns.map(col => ({ ...col, cell: col.cell ?? defaultCell, enableSorting: !!(col.id && sortBy?.[col.id]) }))}
       state={refreshing ? 'refreshing' : 'ready'} sort={sort} onSortChange={next => { setSort(next); setPage(0) }} />

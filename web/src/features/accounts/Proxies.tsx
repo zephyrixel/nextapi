@@ -61,7 +61,7 @@ function ProxyEditor({ route, transports, close }: {
         <Field label={t('fallback')} control={<select className="control" name="fallback" defaultValue={route?.fallback ?? ''}>
           <option value="">—</option>{transports.filter(p => p.name !== primary).map(p => <option key={p.name}>{p.name}</option>)}
         </select>} />
-        <Field label={t('expires')} control={<Input type="datetime-local" name="expires_at" defaultValue={until} />} />
+        <Field label={t('localExpiry')} control={<Input type="datetime-local" name="expires_at" defaultValue={until} />} />
       </div>
     </Command>
     {id && revision && <Command op="removeProxy" action="remove_proxy" label={t('remove')} danger confirm={t('removeProxy', { name: route?.name })}

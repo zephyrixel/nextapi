@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { formatInstant } from '@/shared/format'
 import type { Schema } from '@/api/http'
 import { StatusText } from '@/shared/ui/StatusText'
 import { formatTender, fulfillmentStates, paymentStates } from '../orders/public'
@@ -10,26 +11,32 @@ function clock(seconds: number) {
 
 export function OrderSummary({ order, seconds }: { order: Schema['OrderView']; seconds: number }) {
   const { t, i18n } = useTranslation('checkout')
-  const expires = Date.parse(order.expires_at)
-  return <div className="grid gap-4">
+  return <div className="flex flex-wrap items-end justify-between gap-x-3 gap-y-1">
     <div className="grid gap-1">
       <p className="text-sm text-muted-foreground">{t(order.status === 'pending' ? 'due' : 'total')}</p>
       <strong className="text-3xl font-semibold tracking-tight tabular-nums">
         {formatTender(order.total, i18n.language) ?? '—'}
       </strong>
     </div>
+    {seconds > 0 && <p className="text-sm text-muted-foreground">{t('remaining')} · <span role="timer" className="font-medium tabular-nums">{clock(seconds)}</span></p>}
+  </div>
+}
+
+export function OrderDetails({ order }: { order: Schema['OrderView'] }) {
+  const { t, i18n } = useTranslation('checkout')
+  const expires = Date.parse(order.expires_at)
+  return <details open={order.status !== 'pending'}>
+    <summary className="min-h-touch cursor-pointer content-center text-sm font-medium">{t('orderDetails')}</summary>
     <dl className="grid gap-2 text-sm [&>div]:flex [&>div]:flex-wrap [&>div]:justify-between [&>div]:gap-2 [&_dd]:text-right [&_dt]:text-muted-foreground">
       <div><dt>{t('number')}</dt><dd className="font-mono select-all">{order.id}</dd></div>
       <div><dt>{t('product')}</dt><dd className="font-mono">{order.product_id}</dd></div>
       <div><dt>{t('expires')}</dt><dd className="tabular-nums">
         {Number.isFinite(expires) ? <time dateTime={order.expires_at}>
-          {new Date(expires).toLocaleString(i18n.language, { dateStyle: 'medium', timeStyle: 'long' })}
+          {formatInstant(expires, i18n.language)}
         </time> : '—'}
       </dd></div>
-      {seconds > 0 && <div><dt>{t('remaining')}</dt>
-        <dd className="font-medium tabular-nums"><span role="timer">{clock(seconds)}</span></dd></div>}
     </dl>
-  </div>
+  </details>
 }
 
 export function OrderStatus({ order }: { order: Schema['OrderView'] }) {

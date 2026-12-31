@@ -80,10 +80,11 @@ interface HeaderProps {
   area: Workspace
   name: string
   otherArea: string | undefined
+  breadcrumbs: ReactNode
   children: ReactNode
 }
 
-export function WorkspaceHeader({ area, name, otherArea, children }: HeaderProps) {
+export function WorkspaceHeader({ area, name, otherArea, breadcrumbs, children }: HeaderProps) {
   const { t } = useTranslation('workspace')
   const currentTitle = t(area === 'admin' ? 'adminArea' : 'userArea')
   const nextTitle = t(area === 'admin' ? 'userArea' : 'adminArea')
@@ -102,9 +103,10 @@ export function WorkspaceHeader({ area, name, otherArea, children }: HeaderProps
           </MobileNavigation>
           <Brand compact />
           <span className="hidden border-l pl-3 text-sm font-medium md:inline">{currentTitle}</span>
-          {switcher && <div className="hidden xl:block">{switcher}</div>}
+          <div className="hidden border-l pl-3 xl:block">{breadcrumbs}</div>
         </div>
         <div className="flex items-center">
+          {switcher && <div className="hidden xl:block">{switcher}</div>}
           <Messages />
           <PreferenceControls withDensity />
           <PersonalMenu name={name} />

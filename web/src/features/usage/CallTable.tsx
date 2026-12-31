@@ -1,5 +1,6 @@
 import type { ColumnDef } from '@tanstack/react-table'
 import { useTranslation } from 'react-i18next'
+import { formatInstant } from '@/shared/format'
 import { Link, useLocation, useParams } from 'react-router'
 import type { Schema } from '@/api/http'
 import { useRead } from '@/api/useRead'
@@ -27,13 +28,13 @@ function Charge({ call }: { call: Call }) {
   </span>
 }
 
-export function CallTable({ rows, from, refreshing }: { rows: Call[]; from: string; refreshing: boolean }) {
+export function CallTable({ rows, from, refreshing, filtered = false }: { rows: Call[]; from: string; refreshing: boolean; filtered?: boolean }) {
   const { t, i18n } = useTranslation('usage')
   const columns: ColumnDef<Call>[] = [
     { id: 'time', header: t('time'), cell: ({ row: { original: call } }) => (
       <Link className="inline-grid min-h-row content-center py-1" id={'call-' + call.id}
         to={'/calls/' + encodeURIComponent(call.id)} state={{ from }}>
-        <time dateTime={call.created_at}>{new Date(call.created_at).toLocaleString(i18n.language, { timeZone: 'UTC' })}</time>
+        <time dateTime={call.created_at}>{formatInstant(call.created_at, i18n.language, 'UTC')}</time>
         <span className="font-mono text-xs text-muted-foreground">#{call.id}</span>
       </Link>
     ) },
@@ -43,7 +44,7 @@ export function CallTable({ rows, from, refreshing }: { rows: Call[]; from: stri
     { id: 'amount', header: () => <span className="block text-right">{t('amount')}</span>, cell: ({ row }) => <Charge call={row.original} /> },
   ]
   return <div className="min-w-0 [&_table]:min-w-[39rem]">
-    <DataTable caption={t('history')} columns={columns} rows={rows} getRowId={row => row.id}
+    <DataTable filtered={filtered} caption={t('history')} columns={columns} rows={rows} getRowId={row => row.id}
       sort={[]} onSortChange={() => {}} state={refreshing ? 'refreshing' : 'ready'} />
   </div>
 }
@@ -64,7 +65,7 @@ export function CallDetails() {
     {call && <>
       <p className="font-mono">#{call.id}</p>
       <dl className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-3 [&_dd]:text-right">
-        <dt>{t('time')}</dt><dd><time dateTime={call.created_at}>{new Date(call.created_at).toLocaleString(i18n.language, { timeZone: 'UTC' })}</time></dd>
+        <dt>{t('time')}</dt><dd><time dateTime={call.created_at}>{formatInstant(call.created_at, i18n.language, 'UTC')}</time></dd>
         <dt>{t('model')}</dt><dd>{call.model}</dd>
         <dt>{t('delivery')}</dt><dd>{t('deliveries.' + call.delivery, { defaultValue: t('unknown') })}</dd>
         <dt>{t('settlement')}</dt><dd><Billing status={call.billing_status} /></dd>

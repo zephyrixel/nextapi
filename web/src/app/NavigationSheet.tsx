@@ -23,6 +23,13 @@ export default function NavigationSheet({ children, trigger, onClose }: Props) {
         className="gap-0"
         aria-describedby={undefined}
         closeLabel={t('close')}
+        onOpenAutoFocus={event => {
+          const current = event.target instanceof HTMLElement && event.target.querySelector<HTMLElement>('nav a[aria-current], nav a[data-active]')
+          if (current) {
+            event.preventDefault()
+            current.focus({ preventScroll: true })
+          }
+        }}
         onCloseAutoFocus={event => {
           event.preventDefault()
           if (dismissed.current) trigger.current?.focus()

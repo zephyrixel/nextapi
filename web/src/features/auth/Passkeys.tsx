@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
+import { formatInstant } from '@/shared/format'
 import { Button } from '@/shared/ui/Button'
 import { Field } from '@/shared/ui/Field'
 import { Input } from '@/shared/ui/primitives/input'
@@ -33,7 +34,7 @@ function DeviceForm({ device, refresh }: { device?: Device; refresh: () => void 
     })
   }}>
     {device && <p>{device.rp} · {device.matches ? t('thisSite') : t('otherSite')}
-      {device.used && ' · ' + new Date(device.used).toLocaleString(i18n.language)}</p>}
+      {device.used && ' · ' + formatInstant(device.used, i18n.language)}</p>}
     <Field label={t('deviceName')} control={<Input required name="name" maxLength={128} defaultValue={device?.name} />} />
     <Field label={t('otp')} control={<Input ref={otp} autoComplete="one-time-code" inputMode="numeric" />} />
     <div className="flex flex-wrap gap-2">

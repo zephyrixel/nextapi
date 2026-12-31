@@ -64,7 +64,7 @@
   :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
   button:not(:disabled), input[type="radio"], input[type="checkbox"] { cursor: pointer; }
   input[type="radio"], input[type="checkbox"] { @apply size-6 align-middle; accent-color: var(--primary); }
-  main a:not([role="button"]) { text-decoration: underline; text-underline-offset: 0.2em; }
+  main a:not([role="button"], .primary-link, .nav-link, .nav-card) { text-decoration: underline; text-underline-offset: 0.2em; }
   h1:focus, main:focus { outline: none; }
   input::placeholder, textarea::placeholder { color: var(--muted-foreground); }
   :where(input, select, textarea) { min-width: 0; max-width: 100%; }

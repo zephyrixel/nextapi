@@ -139,7 +139,7 @@ async function measure(mode, browser) {
           cold,
         }
         if (mode === 'production') assert(result.js <= limits[name] * 1024, `${name} over budget (${result.js} bytes)`)
-        if (mobile && name !== 'checkout') await page.getByRole('button', { name: 'Compact' }).click()
+        if (mobile) assert.equal(await page.getByRole('button', { name: 'Compact' }).count(), 0)
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + ' overflow')
         await page.screenshot({ path: `${output}/${mode}-${name}-${mobile ? 'en' : 'zh'}.png`, fullPage: true })
         await page.addScriptTag({ path: 'node_modules/axe-core/axe.min.js' })

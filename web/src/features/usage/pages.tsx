@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { formatInstant } from '@/shared/format'
 import { Link, useMatch } from 'react-router'
 import { useRead } from '@/api/useRead'
 import { Button } from '@/shared/ui/Button'
@@ -38,7 +39,7 @@ function Dashboard() {
       <div>
         <h1 className="page-title">{t('title')}</h1>
         <p className="text-sm text-muted-foreground">{t('app:lastSeven')} · USD
-          {data && <time dateTime={data.as_of}> · {t('asOf')} {new Date(data.as_of).toLocaleString(i18n.language, { timeZone: 'UTC' })} UTC</time>}
+          {data && <time dateTime={data.as_of}> · {t('asOf')} {formatInstant(data.as_of, i18n.language, 'UTC')}</time>}
         </p>
       </div>
       <Link className="primary-link" to="/keys?create=1">{t('create')}</Link>
@@ -53,20 +54,20 @@ function Dashboard() {
       <p>{t('first')}</p>
       <Link to="/models" state={{ fromWorkspace: 'workspace' }}>{t('models')}</Link>
     </section> : data && <Summary {...data} />}
-    <div className="grid min-w-0 items-start gap-4 xl:grid-cols-3">
-      <div className="min-w-0 xl:col-span-2">{data && <Recent asOf={data.as_of} />}</div>
-      <aside className="grid min-w-0 gap-4">
+    {data && <Recent asOf={data.as_of} />}
+    <div className="grid min-w-0 items-start gap-4 lg:grid-cols-2">
+      <aside aria-label={t('updates')} className="grid min-w-0 gap-4">
         <Button intent="secondary" aria-expanded={show} label={t('updates')} onClick={() => setShow(!show)} />
         {show && <><Inbox /><Bulletins /></>}
-        {data && <section className="panel grid gap-3">
-          <h2 className="text-lg font-semibold">{t('groups')}</h2>
-          {!data.groups.length && <p>{t('app:empty')}</p>}
-          {data.groups.map(group => <div key={group.id}>
-            <p className="font-medium">{group.name}</p>
-            <p className="text-sm text-muted-foreground">{group.platform} · {group.rpm || '∞'} RPM · ×{group.price_factor}</p>
-          </div>)}
-        </section>}
       </aside>
+      {data && <section className="panel grid min-w-0 gap-3">
+        <h2 className="text-lg font-semibold">{t('groups')}</h2>
+        {!data.groups.length && <p>{t('app:empty')}</p>}
+        {data.groups.map(group => <div key={group.id}>
+          <p className="font-medium">{group.name}</p>
+          <p className="text-sm text-muted-foreground">{group.platform} · {group.rpm || '∞'} RPM · ×{group.price_factor}</p>
+        </div>)}
+      </section>}
     </div>
   </>
 }

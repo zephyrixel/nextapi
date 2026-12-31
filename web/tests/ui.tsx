@@ -36,7 +36,7 @@ function TableExample() {
       <output aria-label="Selected">
         {selection.kind === 'explicit' ? JSON.stringify([...selection.revisions]) : selection.count - selection.exclude.size}
       </output>
-      <DataTable<Item>
+      <DataTable<Item> getRowLabel={() => 'item'}
         caption="Items" columns={[{ accessorKey: 'id', header: 'Name' }]} rows={rows} getRowId={row => row.id}
         sort={sort} onSortChange={setSort} state={state} {...mode} onSelectionChange={setSelection}
       />

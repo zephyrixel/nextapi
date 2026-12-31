@@ -11,11 +11,13 @@ type SelectionProps<T> =
   | {
       selection: Extract<Selection, { kind: 'explicit' }>
       getRowRevision: (row: T) => string
+      getRowLabel: (row: T) => string
       onSelectionChange: (selection: Selection) => void
     }
   | {
       selection: Extract<Selection, { kind: 'snapshot' }>
       isInSnapshot: (row: T) => boolean
+      getRowLabel: (row: T) => string
       onSelectionChange: (selection: Selection) => void
     }
 
@@ -27,6 +29,7 @@ export type DataTableProps<T> = SelectionProps<T> & {
   sort: SortingState
   onSortChange: OnChangeFn<SortingState>
   state: TableState
+  filtered?: boolean
 }
 
 export function DataTable<T>(props: DataTableProps<T>) {
@@ -78,10 +81,10 @@ export function DataTable<T>(props: DataTableProps<T>) {
   const selectable = page.filter(eligible)
   const selected = selectable.filter(checked).length
   const busy = state === 'loading' || state === 'refreshing'
-  const empty = state === 'loading' ? t('loading') : state === 'error' ? t('unavailable') : t('empty')
+  const empty = state === 'loading' ? 'loading' : state === 'error' ? 'unavailable' : props.filtered ? 'noMatch' : 'empty'
 
   return (
-    <div>
+    <div className="min-w-0">
       {state === 'refreshing' && <p role="status">{t('refreshing')}</p>}
       {state === 'stale' && <p role="alert">{t('stale')}</p>}
       <Table regionLabel={caption} aria-busy={busy} className="text-left">
@@ -131,7 +134,7 @@ export function DataTable<T>(props: DataTableProps<T>) {
                 <td className="px-2">
                   <input
                     type="checkbox"
-                    aria-label={t('selectRow', { id: row.id })}
+                    aria-label={t('selectRow', { label: props.getRowLabel(row.original), id: row.id })}
                     checked={checked(row)}
                     disabled={state !== 'ready' || !eligible(row)}
                     onChange={event => toggle([row], event.target.checked)}
@@ -143,15 +146,11 @@ export function DataTable<T>(props: DataTableProps<T>) {
               ))}
             </TableRow>
           ))}
-          {!page.length && (
-            <TableRow>
-              <td colSpan={table.getVisibleLeafColumns().length + (selection ? 1 : 0)} className="p-4 text-center">
-                <span role={state === 'error' ? 'alert' : 'status'}>{empty}</span>
-              </td>
-            </TableRow>
-          )}
         </TableBody>
       </Table>
+      {!page.length && state !== 'refreshing' && state !== 'stale' && (
+        <p role={state === 'error' ? 'alert' : 'status'} className="px-2 py-4 text-center text-sm">{t(empty)}</p>
+      )}
     </div>
   )
 }

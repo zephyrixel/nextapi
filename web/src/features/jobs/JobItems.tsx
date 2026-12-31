@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { formatInstant } from '@/shared/format'
 import { Link } from 'react-router'
 import { StatusText, type StatusKind } from '@/shared/ui/StatusText'
 import { ConfirmChange, Download } from './JobActions'
@@ -55,7 +56,7 @@ export function JobItems({ items, detail, refreshing }: { items: JobItem[]; deta
                 label={Object.hasOwn(states, item.status) ? t(item.status) : t('unknown')} />
             </div>
             <p className="text-sm text-muted-foreground">{t('expires')} <time dateTime={item.expires_at}>
-              {new Date(item.expires_at).toLocaleString(i18n.language)}
+              {formatInstant(item.expires_at, i18n.language)}
             </time></p>
           </div>
           <div className="flex flex-wrap items-center gap-3">

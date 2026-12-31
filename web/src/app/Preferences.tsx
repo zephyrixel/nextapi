@@ -42,7 +42,7 @@ export function PreferenceControls({ withDensity = false }: { withDensity?: bool
     <div className="flex shrink-0 items-center">
       {withDensity && (
         <button
-          className="tool-button"
+          className="tool-button pointer-coarse:hidden"
           title={t('density')}
           aria-label={t('compact')}
           aria-pressed={density === 'compact'}
@@ -77,7 +77,7 @@ export function PreferenceControls({ withDensity = false }: { withDensity?: bool
       <button
         className="tool-button text-sm font-medium"
         lang={nextLanguage}
-        aria-label={nextLanguage === 'en' ? 'English' : '中文'}
+        aria-label={nextLanguage === 'en' ? 'EN · English' : '中文'}
         title={t('language')}
         onClick={() => {
           remember('language', nextLanguage)

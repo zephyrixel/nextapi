@@ -100,6 +100,7 @@ try {
   await fits()
   await page.keyboard.press('Escape')
   await page.getByRole('row').filter({ hasText: 'Studio account' }).getByRole('checkbox').check()
+  await button('Batch changes').click()
   await page.getByRole('spinbutton', { name: 'Concurrency limit' }).fill('3')
   await write('admin/accounts/batch-preview', () => button('Preview changes (1)').click(), 200)
   await write('admin/accounts/batches', () => confirm('Apply changes'), 200)

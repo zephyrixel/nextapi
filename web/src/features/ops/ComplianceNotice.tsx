@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { formatInstant } from '@/shared/format'
 import { request, requestError } from '@/api/http'
 import { Button } from '@/shared/ui/Button'
 import { Notice } from '@/shared/ui/Notice'
 
 export function ComplianceNotice() {
   const cache = useQueryClient()
-  const { t } = useTranslation('ops')
+  const { t, i18n } = useTranslation('ops')
   const policy = useQuery({
     queryKey: ['getCompliance'],
     queryFn: async ({ signal }) => {
@@ -35,7 +36,7 @@ export function ComplianceNotice() {
       <h2 className="text-lg font-semibold">{t('notice')} · {t('revision')} {revision}</h2>
       <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{notice}</p>
       {confirmed_at
-        ? <p role="status">{t('accepted', { time: new Date(confirmed_at).toLocaleString() })}</p>
+        ? <p role="status">{t('accepted', { time: formatInstant(confirmed_at, i18n.language) })}</p>
         : <>
           {result && result.kind !== 'success' && <Notice kind="danger"
             title={result.kind === 'rejected' && result.status === 412 ? t('changed') : t('unavailable', { ns: 'app' })} />}

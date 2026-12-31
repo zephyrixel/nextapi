@@ -5,6 +5,7 @@ import {
   Network, Plug, ReceiptText, Route, ScrollText, Server, Settings2, ShieldCheck,
   ShoppingBag, Ticket, UserRound, Users, Wallet, Waypoints, type LucideIcon,
 } from 'lucide-react'
+import { useLayoutEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useParams } from 'react-router'
 import type { Group, PageId, RouteSpec } from './navigation'
@@ -30,6 +31,25 @@ interface NavigationProps {
 export function WorkspaceNav({ links, current }: NavigationProps) {
   const { t } = useTranslation('workspace')
   const { pathname } = useLocation()
+  const nav = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const list = nav.current
+    const viewport = list?.parentElement
+    const active = list?.querySelector('a[aria-current="page"], a[data-active]')
+    if (!viewport || !active) return
+    // Scrolling the link into view would also move the workspace behind a sheet.
+    const reveal = () => {
+      const bounds = viewport.getBoundingClientRect()
+      const item = active.getBoundingClientRect()
+      if (item.top < bounds.top) viewport.scrollTop += item.top - bounds.top
+      else if (item.bottom > bounds.bottom) viewport.scrollTop += item.bottom - bounds.bottom
+    }
+    const observer = new ResizeObserver(reveal)
+    observer.observe(viewport)
+    observer.observe(list)
+    reveal()
+    return () => observer.disconnect()
+  }, [pathname, links])
   const groups = new Map<Group, Destination[]>()
   for (const link of links) {
     const group = groups.get(link.group) ?? []
@@ -38,7 +58,7 @@ export function WorkspaceNav({ links, current }: NavigationProps) {
   }
 
   return (
-    <nav aria-label={t('app:navigation')} className="grid gap-5">
+    <nav ref={nav} aria-label={t('app:navigation')} className="grid gap-5">
       {Array.from(groups, ([group, items]) => (
         <div key={group}>
           <h2 className="mb-1 px-3 text-xs font-medium text-muted-foreground">{t(`groups.${group}`)}</h2>

@@ -89,7 +89,7 @@
   "matches": "Matched indices",
   "testDetector": "Test detector",
   "user": "User ID",
-  "before": "Before",
+  "before": "Before (local time)",
   "query": "Find events",
   "eventsHint": "Moderation events · Up to 100",
   "time": "Time",

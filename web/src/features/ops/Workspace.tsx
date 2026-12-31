@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { formatInstant } from '@/shared/format'
 import { useMatches } from 'react-router'
 import { Button } from '@/shared/ui/Button'
 import { Notice } from '@/shared/ui/Notice'
@@ -43,12 +44,12 @@ interface Read {
   error: unknown
   refetch: () => Promise<unknown>
 }
-export function ReadState({ query }: { query: Read }) {
+export function ReadState({ query, subject }: { query: Read; subject?: string }) {
   const { t } = useTranslation('ops')
   if (query.isError) {
     const message = query.error instanceof Error ? query.error.message : ''
     return <Notice kind="danger" title={t(message === 'forbidden' || message === 'not_found' ? 'inaccessible' : 'app:unavailable')}
-      action={<Button intent="secondary" label={t('refresh')} onClick={() => void query.refetch()} />} />
+      action={<Button intent="secondary" label={subject ? t('retrySubject', { subject }) : t('refresh')} onClick={() => void query.refetch()} />} />
   }
   if (query.isPending) return <Skeleton className="h-12 w-full" role="status"><span className="sr-only">{t('app:loading')}</span></Skeleton>
   return query.isFetching ? <p role="status" className="text-sm text-muted-foreground">{t('app:refreshing')}</p> : null
@@ -62,10 +63,10 @@ export function Details({ items }: { items: [string, ReactNode][] }) {
   </dl>
 }
 
-export function Clock({ value }: { value: string | null | undefined }) {
+export function Clock({ value, timeZone }: { value: string | null | undefined; timeZone?: 'UTC' }) {
   const { i18n } = useTranslation()
   if (!value || !Number.isFinite(Date.parse(value))) return <>—</>
-  return <time dateTime={value} className="tabular-nums">{new Date(value).toLocaleString(i18n.language)}</time>
+  return <time dateTime={value} className="tabular-nums">{formatInstant(value, i18n.language, timeZone)}</time>
 }
 
 export function Metric({ label, children }: { label: string; children: ReactNode }) {

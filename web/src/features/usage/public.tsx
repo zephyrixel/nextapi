@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { formatInstant } from '@/shared/format'
 import { Link } from 'react-router'
 import { Button } from '@/shared/ui/Button'
 import { Field } from '@/shared/ui/Field'
@@ -12,7 +13,7 @@ export function SelfCheck() {
   const [state, setState] = useState<'ready' | 'loading' | 'failed'>('ready')
   const request = useRef<AbortController | null>(null)
   useEffect(() => () => request.current?.abort(), [])
-  const format = (value: string) => new Date(value).toLocaleString(i18n.language, { timeZone: 'UTC' }) + ' UTC'
+  const format = (value: string) => formatInstant(value, i18n.language, 'UTC')
   return <section className="panel mx-auto grid max-w-xl gap-4">
     <h1 className="page-title">{t('selfCheck')}</h1>
     <form autoComplete="off" className="grid gap-3" onSubmit={async event => {

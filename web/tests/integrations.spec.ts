@@ -149,6 +149,9 @@ test('only a confirmed quote creates an order, including across a payment return
   await confirm.click()
   const qr = page.locator('figure svg')
   await expect(qr).toBeVisible()
+  await page.setViewportSize({ width: 320, height: 640 })
+  await expect(page.getByText(/another device/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Check payment' })).toBeInViewport({ ratio: 1 })
   const cancel = page.getByRole('button', { name: 'Cancel order', exact: true })
   await cancel.click()
   await expect(page.getByRole('button', { name: 'Keep order' })).toBeFocused()
@@ -276,6 +279,181 @@ test('a background read renews the session once and drops selection on authority
   expect(renewals).toBe(1)
 })
 
+test('account filters and selection are mutually exclusive across repeated toggles', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const items = [account('2', 'Alpha'), account('14', 'Studio')]
+  await page.route('**/api/v2/admin/accounts', route => route.fulfill({ json: { items } }))
+  await page.goto(base + 'admin/accounts?lang=en')
+  const search = page.getByRole('searchbox', { name: 'Filter accounts' })
+  const sort = page.getByRole('columnheader', { name: 'Account' }).getByRole('button')
+  await sort.click()
+  await sort.click()
+  const row = page.getByRole('checkbox', { name: 'Select account Studio #14' })
+  await expect(page.locator('tbody tr').first()).toContainText('Studio')
+  for (let n = 0; n < 2; n++) {
+    await row.check()
+    await expect(search).toHaveCount(0)
+    await row.uncheck()
+    await expect(search).toHaveCount(1)
+  }
+  await row.check()
+  const change = page.getByRole('button', { name: 'Change filters' })
+  await change.click()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await expect(row).toBeChecked()
+  await change.click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Clear selection' }).click()
+  await expect(search).toBeFocused()
+  await search.fill('Alpha')
+  await search.press('Enter')
+  await expect(row).toHaveCount(0)
+  await expect(page.getByRole('checkbox', { checked: true })).toHaveCount(0)
+  await expect(change).toHaveCount(0)
+})
+
+test('account drafts survive inspector reflow and tab changes until explicitly discarded', async ({ page }) => {
+  const items = [account('1', 'Studio'), account('2', 'Alpha')]
+  const path = '**/api/v2/admin/accounts'
+  const patches: unknown[] = []
+  await page.route(path, route => route.fulfill({ json: { items } }))
+  for (const item of items) {
+    item.group_ids = ['3']
+    await page.route(path + '/' + item.id, route => {
+      if (route.request().method() === 'PATCH') {
+        patches.push(route.request().postDataJSON())
+        Object.assign(item, { name: 'Revised', revision: '2' })
+      }
+      return route.fulfill({ json: item, headers: { etag: JSON.stringify(item.revision) } })
+    })
+  }
+  await page.route('**/api/v2/admin/groups', route => route.fulfill({
+    json: { items: [{ id: '3', platform: 'openai', name: 'Main' }] },
+  }))
+  const resize = (width: number) => page.setViewportSize({ width, height: 900 })
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await resize(1440)
+  await page.goto(base + 'admin/accounts?lang=en')
+  await button('Studio').click()
+  const name = page.getByRole('textbox', { name: 'Account', exact: true })
+  await name.fill('Revised')
+  await resize(1399)
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(name).toHaveValue('Revised')
+  await page.keyboard.press('Escape')
+  await button('Keep editing').click()
+  await expect(name).toHaveValue('Revised')
+  await button('Concurrency limit').click()
+  const limit = page.getByRole('spinbutton', { name: 'Concurrency limit' })
+  await limit.fill('7')
+  await resize(1440)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(limit).toHaveValue('7')
+  await button('General').click()
+  await expect(name).toHaveValue('Revised')
+  await button('Alpha').click()
+  await button('Keep editing').click()
+  await expect(name).toHaveValue('Revised')
+  await button('Save changes').click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Save changes' }).click()
+  await expect(button('Revised')).toBeVisible()
+  expect(patches).toEqual([{ name: 'Revised' }])
+  await button('Concurrency limit').click()
+  await expect(limit).toHaveValue('7')
+  await button('Alpha').click()
+  await button('Discard changes').click()
+  await expect(name).toHaveValue('Alpha')
+})
+
+test('empty and unmatched results fit the visible width of each mobile table', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  const json = { items: [], as_of: '2026-02-10T00:00:00Z' }
+  await page.route('**/api/v2/keys', route => route.fulfill({ json }))
+  await page.route('**/api/v2/usage', route => route.fulfill({ json }))
+  await page.route('**/api/v2/me/overview', route => route.fulfill({ json: { groups: [] } }))
+  for (const path of ['usage', 'models', 'keys']) {
+    await page.goto(base + path + '?lang=en')
+    const region = page.locator('[data-slot="table-container"]').first()
+    const message = region.locator('..').getByRole('status')
+    await expect(message).toHaveText('No records')
+    if (path === 'keys') {
+      await page.getByRole('searchbox').fill('absent')
+      await expect(message).toHaveText('No matching records')
+    }
+    const bounds = await region.boundingBox()
+    const result = await message.boundingBox()
+    expect(result!.x).toBeGreaterThanOrEqual(bounds!.x)
+    expect(result!.x + result!.width).toBeLessThanOrEqual(bounds!.x + bounds!.width)
+  }
+})
+
+test('mobile usage keeps the applied query and returns focus to its trigger', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.route('**/api/v2/me/overview', route => route.fulfill({ json: { groups: [] } }))
+  await page.route('**/api/v2/usage*', route => route.fulfill({ json: { items: [] } }))
+  await page.goto(base + 'usage?lang=en')
+  const trigger = page.getByRole('button', { name: 'Filter calls' })
+  await trigger.press('Enter')
+  await page.getByRole('textbox', { name: 'Model' }).fill('Orion')
+  await page.getByRole('button', { name: 'Apply filters' }).click()
+  await expect(trigger).toBeFocused()
+  await expect(trigger).toBeInViewport({ ratio: 1 })
+  await expect(page.getByText('Model · Orion')).toBeVisible()
+  await expect(page.locator('input[name="model"]')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Clear filters' }).click()
+  await expect(page.getByText('Model · Orion')).toHaveCount(0)
+})
+
+test('key creation and cancellation restore page title, focus and position', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.route('**/api/v2/me/overview', route => route.fulfill({ json: { groups: [{ id: '1', name: 'Main' }] } }))
+  await page.route('**/api/v2/keys', route => route.fulfill({ json: { items: [] } }))
+  await page.goto(base + 'keys?lang=en')
+  const create = page.locator('main header').getByRole('link', { name: 'Create key' })
+  await create.press('Enter')
+  await expect(page).toHaveTitle('Create key · NextAPI')
+  await expect(page.getByRole('heading', { level: 1 })).toBeFocused()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await expect(create).toBeFocused()
+  await expect(create).toBeInViewport({ ratio: 1 })
+  await expect(page.getByRole('heading', { level: 1 })).toBeInViewport({ ratio: 1 })
+  await expect(page).toHaveTitle('API keys · NextAPI')
+})
+
+test('runtime retries only the named source or all four visible sources', async ({ page }) => {
+  const reads: string[] = []
+  const sources = ['ingress', 'metrics', 'overview', 'system-events']
+  for (const source of sources) await page.route('**/api/v2/admin/' + source, route => {
+    reads.push(source)
+    return route.fulfill({ status: 503 })
+  })
+  await page.goto(base + 'admin/ops?lang=en')
+  const retries = page.getByRole('button', { name: /^Retry / })
+  await expect(retries).toHaveCount(4)
+  reads.length = 0
+  await page.getByRole('button', { name: 'Retry System events' }).click()
+  await expect.poll(() => reads.slice()).toEqual(['system-events'])
+  reads.length = 0
+  await page.getByRole('button', { name: 'Refresh all data' }).click()
+  await expect.poll(() => reads.slice().sort()).toEqual(sources)
+})
+
+test('a deep link reveals the current navigation item without scrolling the document', async ({ page }) => {
+  for (const width of [1440, 375]) {
+    await page.setViewportSize({ width, height: 700 })
+    await page.goto(base + 'admin/settings/gateway?lang=en')
+    const trigger = page.getByRole('button', { name: 'Open navigation' })
+    if (width === 375) await trigger.click()
+    const nav = page.getByRole('navigation', { name: 'Main navigation' })
+    const active = nav.getByRole('link', { name: 'Gateway' })
+    await expect(active).toBeInViewport({ ratio: 1 })
+    expect(await page.evaluate(() => window.scrollY)).toBe(0)
+    if (width === 375) {
+      await page.keyboard.press('Escape')
+      await expect(trigger).toBeFocused()
+    }
+  }
+})
+
 test('a batch preview expires even in confirmation and a timed-out write is only checked', async ({ page }) => {
   await page.clock.install()
   let writes = 0
@@ -298,6 +476,7 @@ test('a batch preview expires even in confirmation and a timed-out write is only
   })
   await page.goto(base + 'admin/accounts?lang=en')
   await page.getByRole('row').filter({ hasText: 'Studio' }).getByRole('checkbox').check()
+  await page.getByRole('button', { name: 'Batch changes' }).click()
   await page.getByRole('spinbutton', { name: 'Concurrency limit' }).fill('3')
   const preview = page.getByRole('button', { name: 'Preview changes (1)' })
   const apply = page.getByRole('button', { name: 'Apply changes' })

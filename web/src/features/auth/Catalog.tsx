@@ -68,7 +68,7 @@ function Prices({ prices: published }: { prices: Schema['PublicPrice'][] }) {
     </div>
     <p id="compare-hint" className="text-sm text-muted-foreground">{t('compareHint')}</p>
     <div className="min-w-0 [&_table]:min-w-[43rem]">
-      <DataTable caption={t('publicPrices')} columns={columns} rows={rows} getRowId={row => row.id}
+      <DataTable caption={t('publicPrices')} filtered={!!(search || platform)} columns={columns} rows={rows} getRowId={row => row.id}
         sort={[]} onSortChange={() => {}} state="ready" />
     </div>
     {!rows.length && (search || platform) && <Button label={t('resetFilters')} intent="secondary"

@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { formatInstant } from '@/shared/format'
 import { Link, useParams } from 'react-router'
 import { Button } from '@/shared/ui/Button'
 import { Notice } from '@/shared/ui/Notice'
@@ -30,7 +31,7 @@ export function JobList() {
     </header>
     <div className="flex flex-wrap items-center justify-between gap-2">
       {jobs.isSuccess && <p className="text-sm text-muted-foreground">
-        {t('updated')} {new Date(jobs.dataUpdatedAt).toLocaleString(i18n.language)}
+        {t('updated')} {formatInstant(jobs.dataUpdatedAt, i18n.language)}
       </p>}
       <Button intent="secondary" label={t('retry')} busy={jobs.isFetching} onClick={() => void jobs.refetch()} />
     </div>

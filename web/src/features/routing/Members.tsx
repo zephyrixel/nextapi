@@ -14,7 +14,7 @@ export function Members({ id }: { id: string }) {
     <ReadState query={members} />
     {members.data && <>
       <Records caption={t('memberList')} rows={members.data.items} getRowId={u => u.id}
-        selection={{ kind: 'explicit', revisions: selected }} revision={u => u.revision}
+        selection={{ kind: 'explicit', revisions: selected }} getRowLabel={u => u.display_name} revision={u => u.revision}
         onSelect={items => { if (items.size <= 100) setSelected(items) }} columns={[
           { header: t('member'), accessorKey: 'display_name' }, { header: 'ID', accessorKey: 'id' },
           { header: 'RPM', accessorKey: 'rpm' },

@@ -89,7 +89,7 @@
   "matches": "命中索引",
   "testDetector": "试验检测器",
   "user": "用户编号",
-  "before": "指定时间之前",
+  "before": "指定时间之前（本地时间）",
   "query": "查询事件",
   "eventsHint": "检测事件 · 最多 100 条",
   "time": "时间",

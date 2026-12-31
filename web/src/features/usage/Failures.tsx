@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { formatInstant } from '@/shared/format'
 import { Link, useLocation } from 'react-router'
 import { useRead } from '@/api/useRead'
 import { Button } from '@/shared/ui/Button'
@@ -16,7 +17,7 @@ function FailureDetail({ id }: { id: string }) {
   </>
   const row = query.data
   return <>
-    <time dateTime={row.at}>{new Date(row.at).toLocaleString(i18n.language)}</time>
+    <time dateTime={row.at}>{formatInstant(row.at, i18n.language)}</time>
     <p>{t('failure.' + row.category, { defaultValue: t('unknown') })} · {row.duration_ms} ms</p>
     <Link className="underline" to={'/calls/' + encodeURIComponent(row.call_id)} state={{ from: '/usage' + search }}>
       {t('details')}
@@ -39,7 +40,7 @@ export function Failures() {
           aria-haspopup="dialog" onClick={() => setSelected(row.call_id)}>
           #{row.call_id} · {t('failure.' + row.category, { defaultValue: t('unknown') })}
         </button>
-        <span className="text-sm tabular-nums">{row.duration_ms} ms · <time dateTime={row.at}>{new Date(row.at).toLocaleString(i18n.language)}</time></span>
+        <span className="text-sm tabular-nums">{row.duration_ms} ms · <time dateTime={row.at}>{formatInstant(row.at, i18n.language)}</time></span>
       </li>)}
     </ul>}
     <Dialog open={!!selected} onOpenChange={open => { if (!open) setSelected('') }}

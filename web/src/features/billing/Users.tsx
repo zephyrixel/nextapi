@@ -56,7 +56,7 @@ export function UserManagement() {
           done={() => setSelected(new Map())} />
       </Section>}
       <ListDetail title={current?.display_name ?? t('users')} onClose={() => setDetail('')} list={<>
-        <Records caption={t('users')} rows={users.data.items} getRowId={u => u.id} revision={u => u.revision}
+        <Records caption={t('users')} rows={users.data.items} getRowId={u => u.id} getRowLabel={u => u.display_name} revision={u => u.revision}
           selection={{ kind: 'explicit', revisions: selected }} onSelect={setSelected} columns={[
             { header: t('name'), cell: ({ row: { original: u } }) => <button className="min-h-row text-left underline" type="button"
               aria-expanded={u.id === detail} onClick={() => setDetail(u.id === detail ? '' : u.id)}>{u.display_name} · #{u.id}</button> },

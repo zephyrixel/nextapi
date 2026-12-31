@@ -15,12 +15,12 @@ export function Payment({ action, disabled, busy, pay }: {
 }) {
   const { t } = useTranslation('checkout')
   if (action.kind === 'qr_code') {
-    return <figure className="grid justify-items-center gap-3">
-      <Suspense fallback={<Skeleton className="aspect-square w-full max-w-60" />}>
-        <QRCode value={action.value} size={240} marginSize={4} title={t('scan')}
-          className="h-auto w-full max-w-60 rounded-control [color-scheme:light] [forced-color-adjust:none]" />
-      </Suspense>
+    return <figure className="grid justify-items-center gap-2">
       <figcaption className="text-center text-sm text-muted-foreground">{t('scanHelp')}</figcaption>
+      <Suspense fallback={<Skeleton className="aspect-square w-full max-w-[clamp(11rem,30dvh,15rem)]" />}>
+        <QRCode value={action.value} size={240} marginSize={4} title={t('scan')}
+          className="h-auto w-full max-w-[clamp(11rem,30dvh,15rem)] rounded-control [color-scheme:light] [forced-color-adjust:none]" />
+      </Suspense>
     </figure>
   }
   return <Button intent="primary" label={t('actions.' + action.kind)}

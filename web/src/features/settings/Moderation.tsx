@@ -97,7 +97,7 @@ function Review({ group, rows, reload }: { group: string; rows: Schema['Moderati
   ]
   return <>
     <Records caption={t('eventsHint')} rows={rows} getRowId={event => event.id} pageSize={20}
-      selection={{ kind: 'explicit', revisions: selected }} revision={e => e.revision}
+      selection={{ kind: 'explicit', revisions: selected }} getRowLabel={e => e.kind} revision={e => e.revision}
       onSelect={next => { setSelected(next); setAction('') }} columns={[
       { header: t('time'), cell: ({ row }) => <Clock value={row.original.created_at} /> },
       { header: t('user'), accessorKey: 'user_id' }, { header: t('call'), accessorKey: 'call_id' },

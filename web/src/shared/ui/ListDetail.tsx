@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Button } from '@/shared/ui/Button'
-import { Sheet, SheetContent, SheetTitle } from '@/shared/ui/primitives/sheet'
+import { Button } from './Button'
+import { Sheet, SheetContent, SheetTitle } from './primitives/sheet'
 import { useWidth } from './useWidth'
 
 interface Props {

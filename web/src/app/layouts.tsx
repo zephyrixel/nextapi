@@ -13,10 +13,11 @@ export function usePage() {
 export function RootLayout() {
   const { t } = useTranslation()
   const current = usePage()
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   const previous = useRef(pathname)
   const navigation = useNavigation()
-  const title = t(current?.handle.titleKey ?? 'notFound')
+  const creatingKey = current?.id === 'keys' && new URLSearchParams(search).get('create') === '1'
+  const title = t(creatingKey ? 'keys:create' : current?.handle.titleKey ?? 'notFound')
 
   useLayoutEffect(() => {
     document.title = `${title} · ${t('title')}`

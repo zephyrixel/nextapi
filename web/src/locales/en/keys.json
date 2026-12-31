@@ -10,6 +10,7 @@
   "policy": "One IP address or CIDR network per line. Leave blank to allow any source.",
   "save": "Save",
   "create": "Create key",
+  "firstKey": "Create your first key",
   "failed": "Request failed. Check the input and refresh the current version.",
   "back": "Usage dashboard",
   "any": "Any source",

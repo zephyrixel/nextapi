@@ -11,11 +11,10 @@ import { RequestStatus } from '@/shared/ui/RequestStatus'
 interface Props {
   accounts: Schema['AccountView'][]
   selected: ReadonlyMap<string, string>
-  clear: () => void
   done: (rows: Output<'changeAccounts'>) => void
 }
 
-export default function Batch({ accounts, selected, clear, done }: Props) {
+export default function Batch({ accounts, selected, done }: Props) {
   const { t } = useTranslation('accounts')
   const [capacity, setCapacity] = useState('')
   const [enabled, setEnabled] = useState('')
@@ -39,11 +38,7 @@ export default function Batch({ accounts, selected, clear, done }: Props) {
     const timer = window.setTimeout(() => setExpired(true), Date.parse(proposal.plan.expires_at) - Date.now())
     return () => window.clearTimeout(timer)
   }, [proposal])
-  return <div className="grid min-w-0 grid-cols-1 gap-3 border-b pb-4">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <strong role="status">{t('selected', { count: selected.size })}</strong>
-      <Button intent="secondary" label={t('clear')} onClick={clear} />
-    </div>
+  return <div className="grid min-w-0 grid-cols-1 gap-3">
     {stale ? <p role="alert">{t('stale')}</p> : <>
       <form onChange={() => { preview.reset(); setExpired(false) }} onSubmit={event => {
         event.preventDefault()
@@ -51,12 +46,12 @@ export default function Batch({ accounts, selected, clear, done }: Props) {
         setExpired(false)
         preview.mutate({ ...capacity && { capacity: Number(capacity) }, ...enabled && { enabled: enabled === 'true' } })
       }}>
-        <fieldset disabled={preview.isPending} className="grid min-w-0 items-end gap-3 md:grid-cols-[1fr_1fr_auto]">
+        <fieldset disabled={preview.isPending} className="grid min-w-0 items-end gap-3 sm:grid-cols-2">
           <Field label={t('state')} control={<select className="control" value={enabled} onChange={e => setEnabled(e.target.value)}>
             <option value="">{t('unchanged')}</option><option value="true">{t('active')}</option><option value="false">{t('paused')}</option>
           </select>} />
           <Field label={t('capacity')} control={<Input type="number" value={capacity} min={1} onChange={e => setCapacity(e.target.value)} placeholder={t('unchanged')} />} />
-          <Button type="submit" label={t('preview', { count: selected.size })} intent="secondary" disabled={!capacity && !enabled} />
+          <Button type="submit" className="sm:col-span-2" label={t('preview', { count: selected.size })} intent="secondary" disabled={!capacity && !enabled} />
         </fieldset>
       </form>
       {!capacity && !enabled && <p className="text-sm text-muted-foreground">{t('emptyChange')}</p>}

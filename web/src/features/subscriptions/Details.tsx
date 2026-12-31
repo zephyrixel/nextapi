@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { formatInstant } from '@/shared/format'
 import { Button } from '@/shared/ui/Button'
 import { formatTender, Loading, Problem } from '../orders/public'
 import type { useBenefits, useCursor } from './queries'
@@ -17,14 +18,11 @@ export function Instant({ value, zone }: { value: string; zone?: string }) {
   // Referral history uses postgres timestamps, which may end in a bare offset hour.
   const date = new Date(value.replace(' ', 'T').replace(/([+-]\d\d)$/, '$1:00'))
   if (!Number.isFinite(date.getTime())) return <>—</>
-  const format = (timeZone?: string) => date.toLocaleString(i18n.language, {
-    dateStyle: 'medium', timeStyle: 'short', timeZone,
-  })
   let label: string
   try {
-    label = format(zone)
+    label = formatInstant(date, i18n.language, zone)
   } catch {
-    label = format('UTC') + ' UTC'
+    label = formatInstant(date, i18n.language, 'UTC')
   }
   return <time dateTime={date.toISOString()} className="tabular-nums">{label}</time>
 }

@@ -5,11 +5,15 @@ import { useRead } from '@/api/useRead'
 import { Button } from '@/shared/ui/Button'
 import { Field } from '@/shared/ui/Field'
 import { Input } from '@/shared/ui/primitives/input'
-import { Sheet, SheetContent, SheetTitle, SheetTrigger, SheetDescription } from '@/shared/ui/primitives/sheet'
+import { FilterSheet, useNarrowScreen } from '@/shared/ui/FilterSheet'
 import { callFilters, historyLink, statuses, type CallFilters } from './window'
 
 function utc(date?: string) {
   return date ? new Date(date).toISOString().slice(0, -1) : ''
+}
+
+function statusKey(key: string) {
+  return key === 'running' || key === 'waiting' ? key : 'billing.' + key
 }
 
 function FilterForm({ filters, close }: { filters: CallFilters; close: () => void }) {
@@ -22,7 +26,7 @@ function FilterForm({ filters, close }: { filters: CallFilters; close: () => voi
     event.preventDefault()
     const values = new URLSearchParams()
     new FormData(event.currentTarget).forEach((value, field) => {
-      if (!value) return
+      if (!value || (field === 'limit' && value === '50')) return
       if (field === 'from' || field === 'to') {
         // Keep the workspace watermark at server precision until the user edits it.
         const normalized = new Date(value + 'Z').toISOString()
@@ -53,7 +57,7 @@ function FilterForm({ filters, close }: { filters: CallFilters; close: () => voi
     <Field label={t('settlement')} control={
       <select className="control" name="status" defaultValue={filters.status}>
         <option value="">{t('any')}</option>
-        {statuses.map(key => <option key={key} value={key}>{t(key === 'running' || key === 'waiting' ? key : 'billing.' + key)}</option>)}
+        {statuses.map(key => <option key={key} value={key}>{t(statusKey(key))}</option>)}
       </select>
     } />
     <Field label={t('limit')} control={<Input type="number" name="limit" min={1} max={100} defaultValue={filters.limit ?? 50} required />} />
@@ -68,16 +72,26 @@ function FilterForm({ filters, close }: { filters: CallFilters; close: () => voi
 export function Filters({ filters }: { filters: CallFilters }) {
   const { t } = useTranslation('usage')
   const [open, setOpen] = useState(false)
-  const form = <FilterForm filters={filters} close={() => setOpen(false)} />
-  return <>
-    <div className="panel hidden md:block">{form}</div>
-    <Sheet open={open} onOpenChange={setOpen}>
-      <SheetTrigger className="min-h-touch rounded-control bg-muted font-medium md:hidden">{t('filters')}</SheetTrigger>
-      <SheetContent closeLabel={t('app:close')} className="overflow-y-auto p-4 data-[side=right]:w-full">
-        <SheetTitle>{t('filters')}</SheetTitle>
-        <SheetDescription>{t('range')}</SheetDescription>
-        {form}
-      </SheetContent>
-    </Sheet>
-  </>
+  const navigate = useNavigate()
+  const form = <FilterForm key={historyLink(filters)} filters={filters} close={() => setOpen(false)} />
+  if (!useNarrowScreen()) return <div className="panel">{form}</div>
+
+  const { from, to, group_id, model, status, limit } = filters
+  const active = [
+    from && [t('from'), utc(from).replace('T', ' ')],
+    to && [t('to'), utc(to).replace('T', ' ')],
+    group_id && [t('group'), '#' + group_id],
+    model && [t('model'), model],
+    status && [t('settlement'), t(statusKey(status))],
+    limit && [t('limit'), limit],
+  ].filter(Boolean)
+  return <div className="grid min-w-0 gap-2">
+    <FilterSheet open={open} onOpenChange={setOpen} title={t('filters')} description={t('range')}>
+      {form}
+    </FilterSheet>
+    {!!active.length && <div className="flex flex-wrap items-center gap-2 text-sm">
+      {active.map(item => item && <span className="rounded-control bg-muted px-2 py-1" key={item[0]}>{item.join(' · ')}</span>)}
+      <button type="button" className="min-h-touch underline" onClick={() => void navigate('/usage')}>{t('reset')}</button>
+    </div>}
+  </div>
 }

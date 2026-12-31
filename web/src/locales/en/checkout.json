@@ -46,7 +46,8 @@
   "query": "Check payment",
   "refresh": "Refresh order status",
   "scan": "Scan to pay",
-  "scanHelp": "Scan with your selected payment app. Then choose Check payment.",
+  "orderDetails": "Order details",
+  "scanHelp": "Scan with the payment app on another device. After paying, choose Check payment here.",
   "actions": {
     "redirect": "Continue to payment",
     "component": "Open payment page",
