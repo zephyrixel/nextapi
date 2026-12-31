@@ -1,4 +1,7 @@
 use super::*;
+use crate::invoke::{Failure, Rejection};
+use pool::{WaitError, WaitPlan, WaitRoom};
+use std::time::{Duration, Instant};
 
 /// Final bytes stay with the supervisor until the original quote is settled.
 pub enum Outcome<E> {
@@ -14,14 +17,41 @@ pub enum Outcome<E> {
     },
 }
 
-pub trait Runtime: Sync {
-    type Error: Send;
-    fn start(
+pub trait Admission: Sync {
+    type Error: From<Rejection> + From<WaitError> + Send;
+    type Room: WaitRoom;
+
+    fn plan(&self) -> &Plan;
+    fn deadline(&self) -> Instant;
+    fn room(&self) -> &Self::Room;
+    fn inspect(&self, account: AccountId) -> impl Future<Output = Result<(), Self::Error>> + Send;
+    fn admit(
         &self,
+        cmd: Admit<'_>,
+        account: AccountId,
+    ) -> impl Future<Output = Result<Start, Self::Error>> + Send;
+    fn wait(
+        &self,
+        ticket: &mut <Self::Room as WaitRoom>::Ticket,
+        until: Instant,
         previous: Option<Lease>,
-    ) -> impl Future<Output = Result<Permit, Self::Error>> + Send;
-    fn relay(&self, permit: Permit) -> impl Future<Output = Outcome<Self::Error>> + Send;
-    fn finish(&self, cmd: Finish) -> impl Future<Output = Result<(), Self::Error>> + Send;
+        renew: &mut Instant,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+    fn wake(&self, account: AccountId) -> impl Future<Output = ()> + Send;
+}
+
+pub enum CommitError<E> {
+    Unknown(E),
+    Failed(E),
+}
+
+pub trait Runtime: Admission {
+    fn refusal(&self) -> impl Future<Output = ()> + Send;
+    fn record_retry(&self, lease: Lease, cause: &'static str) -> impl Future<Output = ()> + Send;
+    fn finish(
+        &self,
+        cmd: Finish,
+    ) -> impl Future<Output = Result<(), CommitError<Self::Error>>> + Send;
     fn after_commit(
         &self,
         lease: Lease,
@@ -29,50 +59,62 @@ pub trait Runtime: Sync {
     ) -> impl Future<Output = ()> + Send;
 }
 
-pub async fn execute<R: Runtime>(runtime: &R, candidates: usize) -> Result<(), R::Error> {
-    let mut permit = runtime.start(None).await?;
+pub(crate) async fn start<R: Admission>(
+    runtime: &R,
+    previous: Option<Lease>,
+) -> Result<Permit, Failure<R::Error>> {
+    let plan = runtime.plan();
+    let account = plan
+        .candidate(previous)
+        .ok_or_else(|| Failure::Admission(Rejection::Unsatisfied.into()))?;
+    runtime.inspect(account).await.map_err(Failure::Content)?;
+    acquire(runtime, account, previous)
+        .await
+        .map_err(Failure::Admission)
+}
+
+async fn acquire<R: Admission>(
+    runtime: &R,
+    account: AccountId,
+    previous: Option<Lease>,
+) -> Result<Permit, R::Error> {
+    let plan = runtime.plan();
+    let admit = || runtime.admit(plan.attempt(previous), account);
+    let mut result = admit().await?;
+    if let Some(old) = previous {
+        runtime.wake(old.account).await;
+    }
+    let room = runtime.room();
+    let mut renew = Instant::now() + Duration::from_secs(10);
     loop {
-        let lease = permit.lease();
-        let (proof, bound, cause, error) = match runtime.relay(permit).await {
-            Outcome::Complete { usage, terminal } => {
-                runtime
-                    .finish(Finish {
-                        lease,
-                        proof: Proof::Complete(usage),
-                        cause: "metered",
-                    })
-                    .await?;
-                runtime.after_commit(lease, Some(terminal)).await;
-                return Ok(());
-            }
-            Outcome::Interrupted {
-                proof,
-                bound,
-                cause,
-                error,
-            } => (proof, bound, cause, error),
+        let capacity = match result {
+            Start::Granted(permit) => return Ok(permit),
+            Start::Full { resource, .. } => resource,
         };
-        let cmd = Finish {
-            lease,
-            proof,
-            cause,
-        };
-        if retry(proof, bound, lease.generation, candidates, cause) {
-            match runtime.start(Some(lease)).await {
-                Ok(next) => {
-                    permit = next;
-                    continue;
-                }
-                Err(error) => {
-                    // If B actually committed, the old generation is fenced.
-                    runtime.finish(cmd).await?;
-                    runtime.after_commit(lease, None).await;
-                    return Err(error);
+        let mut ticket = room
+            .join(WaitPlan {
+                call: plan.invocation().id,
+                capacity,
+                deadline: runtime.deadline(),
+            })
+            .await?;
+        // Register before rechecking so a release cannot be missed. A wake
+        // only authorizes another admission check, never an upstream send.
+        let retry = async {
+            loop {
+                match admit().await? {
+                    Start::Full { resource, retry_ms } if resource == capacity => {
+                        let until = Instant::now() + Duration::from_millis(retry_ms);
+                        runtime
+                            .wait(&mut ticket, until, previous, &mut renew)
+                            .await?;
+                    }
+                    result => return Ok::<_, R::Error>(result),
                 }
             }
         }
-        runtime.finish(cmd).await?;
-        runtime.after_commit(lease, None).await;
-        return Err(error);
+        .await;
+        room.leave(ticket).await;
+        result = retry?;
     }
 }

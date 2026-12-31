@@ -8,8 +8,6 @@ pub use plan::*;
 pub use relay::*;
 pub use rpm::*;
 
-// The production call loop depends only on chat::Runtime. Policy checks,
-// sinks and durable job ownership have separate lifetimes.
 pub mod chat;
 pub mod invoke;
 pub use invoke::Invoke;

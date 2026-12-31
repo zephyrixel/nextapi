@@ -3,9 +3,9 @@ use crate::{
     Deployment,
     http::{adaptation_error, dto::ErrorCode},
 };
+use gateway::invoke::Route as _;
 use providers::adaptation::{Intent, Purpose};
 use providers::connector::{Model, Protocol, Request};
-use std::collections::BTreeMap;
 use storage::pg::catalog::Catalog;
 #[cfg(feature = "fixtures")]
 use wire::chat::Format;
@@ -24,7 +24,6 @@ pub(crate) enum Route<'a> {
 }
 
 pub(super) enum Target {
-    Pool(BTreeMap<core_types::AccountId, Target>),
     Remote {
         provider: String,
         request: Request,
@@ -102,22 +101,6 @@ impl<'a> Route<'a> {
             }
             #[cfg(feature = "fixtures")]
             Self::Fixture => !row.providers.is_empty(),
-        }
-    }
-
-    pub(crate) fn model<'b>(&'b self, _alias: &'b str) -> &'b str {
-        match self {
-            Self::Remote { model, .. } => &model.upstream,
-            #[cfg(feature = "fixtures")]
-            Self::Fixture => _alias,
-        }
-    }
-
-    pub(crate) fn limit(&self) -> u32 {
-        match self {
-            Self::Remote { model, .. } => model.context_tokens,
-            #[cfg(feature = "fixtures")]
-            Self::Fixture => 30,
         }
     }
 
@@ -272,21 +255,28 @@ impl Deployment {
     }
 }
 
-impl Route<'_> {
-    pub(crate) fn accepts(&self, name: Option<&str>) -> bool {
+impl gateway::invoke::Route for Route<'_> {
+    fn limit(&self) -> u32 {
+        match self {
+            Self::Remote { model, .. } => model.context_tokens,
+            #[cfg(feature = "fixtures")]
+            Self::Fixture => 30,
+        }
+    }
+
+    fn model<'b>(&'b self, _alias: &'b str) -> &'b str {
+        match self {
+            Self::Remote { model, .. } => &model.upstream,
+            #[cfg(feature = "fixtures")]
+            Self::Fixture => _alias,
+        }
+    }
+
+    fn accepts(&self, name: Option<&str>) -> bool {
         match self {
             Self::Remote { provider, .. } => Some(*provider) == name,
             #[cfg(feature = "fixtures")]
             Self::Fixture => name.is_none(),
-        }
-    }
-}
-
-impl Target {
-    pub(crate) fn for_account(&self, account: core_types::AccountId) -> Result<&Self> {
-        match self {
-            Self::Pool(entries) => entries.get(&account).ok_or(ErrorCode::Unsatisfied),
-            _ => Ok(self),
         }
     }
 }

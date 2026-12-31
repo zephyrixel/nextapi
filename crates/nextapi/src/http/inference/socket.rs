@@ -136,16 +136,11 @@ async fn exchange(
     };
     let mut history =
         (format == Format::Live && !chat.tools.is_empty()).then(|| chat.messages.clone());
-    let (_, mut rx) = start_invocation(
-        app,
-        material,
-        material.authenticate(app, "inference", 3000).await?,
-        Input::Conversation(chat, format),
-        false,
-        Some(digest(format!("{key}/{id}"))),
-        None,
-    )
-    .await?;
+    let mut command = material.command(material.authenticate(app, "inference", 3000).await?);
+    command.turn = Some(digest(format!("{key}/{id}")));
+    let (_, mut rx) = material
+        .request(app, Input::Conversation(chat, format))
+        .start(command, false, None)?;
     while let Some(frame) = rx.recv().await {
         let bytes = frame.map_err(|failure| failure.code)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| ErrorCode::Upstream)?;

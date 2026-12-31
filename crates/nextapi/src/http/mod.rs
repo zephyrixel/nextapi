@@ -10,11 +10,9 @@ mod av;
 mod images;
 mod inference;
 pub(crate) use inference::adaptation_error;
-pub(crate) mod moderation;
-pub(crate) use inference::AdmissionLanes;
 pub mod mcp;
 pub(crate) mod payment;
-use crate::Services;
+use crate::{Services, moderation};
 use axum::{
     Router,
     extract::DefaultBodyLimit,

@@ -70,20 +70,7 @@ struct Reply {
     usage: Option<Usage>,
 }
 
-pub enum Part {
-    Data(Vec<u8>),
-    /// A complete, billable prefix. Its terminal is used only if the next
-    /// segment is not requested.
-    Checkpoint {
-        body: Vec<u8>,
-        units: inference::chat::Usage,
-        next: u32,
-    },
-    Final {
-        body: Vec<u8>,
-        units: inference::chat::Usage,
-    },
-}
+pub use inference::chat::Part;
 
 /// Hold the stop and usage frames until the terminator and EOF agree.
 /// A half-frame, duplicate stop or changed source never produces success.

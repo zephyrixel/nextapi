@@ -18,7 +18,7 @@
 | A4 | 续租时效，`PgLeases::renew` | gateway 租约规则 | PgLeases 仅用续租池，同代调用和槽一起续期 | 等锁后过期不得复活，缺槽时不得只延长调用 |
 | S1 | 模型、渠道、分组约束及候选，`PgCatalog::{catalog_for,personalize}`、`routing::matching`、`inference_accounts`、`http/control/dispatch` | pool 候选资格 | PgCatalog 只读，发布约束由 update_dispatch 的版本事务写入 | 请求、策略、表列的同义限制只解释一次。未设置名单不限，空名单无候选（11） |
 | S2 | 路由优先级、倍率利润和亲和性，`PgCatalog::personalize`、`routing::Deployment::choices`、`pool::selection` | pool 候选排序 | 只读，由 gateway::Invoke 消费同一序列 | 固定精确匹配、亲和账号与亏损候选，按现有三段顺序核对首选及备选，不能各自再排（10） |
-| S3 | 满载后登记、复查与通知，`http/inference/wait`、`storage/src/redis.rs`、`http/inference::after_commit` | pool::WaitPlan | RedisWaitRoom 实现 WaitRoom 并独占票据，数据库提交后才唤醒 | 父号排队、子号通知可能只靠复查（17）。次选先空闲仍重试原计划（18），重复通知不能直接授予槽 |
+| S3 | 满载后登记、复查与通知，`gateway::chat::execution`、`storage/src/redis.rs`、`invoke::after_commit` | pool::WaitPlan | RedisWaitRoom 实现 WaitRoom 并独占票据，数据库提交后才唤醒 | 父号排队、子号通知可能只靠复查（17）。次选先空闲仍重试原计划（18），重复通知不能直接授予槽 |
 | S4 | 是否允许换号及等待，`gateway::chat::retry`、`runs::stage`、`dispatch::record_retry` | gateway::chat 重试规则 | stage 换号事务封旧尝试、还旧账号槽，满载转等待，成功时换占用并增代 | 已输出或第二代不得再换。等待重入不得重复扣 RPM 或再发首尝试 |
 | S5 | 调度事实的发布、刷新与隔离，`dispatch::refresh_candidates`、`oauth`、`monitor`、`proxies` | pool 账号可用性 | 账号维护命令按版本写事实，刷新投影不授予许可 | 旧探测结果不能覆盖新配置，缓存命中仍须准入复核 |
 
@@ -26,8 +26,8 @@
 
 | 编号 | 规则与现状证据 | 唯一决策者 | 唯一写入者与原子边界 | 重复语义及反例 |
 |---|---|---|---|---|
-| I1 | 操作解析后恢复历史、固定账号和路由，`http/inference::{invoke,start}`、`history::restore`、`dispatch::conversation` | gateway::Invoke | 读取无写，历史只由 finish_native 随成功收尾写入 | HTTP 和 MCP 复用同一用例，跨主体或异模型不得继承历史 |
-| I2 | 是否可输出及来源绑定，`PgOutputBinding::bind`、`finish::apply`、`http/inference/relay` | gateway::plan 的 CallState | 调用的输出绑定操作，流式首字节前条件写，非流式借收尾事务 | 同一次调用只能绑定一个尝试，旧代抢绑失败，绑定后不得按未发送释放 |
+| I1 | 操作解析后恢复历史、固定账号和路由，`gateway::Invoke::{candidates,restore}`、`invoke::restore`、`dispatch::conversation` | gateway::Invoke | 读取无写，历史只由 finish_native 随成功收尾写入 | HTTP 和 MCP 复用同一用例，跨主体或异模型不得继承历史 |
+| I2 | 是否可输出及来源绑定，`PgOutputBinding::bind`、`finish::apply`、`gateway::invoke::relay` | gateway::plan 的 CallState | 调用的输出绑定操作，流式首字节前条件写，非流式借收尾事务 | 同一次调用只能绑定一个尝试，旧代抢绑失败，绑定后不得按未发送释放 |
 | I3 | 等待、运行、复核及终态迁移，`finish::{Root,apply}` 与 `gateway/src/plan.rs` | gateway::plan 的 CallState | finish::apply 借事务同步调用、尝试、证据、释放槽和事件 | 生产字符串与影子状态机重叠（4）。等待仅可拒绝，终态同证据重放，改变缓存量即冲突 |
 | I4 | 收尾附加历史、原生对象与交付确认，`finish::{finish_native,delivered}`、`provider_objects::apply` | gateway::Invoke | PgSettlement 原子写附加事实和收尾，提交后单独确认交付 | 附加写失败整笔回滚，交付重试不得再次计费 |
 | M1 | 操作计量、精度与证据，`inference::CallOperation`、`gateway::meter::spec`、`ledger::MeterSpec` | inference 标识操作，gateway 映射到 ledger 的固定维度与单位 | stage 写入报价对应的维度，收尾从原调用和价格校验并恢复同一规范 | 未知操作或维度、非总 token 的输入细分、成功搜索数量非一均拒绝 |

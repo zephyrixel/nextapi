@@ -1,6 +1,7 @@
 use crate::http::common::*;
 use crate::http::dto::*;
 use gateway::chat::Usage;
+use gateway::invoke::Route as _;
 use ledger::MeterSpec;
 
 #[utoipa::path(

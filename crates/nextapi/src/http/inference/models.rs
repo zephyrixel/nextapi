@@ -219,7 +219,7 @@ pub async fn generate(
 async fn count_input(
     app: Services,
     material: Credential,
-    mut input: Input,
+    input: Input,
     local: bool,
 ) -> Result<u32> {
     if !input.valid()
@@ -240,85 +240,8 @@ async fn count_input(
         return Err(ErrorCode::InvalidInput);
     }
     let invocation = material.authenticate(&app, "count", 60).await?;
-    let _permit = app
-        .admission_budget
-        .try_acquire()
-        .map_err(|_| ErrorCode::Capacity)?;
-    let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
-    let mut catalog = app
-        .catalog
-        .catalog_for(
-            invocation.group,
-            input.model(),
-            None,
-            gateway::meter::spec(inference::CallOperation::Generate),
-        )
-        .await?;
-    let routes = app
-        .deployment
-        .resolve(&mut catalog, input.operation(), material.dedicated)?;
-    app.catalog
-        .personalize(
-            &mut catalog,
-            &invocation,
-            history::pinned(&input, material.previous)?,
-            material.affinity.as_deref(),
-        )
-        .await?;
-    let first = *catalog
-        .selection
-        .candidates
-        .first()
-        .ok_or(ErrorCode::Unsatisfied)?;
-    let route = routes
-        .into_iter()
-        .find(|r| r.accepts(catalog.provider(first)))
-        .ok_or(ErrorCode::Unsatisfied)?;
-    use providers::connector::Protocol;
-    let (provider, platform, protocol, model) = match route {
-        routing::Route::Remote {
-            provider,
-            platform,
-            protocol: protocol @ (Protocol::Messages | Protocol::Responses | Protocol::Generate),
-            model,
-        } if local || matches!(platform, "claude" | "openai" | "gemini" | "antigravity") => {
-            (provider, platform, protocol, model)
-        }
-        _ => return Err(ErrorCode::Unsatisfied),
-    };
-    history::restore(
-        &app,
-        &invocation,
-        &mut input,
-        &model.upstream,
-        &catalog.route.model,
-    )
-    .await?;
-    let request = protocol
-        .prepare(
-            model,
-            &input,
-            platform,
-            false,
-            &material.intent,
-            Purpose::Count,
-        )
-        .map_err(adaptation_error)?;
-    let plan = catalog.into_plan(invocation, false, model.context_tokens, None)?;
-    let account = plan.candidate(None).ok_or(ErrorCode::Unsatisfied)?;
-    if local {
-        return request
-            .estimated_input_tokens()
-            .ok_or(ErrorCode::InvalidInput);
-    }
-    let (client, tokens, facts) = config
-        .credentials(&app.store, &plan, account, provider)
-        .await?;
-    client
-        .count_tokens(&tokens, &request, &facts, model)
+    material
+        .request(&app, input)
+        .count(material.command(invocation), local)
         .await
-        .map_err(|error| match error {
-            providers::oauth::Error::Limited => ErrorCode::RateLimited,
-            _ => ErrorCode::Upstream,
-        })
 }

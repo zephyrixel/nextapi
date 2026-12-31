@@ -207,7 +207,7 @@ pub async fn inspect(
     i: &Invocation,
     session: Option<&[u8]>,
     account: Option<i64>,
-    extract: impl FnOnce(usize) -> (String, Option<String>),
+    material: Material<'_>,
 ) -> Result<()> {
     let Some(mut guard) = app
         .store
@@ -242,7 +242,7 @@ pub async fn inspect(
     let Ok(permit) = app.moderation.clone().try_acquire_owned() else {
         return subject.finish(app, policy.overload()).await;
     };
-    let (text, image) = extract(guard.policy.recent_turns as usize);
+    let (text, image) = material.extract(guard.policy.recent_turns as usize);
     let words = words(app, i.group.get(), &mut guard.sealed)?;
     let service = app.clone();
     let task = async move {
@@ -414,4 +414,74 @@ pub fn review(
         action,
         reason,
     })
+}
+
+pub enum Material<'a> {
+    Prompt(&'a wire::native::Input),
+    Media(&'a str, Option<&'a [u8]>),
+}
+impl Material<'_> {
+    fn extract(&self, recent: usize) -> (String, Option<String>) {
+        use wire::native::Input;
+        match self {
+            Self::Prompt(Input::Conversation(c, _)) => {
+                let start = if recent == 0 {
+                    0
+                } else {
+                    c.messages
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .filter(|(_, m)| matches!(m, ::inference::chat::Message::User { .. }))
+                        .nth(recent - 1)
+                        .map_or(0, |(i, _)| i)
+                };
+                (
+                    c.messages[start..]
+                        .iter()
+                        .filter_map(|m| m.content())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    None,
+                )
+            }
+            Self::Prompt(Input::Action(action)) => {
+                let body = &action.body;
+                if action.kind == wire::native::action::Kind::SystemOne {
+                    return (body.to_string(), None);
+                }
+                let mut texts: Vec<_> = [
+                    "query",
+                    "input",
+                    "text",
+                    "prompt",
+                    "instructions",
+                    "system_instruction",
+                ]
+                .iter()
+                .filter_map(|key| body[*key].as_str())
+                .collect();
+                for content in body["contents"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .chain(body.get("systemInstruction"))
+                {
+                    if let Some(parts) = content["parts"].as_array() {
+                        texts.extend(parts.iter().filter_map(|p| p["text"].as_str()));
+                    }
+                }
+                (texts.join("\n"), None)
+            }
+            Self::Prompt(Input::Embeddings(e)) => (e.texts().join("\n"), None),
+            Self::Prompt(Input::Generate { body, .. }) => (body.prompt_text(recent), None),
+            Self::Media(prompt, source) => {
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                (
+                    prompt.to_string(),
+                    source.map(|s| format!("data:image/png;base64,{}", STANDARD.encode(s))),
+                )
+            }
+        }
+    }
 }

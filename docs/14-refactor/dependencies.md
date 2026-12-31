@@ -7,8 +7,8 @@
 - 审计基点有 72 个 PgStore 实现块、335 个实例方法（331 公开、4 非公开）和 9 个关联函数。F 第五批后有 50 个实现块、178 个实例方法（176 公开、2 非公开）和 3 个非公开关联函数。其他接收者及模块私有函数不计入。
 - `cli::run` 通过 `PgStorage::connect` 一次建池，拆分能力后装配 Application。旧存储与各能力共享指定池。CLI 维护入口、bootstrap、integrations 和 http/federation/checks 仍使用 PgStore。异步块和宏归属所在 Rust 函数。
 - A3 移除基点的 `mod::connect` 和 `media::image_stores`，旧方法调用分别从 4 处和 1 处降为零。前者由上面的工厂替代，后者的唯一调用方 `http/control/stores::stores` 经 ImageStores 子状态访问 `pg/image_stores::PgImageStores::list`，只读普通池，规则见 V4。管理命令仍在 media 中。
-- `nextapi/src/http/` 按文件和函数去重，直接取应用存储字段的函数 **151** 个，`State<Services>` 参数 **206** 个，交集 **110**，两侧独有 **41** 和 **96**。基点分别为 296、289 和 226。字段统计包含传引用、跨行、self.app 和别名 services，排除请求中的两个同名布尔选项。
-- 按逐方法表去重，直接调用 PgStore 方法的 HTTP 函数有 149 个。`av/mod::client`、`control/governance::from_ref` 只取路由字段，`inference/models::count_input` 传出存储引用，`federation/checks::probe` 直接使用传入的 PgStore。
+- `nextapi/src/http/` 按文件和函数去重，直接取应用存储字段的函数 **143** 个，`State<Services>` 参数 **206** 个，交集 **110**，两侧独有 **33** 和 **96**。基点分别为 296、289 和 226。字段统计包含传引用、跨行、self.app 和别名 services，排除请求中的两个同名布尔选项。
+- 按逐方法表去重，直接调用 PgStore 方法的 HTTP 函数有 142 个。`av/mod::client`、`control/governance::from_ref` 只取路由字段，`federation/checks::probe` 直接使用传入的 PgStore。
 - `integrations::routed` 消费只读 ProxyRoutes。传递引用的入口仍须随迁。测试文件按直接调用记录，postgres 的迁移探针直接用 SQLx。原始基点的 plan、finish 只被测试调用，import_batch、claim、complete 没有工作区调用者，仍须核对导出后逐项处置。
 - 从仓库根运行 `python3 tools/m0/pgstore.py` 复核声明、逐方法调用者、A0 引用和两个差集。依赖见 [m0 工具清单](../../tools/m0/requirements.txt)，本项用到 `tree-sitter` 和 `tree-sitter-rust`。扫描遵循当前代码的接收者约定，当引入别名或改变调用形态时需同步复核语义。变更前另以 Rust 编译器类型解析交叉核对同名调用。
 
@@ -42,7 +42,7 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 | 步骤 | 移除的 PgStore 方法 | 原调用数（生产 / 测试） | 现用能力与调用方 |
 |---|---|---|---|
 | D1 | `catalog`、`catalog_for`、`personalize`、测试专用 `plan` | 12 / 12 | 推理、计数、媒体和预览使用 PgCatalog。图片入队调用私有查询，批次直接借命令事务 |
-| D2 | 无 | 0 / 0 | `http/inference/wait` 通过 WaitRoom 登记、等待、退票。RedisWaitRoom 隐藏通知对象 |
+| D2 | 无 | 0 / 0 | `gateway::chat::execution` 负责登记、复查和退票，`invoke/wait` 适配等待、续租与取消 |
 | D3 | `adjust` | 1 / 0 | HTTP 和 MCP 共用调账解析与 `ledger::Adjustment`，PgAdjustments 复核管理版本 |
 | D4 | `session` | 7 / 0 | 会话提取、联邦登录、实时指标和支付回跳使用 PgIdentity。签发后复用私有查询 |
 | D5 | `place`、`place_order` | 3 / 0 | `create_order` 交给 PgOrders 执行 `commerce::Place`。只有新单带首次渠道动作 |
@@ -174,10 +174,10 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 | dispatch::dispatch_policy | S1 分组策略 | F-dispatch-dispatch_policy | 普 | 独立 | http/control/dispatch::get |
 | dispatch::update_dispatch | S1 分组策略 | F-dispatch-update_dispatch | 普 | 管理 | http/control/dispatch::set |
 | dispatch::update_factors | M2 价格发布 | F-dispatch-update_factors | 普 | 管理 | http/control/dispatch::factors |
-| dispatch::conversation | I1 历史恢复 | F-dispatch-conversation | 普 | 独立 | http/inference/history::restore |
+| dispatch::conversation | I1 历史恢复 | F-dispatch-conversation | 普 | 独立 | invoke::restore |
 | dispatch::error_rules | I1 错误映射 | F-dispatch-error_rules | 普 | 独立 | http/control/dispatch::get |
-| dispatch::record_retry | S4 换号原因 | F-dispatch-record_retry | 结 | 独立 | http/inference::relay |
-| dispatch::report_error | I1 错误映射 | F-dispatch-report_error | 普 | 独立 | http/inference::start_invocation |
+| dispatch::record_retry | S4 换号原因 | F-dispatch-record_retry | 结 | 独立 | invoke::record_retry |
+| dispatch::report_error | I1 错误映射 | F-dispatch-report_error | 普 | 独立 | invoke::start |
 | factors::enroll | X2 登录与授权 | F-factors-enroll | 普 | 独立 | http/control/factors::configure |
 | factors::start_factor | X2 登录与授权 | F-factors-start_factor | 普 | 独立 | http/control/factors::challenge |
 | factors::factor | X2 登录与授权 | F-factors-factor | 普 | 独立 | http/control/factors::configure、http/control/factors::sensitive、http/control/factors::status、http/control/factors::verify |
@@ -187,8 +187,8 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 | governance::preview_resources | X4 资源导入导出 | F-governance-preview_resources | 普 | 本方法 | http/control/governance::preview |
 | governance::reconcile_sample | M6 成本核对 | F-governance-reconcile_sample | 普 | 管理 | http/control/governance::reconcile |
 | grok::set_grok_policy | A2 限速策略 | F-grok-set_grok_policy | 普 | 管理 | http/inference/grok::set_policy |
-| identity::migrate | X5 启动装配 | F-identity-migrate | 普 | SQLx 迁移器 | cli::run、pg/tests::setup、tests/accounting::admit、tests/contention::one_permit_one_debit_and_no_resurrection |
-| identity::initialize | X5 启动装配 | F-identity-initialize | 普 | 本方法 | bootstrap::initialize、pg/tests::setup、tests/accounting::admit、tests/contention::one_permit_one_debit_and_no_resurrection |
+| identity::migrate | X5 启动装配 | F-identity-migrate | 普 | SQLx 迁移器 | cli::run、invoke/relay/tests::invoke_without_http、pg/tests::setup、tests/accounting::admit、tests/contention::one_permit_one_debit_and_no_resurrection |
+| identity::initialize | X5 启动装配 | F-identity-initialize | 普 | 本方法 | bootstrap::initialize、invoke/relay/tests::invoke_without_http、pg/tests::setup、tests/accounting::admit、tests/contention::one_permit_one_debit_and_no_resurrection |
 | identity::preflight | X5 启动装配 | F-identity-preflight | 普 | 独立 | cli::maintenance、cli::run |
 | identity::rail_material | P1 渠道配置 | F-identity-rail_material | 普 | 独立 | cli::run |
 | identity::login | X2 登录与授权 | F-identity-login | 普 | 独立 | http/control/accounts::change_password、http/control/factors::reauthenticate、http/control/identity::create_session、http/control/passkeys::login、pg/tests/checkout::payment_and_refund_replay、pg/tests::delegated_replay_keeps_its_scope_across_tasks、pg/tests::placement_serializes_quota_and_replays_before_repricing、pg/tests::session_and_adjustment_authority、pg/tests::subscription_replay_keeps_the_original_plan、tests/contention::one_permit_one_debit_and_no_resurrection、tests/contention::renew_under_load |
@@ -241,8 +241,8 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 | oauth::authorize_account | S5 账号接入与维护 | F-oauth-authorize_account | 普 | 本方法 | http/federation/checks::bind_direct、http/federation/mod::callback |
 | oauth::revoke_authorization | S5 账号接入与维护 | F-oauth-revoke_authorization | 普 | 独立 | http/federation/checks::disconnect |
 | oauth::authorization_status | S5 账号接入与维护 | F-oauth-authorization_status | 普 | 独立 | http/federation/checks::status |
-| oauth::pause_models | S5 账号接入与维护 | F-oauth-pause_models | 续 | 独立 | http/inference/relay::open |
-| oauth::recheck_authorization | S5 账号接入与维护 | F-oauth-recheck_authorization | 续 | 独立 | http/inference/relay::open |
+| oauth::pause_models | S5 账号接入与维护 | F-oauth-pause_models | 续 | 独立 | invoke/relay::open |
+| oauth::recheck_authorization | S5 账号接入与维护 | F-oauth-recheck_authorization | 续 | 独立 | invoke/relay::open |
 | oauth::due_authorizations | S5 账号接入与维护 | F-oauth-due_authorizations | 续 | 独立 | http/federation/checks::maintain |
 | oauth::claim_authorization | S5 账号接入与维护 | F-oauth-claim_authorization | 续 | 独立 | http/federation/checks::inspect |
 | oauth::save_rotation | S5 账号接入与维护 | F-oauth-save_rotation | 续 | 独立 | http/federation/checks::probe |
@@ -288,10 +288,10 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 | promotions::promotion_reward | O6 活动奖励 | F-promotions-promotion_reward | 普 | 独立 | http/control/accounts::preview |
 | promotions::domain_users | O6 活动奖励 | F-promotions-domain_users | 普 | 独立 | http/control/accounts::domain |
 | promotions::award_promotion 内 关联 | O6 活动奖励 | 活动授奖事务内部函数 | 普 | 借入 | pg/accounts::register_email |
-| provider_objects::objects | V8 素材与对象 | F-provider_objects-objects | 普 | 独立 | http/inference/objects::list、http/inference/objects::resolve |
-| provider_objects::lock_object | V8 素材与对象 | F-provider_objects-lock_object | 普 | 独立 | http/inference/relay::open |
-| provider_objects::credit_permission | V8 素材与对象 | F-provider_objects-credit_permission | 普 | 独立 | http/inference/relay::open |
-| provider_objects::credit_observation | V8 素材与对象 | F-provider_objects-credit_observation | 普 | 独立 | http/inference/relay::forward |
+| provider_objects::objects | V8 素材与对象 | F-provider_objects-objects | 普 | 独立 | http/inference/objects::list、invoke/objects::resolve |
+| provider_objects::lock_object | V8 素材与对象 | F-provider_objects-lock_object | 普 | 独立 | invoke/relay::open |
+| provider_objects::credit_permission | V8 素材与对象 | F-provider_objects-credit_permission | 普 | 独立 | invoke/relay::open |
+| provider_objects::credit_observation | V8 素材与对象 | F-provider_objects-credit_observation | 普 | 独立 | invoke/relay::capture |
 | proxies::proxy_routes | S5 代理路由 | F-proxies-proxy_routes | 普 | 独立 | http/control/monitor::monitor、http/control/proxies::list、pg/governance::export_resources |
 | proxies::proxy_groups | S5 代理路由 | F-proxies-proxy_groups | 普 | 独立 | http/control/monitor::policy |
 | proxies::proxy_quality | S5 代理路由 | F-proxies-proxy_quality | 普 | 独立 | http/control/monitor::policy、http/control/proxies::list |
@@ -300,15 +300,15 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 | resets::claim_reset | S5 账号接入与维护 | F-resets-claim_reset | 普 | 管理 | http/federation/resets::redeem |
 | resets::reset_outcome | S5 账号接入与维护 | F-resets-reset_outcome | 普 | 独立 | http/federation/resets::redeem |
 | resets::finish_reset | S5 账号接入与维护 | F-resets-finish_reset | 普 | 独立 | http/federation/resets::redeem |
-| routing::declares_model | S1 目录查询 | F-routing-declares_model | 普 | 独立 | http/inference::run |
+| routing::declares_model | S1 目录查询 | F-routing-declares_model | 普 | 独立 | invoke::declared |
 | routing::routing_defaults | S2 路由排序 | F-routing-routing_defaults | 普 | 独立 | http/control/governance::defaults |
 | routing::default_group | S2 路由排序 | F-routing-default_group | 普 | 独立 | http/control/identity::issue_key |
 | routing::set_defaults | X4 目录维护 | F-routing-set_defaults | 普 | 管理 | http/control/governance::set_defaults |
 | routing::group_policy | S1 分组策略 | F-routing-group_policy | 普 | 独立 | http/control/governance::group_policy |
 | routing::publish_routes | X4 目录维护 | F-routing-publish_routes | 普 | 管理 | http/control/governance::publish |
 | routing::copy_group | X4 目录维护 | F-routing-copy_group | 普 | 管理 | http/control/governance::copy |
-| runs::authenticate | A1 调用资格 | F-runs-authenticate | 普 | 独立 | http/inference::authenticate、pg/tests::media_handoff_and_uncertain_submission、pg/tests::single_connection_batch_is_atomic、tests/accounting::admit、tests/contention::one_permit_one_debit_and_no_resurrection |
-| search::search_start | I1 搜索限额 | F-search-search_start | 普 | 本方法 | http/inference/relay::open |
+| runs::authenticate | A1 调用资格 | F-runs-authenticate | 普 | 独立 | http/inference::authenticate、invoke/relay/tests::invoke_without_http、pg/tests::media_handoff_and_uncertain_submission、pg/tests::single_connection_batch_is_atomic、tests/accounting::admit、tests/contention::one_permit_one_debit_and_no_resurrection |
+| search::search_start | I1 搜索限额 | F-search-search_start | 普 | 本方法 | invoke/relay::open |
 | search::search_used | I1 搜索限额 | F-search-search_used | 普 | 独立 | http/inference/search::connector |
 | search::reset_search | I1 搜索限额 | F-search-reset_search | 普 | 管理 | http/inference/search::connector |
 | signals::maintain_signals | X4 运行策略 | F-signals-maintain_signals | 普 | 本方法 | workers::serve |
@@ -349,11 +349,7 @@ HTTP 直接取存储字段的函数从 295 个降为 292 个。移出的是 `wai
 - http/control/templates · load
 - http/federation/checks · inspect、maintain
 - http/federation/resets · fetch
-- http/inference/history · restore
-- http/inference/models · count_input
-- http/inference/objects · resolve
-- http/inference/relay · forward、open
-- http/inference · authenticate、relay、run、start_invocation
+- http/inference · authenticate
 - http/mcp · access
 
 ### 有根状态参数但未直接访问字段

@@ -36,7 +36,7 @@ pub async fn run() -> Result<(), &'static str> {
     let storage = PgStorage::connect(&config.database)
         .await
         .map_err(|_| "database unavailable")?;
-    let store = storage.store;
+    let store = &storage.store;
     let waiting = RedisWaitRoom::connect(&config.redis)
         .await
         .map_err(|_| "wait service unavailable")?;
@@ -72,7 +72,7 @@ pub async fn run() -> Result<(), &'static str> {
             println!("already initialized");
             return Ok(());
         }
-        return bootstrap::initialize(&store).await;
+        return bootstrap::initialize(store).await;
     }
     if !installed {
         return Err("run init before serving");
@@ -103,8 +103,21 @@ pub async fn run() -> Result<(), &'static str> {
         #[cfg(feature = "fixtures")]
         Deployment::Fixtures { .. } => format!("http://{}", config.listen),
     };
-    let app = Arc::new(Application {
-        store,
+    let app = application(storage, waiting, deployment, origin);
+    let listener = TcpListener::bind(config.listen)
+        .await
+        .map_err(|_| "listen failed")?;
+    workers::serve(app, listener).await
+}
+
+pub(crate) fn application(
+    storage: PgStorage,
+    waiting: RedisWaitRoom,
+    deployment: Deployment,
+    origin: String,
+) -> Services {
+    Arc::new(Application {
+        store: storage.store,
         personal_profile: storage.personal_profile,
         mail_templates: storage.mail_templates,
         affiliate_rules: storage.affiliate_rules,
@@ -170,11 +183,7 @@ pub async fn run() -> Result<(), &'static str> {
         moderation: crate::moderation::queue(),
         lanes: Default::default(),
         admission_budget: Arc::new(tokio::sync::Semaphore::new(2048)),
-    });
-    let listener = TcpListener::bind(config.listen)
-        .await
-        .map_err(|_| "listen failed")?;
-    workers::serve(app, listener).await
+    })
 }
 
 async fn maintenance(command: &str, args: Vec<String>) -> Result<(), &'static str> {

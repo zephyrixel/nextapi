@@ -171,8 +171,34 @@ impl Catalog {
             .map_err(|_| Error::Denied)
     }
 
-    pub fn pin(&mut self, account: i64, generation: i64) -> Result<()> {
-        let id = AccountId::try_from(account)?;
+    pub fn provider(&self, id: AccountId) -> Option<&str> {
+        self.authorizations.get(&id).map(|(p, _)| p.as_str())
+    }
+    pub fn require_provider(&mut self, provider: &str) {
+        self.selection.retain(|account| {
+            self.authorizations
+                .get(&account)
+                .is_some_and(|(name, _)| name == provider)
+        });
+    }
+}
+
+impl gateway::invoke::Catalog for Catalog {
+    type Error = Error;
+
+    fn model(&self) -> &str {
+        &self.route.model
+    }
+
+    fn candidates(&self) -> &[AccountId] {
+        &self.selection.candidates
+    }
+
+    fn provider(&self, account: AccountId) -> Option<&str> {
+        self.provider(account)
+    }
+
+    fn pin(&mut self, id: AccountId, generation: i64) -> Result<()> {
         if !self
             .authorizations
             .get(&id)
@@ -185,15 +211,14 @@ impl Catalog {
         Ok(())
     }
 
-    pub fn provider(&self, id: AccountId) -> Option<&str> {
-        self.authorizations.get(&id).map(|(p, _)| p.as_str())
-    }
-    pub fn require_provider(&mut self, provider: &str) {
-        self.selection.retain(|account| {
-            self.authorizations
-                .get(&account)
-                .is_some_and(|(name, _)| name == provider)
-        });
+    fn into_plan(
+        self,
+        invocation: Invocation,
+        stream: bool,
+        bound: u32,
+        turn: Option<Vec<u8>>,
+    ) -> Result<Plan> {
+        self.into_plan(invocation, stream, bound, turn)
     }
 }
 

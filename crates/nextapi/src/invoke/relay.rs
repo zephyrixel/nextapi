@@ -3,11 +3,12 @@ use storage::pg::oauth::Pause;
 use tokio::time::{sleep_until, timeout_at};
 use wire::chat::Part;
 
+use gateway::invoke::relay;
 use providers::{Exchange, connector::Failure};
 
 enum Source {
     Exchange(Box<Exchange>),
-    Product(Vec<u8>, u32),
+    Ready(Option<Part>),
     Voice(Box<providers::grok::Voice>),
 }
 
@@ -45,7 +46,6 @@ impl From<Failure> for Interrupted {
                 cause: "upstream_limit",
                 error: DeliveryError {
                     code: ErrorCode::RateLimited,
-                    cause: None,
                     retry_after,
                 },
             },
@@ -55,7 +55,6 @@ impl From<Failure> for Interrupted {
                 cause: "unavailable",
                 error: DeliveryError {
                     code: ErrorCode::Unavailable,
-                    cause: None,
                     retry_after,
                 },
             },
@@ -95,6 +94,14 @@ impl Call {
             _=sleep_until(self.started+Duration::from_secs(120))=>Err(Interrupted::from(Failure::Timeout)),
             _=self.keep_alive(lease,checked)=>Err(Interrupted::unknown("lost_lease")),
         };
+        Self::outcome(outcome, sent, bound)
+    }
+
+    fn outcome(
+        outcome: Result<(Vec<u8>, chat::Usage), Interrupted>,
+        sent: bool,
+        bound: bool,
+    ) -> Outcome<DeliveryError> {
         match outcome {
             Ok((terminal, usage)) => Outcome::Complete { usage, terminal },
             Err(Interrupted {
@@ -204,7 +211,10 @@ impl Call {
                             let units =
                                 gateway::meter::media_units(self.plan.route().meter, measurement)
                                     .ok_or(Failure::Invalid)?;
-                            Ok(Source::Product(body, units))
+                            Ok(Source::Ready(Some(Part::Final {
+                                body,
+                                units: wire::native::action::units(units),
+                            })))
                         }),
                     Input::Action(a) if a.kind == Kind::Realtime => client
                         .realtime(&tokens, request.upstream())
@@ -272,6 +282,7 @@ impl Call {
                     .map(|s| Source::Exchange(Box::new(s)))
                     .map_err(|p| Interrupted::new(p, "open", ErrorCode::Upstream))
             }
+            #[cfg(feature = "fixtures")]
             _ => Err(stale()),
         }
     }
@@ -291,23 +302,62 @@ impl Call {
         } else {
             end
         };
-        let mut source = timeout_at(first, self.open(permit, sent))
+        let source = timeout_at(first, self.open(permit, sent))
             .await
             .map_err(|_| Interrupted::from(Failure::Timeout))??;
         if let Some(t) = &self.timing {
             t.upstream_open.get_or_init(Instant::now);
         }
+
+        self.read(source, lease, first, bound).await
+    }
+
+    async fn read(
+        &self,
+        source: Source,
+        lease: Lease,
+        deadline: Instant,
+        bound: &mut bool,
+    ) -> Result<(Vec<u8>, chat::Usage), Interrupted> {
+        let mut stream = Stream {
+            call: self,
+            source,
+            lease,
+            deadline,
+            end: self.started + Duration::from_secs(120),
+        };
+        let limit = self.app.integrations().map(|_| self.plan.bound());
+        relay::forward(&mut stream, bound, limit).await
+    }
+}
+
+struct Stream<'a> {
+    call: &'a Call,
+    source: Source,
+    lease: Lease,
+    deadline: Instant,
+    end: Instant,
+}
+
+impl relay::Stream for Stream<'_> {
+    type Error = Interrupted;
+
+    fn incomplete(cause: &'static str) -> Interrupted {
+        Interrupted::unknown(cause)
+    }
+
+    async fn next(&mut self, bound: bool) -> Result<Part, Interrupted> {
+        let deadline = self.deadline;
         // Sending microphone frames does not count as upstream activity.
-        let mut deadline = first;
         loop {
-            let part = match &mut source {
-                Source::Exchange(exchange) => timeout_at(deadline, exchange.next(&self.input))
+            let part = match &mut self.source {
+                Source::Exchange(exchange) => timeout_at(deadline, exchange.next(&self.call.input))
                     .await
                     .map_err(|_| Interrupted::from(Failure::Timeout))?
                     .map_err(|_| {
                         if exchange.refused() {
                             Interrupted::new(
-                                if *bound {
+                                if bound {
                                     Proof::Unknown
                                 } else {
                                     Proof::Rejected
@@ -319,12 +369,12 @@ impl Call {
                             Interrupted::unknown("incomplete")
                         }
                     })?,
-                Source::Product(body, n) => Part::Final {
-                    body: std::mem::take(body),
-                    units: wire::native::action::units(*n),
-                },
+                Source::Ready(part) => part
+                    .take()
+                    .ok_or_else(|| Interrupted::unknown("incomplete"))?,
                 Source::Voice(voice) => {
                     let mut input = self
+                        .call
                         .audio
                         .as_ref()
                         .ok_or_else(|| Interrupted::unknown("incomplete"))?
@@ -341,7 +391,7 @@ impl Call {
                         result=voice.next()=>{
                             match result?{
                                 (body,Some(measurement)) => {
-                                    let units = gateway::meter::media_units(self.plan.route().meter, measurement)
+                                    let units = gateway::meter::media_units(self.call.plan.route().meter, measurement)
                                         .ok_or(Failure::Invalid)?;
                                     Part::Final { body, units: wire::native::action::units(units) }
                                 },
@@ -351,92 +401,100 @@ impl Call {
                     }
                 }
             };
-            if let Some(t) = &self.timing {
+            if let Some(t) = &self.call.timing {
                 t.upstream_frame.get_or_init(Instant::now);
             }
-            if !*bound && matches!(part, Part::Data(_)) {
-                self.app
-                    .output_binding
-                    .bind(lease)
-                    .await
-                    .map_err(|_| Interrupted::unknown("bind_failed"))?;
-                if let Some(t) = &self.timing {
-                    t.bind.get_or_init(Instant::now);
-                }
-                *bound = true;
-            }
-            match part {
-                Part::Data(bytes) => {
-                    deadline = (Instant::now() + Duration::from_secs(50)).min(end);
-                    if !matches!(
-                        timeout(Duration::from_secs(5), self.output.send(Ok(bytes))).await,
-                        Ok(Ok(()))
-                    ) {
-                        return Err(Interrupted::unknown("slow_client"));
-                    }
-                    if let Some(t) = &self.timing {
-                        t.first_write.get_or_init(Instant::now);
-                    }
-                }
-                #[cfg(not(feature = "fixtures"))]
-                Part::Checkpoint { .. } => {
-                    return Err(Interrupted::unknown("unexpected_checkpoint"));
-                }
-                #[cfg(feature = "fixtures")]
-                Part::Checkpoint { body, units, next } => {
-                    // Until the pull, the last complete meter is authoritative.
-                    // Failure to confirm new funds must never start more work.
-                    if !*bound {
-                        return Err(Interrupted::unknown("missing_source"));
-                    }
-                    if self
-                        .app
-                        .hold_changes
-                        .extend_hold(lease, next, Some(units))
-                        .await
-                        .is_err()
-                    {
-                        if let Some(t) = &self.timing {
-                            t.upstream_end.get_or_init(Instant::now);
-                        }
-                        self.capture(lease.account, &body)
-                            .map_err(|_| Interrupted::unknown("incomplete"))?;
-                        return Ok((body, units));
-                    }
-                    let crate::Deployment::Fixtures { models, .. } = &self.app.deployment else {
-                        return Err(Interrupted::unknown("unexpected_checkpoint"));
-                    };
-                    let Source::Exchange(exchange) = &mut source else {
-                        return Err(Interrupted::unknown("unexpected_checkpoint"));
-                    };
-                    models
-                        .resume(exchange, next)
-                        .await
-                        .map_err(|_| Interrupted::unknown("continuation"))?;
-                }
-                Part::Final { mut body, units } => {
-                    if self.app.integrations().is_some() && units.total > self.plan.bound() {
-                        return Err(Interrupted::unknown("meter_over_limit"));
-                    }
-                    if let Some(t) = &self.timing {
-                        t.upstream_end.get_or_init(Instant::now);
-                    }
-                    if let Source::Exchange(exchange) = &source
-                        && let Some(credits) = exchange.credits_consumed()
-                    {
-                        self.app
-                            .store
-                            .credit_observation(lease, credits)
-                            .await
-                            .map_err(|_| Interrupted::unknown("credit_evidence"))?;
-                    }
-                    self.capture_object(lease, &mut body)
-                        .map_err(|_| Interrupted::unknown("incomplete"))?;
-                    self.capture(lease.account, &body)
-                        .map_err(|_| Interrupted::unknown("incomplete"))?;
-                    return Ok((body, units));
-                }
-            }
+
+            return Ok(part);
         }
     }
+
+    async fn bind(&mut self) -> Result<(), Interrupted> {
+        self.call
+            .app
+            .output_binding
+            .bind(self.lease)
+            .await
+            .map_err(|_| Interrupted::unknown("bind_failed"))?;
+        if let Some(t) = &self.call.timing {
+            t.bind.get_or_init(Instant::now);
+        }
+
+        Ok(())
+    }
+
+    async fn write(&mut self, bytes: Vec<u8>) -> Result<(), Interrupted> {
+        self.deadline = (Instant::now() + Duration::from_secs(50)).min(self.end);
+        if !matches!(
+            timeout(Duration::from_secs(5), self.call.output.send(Ok(bytes))).await,
+            Ok(Ok(()))
+        ) {
+            return Err(Interrupted::unknown("slow_client"));
+        }
+        if let Some(t) = &self.call.timing {
+            t.first_write.get_or_init(Instant::now);
+        }
+
+        Ok(())
+    }
+
+    async fn extend(&mut self, next: u32, units: chat::Usage) -> Result<bool, Interrupted> {
+        #[cfg(feature = "fixtures")]
+        {
+            Ok(self
+                .call
+                .app
+                .hold_changes
+                .extend_hold(self.lease, next, Some(units))
+                .await
+                .is_ok())
+        }
+        #[cfg(not(feature = "fixtures"))]
+        {
+            let _ = (next, units);
+            Err(Interrupted::unknown("unexpected_checkpoint"))
+        }
+    }
+
+    async fn resume(&mut self, next: u32) -> Result<(), Interrupted> {
+        #[cfg(feature = "fixtures")]
+        if let crate::Deployment::Fixtures { models, .. } = &self.call.app.deployment
+            && let Source::Exchange(exchange) = &mut self.source
+        {
+            return models
+                .resume(exchange, next)
+                .await
+                .map_err(|_| Interrupted::unknown("continuation"));
+        }
+        let _ = next;
+        Err(Interrupted::unknown("unexpected_checkpoint"))
+    }
+
+    async fn capture(&mut self, body: &mut Vec<u8>) -> Result<(), Interrupted> {
+        let lease = self.lease;
+        if let Some(t) = &self.call.timing {
+            t.upstream_end.get_or_init(Instant::now);
+        }
+        if let Source::Exchange(exchange) = &self.source
+            && let Some(credits) = exchange.credits_consumed()
+        {
+            self.call
+                .app
+                .store
+                .credit_observation(lease, credits)
+                .await
+                .map_err(|_| Interrupted::unknown("credit_evidence"))?;
+        }
+        self.call
+            .capture_object(lease, body)
+            .map_err(|_| Interrupted::unknown("incomplete"))?;
+        self.call
+            .capture(lease.account, body)
+            .map_err(|_| Interrupted::unknown("incomplete"))?;
+
+        Ok(())
+    }
 }
+
+#[cfg(all(test, feature = "fixtures"))]
+mod tests;

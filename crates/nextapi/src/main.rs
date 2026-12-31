@@ -5,6 +5,7 @@ mod cli;
 mod config;
 pub mod http;
 mod integrations;
+mod invoke;
 mod mail;
 mod media;
 mod moderation;
@@ -113,7 +114,7 @@ pub struct Application {
     downloads: Arc<tokio::sync::Semaphore>,
     login_budget: Arc<tokio::sync::Semaphore>,
     moderation: Arc<tokio::sync::Semaphore>,
-    lanes: http::AdmissionLanes,
+    lanes: invoke::AdmissionLanes,
     admission_budget: Arc<tokio::sync::Semaphore>,
 }
 

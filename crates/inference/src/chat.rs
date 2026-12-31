@@ -206,3 +206,18 @@ pub enum Proof {
     Unknown,
     Complete(Usage),
 }
+
+pub enum Part {
+    Data(Vec<u8>),
+    /// A complete, billable prefix. Its terminal is used only if the next
+    /// segment is not requested.
+    Checkpoint {
+        body: Vec<u8>,
+        units: Usage,
+        next: u32,
+    },
+    Final {
+        body: Vec<u8>,
+        units: Usage,
+    },
+}
