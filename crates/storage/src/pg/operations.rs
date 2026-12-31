@@ -51,7 +51,37 @@ pub struct LogLevel {
     pub seconds: i32,
 }
 
+#[derive(sqlx::FromRow, Serialize, ToSchema)]
+pub struct BackupStatus {
+    online: bool,
+    checked_at: Option<String>,
+    request_id: Option<String>,
+    requested_at: Option<String>,
+    phase: String,
+    finished_at: Option<String>,
+}
+
 impl PgStore {
+    pub async fn backup_status(&self) -> Result<BackupStatus> {
+        Ok(sqlx::query_as(
+            "SELECT coalesce(online,false) online,checked_at::text,request_id::text,
+            requested_at::text,coalesce(phase,'idle') phase,finished_at::text
+            FROM installation LEFT JOIN backup_status USING(singleton)",
+        )
+        .fetch_one(&self.ordinary)
+        .await?)
+    }
+
+    pub async fn request_backup(&self, cmd: Command, revision: i64) -> Result<i64> {
+        let mut w = self.begin_admin(cmd, revision).await?;
+        if w.fresh {
+            sqlx::query("UPDATE backup_status SET request_id=$1,requested_at=now(),phase='queued',finished_at=NULL
+                WHERE online AND phase NOT IN ('queued','running') RETURNING request_id")
+                .bind(w.id).fetch_optional(&mut *w.tx).await?.ok_or(Error::Conflict)?;
+        }
+        w.commit().await
+    }
+
     pub async fn log_level(&self) -> Result<LogLevel> {
         Ok(sqlx::query_as("SELECT CASE WHEN log_until>clock_timestamp() THEN log_level ELSE 'warn' END level,
           greatest(0,ceil(extract(epoch FROM log_until-clock_timestamp())))::int seconds FROM ops_policy")

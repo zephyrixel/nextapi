@@ -16,6 +16,12 @@ pub struct ErrorRule {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DispatchView {
+    oauth_only: bool,
+    antigravity_only: bool,
+    // Only an explicit null clears the restriction on a policy replacement.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schema(required = true)]
+    privacy_providers: Option<Vec<String>>,
     revision: String,
     min_margin_bps: i32,
     buffer_bps: i32,
@@ -43,6 +49,9 @@ pub async fn get(
         .collect();
     Ok(Json(DispatchView {
         revision: p.revision.to_string(),
+        oauth_only: p.oauth_only,
+        antigravity_only: p.antigravity_only,
+        privacy_providers: p.privacy_providers,
         min_margin_bps: p.min_margin_bps,
         buffer_bps: p.buffer_bps,
         rules,
@@ -87,7 +96,25 @@ pub async fn set(
             return Err(ErrorCode::InvalidInput);
         }
     }
+    if let Some(names) = &body.privacy_providers {
+        let mut seen = std::collections::BTreeSet::new();
+        if names.len() > 128
+            || names.iter().any(|name| {
+                !seen.insert(name)
+                    || app
+                        .integrations()
+                        .and_then(|c| c.oauth.get(name))
+                        .and_then(|p| p.upstream())
+                        .is_none()
+            })
+        {
+            return Err(ErrorCode::InvalidInput);
+        }
+    }
     let policy = DispatchPolicy {
+        oauth_only: body.oauth_only,
+        antigravity_only: body.antigravity_only,
+        privacy_providers: body.privacy_providers,
         revision: id(&body.revision)?,
         min_margin_bps: body.min_margin_bps,
         buffer_bps: body.buffer_bps,

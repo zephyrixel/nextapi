@@ -192,20 +192,10 @@ impl Credential {
         category: &'static str,
         limit: i64,
     ) -> Result<chat::Invocation> {
-        let invocation = app.store.authenticate(&self.digest, self.source).await?;
-        if self.dedicated
-            && !app
-                .store
-                .groups(Some(invocation.group.get()))
-                .await?
-                .iter()
-                .any(|g| {
-                    g.platform == "antigravity"
-                        || g.adapters.iter().any(|(_, p)| p == "antigravity")
-                })
-        {
-            return Err(ErrorCode::Unsatisfied);
-        }
+        let invocation = app
+            .store
+            .authenticate(&self.digest, self.source, self.dedicated)
+            .await?;
         app.waiting
             .throttle_subject(category, invocation.grant.get(), limit)
             .await?;
@@ -299,7 +289,35 @@ async fn run(
     material: Credential,
     input: Input,
 ) -> Result<Response> {
-    let invocation = material.authenticate(&app, "inference", 3000).await?;
+    let mut material = material;
+    let mut invocation = material.authenticate(&app, "inference", 3000).await?;
+    // A preference is opt-in and one hop. Never move history or provider objects
+    // between grants, or reinterpret malformed requests as routing failures.
+    let mut fallback = headers.get_all("x-nextapi-fallback-key").iter();
+    if let Some(value) = fallback.next() {
+        if fallback.next().is_some()
+            || !input.valid()
+            || history::pinned(&input, material.previous)?.is_some()
+            || material.affinity.is_some()
+            || !matches!(input, Input::Conversation(..))
+        {
+            return Err(ErrorCode::InvalidInput);
+        }
+        if !app
+            .store
+            .declares_model(invocation.group.get(), input.model())
+            .await?
+        {
+            let mut alternate = HeaderMap::new();
+            alternate.insert("x-api-key", value.clone());
+            material.digest = grant_digest(&alternate)?;
+            let target = material.authenticate(&app, "inference", 3000).await?;
+            if target.user != invocation.user || target.group == invocation.group {
+                return Err(ErrorCode::Forbidden);
+            }
+            invocation = target;
+        }
+    }
     run_authenticated(app, headers, material, invocation, input).await
 }
 
@@ -370,7 +388,7 @@ async fn invoke(
         .try_acquire_owned()
         .map_err(|_| ErrorCode::Capacity)?;
     let id = invocation.id.get();
-    let dedicated = material.dedicated;
+    let dedicated = invocation.dedicated;
     let intent = material.intent.clone();
     let previous = material.previous;
     let affinity = material.affinity.clone();
@@ -653,12 +671,9 @@ pub async fn usage(
     if query.is_some() {
         return Err(ErrorCode::InvalidInput);
     }
-    if material.dedicated {
-        material.authenticate(&app, "discovery", 300).await?;
-    }
     let usage = app
         .store
-        .grant_usage(&material.digest, material.source)
+        .grant_usage(&material.digest, material.source, material.dedicated)
         .await?;
     app.waiting
         .throttle_subject("discovery", usage.grant_id, 300)

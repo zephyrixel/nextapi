@@ -113,6 +113,7 @@ impl PgStore {
 
 #[derive(sqlx::FromRow)]
 pub struct GrantUsage {
+    channel_supported: bool,
     pub rates: Vec<GrantRate>,
     pub tariff: serde_json::Value,
     pub price_factor: String,
@@ -131,9 +132,14 @@ pub type GrantLimit = (String, String, String, String, String, Option<Time>);
 impl PgStore {
     /// One snapshot for eligibility, today's settled charges and current
     /// limits. Never include a shared wallet, platform or account balance.
-    pub async fn grant_usage(&self, digest: &[u8], source: std::net::IpAddr) -> Result<GrantUsage> {
-        sqlx::query_as(
-            "WITH auth AS (SELECT * FROM active_grant($1,$2::text::inet)), rules AS (
+    pub async fn grant_usage(
+        &self,
+        digest: &[u8],
+        source: std::net::IpAddr,
+        dedicated: bool,
+    ) -> Result<GrantUsage> {
+        let usage: GrantUsage = sqlx::query_as(
+            "WITH auth AS (SELECT * FROM active_grant($1,$2::text::inet,$3)), rules AS (
                 SELECT h.*, CASE h.dimension WHEN '5h' THEN interval '5 hours'
                     WHEN 'day' THEN interval '24 hours' ELSE interval '168 hours' END AS span
                 FROM hard_limits h JOIN auth g ON h.scope_kind='invocation' AND h.scope_id=g.id
@@ -158,7 +164,7 @@ impl PgStore {
                         'start_minute',p.start_minute,'end_minute',p.end_minute,'factor',p.factor::text)
                         FROM tariff_periods p WHERE p.group_id=g.group_id AND p.revision=t.revision
                         ORDER BY p.layer,p.start_minute)) tariff,
-                g.id AS grant_id,now() AS as_of,date_trunc('day',now(),'UTC') AS since,
+                g.channel_supported,g.id AS grant_id,now() AS as_of,date_trunc('day',now(),'UTC') AS since,
                 totals.calls,totals.amount,coalesce(m.price_factor,1)::text price_factor,coalesce(m.rpm_override,m.rpm) rpm,
                 ARRAY(SELECT ROW(dimension,ceiling::text,used::text,held::text,
                     greatest(0,ceiling-used-held)::text,ends_at) FROM limits ORDER BY dimension) AS limits
@@ -170,9 +176,14 @@ impl PgStore {
         )
         .bind(digest)
         .bind(source.to_canonical().to_string())
+        .bind(dedicated)
         .fetch_optional(&self.ordinary)
         .await?
-        .ok_or(Error::Authentication)
+        .ok_or(Error::Authentication)?;
+        if !usage.channel_supported {
+            return Err(Error::Denied);
+        }
+        Ok(usage)
     }
 }
 

@@ -53,6 +53,8 @@ use utoipa::OpenApi;
     operations::reports,
     operations::subscribe,
     operations::test,
+    operations::backup_status,
+    operations::request_backup,
     operations::preview,
     operations::jobs,
     operations::clean,

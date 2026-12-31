@@ -1,4 +1,9 @@
 {
+  "oauthOnly": "仅使用 OAuth 授权账号",
+  "dedicated": "仅限 Antigravity 专用入口",
+  "privacy": "限制到已通过隐私审查的提供方",
+  "approved": "已批准的提供方名称",
+  "approvedHint": "用逗号分隔配置名称。启用限制且留空会拒绝所有提供方。",
   "title": "分组与路由",
   "group": "选择分组",
   "margin": "最低利润率（基点）",

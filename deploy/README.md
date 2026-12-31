@@ -25,3 +25,9 @@ deploy/install ./nextapi "$release_dir"
 ## 备份源
 
 以独立运维账号为每个来源配置 libpq 服务文件和私有备份目录。通过 `PGSERVICE` 选择已授权来源，分别运行 `python3 tools/backup.py --directory "$backup_dir" health` 和 `status`。前者检查本地工具、连接和安装记录，后者显示最近备份阶段。只有完成隔离恢复和账实核对的副本才能进入回退流程。健康检查无法证明具有完整导出权限，仍需执行 `create` 和 `verify` 演练。
+
+要启用[管理员备份面板](../docs/07-integrations.md#备份面板)，先应用迁移 0105。由部署方在选定来源的非特权账号下每分钟执行一次 `python3 tools/backup.py --directory "$backup_dir" poll`。每次检查工具和安装状态，向所连接的源库上报心跳，最多领取一项申请。除备份所需的读取权限，代理仅需在 `backup_agent` 表上读取、插入 `checked_at` 和更新 `checked_at`、`phase`、`finished_at`。只执行 `health` 或 `due` 不会上报或领取。
+
+- 每个来源固定使用一个私有目录。面板不能改变来源或目录，不能指定命令，也不能恢复、下载或删除副本。
+- 五分钟内未领取的申请和从申请起超过六小时仍在执行的任务，由下一次轮询标为失败。中断后先核对本地 `status` 和 `list`，确认是否已发布，再决定是否重新申请。工具不会重试已领取的任务。
+- `poll` 沿用 `create` 的目录锁、校验、隔离恢复和核账流程。转储排除代理心跳与待执行任务，保留审计记录。恢复到另一台主机后须重新配置运维端并上报。

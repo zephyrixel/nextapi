@@ -29,10 +29,17 @@ export default function Channel({ group }: { group: Schema['GroupView'] }) {
               const retry = Number(data.get('retry-' + cause))
               return public_status ? [{ cause, public_status, ...retry && [429,503].includes(public_status) && { retry_seconds: retry } }] : []
             })
-            return { path, header, body: { revision: plan.data.revision, min_margin_bps, buffer_bps, rules } }
+            return { path, header, body: { revision: plan.data.revision, min_margin_bps, buffer_bps, rules,
+              oauth_only: data.has('oauth_only'), antigravity_only: data.has('antigravity_only'),
+              privacy_providers: data.has('privacy') ? String(data.get('providers')).split(/[,\s]+/).filter(Boolean) : null,
+            } }
           }}>
           <Field label={t('margin')} control={<Input type="number" name="min_margin_bps" required min={0} max={10000} defaultValue={plan.data.min_margin_bps} />} />
           <Field label={t('buffer')} hint={t('hint')} control={<Input type="number" name="buffer_bps" required min={0} max={10000} defaultValue={plan.data.buffer_bps} />} />
+          <label><input type="checkbox" name="oauth_only" defaultChecked={plan.data.oauth_only} /> {t('oauthOnly')}</label>
+          <label><input type="checkbox" name="antigravity_only" defaultChecked={plan.data.antigravity_only} /> {t('dedicated')}</label>
+          <label><input type="checkbox" name="privacy" defaultChecked={plan.data.privacy_providers != null} /> {t('privacy')}</label>
+          <Field label={t('approved')} hint={t('approvedHint')} control={<Input name="providers" defaultValue={plan.data.privacy_providers?.join(', ')} />} />
           <ErrorRules rules={plan.data.rules} />
         </Command>}
       </Section>

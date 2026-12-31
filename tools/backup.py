@@ -120,9 +120,10 @@ def create(root, slot=None):
         write(status, dict(id=name, phase="dumping"))
         with tempfile.TemporaryDirectory(dir=root, prefix=".pending-") as tmp:
             staging = Path(tmp)
+            # Never replay a pending request or restore a live heartbeat on another host.
             dump = staging / "database.dump"
             run("pg_dump", "--no-password", "--format=custom", "--no-owner", "--no-acl",
-                "--no-tablespaces", "--file", dump)
+                "--no-tablespaces", "--exclude-table-data=public.backup_agent", "--file", dump)
             write(staging / "manifest.json", dict(id=name, bytes=dump.stat().st_size, sha256=checksum(dump),
                                                    archived=False, slot=slot))
             write(status, dict(id=name, phase="restoring"))
@@ -152,16 +153,48 @@ def due(root):
         remove(old)
 
 
+def source(sql):
+    return run("psql", "-XAtqw", "-v", "ON_ERROR_STOP=1", "-c", sql,
+               env=dict(os.environ, PGCONNECT_TIMEOUT="5")).strip()
+
+
+def health():
+    for tool in ("pg_dump", "pg_restore", "initdb", "pg_ctl"):
+        run(tool, "--version")
+    return int(source("SELECT max(version) FROM _sqlx_migrations WHERE EXISTS (SELECT FROM installation) "
+                      "HAVING bool_and(success)"))
+
+
+def poll(root):
+    health()
+    # Claim in one short transaction. Never hold a database lock during a dump.
+    # Expired or interrupted requests are terminal, including after a restore.
+    claimed = source("""
+        INSERT INTO backup_agent(checked_at) VALUES(now())
+        ON CONFLICT(singleton) DO UPDATE SET checked_at=excluded.checked_at;
+        UPDATE backup_agent SET phase='failed',finished_at=now()
+        WHERE (phase='queued' AND requested_at<=now()-interval '5 minutes')
+           OR (phase='running' AND requested_at<=now()-interval '6 hours');
+        UPDATE backup_agent SET phase='running' WHERE phase='queued' RETURNING request_id
+    """)
+    if not claimed:
+        return
+    request = int(claimed)
+    phase = "failed"
+    try:
+        create(root)
+        phase = "verified"
+    finally:
+        source(f"UPDATE backup_agent SET phase='{phase}',finished_at=now(),checked_at=now() "
+               f"WHERE request_id={request} AND phase='running'")
+
+
 def operate(root, args):
     if args.action == "health":
-        # Use the same libpq service and tools as a dump, without starting a backup.
-        for tool in ("pg_dump", "pg_restore", "initdb", "pg_ctl"):
-            run(tool, "--version")
-        version = run("psql", "-XAtqw", "-v", "ON_ERROR_STOP=1", "-c",
-                      "SELECT max(version) FROM _sqlx_migrations WHERE EXISTS (SELECT FROM installation) "
-                      "HAVING bool_and(success)", env=dict(os.environ, PGCONNECT_TIMEOUT="5")).strip()
-        print(json.dumps(dict(healthy=True, schema=int(version))))
+        print(json.dumps(dict(healthy=True, schema=health())))
         return
+    if args.action == "poll":
+        return poll(root)
     if args.action == "create":
         return create(root)
     if args.action == "plan":
@@ -204,7 +237,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("create", "due", "list", "status", "health"):
+    for action in ("create", "due", "list", "status", "health", "poll"):
         commands.add_parser(action)
     for action in ("verify", "archive", "delete", "export"):
         sub = commands.add_parser(action)

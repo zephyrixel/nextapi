@@ -52,7 +52,7 @@ async fn revalidate(
           JOIN memberships m ON m.user_id=u.id AND m.group_id=k.group_id
           JOIN groups g ON g.id=m.group_id
         WHERE k.id=$1 AND k.user_id=$2 AND k.group_id=$3 AND k.active AND k.revision=$4
-          AND u.enabled AND g.revision=$5
+          AND u.enabled AND g.revision=$5 AND ($13 OR NOT g.antigravity_only)
         FOR SHARE OF k,u,m,g,cfg
     )
     SELECT a.platform,tar.usage_only,tar.enforce_grant_window,tar.revision tariff_revision,CASE WHEN tar.enforce_grant_window THEN auth.window_id END window_id,auth.membership,auth.group_rpm,frozen.factor::text price_factor,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,
@@ -72,6 +72,7 @@ async fn revalidate(
         AND (newer.priority,-newer.id)<(p.priority,-p.id) AND starts_at<=now() AND ends_at>now())))")
         .bind(i.grant.get()).bind(i.user.get()).bind(i.group.get()).bind(i.revision)
         .bind(plan.route().revision).bind(account.get()).bind(plan.route().price_id.get()).bind(&plan.route().model).bind(retry).bind(catalog::price_dimension(&plan.route().dimension)?).bind(plan.authorization(account)).bind(i.id.get())
+        .bind(i.dedicated)
         .fetch_optional(&mut **tx).await?.ok_or(Error::Stale)?;
     checked.rate.factors.push(checked.price_factor.clone());
     Ok(checked)
@@ -135,21 +136,29 @@ impl PgStore {
         &self,
         digest: &[u8],
         source: std::net::IpAddr,
+        dedicated: bool,
     ) -> Result<Invocation> {
-        let (id, user, grant, group, revision): (i64, i64, i64, i64, i64) = sqlx::query_as(
-            "SELECT nextval('entity_id'),user_id,id,group_id,revision FROM active_grant($1,$2::text::inet)",
-        )
-        .bind(digest)
-        .bind(source.to_canonical().to_string())
-        .fetch_optional(&self.ordinary)
-        .await?
-        .ok_or(Error::Authentication)?;
+        let (id, user, grant, group, revision, supported): (i64, i64, i64, i64, i64, bool) =
+            sqlx::query_as(
+                "SELECT nextval('entity_id'),user_id,id,group_id,revision,channel_supported
+             FROM active_grant($1,$2::text::inet,$3)",
+            )
+            .bind(digest)
+            .bind(source.to_canonical().to_string())
+            .bind(dedicated)
+            .fetch_optional(&self.ordinary)
+            .await?
+            .ok_or(Error::Authentication)?;
+        if !supported {
+            return Err(Error::Denied);
+        }
         Ok(Invocation {
             id: CallId::try_from(id)?,
             user: UserId::try_from(user)?,
             grant: GrantId::try_from(grant)?,
             group: GroupId::try_from(group)?,
             revision,
+            dedicated,
         })
     }
 

@@ -17,6 +17,7 @@ pub fn routes() -> Router<Services> {
         .route("/admin/ops/policy", get(policy).put(update))
         .route("/admin/ops/log", get(level).put(set_level))
         .route("/admin/ops/reports", get(reports).put(subscribe).post(test))
+        .route("/admin/ops/backup", get(backup_status).post(request_backup))
         .route("/admin/ops/cleanup", get(jobs).post(clean))
         .route("/admin/ops/cleanup/preview", get(preview))
         .route("/admin/ops/cleanup/{id}", delete(cancel))
@@ -214,6 +215,33 @@ pub async fn test(
             .await?
             .to_string(),
     ))
+}
+
+#[utoipa::path(get,path="/api/v2/admin/ops/backup",operation_id="backupStatus",
+ responses((status=200,body=BackupStatus),(status="default",body=ErrorEnvelope)))]
+pub async fn backup_status(
+    State(app): State<Services>,
+    Admin(_): Admin,
+) -> Result<Json<BackupStatus>> {
+    Ok(Json(app.store.backup_status().await?))
+}
+
+// No client-supplied commands, source, paths or restore options.
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BackupRequest {}
+
+#[utoipa::path(post,path="/api/v2/admin/ops/backup",operation_id="requestBackup",params(("Idempotency-Key"=String,Header)),request_body=BackupRequest,
+ responses((status=202,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
+pub async fn request_backup(
+    State(app): State<Services>,
+    Admin(actor): Admin,
+    h: HeaderMap,
+    Json(body): Json<BackupRequest>,
+) -> Result<(StatusCode, Json<String>)> {
+    let cmd = command(actor.id, &h, "backup", None, &body)?;
+    let id = app.store.request_backup(cmd, actor.revision).await?;
+    Ok((StatusCode::ACCEPTED, Json(id.to_string())))
 }
 
 #[derive(Serialize, Deserialize, ToSchema, IntoParams)]

@@ -14,6 +14,7 @@ pub struct Invocation {
     pub id: CallId,
     pub user: UserId,
     pub grant: GrantId,
+    pub dedicated: bool,
     pub group: GroupId,
     pub revision: i64,
 }

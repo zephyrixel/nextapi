@@ -90,6 +90,15 @@ Gemini 原生目录使用 `GET /v1beta/models` 及同路径下的模型名。生
 
 `/keys` 的 `address_policy` 是最多 64 项的 IPv4 或 IPv6 主机或规范 CIDR 白名单，空数组允许所有来源。带主机位的网段会被拒绝。直连使用 TCP 对端，反代只认唯一可信对端覆盖的地址。每次请求和 WS 每轮都通过 PostgreSQL 实时过滤，修改策略会递增授权版本。Redis 只存限速计数及等待信号。按分钟另限每用户控制面 1200 次、重操作 60 次、密码尝试 20 次。每调用身份生成 3000 次、目录与用量合计 300 次、输入计数 60 次、WS 握手 60 次。
 
+### 分组分派与跨组回退
+
+管理员在 `/admin/channels` 选组，通过 `/api/v2/admin/groups/{id}/dispatch` 读取和按修订整体保存策略。变更随组修订生效。复制分组会保留分派限制，成员、调用授权、价格和账号需另行配置。
+
+- `oauth_only` 排除直连账号，共享账号视图按实际授权来源判定。`privacy_providers` 填已完成隐私审查的上游配置名，不能重复，最多 128 个。该字段须显式提供。关闭限制传 `null`，启用后留空表示全部拒绝。两项同时启用时必须同时满足。
+- `antigravity_only` 只允许 Antigravity 专用入口和该平台的候选。开启前应确认组内已配置对应平台或适配器。普通入口的目录、用量和调用均不可用。
+- 默认按当前授权固定分组。HTTP Chat、Messages 和 Responses 的无历史文本请求可显式附带一份备用授权。只有原组未声明所请求的模型或别名时才尝试一次，原组的显式模型与已配置的 `default` 映射均优先。备用授权须属于同一用户的另一组，重新检查来源、授权、入口、限额和价格，按实际使用的组记账。协议无效、历史引用、粘性约束、缺价、无候选和上游错误均不会触发换组。调用行为见 [boundaries](../tools/m1/boundaries.py)。
+- `rules` 配置可公开的失败原因映射。仅允许 422、429、502、503、504，429 和 503 可设置 1–3600 秒重试提示。移除条目后恢复默认映射。原始诊断不向调用者返回。
+
 ### 调用凭证自查
 
 GET `/v1/usage` 使用和推理相同的调用凭证，不接受查询参数。返回 UTC 当日按调用创建时间统计的已结算笔数和金额、统计起点、快照时间、当前个人倍率和当前凭证的限额。金额为 USD 十进制字符串。单独的总额度标记为 `charge`，其他周期为 `5h`、`day`、`week`，起止点按各规则锚点计算。每项分列上限、已用、冻结、剩余与结束时间。尚未产生调用的周期按零使用量计算，读取不产生调用、额度行或扣款。空列表表示没有凭证自身限额。共享钱包、订阅和平台约束仍会影响实际准入。
@@ -140,6 +149,12 @@ GET `/v1/usage` 使用和推理相同的调用凭证，不接受查询参数。�
 - 图片编辑使用 `POST /v1/images/edits`，PNG 图片字段最多 8 MiB。Responses 的图片工具限单一图片调用。批次取消和归档使用批次编号，单图下载使用实际完成项编号。仍在使用或有对象的存储配置不能退役。
 - 以非特权系统用户执行 `python3 tools/backup.py --directory <私有目录> <操作>`。源库使用 libpq 环境或服务文件，PostgreSQL 工具须在 PATH 内。用 `create` 立即备份，或以 `plan --at HH:MM --zone UTC --keep 7` 写入计划，由部署环境定期执行 `due`。用 `status`、`list` 查看状态和清单，`verify <编号>` 校验并在隔离实例恢复，`archive <编号>` 保护副本，`export <编号> <新目录>` 导出，`delete <编号>` 删除。发布前核对钱包、额度窗口和已完成图片的结算及产物。须另行保管配置和解密材料。
 
+### 备份面板
+
+管理员从 `/admin/ops` 的「维护任务 → 数据库备份」查看最近检查、面板申请编号、阶段和时间。GET `/api/v2/admin/ops/backup` 读取状态，POST 到同一路径提交空对象，受理后返回 202 和任务编号。只允许站点管理员操作。重复提交同一操作返回原编号，代理未在五分钟内上报或已有未完成任务时，新申请返回 409。受理后刷新查看结果，等待恢复核验通过后再使用副本。
+
+代理部署需单独启用 [备份源和任务领取](../deploy/README.md#备份源)。面板仅显示本机安装对应来源的面板任务。原有定时备份、手工备份和副本管理仍使用运维工具。
+
 ## 回归
 
 安装 Rust、Bun、Playwright Chromium、PostgreSQL、Redis，Python 依赖见 [requirements.txt](../tools/m0/requirements.txt)，需 aiohttp、psycopg 和 cryptography。设置 `PG_BIN` 为 PostgreSQL 可执行目录、`REDIS_BIN` 为 Redis 服务端路径，使用可启动本地临时进程的环境。脚本创建隔离库，不读取线上业务数据。
@@ -163,7 +178,7 @@ python3 tools/m0/postgres.py
   bun run measure production
 )
 cargo build --locked -p nextapi --features embed-web
-for suite in integrations members p1 continuity inference backup workspace browser p2 adaptation; do
+for suite in integrations members p1 continuity inference boundaries backup workspace browser p2 adaptation; do
   python3 "tools/m1/$suite.py" || exit 1
 done
 ```

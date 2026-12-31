@@ -772,6 +772,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/admin/ops/backup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["backupStatus"];
+        put?: never;
+        post: operations["requestBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/admin/ops/cleanup": {
         parameters: {
             query?: never;
@@ -2541,6 +2557,15 @@ export interface components {
             /** Format: int64 */
             unknown: number;
         };
+        BackupRequest: Record<string, never>;
+        BackupStatus: {
+            checked_at?: string | null;
+            finished_at?: string | null;
+            online: boolean;
+            phase: string;
+            request_id?: string | null;
+            requested_at?: string | null;
+        };
         BalanceCheck: {
             booked: string;
             currency: string;
@@ -2751,10 +2776,13 @@ export interface components {
             stages: components["schemas"]["Stage"][];
         };
         DispatchView: {
+            antigravity_only: boolean;
             /** Format: int32 */
             buffer_bps: number;
             /** Format: int32 */
             min_margin_bps: number;
+            oauth_only: boolean;
+            privacy_providers: string[] | null;
             revision: string;
             rules: components["schemas"]["ErrorRule"][];
         };
@@ -6181,6 +6209,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Reference"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    backupStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupStatus"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    requestBackup: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string;
                 };
             };
             default: {

@@ -1,4 +1,9 @@
 {
+  "oauthOnly": "Require OAuth accounts",
+  "dedicated": "Require the dedicated Antigravity endpoint",
+  "privacy": "Restrict routing to privacy-approved providers",
+  "approved": "Approved provider names",
+  "approvedHint": "Separate configured names with commas. An empty list blocks all providers when restricted.",
   "title": "Groups and routing",
   "group": "Select a group",
   "margin": "Minimum margin (bps)",

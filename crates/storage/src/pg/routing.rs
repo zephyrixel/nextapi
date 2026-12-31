@@ -52,6 +52,18 @@ pub struct Defaults {
 }
 
 impl PgStore {
+    /// Only an undeclared alias may use a second, independently authorized group.
+    /// Missing prices, pauses, policy denials and provider failures stay terminal.
+    pub async fn declares_model(&self, group: i64, model: &str) -> Result<bool> {
+        Ok(
+            sqlx::query_scalar("SELECT declared_model($1,$2,'total_tokens') IS NOT NULL")
+                .bind(group)
+                .bind(model)
+                .fetch_one(&self.ordinary)
+                .await?,
+        )
+    }
+
     pub async fn routing_defaults(&self) -> Result<Value> {
         Ok(sqlx::query_scalar("SELECT jsonb_build_object('revision',revision::text,'group_id',group_id::text,'fallback_model',fallback_model) FROM routing_defaults")
             .fetch_one(&self.ordinary).await?)
@@ -127,8 +139,8 @@ impl PgStore {
         let mut w = self.begin_admin(cmd, actor).await?;
         if w.fresh {
             // No memberships, grants, prices or upstream accounts follow a copy.
-            sqlx::query("INSERT INTO groups(id,name,sort_order,min_margin_bps,buffer_bps,composite,route_rules)
-                SELECT $1,$2,sort_order,min_margin_bps,buffer_bps,composite,route_rules FROM groups WHERE id=$3 AND revision=$4 FOR SHARE RETURNING id")
+            sqlx::query("INSERT INTO groups(id,name,sort_order,min_margin_bps,buffer_bps,composite,route_rules,oauth_only,privacy_providers,antigravity_only)
+                SELECT $1,$2,sort_order,min_margin_bps,buffer_bps,composite,route_rules,oauth_only,privacy_providers,antigravity_only FROM groups WHERE id=$3 AND revision=$4 FOR SHARE RETURNING id")
               .bind(w.id).bind(name).bind(source).bind(revision).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
             sqlx::query("INSERT INTO channels SELECT $1,platform FROM channels WHERE group_id=$2")
                 .bind(w.id)

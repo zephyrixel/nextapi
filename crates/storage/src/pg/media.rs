@@ -245,6 +245,7 @@ impl PgStore {
             user: user.try_into()?,
             group: group.try_into()?,
             grant: grant.try_into()?,
+            dedicated: false,
             revision,
         })
     }

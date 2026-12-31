@@ -60,9 +60,20 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         .execute(&db)
         .await?;
     let identity = store
-        .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into())
+        .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
         .await?;
     let stale = store.plan(identity, "chat".into(), false, 30).await?;
+    // Invalidate eligibility after planning, even without a group revision change.
+    sqlx::query("UPDATE groups SET privacy_providers='{}' WHERE id=10")
+        .execute(&db)
+        .await?;
+    assert!(matches!(
+        store.admit(&stale, None, None).await,
+        Err(storage::StorageError::Stale)
+    ));
+    sqlx::query("UPDATE groups SET privacy_providers=NULL WHERE id=10")
+        .execute(&db)
+        .await?;
     let mut writer = db.begin().await?;
     sqlx::query("UPDATE accounts SET cost_multiplier=1 WHERE id=13")
         .execute(&mut *writer)
@@ -88,7 +99,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         let store = store.clone();
         starts.spawn(async move {
             let identity = store
-                .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into())
+                .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
                 .await?;
             let plan = store.plan(identity, "chat".into(), false, 30).await?;
             store.admit(&plan, None, None).await
@@ -269,7 +280,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     }
 
     let identity = store
-        .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into())
+        .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
         .await?;
     let plan = store.plan(identity, "chat".into(), false, 30).await?;
     let Start::Granted(permit) = store.admit(&plan, None, None).await? else {
@@ -297,7 +308,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     let pending = store
         .plan(
             store
-                .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into())
+                .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
                 .await?,
             "chat".into(),
             false,
@@ -335,7 +346,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     .execute(&db)
     .await?;
     let invocation = store
-        .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into())
+        .authenticate(&material, std::net::Ipv4Addr::LOCALHOST.into(), false)
         .await?;
     let plan = store
         .plan(invocation.clone(), "chat".into(), false, 24)

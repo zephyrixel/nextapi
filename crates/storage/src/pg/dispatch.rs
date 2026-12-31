@@ -20,6 +20,9 @@ impl catalog::Catalog {
 
 #[derive(sqlx::FromRow)]
 pub struct DispatchPolicy {
+    pub oauth_only: bool,
+    pub privacy_providers: Option<Vec<String>>,
+    pub antigravity_only: bool,
     pub min_margin_bps: i32,
     pub buffer_bps: i32,
     pub revision: i64,
@@ -34,7 +37,7 @@ impl PgStore {
     }
     pub async fn dispatch_policy(&self, group: i64) -> Result<DispatchPolicy> {
         Ok(
-            sqlx::query_as("SELECT min_margin_bps,buffer_bps,revision FROM groups WHERE id=$1")
+            sqlx::query_as("SELECT oauth_only,privacy_providers,antigravity_only,min_margin_bps,buffer_bps,revision FROM groups WHERE id=$1")
                 .bind(group)
                 .fetch_one(&self.ordinary)
                 .await?,
@@ -49,8 +52,9 @@ impl PgStore {
     ) -> Result<()> {
         let mut w = self.begin_admin(cmd, admin_revision).await?;
         if w.fresh {
-            sqlx::query("UPDATE groups SET min_margin_bps=$2,buffer_bps=$3,revision=revision+1 WHERE id=$1 AND revision=$4 RETURNING id")
+            sqlx::query("UPDATE groups SET min_margin_bps=$2,buffer_bps=$3,oauth_only=$5,privacy_providers=$6,antigravity_only=$7,revision=revision+1 WHERE id=$1 AND revision=$4 RETURNING id")
                 .bind(w.id).bind(policy.min_margin_bps).bind(policy.buffer_bps).bind(policy.revision)
+                .bind(policy.oauth_only).bind(policy.privacy_providers).bind(policy.antigravity_only)
                 .fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
             sqlx::query("DELETE FROM error_rules WHERE group_id=$1")
                 .bind(w.id)

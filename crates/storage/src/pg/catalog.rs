@@ -509,9 +509,7 @@ impl PgStore {
             JOIN account_groups ag ON ag.group_id=g.id JOIN accounts a ON a.id=ag.account_id
             JOIN capacity c ON c.kind='account' AND c.resource_id=coalesce(a.parent_id,a.id)
             LEFT JOIN inference_routes ia ON ia.id=a.id AND ia.group_id=g.id AND ia.model=r.model
-            WHERE g.id=$1 AND r.model=CASE WHEN $2='default' AND $4='total_tokens'
-             AND NOT EXISTS(SELECT FROM routes WHERE group_id=$1 AND model=$2)
-             THEN (SELECT fallback_model FROM routing_defaults WHERE group_id=$1) ELSE $2 END").bind(group).bind(model).bind(at).bind(price_dimension(&dimension)?).fetch_all(&self.ordinary).await?;
+            WHERE g.id=$1 AND r.model=declared_model($1,$2,$4)").bind(group).bind(model).bind(at).bind(price_dimension(&dimension)?).fetch_all(&self.ordinary).await?;
         let info = rows.first().ok_or(Error::Denied)?;
         let mut costs = std::collections::BTreeMap::new();
         let mut authorizations = std::collections::BTreeMap::new();

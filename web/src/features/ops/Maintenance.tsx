@@ -4,17 +4,22 @@ import type { Schema } from '@/api/http'
 import { Button } from '@/shared/ui/Button'
 import { Field } from '@/shared/ui/Field'
 import { Input } from '@/shared/ui/primitives/input'
-import { Choices, Clock, Command, Details, ReadState, Records, Section, useResource } from './admin'
+import { Choices, Clock, Command, Details, ReadState, Records, Section, useMember, useResource } from './admin'
 
 export default function Maintenance() {
   const { t } = useTranslation('ops')
+  const { admin } = useMember()
   const [tab, setTab] = useState('policy')
   const [level, setLevel] = useState('')
   const policy = useResource('opsPolicy', {}, tab === 'policy')
   const log = useResource('logLevel', {}, tab === 'log')
   const tasks = useResource('cleanupTasks', {}, tab === 'cleanup')
   return <Section title={t('maintenance')}>
-    <Choices label={t('maintenance')} value={tab} onChange={setTab} options={[['policy', t('policy')], ['log', t('log')], ['cleanup', t('cleanup')]]} />
+    <Choices label={t('maintenance')} value={tab} onChange={setTab} options={[
+      ['policy', t('policy')], ['log', t('log')], ['cleanup', t('cleanup')],
+      ...admin ? [['backup', t('backup')] as const] : [],
+    ]} />
+    {admin && tab === 'backup' && <Backup />}
     {tab === 'policy' && <>
       <ReadState query={policy} />
       {policy.data && <Policy key={policy.data.revision} policy={policy.data} />}
@@ -89,6 +94,32 @@ function CleanupPreview() {
       <Command key={cutoff} op="cleanupUsage" action="operations" danger label={t('startCleanup')}
         confirm={t('cleanupConfirm', { cutoff })} invalidate={['cleanupTasks', 'previewCleanup']}
         params={(_, header) => ({ header, body: { cutoff } })} />
+    </>}
+  </>
+}
+
+function Backup() {
+  const { t } = useTranslation('ops')
+  const status = useResource('backupStatus', {})
+  const data = status.data
+  return <>
+    <ReadState query={status} />
+    <Button label={t('refresh')} intent="secondary" className="justify-self-start" busy={status.isFetching}
+      onClick={() => void status.refetch()} />
+    {data && <>
+      <Details items={[
+        [t('backupAgent'), t(data.online ? 'backupOnline' : 'backupOffline')],
+        [t('backupChecked'), <Clock value={data.checked_at} />],
+        [t('backupTask'), data.request_id ?? '—'],
+        [t('backupState'), t('backupPhase.' + data.phase)],
+        [t('backupRequested'), <Clock value={data.requested_at} />],
+        [t('backupFinished'), <Clock value={data.finished_at} />],
+      ]} />
+      <p className="text-sm text-muted-foreground">{t('backupHint')}</p>
+      <Command op="requestBackup" action="backup" label={t('backupRequest')} invalidate={['backupStatus']}
+        disabled={!data.online || ['queued', 'running'].includes(data.phase)} repeatable
+        confirm={t('backupConfirm')} successLabel={t('backupAccepted')}
+        params={(_, header) => ({ header, body: {} })} />
     </>}
   </>
 }
