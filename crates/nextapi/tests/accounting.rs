@@ -3,7 +3,7 @@ use gateway::chat::{Finish, Lease, Proof, ServiceTier, Start, Usage};
 use serde_json::{Value, json};
 use sqlx::{ConnectOptions, PgPool, postgres::PgConnectOptions};
 use std::net::Ipv4Addr;
-use storage::{PgStorage, PgStore, StorageError, pg::Command};
+use storage::{PgRecovery, PgReview, PgSettlement, PgStorage, PgStore, StorageError, pg::Command};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -123,14 +123,23 @@ fn check(actual: &Value, funding: Funding, settled: bool) {
     assert_eq!(actual.as_object().unwrap().len(), tables.len());
 }
 
-async fn admit(admin: &PgPool, funding: Funding, start: i64) -> Result<(PgPool, PgStore, Lease)> {
+async fn admit(
+    admin: &PgPool,
+    funding: Funding,
+    start: i64,
+) -> Result<(PgPool, PgStore, PgSettlement, PgReview, PgRecovery, Lease)> {
     let name = format!("accounting_{funding:?}_{start}").to_lowercase();
     sqlx::query(&format!("CREATE DATABASE {name} TEMPLATE template0"))
         .execute(admin)
         .await?;
     let options = admin.connect_options().as_ref().clone().database(&name);
     let PgStorage {
-        store, admission, ..
+        store,
+        admission,
+        settlement,
+        review,
+        recovery,
+        ..
     } = PgStorage::connect(options.to_url_lossy().as_str()).await?;
     store.migrate().await?;
     let db = PgPool::connect_with(options).await?;
@@ -167,11 +176,11 @@ async fn admit(admin: &PgPool, funding: Funding, start: i64) -> Result<(PgPool, 
     let Start::Granted(permit) = admission.admit(plan.attempt(None), None).await? else {
         panic!("{funding:?} admission was not granted");
     };
-    Ok((db, store, permit.lease()))
+    Ok((db, store, settlement, review, recovery, permit.lease()))
 }
 
 async fn replay(admin: &PgPool, funding: Funding, start: i64) -> Result<[Value; 2]> {
-    let (db, store, lease) = admit(admin, funding, start).await?;
+    let (db, _store, settlement, _review, _recovery, lease) = admit(admin, funding, start).await?;
     let call = lease.call.get();
     let admitted = snapshot(&db, call).await?;
     check(&admitted, funding, false);
@@ -187,16 +196,16 @@ async fn replay(admin: &PgPool, funding: Funding, start: i64) -> Result<[Value; 
         proof: Proof::Complete(usage),
         cause: "complete",
     };
-    store.finish_native(finish(usage), None, None).await?;
+    settlement.finish_native(finish(usage), None, None).await?;
     let settled = snapshot(&db, call).await?;
     check(&settled, funding, true);
-    store.finish_native(finish(usage), None, None).await?;
+    settlement.finish_native(finish(usage), None, None).await?;
     let changed = Usage {
         cached_input: Some(1),
         ..usage
     };
     assert!(matches!(
-        store.finish_native(finish(changed), None, None).await,
+        settlement.finish_native(finish(changed), None, None).await,
         Err(StorageError::Conflict)
     ));
     assert_eq!(
@@ -210,14 +219,18 @@ async fn replay(admin: &PgPool, funding: Funding, start: i64) -> Result<[Value; 
 /// Recovery can release an expired hold without resolving liability.
 /// A later adjudication must use the original lines and frozen multipliers.
 async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
-    let (db, store, lease) = admit(admin, funding, 300).await?;
+    let (db, _store, settlement, review, recovery, lease) = admit(admin, funding, 300).await?;
     let call = lease.call.get();
-    store
-        .finish(Finish {
-            lease,
-            proof: Proof::Unknown,
-            cause: "uncertain",
-        })
+    settlement
+        .finish_native(
+            Finish {
+                lease,
+                proof: Proof::Unknown,
+                cause: "uncertain",
+            },
+            None,
+            None,
+        )
         .await?;
     sqlx::raw_sql(
         "UPDATE holds SET release_by=now();
@@ -226,8 +239,8 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
     )
     .execute(&db)
     .await?;
-    store.recover(call).await?;
-    store.recover(call).await?;
+    recovery.recover(call).await?;
+    recovery.recover(call).await?;
     let pending = snapshot(&db, call).await?;
     assert_eq!(pending["wallets"], json!([[true, "USD", "100", "0"]]));
     assert_eq!(pending["calls"][0]["state"], "review");
@@ -254,7 +267,7 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
         cache_written: None,
         tier: None,
     });
-    let resolve = || store.resolve(command("late decision"), 1, proof, "verified".into());
+    let resolve = || review.resolve(command("late decision"), 1, proof, "verified".into());
 
     // Fail after finalizing the funds. The command and all postings roll back.
     sqlx::query("ALTER TABLE outbox ADD CONSTRAINT reject_event CHECK (kind<>'settled')")
@@ -309,7 +322,7 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
     }
     assert_eq!(resolve().await?, None);
     assert!(matches!(
-        store
+        review
             .resolve(
                 command("new decision"),
                 1,
@@ -319,7 +332,7 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
             .await,
         Err(StorageError::Conflict)
     ));
-    store.recover(call).await?;
+    recovery.recover(call).await?;
     assert_eq!(snapshot(&db, call).await?, settled);
     let windows: Vec<(String, String)> = sqlx::query_as(
         "SELECT w.scope_kind,trim_scale(e.charge)::text FROM window_entries e

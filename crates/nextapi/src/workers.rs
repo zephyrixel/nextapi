@@ -14,7 +14,7 @@ pub async fn serve(app: Services, listener: TcpListener) -> Result<(), &'static 
     let cancel = app.shutdown.clone();
     let worker = app.clone();
     let recovery = tokio::spawn(async move {
-        if worker.store.supervise().await.is_err() {
+        if worker.recovery.supervise().await.is_err() {
             eprintln!("recovery disconnected");
             worker.shutdown.cancel()
         }
@@ -91,7 +91,7 @@ pub async fn serve(app: Services, listener: TcpListener) -> Result<(), &'static 
     }
     recovery.abort();
     let _ = recovery.await;
-    if let Ok(Ok(pending)) = timeout(Duration::from_secs(2), app.store.pending()).await {
+    if let Ok(Ok(pending)) = timeout(Duration::from_secs(2), app.recovery.pending()).await {
         eprintln!("pending calls {pending}")
     }
     result.map_err(|_| "server failed")

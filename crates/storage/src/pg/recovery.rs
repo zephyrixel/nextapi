@@ -2,7 +2,7 @@ use super::*;
 use sqlx::postgres::PgListener;
 use std::time::Duration;
 
-impl PgStore {
+impl PgRecovery {
     /// Subscribe before taking the initial snapshot, then sleep until the
     /// earliest known outstanding deadline or a newly committed intent.
     pub async fn supervise(&self) -> Result<()> {
@@ -69,7 +69,7 @@ impl PgStore {
         Ok(sqlx::query_scalar(
             "SELECT count(*) FROM calls WHERE state IN ('running','waiting','review')",
         )
-        .fetch_one(&self.ordinary)
+        .fetch_one(&self.recovery)
         .await?)
     }
 }

@@ -136,7 +136,7 @@ async fn exchange(
     };
     let mut history =
         (format == Format::Live && !chat.tools.is_empty()).then(|| chat.messages.clone());
-    let (_, mut rx) = invoke(
+    let (_, mut rx) = start_invocation(
         app,
         material,
         material.authenticate(app, "inference", 3000).await?,

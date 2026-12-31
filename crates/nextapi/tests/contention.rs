@@ -19,6 +19,9 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         leases,
         output_binding,
         hold_changes,
+        settlement,
+        review,
+        recovery,
         ..
     } = PgStorage::connect(&endpoint).await?;
     let store = Arc::new(store);
@@ -281,7 +284,9 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     };
     for proof in [Proof::NotSent, Proof::Rejected] {
         assert!(matches!(
-            store.finish(Finish { proof, ..cmd }).await,
+            settlement
+                .finish_native(Finish { proof, ..cmd }, None, None)
+                .await,
             Err(StorageError::Conflict)
         ));
     }
@@ -304,14 +309,14 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
             ..cmd
         };
         assert!(matches!(
-            store.finish(invalid).await,
+            settlement.finish_native(invalid, None, None).await,
             Err(StorageError::Conflict)
         ));
     }
     sqlx::raw_sql("ALTER TABLE entries ADD CONSTRAINT force_rollback CHECK(false)")
         .execute(&db)
         .await?;
-    assert!(store.finish(cmd).await.is_err());
+    assert!(settlement.finish_native(cmd, None, None).await.is_err());
     let check = "SELECT booked::int,held::int,(SELECT count(*) FROM entries),(SELECT count(*) FROM slot) FROM wallets";
     let facts = || sqlx::query_as::<_, (i32, i32, i64, i64)>(check).fetch_one(&db);
     assert_eq!(facts().await?, (100, 36, 0, 2));
@@ -320,8 +325,8 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         .await?;
     let mut finishes = JoinSet::new();
     for _ in 0..16 {
-        let store = store.clone();
-        finishes.spawn(async move { store.finish(cmd).await });
+        let settlement = settlement.clone();
+        finishes.spawn(async move { settlement.finish_native(cmd, None, None).await });
     }
     // Either the last checkpoint and its extension commit together, or
     // settlement fences both. In either order the final debit is exactly 18.
@@ -361,17 +366,21 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         (10, None, Some(3)),
     ] {
         assert!(matches!(
-            store
-                .finish(Finish {
-                    proof: Proof::Complete(Usage {
-                        cache_written: None,
-                        cached_input,
-                        tier,
-                        total: 18,
-                        input: Some(input)
-                    }),
-                    ..cmd
-                })
+            settlement
+                .finish_native(
+                    Finish {
+                        proof: Proof::Complete(Usage {
+                            cache_written: None,
+                            cached_input,
+                            tier,
+                            total: 18,
+                            input: Some(input)
+                        }),
+                        ..cmd
+                    },
+                    None,
+                    None
+                )
                 .await,
             Err(StorageError::Conflict)
         ));
@@ -404,19 +413,23 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         leases.renew(lease).await,
         Err(StorageError::Stale)
     ));
-    store.recover(lease.call.get()).await?;
+    recovery.recover(lease.call.get()).await?;
     let unknown = Finish {
         lease,
         proof: Proof::Unknown,
         cause: "lease_expired",
     };
-    store.finish(unknown).await?;
+    settlement.finish_native(unknown, None, None).await?;
     assert!(matches!(
-        store
-            .finish(Finish {
-                proof: Proof::Rejected,
-                ..unknown
-            })
+        settlement
+            .finish_native(
+                Finish {
+                    proof: Proof::Rejected,
+                    ..unknown
+                },
+                None,
+                None
+            )
             .await,
         Err(StorageError::Conflict)
     ));
@@ -424,7 +437,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     sqlx::query("UPDATE holds SET release_by=now() WHERE active")
         .execute(&db)
         .await?;
-    store.recover(lease.call.get()).await?;
+    recovery.recover(lease.call.get()).await?;
     assert_eq!(facts().await?, (82, 0, 1, 0));
     assert_eq!(limits().await?, (3, 0, 54));
     assert!(hold_changes.extend_hold(lease, 42, None).await.is_err());
@@ -444,7 +457,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         admission.admit(pending.attempt(None), None).await,
         Err(StorageError::Denied)
     ));
-    store
+    review
         .resolve(
             storage::pg::Command {
                 actor: plan.invocation().user.get(),
@@ -459,14 +472,18 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         )
         .await?;
 
-    store
-        .finish(Finish {
-            proof: Proof::Rejected,
-            ..unknown
-        })
+    settlement
+        .finish_native(
+            Finish {
+                proof: Proof::Rejected,
+                ..unknown
+            },
+            None,
+            None,
+        )
         .await?;
     assert!(matches!(
-        store.finish(unknown).await,
+        settlement.finish_native(unknown, None, None).await,
         Err(StorageError::Conflict)
     ));
     assert_eq!(facts().await?, (82, 0, 1, 0));
@@ -543,12 +560,16 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     .await?;
     assert!(waiting);
     leases.renew(first.lease()).await?;
-    store
-        .finish(Finish {
-            lease: busy.lease(),
-            proof: Proof::NotSent,
-            cause: "cancel",
-        })
+    settlement
+        .finish_native(
+            Finish {
+                lease: busy.lease(),
+                proof: Proof::NotSent,
+                cause: "cancel",
+            },
+            None,
+            None,
+        )
         .await?;
     let Start::Granted(second) = admission
         .admit(retry.attempt(Some(first.lease())), None)
@@ -563,11 +584,15 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         Err(StorageError::Missing)
     ));
     assert!(matches!(
-        store
-            .finish(Finish {
-                lease: first.lease(),
-                ..cmd
-            })
+        settlement
+            .finish_native(
+                Finish {
+                    lease: first.lease(),
+                    ..cmd
+                },
+                None,
+                None
+            )
             .await,
         Err(StorageError::Stale)
     ));
@@ -581,18 +606,22 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         Err(StorageError::Stale)
     ));
     bind_once(&db, &output_binding, first.lease(), second.lease()).await?;
-    store
-        .finish(Finish {
-            lease: second.lease(),
-            proof: Proof::Complete(Usage {
-                cache_written: None,
-                cached_input: None,
-                tier: None,
-                total: 12,
-                input: None,
-            }),
-            cause: "metered",
-        })
+    settlement
+        .finish_native(
+            Finish {
+                lease: second.lease(),
+                proof: Proof::Complete(Usage {
+                    cache_written: None,
+                    cached_input: None,
+                    tier: None,
+                    total: 12,
+                    input: None,
+                }),
+                cause: "metered",
+            },
+            None,
+            None,
+        )
         .await?;
     let owner = store.login("owner").await?;
     let actor = store

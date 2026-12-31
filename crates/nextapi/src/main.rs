@@ -8,12 +8,16 @@ mod integrations;
 mod mail;
 mod media;
 mod operations;
+mod routing;
 mod workers;
 
 use std::sync::Arc;
 #[cfg(feature = "fixtures")]
 use storage::PgHoldChanges;
-use storage::{PgAdmission, PgImageStores, PgLeases, PgOutputBinding, PgStore, RedisWaitRoom};
+use storage::{
+    PgAdmission, PgImageStores, PgLeases, PgOutputBinding, PgRecovery, PgReview, PgSettlement,
+    PgStore, RedisWaitRoom,
+};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 type Services = Arc<Application>;
@@ -43,6 +47,9 @@ pub struct Application {
     admission: PgAdmission,
     leases: PgLeases,
     output_binding: PgOutputBinding,
+    settlement: PgSettlement,
+    review: PgReview,
+    recovery: PgRecovery,
     #[cfg(feature = "fixtures")]
     hold_changes: PgHoldChanges,
     waiting: RedisWaitRoom,

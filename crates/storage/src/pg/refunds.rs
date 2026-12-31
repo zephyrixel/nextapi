@@ -131,72 +131,78 @@ impl PgStore {
         }
         w.commit().await
     }
+}
 
-    /// Both replicas can observe the same result. Serialize on the order,
-    /// then read the outstanding request in a new snapshot.
+impl PgRecovery {
     pub(super) async fn recover_refund(&self, action: i64) -> Result<()> {
-        let mut tx = self.recovery.begin().await?;
-        let user: i64 = sqlx::query_scalar(
-            "SELECT owner_id FROM orders
+        recover_refund(&self.recovery, action).await
+    }
+}
+
+/// Both replicas can observe the same result. Serialize on the order, then
+/// read the outstanding request in a new snapshot.
+pub(super) async fn recover_refund(pool: &PgPool, action: i64) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let user: i64 = sqlx::query_scalar(
+        "SELECT owner_id FROM orders
             WHERE id=(SELECT order_id FROM refunds WHERE action_id=$1) FOR UPDATE",
-        )
-        .bind(action)
-        .fetch_one(&mut *tx)
-        .await?;
-        let pending:Option<(i64,i64,Option<bool>)>=sqlx::query_as(
+    )
+    .bind(action)
+    .fetch_one(&mut *tx)
+    .await?;
+    let pending:Option<(i64,i64,Option<bool>)>=sqlx::query_as(
             "SELECT r.id,r.minor_units,s.returned FROM refunds r
              LEFT JOIN refund_results s USING(action_id)
              WHERE r.action_id=$1 AND r.settlement_id IS NULL AND r.declined_at IS NULL FOR UPDATE OF r")
             .bind(action).fetch_optional(&mut *tx).await?;
-        let Some((request, minor, returned)) = pending else {
-            return Ok(());
-        };
-        let Some(returned) = returned else {
-            sqlx::query(
-                "UPDATE work SET status='review' WHERE action_kind='refund'
+    let Some((request, minor, returned)) = pending else {
+        return Ok(());
+    };
+    let Some(returned) = returned else {
+        sqlx::query(
+            "UPDATE work SET status='review' WHERE action_kind='refund'
                 AND business_id=$1 AND status='uncertain' AND available_at<=clock_timestamp()",
-            )
-            .bind(action)
+        )
+        .bind(action)
+        .execute(&mut *tx)
+        .await?;
+        return tx.commit().await.map_err(|_| Error::CommitUnknown);
+    };
+    sqlx::query("UPDATE wallets SET held=held-$2::bigint/100::numeric WHERE owner_id=$1")
+        .bind(user)
+        .bind(minor)
+        .execute(&mut *tx)
+        .await?;
+    if returned {
+        let currency = Currency::parse("USD").map_err(|_| Error::Invalid)?;
+        let change = Amount::from_atoms(currency, -i128::from(minor) * 1_000_000)
+            .map_err(|_| Error::Invalid)?;
+        let settlement =
+            ledger::post(&mut tx, user, "refund", request, "principal", &change).await?;
+        affiliates::reverse(&mut tx, request, minor).await?;
+        sqlx::query("UPDATE refunds SET approved_at=now(),settlement_id=$2 WHERE id=$1")
+            .bind(request)
+            .bind(settlement)
             .execute(&mut *tx)
             .await?;
-            return tx.commit().await.map_err(|_| Error::CommitUnknown);
-        };
-        sqlx::query("UPDATE wallets SET held=held-$2::bigint/100::numeric WHERE owner_id=$1")
-            .bind(user)
-            .bind(minor)
+    } else {
+        sqlx::query("UPDATE refunds SET declined_at=now() WHERE id=$1")
+            .bind(request)
             .execute(&mut *tx)
             .await?;
-        if returned {
-            let currency = Currency::parse("USD").map_err(|_| Error::Invalid)?;
-            let change = Amount::from_atoms(currency, -i128::from(minor) * 1_000_000)
-                .map_err(|_| Error::Invalid)?;
-            let settlement =
-                ledger::post(&mut tx, user, "refund", request, "principal", &change).await?;
-            affiliates::reverse(&mut tx, request, minor).await?;
-            sqlx::query("UPDATE refunds SET approved_at=now(),settlement_id=$2 WHERE id=$1")
-                .bind(request)
-                .bind(settlement)
-                .execute(&mut *tx)
-                .await?;
-        } else {
-            sqlx::query("UPDATE refunds SET declined_at=now() WHERE id=$1")
-                .bind(request)
-                .execute(&mut *tx)
-                .await?;
-        }
-        sqlx::query("DELETE FROM work WHERE action_kind='refund' AND business_id=$1")
-            .bind(action)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("INSERT INTO outbox(source,kind) VALUES($1,$2)")
-            .bind(action)
-            .bind(if returned {
-                "refunded"
-            } else {
-                "refund_declined"
-            })
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await.map_err(|_| Error::CommitUnknown)
     }
+    sqlx::query("DELETE FROM work WHERE action_kind='refund' AND business_id=$1")
+        .bind(action)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO outbox(source,kind) VALUES($1,$2)")
+        .bind(action)
+        .bind(if returned {
+            "refunded"
+        } else {
+            "refund_declined"
+        })
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await.map_err(|_| Error::CommitUnknown)
 }

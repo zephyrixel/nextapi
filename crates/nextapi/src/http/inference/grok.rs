@@ -133,7 +133,7 @@ pub async fn voice(
         let _pending=pending;
         let (tx,rx)=mpsc::channel(8);
         let input=Action::new(Kind::Realtime,model,json!({})).input();
-        let Ok((_,mut replies))=invoke(&app,&material,invocation,input,false,None,Some(rx)).await else{return};
+        let Ok((_,mut replies))=start_invocation(&app,&material,invocation,input,false,None,Some(rx)).await else{return};
         loop {
             tokio::select! {
                 received=socket.recv()=>match received{

@@ -222,7 +222,7 @@ impl PgStore {
         .bind(returned)
         .execute(&self.callback)
         .await?;
-        self.recover_refund(action).await
+        super::refunds::recover_refund(&self.recovery, action).await
     }
 }
 

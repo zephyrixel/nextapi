@@ -1,8 +1,16 @@
-//! One capability decision for discovery, price preview and invocation.
-use super::*;
-use crate::Deployment;
+//! Pool-backed route policy shared by discovery, preview and invocation.
+use crate::{
+    Deployment,
+    http::{adaptation_error, dto::ErrorCode},
+};
+use providers::adaptation::{Intent, Purpose};
 use providers::connector::{Model, Protocol, Request};
+use std::collections::BTreeSet;
 use storage::pg::catalog::Catalog;
+#[cfg(feature = "fixtures")]
+use wire::chat::Format;
+use wire::native::Input;
+type Result<T> = std::result::Result<T, ErrorCode>;
 
 pub(crate) enum Route<'a> {
     Remote {
@@ -80,11 +88,20 @@ impl<'a> Route<'a> {
         {
             return false;
         }
-        let providers = &row.providers;
         match self {
-            Self::Remote { provider, .. } => providers.iter().any(|p| p == provider),
+            Self::Remote { provider, .. } => {
+                let Ok(factor) = ::ledger::charge::usd(&row.factor) else {
+                    return false;
+                };
+                row.providers.iter().zip(&row.costs).any(|(name, cost)| {
+                    name == provider
+                        && ::ledger::charge::usd(cost).ok().is_some_and(|cost| {
+                            pool::selection::profitable(&cost, &factor, row.margin)
+                        })
+                })
+            }
             #[cfg(feature = "fixtures")]
-            Self::Fixture => !providers.is_empty(),
+            Self::Fixture => !row.providers.is_empty(),
         }
     }
 
@@ -104,7 +121,7 @@ impl<'a> Route<'a> {
         }
     }
 
-    pub(super) fn prepare(
+    pub(crate) fn prepare(
         &self,
         _platform: &str,
         input: &Input,
@@ -238,20 +255,18 @@ impl Deployment {
         if routes.is_empty() {
             return Err(ErrorCode::Unsatisfied);
         }
-        let mut allowed = Vec::new();
-        let candidates = std::mem::take(&mut c.selection.candidates);
-        for route in &routes {
-            allowed.extend(
-                candidates
+        let accepted = c
+            .selection
+            .candidates
+            .iter()
+            .copied()
+            .filter(|account| {
+                routes
                     .iter()
-                    .copied()
-                    .filter(|a| route.accepts(c.provider(*a))),
-            );
-        }
-        c.selection
-            .excluded
-            .extend(candidates.into_iter().filter(|a| !allowed.contains(a)));
-        c.selection.candidates = allowed;
+                    .any(|route| route.accepts(c.provider(*account)))
+            })
+            .collect::<BTreeSet<_>>();
+        c.selection.retain(|account| accepted.contains(&account));
         Ok(routes)
     }
 }
@@ -267,7 +282,7 @@ impl Route<'_> {
 }
 
 impl Target {
-    pub(super) fn for_account(&self, account: core_types::AccountId) -> Result<&Self> {
+    pub(crate) fn for_account(&self, account: core_types::AccountId) -> Result<&Self> {
         match self {
             Self::Pool(entries) => entries.get(&account).ok_or(ErrorCode::Unsatisfied),
             _ => Ok(self),

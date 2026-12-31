@@ -10,6 +10,7 @@ mod av;
 mod images;
 pub(crate) use av::video::worker as media_worker;
 mod inference;
+pub(crate) use inference::adaptation_error;
 pub(crate) mod moderation;
 pub(crate) use inference::AdmissionLanes;
 pub mod mcp;

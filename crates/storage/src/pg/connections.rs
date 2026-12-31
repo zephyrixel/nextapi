@@ -1,5 +1,6 @@
 use super::{
-    PgAdmission, PgHoldChanges, PgImageStores, PgLeases, PgOutputBinding, PgStore, Result,
+    PgAdmission, PgHoldChanges, PgImageStores, PgLeases, PgOutputBinding, PgRecovery, PgReview,
+    PgSettlement, PgStore, Result,
 };
 use sqlx::{
     Connection,
@@ -15,6 +16,9 @@ pub struct PgStorage {
     pub leases: PgLeases,
     pub output_binding: PgOutputBinding,
     pub hold_changes: PgHoldChanges,
+    pub settlement: PgSettlement,
+    pub review: PgReview,
+    pub recovery: PgRecovery,
 }
 
 impl PgStorage {
@@ -63,6 +67,15 @@ impl PgStorage {
             hold_changes: PgHoldChanges {
                 ordinary: ordinary.clone(),
             },
+            settlement: PgSettlement {
+                settlement: settlement.clone(),
+            },
+            review: PgReview {
+                ordinary: ordinary.clone(),
+            },
+            recovery: PgRecovery {
+                recovery: recovery.clone(),
+            },
             store: PgStore {
                 ordinary,
                 renewal,
@@ -87,6 +100,9 @@ mod tests {
             leases,
             output_binding,
             hold_changes,
+            settlement,
+            review,
+            recovery,
         } = PgStorage::from_options(PgConnectOptions::new_without_pgpass());
         let pools = [
             &store.ordinary,
@@ -103,6 +119,9 @@ mod tests {
         assert!(image_stores.ordinary.is_closed());
         assert!(admission.ordinary.is_closed());
         assert!(hold_changes.ordinary.is_closed());
+        assert!(review.ordinary.is_closed());
+        assert!(!settlement.settlement.is_closed());
+        assert!(!recovery.recovery.is_closed());
         assert!(pools[1..].iter().all(|p| !p.is_closed()));
         assert!(!leases.renewal.is_closed());
         store.renewal.close().await;

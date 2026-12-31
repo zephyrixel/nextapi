@@ -3,12 +3,11 @@ pub(super) mod history;
 pub(super) mod models;
 pub(super) mod objects;
 mod relay;
-pub(crate) mod routing;
 pub(super) mod search;
+use crate::routing::Target;
 use providers::adaptation::{AdaptationError, Intent, Purpose};
-use routing::Target;
 
-pub(super) fn adaptation_error(error: AdaptationError) -> ErrorCode {
+pub(crate) fn adaptation_error(error: AdaptationError) -> ErrorCode {
     match error {
         AdaptationError::Invalid | AdaptationError::ToolCollision => ErrorCode::InvalidInput,
         AdaptationError::Capability => ErrorCode::Unsatisfied,
@@ -330,7 +329,7 @@ async fn run_authenticated(
 ) -> Result<Response> {
     let stream = input.stream();
     let speech = matches!(&input,Input::Action(a) if a.kind==wire::native::action::Kind::Tts);
-    let (id, mut rx) = invoke(
+    let (id, mut rx) = start_invocation(
         &app,
         &material,
         invocation,
@@ -369,7 +368,7 @@ async fn run_authenticated(
 
 // HTTP and socket clients share one supervisor and bounded delivery queue.
 // Authentication precedes the call id, later errors retain that id on HTTP.
-async fn invoke(
+async fn start_invocation(
     app: &Services,
     material: &Credential,
     invocation: chat::Invocation,
@@ -494,7 +493,9 @@ async fn invoke(
                 started,
                 timing,
             };
-            chat::execution::execute(&call, call.plan.candidate_count()).await
+            gateway::Invoke::new(&call, call.plan.candidate_count())
+                .run()
+                .await
         }
         .await;
         if let Err(mut error) = result {
@@ -590,7 +591,7 @@ impl Runtime for Call {
     async fn finish(&self, cmd: Finish) -> Result<(), DeliveryError> {
         let result = self
             .app
-            .store
+            .settlement
             .finish_native(
                 cmd,
                 self.history.get().map(Vec::as_slice),
@@ -600,7 +601,7 @@ impl Runtime for Call {
         if matches!(result, Err(storage::StorageError::CommitUnknown)) {
             // The locked root returns the exact previous result or performs C.
             self.app
-                .store
+                .settlement
                 .finish_native(
                     cmd,
                     self.history.get().map(Vec::as_slice),
@@ -631,7 +632,7 @@ impl Runtime for Call {
                 } else {
                     body
                 }));
-                let _ = self.app.store.delivered(lease).await;
+                let _ = self.app.settlement.delivered(lease).await;
             }
         };
         tokio::join!(

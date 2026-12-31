@@ -4,17 +4,9 @@ use gateway::chat::Invocation;
 impl catalog::Catalog {
     pub fn apply_margin(&mut self, factor: &str) -> Result<()> {
         let factor = ::ledger::charge::usd(factor).map_err(|_| Error::Invalid)?;
-        let max = factor.atoms() * i128::from(10000 - self.margin);
-        let mut allowed = Vec::new();
-        for &account in &self.selection.candidates {
-            if self.costs.get(&account).ok_or(Error::Denied)?.atoms() * 10000 <= max {
-                allowed.push(account)
-            } else {
-                self.selection.excluded.push(account)
-            }
-        }
-        self.selection.candidates = allowed;
-        Ok(())
+        self.selection
+            .retain_profitable(&self.costs, &factor, self.margin)
+            .map_err(|_| Error::Denied)
     }
 }
 

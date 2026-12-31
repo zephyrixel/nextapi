@@ -117,6 +117,9 @@ pub struct Model {
     pub basis_name: Option<String>,
     pub platform: String,
     pub providers: Vec<String>,
+    pub costs: Vec<String>,
+    pub factor: String,
+    pub margin: i32,
 }
 
 pub struct Catalog {
@@ -179,21 +182,10 @@ impl Catalog {
         self.authorizations.get(&id).map(|(p, _)| p.as_str())
     }
     pub fn require_provider(&mut self, provider: &str) {
-        let Selection {
-            candidates,
-            excluded,
-        } = &mut self.selection;
-        candidates.retain(|account| {
-            if self
-                .authorizations
-                .get(account)
+        self.selection.retain(|account| {
+            self.authorizations
+                .get(&account)
                 .is_some_and(|(name, _)| name == provider)
-            {
-                true
-            } else {
-                excluded.push(*account);
-                false
-            }
         });
     }
 }
@@ -359,10 +351,14 @@ impl PgStore {
             ($2='total_tokens' AND EXISTS(SELECT FROM routing_defaults d WHERE d.group_id=g.id AND d.fallback_model=r.model)
               AND NOT EXISTS(SELECT FROM routes named WHERE named.group_id=g.id AND named.model='default')) is_fallback,
             ARRAY(SELECT DISTINCT a.platform FROM account_groups ag JOIN accounts a ON a.id=ag.account_id WHERE ag.group_id=g.id) platforms,p.id IS NOT NULL billable,p.basis_name,
-            ARRAY(SELECT DISTINCT coalesce(a.provider,'') FROM inference_routes a
+            ARRAY(SELECT coalesce(a.provider,'') FROM inference_routes a
                   JOIN accounts owner ON owner.id=a.id
-                  WHERE a.group_id=g.id AND a.model=r.model
-                    AND owner.cost_multiplier*10000<=coalesce(m.price_factor,1)*(SELECT factor FROM tariff_at(g.id,now()))*(10000-g.min_margin_bps-g.buffer_bps)) providers
+                  WHERE a.group_id=g.id AND a.model=r.model ORDER BY a.id) providers,
+            ARRAY(SELECT owner.cost_multiplier::text FROM inference_routes a
+                  JOIN accounts owner ON owner.id=a.id
+                  WHERE a.group_id=g.id AND a.model=r.model ORDER BY a.id) costs,
+            (coalesce(m.price_factor,1)*(SELECT factor FROM tariff_at(g.id,now())))::text factor,
+            g.min_margin_bps+g.buffer_bps margin
             FROM routes r JOIN channels ch ON ch.group_id=r.group_id JOIN groups g ON g.id=r.group_id
             JOIN memberships m ON m.group_id=g.id AND m.user_id=$3
             LEFT JOIN LATERAL (SELECT id,basis_name FROM prices

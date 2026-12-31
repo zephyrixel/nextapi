@@ -109,6 +109,9 @@ pub async fn run() -> Result<(), &'static str> {
         admission: storage.admission,
         leases: storage.leases,
         output_binding: storage.output_binding,
+        settlement: storage.settlement,
+        review: storage.review,
+        recovery: storage.recovery,
         #[cfg(feature = "fixtures")]
         hold_changes: storage.hold_changes,
         waiting,

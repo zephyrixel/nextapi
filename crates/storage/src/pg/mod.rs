@@ -54,6 +54,7 @@ pub mod work;
 use StorageError as Error;
 pub use connections::PgStorage;
 pub use finish::PgHoldChanges;
+pub use finish::{PgRecovery, PgReview, PgSettlement};
 pub use image_stores::PgImageStores;
 pub use runs::{PgAdmission, PgOutputBinding};
 pub use slots::PgLeases;

@@ -1,4 +1,5 @@
 use super::{Error, PgStore, Result, Tx, mcp};
+use sqlx::PgPool;
 
 /// A command and its result reference one commit. A competing insert waits
 /// for the first writer before the separate fingerprint read.
@@ -50,8 +51,21 @@ impl PgStore {
         command: Command,
         revision: i64,
     ) -> Result<Write<'static>> {
-        let mut write = self.begin(command).await?;
-        sqlx::query(
+        begin_admin(&self.ordinary, command, revision).await
+    }
+
+    pub(super) async fn begin(&self, command: Command) -> Result<Write<'static>> {
+        begin(&self.ordinary, command).await
+    }
+}
+
+pub(super) async fn begin_admin(
+    pool: &PgPool,
+    command: Command,
+    revision: i64,
+) -> Result<Write<'static>> {
+    let mut write = begin(pool, command).await?;
+    sqlx::query(
             "SELECT 1 FROM users WHERE id=$1 AND (admin OR $3=ANY(scopes)) AND enabled AND revision=$2 FOR SHARE",
         )
         .bind(write.command.actor)
@@ -60,13 +74,13 @@ impl PgStore {
         .fetch_optional(&mut *write.tx)
         .await?
         .ok_or(Error::Stale)?;
-        Ok(write)
-    }
+    Ok(write)
+}
 
-    pub(super) async fn begin(&self, mut command: Command) -> Result<Write<'static>> {
-        let mut tx = self.ordinary.begin().await?;
-        mcp::guard(&mut tx, &mut command).await?;
-        let inserted: Option<i64> = sqlx::query_scalar(
+pub(super) async fn begin(pool: &PgPool, mut command: Command) -> Result<Write<'static>> {
+    let mut tx = pool.begin().await?;
+    mcp::guard(&mut tx, &mut command).await?;
+    let inserted: Option<i64> = sqlx::query_scalar(
             "INSERT INTO operations(principal_id,operation,operation_id,fingerprint,result_id)
              VALUES($1,$2,$3,$4,coalesce($5,nextval('entity_id'))) ON CONFLICT DO NOTHING RETURNING result_id",
         )
@@ -77,17 +91,16 @@ impl PgStore {
         .bind(command.target)
         .fetch_optional(&mut *tx)
         .await?;
-        let id = match inserted {
-            Some(id) => id,
-            None => command.result(&mut *tx).await?.ok_or(Error::Conflict)?,
-        };
-        Ok(Write {
-            tx,
-            id,
-            fresh: inserted.is_some(),
-            command,
-        })
-    }
+    let id = match inserted {
+        Some(id) => id,
+        None => command.result(&mut *tx).await?.ok_or(Error::Conflict)?,
+    };
+    Ok(Write {
+        tx,
+        id,
+        fresh: inserted.is_some(),
+        command,
+    })
 }
 
 impl Write<'_> {

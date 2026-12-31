@@ -380,15 +380,14 @@ impl PgHoldChanges {
     }
 }
 
-impl PgStore {
-    pub async fn finish(&self, cmd: Finish) -> Result<()> {
-        self.finish_history(cmd, None).await
-    }
+#[derive(Clone)]
+pub struct PgSettlement {
+    pub(super) settlement: PgPool,
+}
 
-    pub async fn finish_history(&self, cmd: Finish, history: Option<&[u8]>) -> Result<()> {
-        self.finish_native(cmd, history, None).await
-    }
-
+impl PgSettlement {
+    /// Settle the call and persist optional history or native object changes
+    /// in the same transaction as the billing transition.
     pub async fn finish_native(
         &self,
         cmd: Finish,
@@ -420,7 +419,14 @@ impl PgStore {
             .bind(lease.call.get()).bind(lease.generation).execute(&self.settlement).await?;
         Ok(())
     }
+}
 
+#[derive(Clone)]
+pub struct PgReview {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgReview {
     pub async fn resolve(
         &self,
         cmd: Command,
@@ -428,7 +434,7 @@ impl PgStore {
         mut proof: Proof,
         evidence: String,
     ) -> Result<Option<i64>> {
-        let mut w = self.begin_admin(cmd, actor_revision).await?;
+        let mut w = super::command::begin_admin(&self.ordinary, cmd, actor_revision).await?;
         // Check replays as well as new decisions. begin_admin holds the actor
         // revision and checks the write action until commit.
         sqlx::query("SELECT 1 WHERE review_in_scope($1,$2,$3)")
@@ -489,7 +495,14 @@ impl PgStore {
         w.commit().await?;
         Ok(released)
     }
+}
 
+#[derive(Clone)]
+pub struct PgRecovery {
+    pub(super) recovery: PgPool,
+}
+
+impl PgRecovery {
     /// Recheck after taking the root lock. Expiry never proves non-acceptance.
     pub async fn recover(&self, id: i64) -> Result<()> {
         let mut tx = self.recovery.begin().await?;

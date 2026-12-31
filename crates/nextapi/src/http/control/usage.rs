@@ -217,7 +217,7 @@ pub async fn resolve_review(
     let evidence = serde_json::to_string(&(body.evidence_ids, body.reason))
         .map_err(|_| ErrorCode::InvalidInput)?;
     if let Some(account) = app
-        .store
+        .review
         .resolve(cmd, actor.revision, proof, evidence)
         .await?
     {

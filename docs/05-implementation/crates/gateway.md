@@ -4,7 +4,7 @@
 
 ## 运行边界
 
-在线路径由 `chat::execution::execute` 调用 `chat::Runtime`。`Plan::attempt` 把计划和可选的旧租约组成 `chat::Admit`。计时由适配层采集。只有已确认提交的 `Start::Granted` 带一次性 `Permit`，没有许可就不能进入上游转发。媒体入队只借用相同的准入命令。下表中的 `Runs` 是待 C8 处理的独立契约。
+在线路径由 `gateway::Invoke` 调用 `chat::Runtime`。`Plan::attempt` 把计划和可选的旧租约组成 `chat::Admit`。计时由适配层采集。只有已确认提交的 `Start::Granted` 带一次性 `Permit`，没有许可就不能进入上游转发。媒体入队只借用相同的准入命令。
 
 `meter::spec` 将 `inference::CallOperation` 映射到 `ledger::MeterSpec`。媒体通道在计量前区分语音会话和音频轮次，以及视频按分辨率、时长或生成 token 收费的情形。
 
@@ -13,10 +13,7 @@
 | 端口与签名 | 提交结果 |
 |---|---|
 | `Moderation::assess(scope, input, policy) → Verdict` | 放行、阻断、观察、不可判定。强制不可判定即拒绝。付费审核先登记独立内部费用责任 |
-| `Runs::admit(cmd: Admission) → Result<Admitted, AdmitError>` | 新准入返回租约和一次 LaunchPermit，重复返回既有引用。忙碌仅给等待目标 |
-| `Runs::begin_retry(cmd: Retry) → Result<RetryDecision, RetryError>` | `Started(LaunchPermit)` 或 `Waiting(WaitPlan)`。后者已提交旧尝试结束。唤醒用原调用、代次与预期下一序号重新申请 |
-| `Runs::renew(owned: LeaseSet) → Result<Deadline, LeaseError>` | 按当下持有集合整组续期。换号等待只续用户槽，过期不能复活 |
-| `Runs::finish(cmd: Finish) → Result<Receipt, FinishError>` | 结算、确认释放或转核对。重复同义返回原结果。Receipt 是调用收尾凭据，与 commerce 的收款事实分属各自命名空间 |
+| `Invoke::run(runtime, candidates)` | 统一执行准入、重试、收尾与提交后交付。Runtime 只提供当前调用的适配端口 |
 | `MediaJobs::handoff(cmd: AcceptedJob) → Result<JobRef, JobError>` | 持久化句柄、确认归属、交接预留并结束本次尝试。后续由任务负责 |
 | `Sink::send(event: Event) → Result<WriteProgress, SinkError>` | 回报已写头、已写业务事件或已关闭。背压期间仍可取消与续租 |
 

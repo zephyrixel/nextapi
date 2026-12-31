@@ -11,16 +11,6 @@ pub enum RateScope {
     Account(AccountId),
 }
 
-impl RateScope {
-    pub(crate) fn admission(user: UserId, group: GroupId, account: AccountId) -> [Self; 3] {
-        [
-            Self::User(user),
-            Self::UserGroup(user, group),
-            Self::Account(account),
-        ]
-    }
-}
-
 #[derive(Debug, CopyGetters)]
 #[getset(get_copy = "pub")]
 pub struct RpmBucket {
@@ -64,23 +54,6 @@ impl RpmBucket {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn admission_scopes_follow_lock_order() {
-        let user = UserId::try_from(1).unwrap();
-        let group = GroupId::try_from(2).unwrap();
-        let account = AccountId::try_from(3).unwrap();
-        let scopes = RateScope::admission(user, group, account);
-        assert_eq!(
-            scopes,
-            [
-                RateScope::User(user),
-                RateScope::UserGroup(user, group),
-                RateScope::Account(account)
-            ]
-        );
-        assert!(scopes.is_sorted());
-    }
 
     #[test]
     fn floors_database_time_and_honors_limits() {
