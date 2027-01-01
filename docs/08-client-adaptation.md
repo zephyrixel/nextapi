@@ -221,7 +221,7 @@ C 的 `upstream.claude.session-date-pin-days` 在纯内存模式缺省 7 天，�
 
 | 落点 | 保证 |
 |---|---|
-| [HTTP 边界](../crates/nextapi/src/http/boundary.rs) 与 [Intent](../crates/api/src/http/inference.rs) | 单值拒绝重复，能力列表按特性解析，忽略 Connection 点名的扩展头。只接收版本、有限能力集合、会话摘要和传输信息。UA、来源声明、代理与认证不由此决定 |
+| [HTTP 边界](../crates/api/src/http/boundary.rs) 与 [Intent](../crates/api/src/http/inference.rs) | 单值拒绝重复，能力列表按特性解析，忽略 Connection 点名的扩展头。只接收版本、有限能力集合、会话摘要和传输信息。UA、来源声明、代理与认证不由此决定 |
 | [路由](../crates/runtime/src/routing.rs)、[连接器](../crates/providers/src/connector.rs) | 先恢复有归属的历史，再按目标协议与冻结的模型策略规划。组合池的每个候选都须能表达原输入。预算与模型在认领前确定 |
 | [规划与绑定](../crates/providers/src/adaptation/mod.rs) | `ClientAdaptation` 由 `Protocol` 静态实现。`plan` 从 RequestFacts 和 EffectivePolicy 得出 AdaptationPlan，`bind` 以本次 AttemptFacts 和冻结的正文生成 AttemptProfile。纯决策不接收授权材料或目的地址 |
 | [凭据检查](../crates/nextapi/src/integrations.rs) 与 [中继](../crates/runtime/src/invoke/relay.rs) | 认领后重验授权，以用户、授权及修订、组、路由及修订、选中账号、授权根账号、代次和提供方派生隔离域。构造一次性出站请求，检查取消和期限后标记已发。绑定失败为未发送 |

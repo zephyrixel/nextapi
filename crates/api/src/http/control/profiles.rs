@@ -1,11 +1,21 @@
 use crate::http::{
-    common::*,
-    dto::{ErrorCode, ErrorEnvelope},
+    error::{Error, ErrorEnvelope},
+    session::User,
+    write,
 };
+use axum::{
+    Json, Router,
+    extract::{Query, State},
+    http::HeaderMap,
+    routing::get,
+};
+
+type Result<T> = std::result::Result<T, Error>;
+
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use storage::pg::profiles as stored;
+use application::profiles as stored;
 
 #[derive(Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -32,7 +42,7 @@ fn number(value: &str) -> Result<i64> {
         .parse::<i64>()
         .ok()
         .filter(|v| *v >= 0)
-        .ok_or(ErrorCode::InvalidInput)
+        .ok_or(Error::InvalidInput)
 }
 
 impl From<stored::ProfileField> for ProfileField {
@@ -49,7 +59,7 @@ impl From<stored::ProfileField> for ProfileField {
 }
 
 impl TryFrom<ProfileField> for stored::ProfileField {
-    type Error = ErrorCode;
+    type Error = Error;
     fn try_from(field: ProfileField) -> Result<Self> {
         Ok(Self {
             id: field.id.as_deref().map(number).transpose()?,
@@ -74,7 +84,7 @@ impl From<stored::Attribute> for Attribute {
 }
 
 impl TryFrom<Attribute> for stored::Attribute {
-    type Error = ErrorCode;
+    type Error = Error;
     fn try_from(value: Attribute) -> Result<Self> {
         Ok(Self {
             user_id: number(&value.user_id)?,
@@ -94,15 +104,20 @@ pub struct Profiles {
 
 #[utoipa::path(get,path="/api/v2/admin/profiles",operation_id="profiles",params(("users"=Option<String>,Query)),
  responses((status=200,body=Profiles),(status="default",body=ErrorEnvelope)))]
-pub async fn profiles(
-    State(profile_fields): State<storage::PgProfileFields>,
+pub async fn profiles<S: stored::Profiles>(
+    State(profile_fields): State<S>,
     User(actor): User,
     Query(q): Query<ProfileQuery>,
 ) -> Result<Json<Profiles>> {
-    actor.require("profiles")?;
+    actor.require("profiles").map_err(|_| Error::Forbidden)?;
     let values = if let Some(users) = q.users {
         profile_fields
-            .attributes(&users.split(',').map(id).collect::<Result<Vec<_>>>()?)
+            .attributes(
+                &users
+                    .split(',')
+                    .map(write::id)
+                    .collect::<Result<Vec<_>>>()?,
+            )
             .await?
     } else {
         vec![]
@@ -124,17 +139,18 @@ pub struct ProfileQuery {
 
 #[utoipa::path(put,path="/api/v2/admin/profiles",operation_id="saveProfiles",params(("Idempotency-Key"=String,Header)),request_body=Profiles,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
-pub async fn save_profiles(
-    State(profiles): State<storage::PgProfileFields>,
+pub async fn save_profiles<S: stored::Profiles>(
+    State(profiles): State<S>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<Profiles>,
 ) -> Result<Json<String>> {
-    let cmd = command(&actor, &h, "profiles", None, &body)?;
+    let meta = write::metadata(&h, None, &body)?;
     Ok(Json(
         profiles
-            .save_profiles(
-                cmd,
+            .save(
+                &actor,
+                meta,
                 body.fields
                     .into_iter()
                     .map(TryInto::try_into)
@@ -147,4 +163,11 @@ pub async fn save_profiles(
             .await?
             .to_string(),
     ))
+}
+
+pub fn routes<S: stored::Profiles>(store: S) -> Router {
+    Router::new().route(
+        "/admin/profiles",
+        get(profiles::<S>).put(save_profiles::<S>).with_state(store),
+    )
 }

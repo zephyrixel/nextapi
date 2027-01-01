@@ -1,10 +1,7 @@
-use crate::http::{
-    common::*,
-    dto::{ErrorCode, ErrorEnvelope},
-};
+use crate::http::{common::*, dto::ErrorCode};
+use api::http::control::site::{self, PublicContent, PublicPrice};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use serde::Deserialize;
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -18,13 +15,12 @@ pub struct Publication {
     pub external_group: Option<i64>,
     pub first_binding_group: Option<i64>,
 }
-#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Document {
     #[serde(default)]
     id: String,
-    #[serde(default, skip_serializing, deserialize_with = "image")]
-    #[schema(ignore)]
+    #[serde(default, deserialize_with = "image")]
     png: Option<std::sync::Arc<[u8]>>,
     #[serde(default)]
     has_image: bool,
@@ -100,45 +96,42 @@ impl Publication {
         Ok(())
     }
 }
-#[derive(Serialize, ToSchema, Default)]
-pub struct PublicContent {
-    admin_only: bool,
-    contact: Option<String>,
-    icon: Option<String>,
-    documents: Vec<Document>,
-    login_terms: Option<String>,
-    login_revision: Option<String>,
-    prices: Vec<PublicPrice>,
-    batch_limit: u8,
-    prompt_bytes: u32,
-}
-#[derive(Serialize, ToSchema)]
-pub struct PublicPrice {
-    model: String,
-    platform: String,
-    dimension: String,
-    price: String,
-    denominator: String,
-    output: Option<String>,
-    cached: Option<String>,
+pub fn routes(
+    integrations: crate::integrations::Configured,
+    members: storage::PgMembers,
+    model_routes: crate::routing::ModelRoutes,
+) -> axum::Router {
+    site::routes(
+        {
+            let config = integrations.clone();
+            move || {
+                let config = config.clone();
+                let members = members.clone();
+                let model_routes = model_routes.clone();
+                async move { content(&config, &members, &model_routes).await }
+            }
+        },
+        move |id| {
+            integrations
+                .as_ref()
+                .and_then(|c| c.publication.published().find(|doc| doc.id == id))
+                .and_then(|doc| doc.png.clone())
+        },
+    )
 }
 
-#[utoipa::path(get,path="/api/v2/public/content",operation_id="publicContent",
-    responses((status=200,body=PublicContent),(status="default",body=ErrorEnvelope)))]
-pub async fn content(
-    State((integrations, members, model_routes)): State<(
-        crate::integrations::Configured,
-        storage::PgMembers,
-        crate::routing::ModelRoutes,
-    )>,
-) -> Result<Json<PublicContent>> {
+async fn content(
+    integrations: &crate::integrations::Configured,
+    members: &storage::PgMembers,
+    model_routes: &crate::routing::ModelRoutes,
+) -> Result<PublicContent> {
     let limits = PublicContent {
         batch_limit: crate::http::images::MAX_IMAGES,
         prompt_bytes: crate::http::images::MAX_PROMPT_BYTES as u32,
         ..Default::default()
     };
     let Some(config) = integrations.as_ref() else {
-        return Ok(Json(limits));
+        return Ok(limits);
     };
     let p = &config.publication;
     let mut public = PublicContent {
@@ -150,7 +143,16 @@ pub async fn content(
     if access::site::visible(p.admin_only, false) {
         public.contact = p.contact.clone();
         public.icon = p.icon.clone();
-        public.documents = p.published().cloned().collect();
+        public.documents = p
+            .published()
+            .map(|doc| site::Document {
+                id: doc.id.clone(),
+                has_image: doc.has_image,
+                title: doc.title.clone(),
+                body: doc.body.clone(),
+                published: doc.published,
+            })
+            .collect();
         if !p.public_groups.is_empty() {
             let groups = application::site::public_groups(p.admin_only, &p.public_groups)?;
             for row in members.public_prices(&groups).await? {
@@ -180,25 +182,5 @@ pub async fn content(
             }
         }
     }
-    Ok(Json(public))
-}
-
-pub async fn document_image(
-    State(integrations): State<crate::integrations::Configured>,
-    Path(id): Path<String>,
-) -> Result<Response> {
-    let bytes = integrations
-        .as_ref()
-        .and_then(|c| c.publication.published().find(|d| d.id == id))
-        .and_then(|doc| doc.png.as_ref())
-        .ok_or(ErrorCode::NotFound)?;
-    Ok((
-        [
-            ("content-type", "image/png"),
-            ("cache-control", "no-store"),
-            ("x-content-type-options", "nosniff"),
-        ],
-        bytes.to_vec(),
-    )
-        .into_response())
+    Ok(public)
 }

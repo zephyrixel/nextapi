@@ -1,11 +1,7 @@
 use super::*;
-use crate::http::session::Session;
+use crate::http::session::User;
 use application::mcp::{Approval, Exchange};
-use axum::{
-    Extension, Form,
-    extract::{FromRequestParts, Path},
-    http::request::Parts,
-};
+use axum::{Form, extract::Path};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use url::Url;
 
@@ -59,19 +55,6 @@ pub fn control_routes<S: Store>(origin: String, store: S, confirm: Confirm) -> R
             "/me/mcp/consent",
             post(consent::<S>).with_state((origin, store, confirm)),
         )
-}
-
-struct User(Actor);
-
-impl<S: Send + Sync> FromRequestParts<S> for User {
-    type Rejection = Error;
-
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self> {
-        let Extension(session) = Extension::<Session>::from_request_parts(parts, state)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        Ok(Self(session.user(parts).await?))
-    }
 }
 
 fn rejection(failure: Failure) -> Response {

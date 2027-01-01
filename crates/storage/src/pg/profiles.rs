@@ -1,29 +1,10 @@
 use super::*;
 
-#[derive(sqlx::FromRow)]
-pub struct ProfileField {
-    pub id: Option<i64>,
-    pub name: String,
-    pub kind: String,
-    pub position: i32,
-    pub from_display_name: bool,
-    pub revision: i64,
-}
-#[derive(sqlx::FromRow)]
-pub struct Attribute {
-    pub user_id: i64,
-    pub field_id: i64,
-    pub value: Option<String>,
-    pub revision: i64,
-}
-#[derive(sqlx::FromRow)]
-pub struct ScopedCandidate {
-    pub account_id: i64,
-    pub platform: String,
-    pub proxy: Option<String>,
-    pub active: i64,
-    pub ceiling: i32,
-}
+use application::{
+    profiles::{Attribute, ProfileField, ScopedCandidate},
+    write::{Failure, WriteMeta},
+};
+use sqlx::Row;
 
 #[derive(Clone)]
 pub struct PgCandidates {
@@ -31,36 +12,71 @@ pub struct PgCandidates {
 }
 
 impl PgCandidates {
-    pub async fn scoped_candidates(
+    async fn scoped_candidates(
         &self,
         actor: &access::Actor,
         group: core_types::GroupId,
         model: String,
     ) -> Result<Vec<ScopedCandidate>> {
         actor.require("batch").map_err(|_| Error::Forbidden)?;
-        Ok(
-            sqlx::query_as("SELECT account_id::bigint,platform,proxy,active,ceiling FROM scoped_candidates($1,$2,$3,$4)")
-                .bind(actor.id)
-                .bind(actor.revision)
-                .bind(group.get())
-                .bind(model)
-                .fetch_all(&self.ordinary)
-                .await?,
+        Ok(sqlx::query(
+            "SELECT account_id::bigint,platform,proxy,active,ceiling FROM scoped_candidates($1,$2,$3,$4)",
         )
+        .bind(actor.id)
+        .bind(actor.revision)
+        .bind(group.get())
+        .bind(model)
+        .try_map(|row: sqlx::postgres::PgRow| {
+            Ok(ScopedCandidate {
+                account_id: row.try_get("account_id")?,
+                platform: row.try_get("platform")?,
+                proxy: row.try_get("proxy")?,
+                active: row.try_get("active")?,
+                ceiling: row.try_get("ceiling")?,
+            })
+        })
+        .fetch_all(&self.ordinary)
+        .await?)
     }
 }
 
 impl PgProfileFields {
-    pub async fn fields(&self) -> Result<Vec<ProfileField>> {
-        Ok(sqlx::query_as("SELECT id,name,kind,position,from_display_name,revision FROM profile_fields f ORDER BY position,f.id")
-            .fetch_all(&self.ordinary).await?)
+    async fn fields(&self) -> Result<Vec<ProfileField>> {
+        Ok(sqlx::query(
+            "SELECT id,name,kind,position,from_display_name,revision FROM profile_fields f ORDER BY position,f.id",
+        )
+        .try_map(|row: sqlx::postgres::PgRow| {
+            Ok(ProfileField {
+                id: row.try_get("id")?,
+                name: row.try_get("name")?,
+                kind: row.try_get("kind")?,
+                position: row.try_get("position")?,
+                from_display_name: row.try_get("from_display_name")?,
+                revision: row.try_get("revision")?,
+            })
+        })
+        .fetch_all(&self.ordinary)
+        .await?)
     }
-    pub async fn attributes(&self, users: &[i64]) -> Result<Vec<Attribute>> {
+
+    async fn attributes(&self, users: &[i64]) -> Result<Vec<Attribute>> {
         if !(1..=100).contains(&users.len()) {
             return Err(Error::Invalid);
         }
-        Ok(sqlx::query_as("SELECT user_id,field_id,value,revision FROM profile_values WHERE user_id=ANY($1) ORDER BY user_id,field_id")
-            .bind(users).fetch_all(&self.ordinary).await?)
+        Ok(sqlx::query(
+            "SELECT user_id,field_id,value,revision FROM profile_values WHERE user_id=ANY($1) ORDER BY user_id,field_id",
+        )
+        .bind(users)
+        .try_map(|row: sqlx::postgres::PgRow| {
+            Ok(Attribute {
+                user_id: row.try_get("user_id")?,
+                field_id: row.try_get("field_id")?,
+                value: row.try_get("value")?,
+                revision: row.try_get("revision")?,
+            })
+        })
+        .fetch_all(&self.ordinary)
+        .await?)
     }
 }
 
@@ -126,5 +142,37 @@ impl PgProfileFields {
             }
         }
         w.commit().await
+    }
+}
+
+impl application::profiles::Profiles for PgProfileFields {
+    async fn fields(&self) -> std::result::Result<Vec<ProfileField>, Failure> {
+        Ok(PgProfileFields::fields(self).await?)
+    }
+
+    async fn attributes(&self, users: &[i64]) -> std::result::Result<Vec<Attribute>, Failure> {
+        Ok(PgProfileFields::attributes(self, users).await?)
+    }
+
+    async fn save(
+        &self,
+        actor: &access::Actor,
+        write: WriteMeta,
+        fields: Vec<ProfileField>,
+        values: Vec<Attribute>,
+    ) -> std::result::Result<i64, Failure> {
+        let cmd = Operation::from(write).by(actor, "profiles", None);
+        Ok(self.save_profiles(cmd, fields, values).await?)
+    }
+}
+
+impl application::profiles::Candidates for PgCandidates {
+    async fn scoped(
+        &self,
+        actor: &access::Actor,
+        group: core_types::GroupId,
+        model: String,
+    ) -> std::result::Result<Vec<ScopedCandidate>, Failure> {
+        Ok(self.scoped_candidates(actor, group, model).await?)
     }
 }

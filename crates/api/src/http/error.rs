@@ -4,11 +4,13 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 tokio::task_local! { pub(super) static REQUEST_ID: String; }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[schema(as = ErrorCode)]
 #[serde(rename_all = "snake_case")]
 pub enum Error {
     InvalidInput,
@@ -20,7 +22,10 @@ pub enum Error {
     Unsatisfied,
     PreconditionRequired,
     RateLimited,
+    Capacity,
+    Upstream,
     Unavailable,
+    Timeout,
 }
 
 impl From<Failure> for Error {
@@ -50,15 +55,36 @@ impl IntoResponse for Error {
             Self::RevisionMismatch => StatusCode::PRECONDITION_FAILED,
             Self::Unsatisfied => StatusCode::UNPROCESSABLE_ENTITY,
             Self::PreconditionRequired => StatusCode::PRECONDITION_REQUIRED,
-            Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            Self::RateLimited | Self::Capacity => StatusCode::TOO_MANY_REQUESTS,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Timeout => StatusCode::GATEWAY_TIMEOUT,
+            Self::Upstream => StatusCode::BAD_GATEWAY,
         };
-        response(
-            self,
-            status,
-            (status == StatusCode::TOO_MANY_REQUESTS).then_some(60),
-        )
+        let retry_after = matches!(self, Self::RateLimited).then_some(60);
+        response(self, status, retry_after)
     }
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct FieldError {
+    pub field: String,
+    pub row_id: Option<String>,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct ApiError {
+    pub code: Error,
+    pub message: String,
+    pub request_id: String,
+    pub field_errors: Option<Vec<FieldError>>,
+    pub retry_after_ms: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct ErrorEnvelope {
+    pub error: ApiError,
 }
 
 pub fn response(code: impl Serialize, status: StatusCode, retry_after: Option<u32>) -> Response {

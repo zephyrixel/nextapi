@@ -5,7 +5,7 @@ use axum::{
     routing::{get, post, put},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::BTreeSet;
 use storage::pg::{
     governance::{Policy, Preview, Transfer},
@@ -15,58 +15,29 @@ use storage::pg::{
 pub fn routes(
     db: &storage::PgPools,
     proxy_policy: ProxyPolicy,
-    integrations: crate::integrations::Configured,
     verification: super::factors::Verification,
 ) -> Router {
-    Router::new()
-        .route(
-            "/admin/resources/authorizations",
-            post(authorizations).with_state((verification.clone(), db.governance())),
-        )
-        .route(
-            "/admin/resources",
-            get(export)
-                .with_state(db.resource_inventory())
-                .merge(post(import).with_state((db.governance(), proxy_policy.clone()))),
-        )
-        .route(
-            "/admin/resources/preview",
-            post(preview).with_state((db.governance(), proxy_policy.clone())),
-        )
-        .route(
-            "/admin/accounts/{id}/shadow",
-            post(shadow).with_state(db.governance()),
-        )
-        .route(
-            "/admin/accounts/{id}/policy",
-            get(account_policy)
-                .with_state(db.account_reports())
-                .merge(put(save_policy).with_state(db.governance())),
-        )
-        .route(
-            "/admin/accounts/{id}/costs",
-            post(reconcile).with_state(db.governance()),
-        )
-        .route(
-            "/admin/groups/{id}/costs",
-            get(costs)
-                .with_state(db.account_reports())
-                .merge(post(sample).with_state((db.account_reports(), db.governance()))),
-        )
-        .route(
-            "/admin/groups/{id}/copy",
-            post(copy).with_state(db.routing_admin()),
-        )
-        .route(
-            "/admin/routing/defaults",
-            get(defaults)
-                .with_state(db.routing())
-                .merge(put(set_defaults).with_state(db.routing_admin())),
-        )
-        .route(
-            "/public/protocol",
-            get(protocol).with_state(integrations.clone()),
-        )
+    api::http::control::routes::Governance {
+        admin_resources_authorizations: post(authorizations)
+            .with_state((verification.clone(), db.governance())),
+        admin_resources: get(export)
+            .with_state(db.resource_inventory())
+            .merge(post(import).with_state((db.governance(), proxy_policy.clone()))),
+        admin_resources_preview: post(preview).with_state((db.governance(), proxy_policy.clone())),
+        admin_accounts_id_shadow: post(shadow).with_state(db.governance()),
+        admin_accounts_id_policy: get(account_policy)
+            .with_state(db.account_reports())
+            .merge(put(save_policy).with_state(db.governance())),
+        admin_accounts_id_costs: post(reconcile).with_state(db.governance()),
+        admin_groups_id_costs: get(costs)
+            .with_state(db.account_reports())
+            .merge(post(sample).with_state((db.account_reports(), db.governance()))),
+        admin_groups_id_copy: post(copy).with_state(db.routing_admin()),
+        admin_routing_defaults: get(defaults)
+            .with_state(db.routing())
+            .merge(put(set_defaults).with_state(db.routing_admin())),
+    }
+    .bind()
 }
 
 async fn export(
@@ -322,10 +293,6 @@ async fn set_defaults(
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
-async fn protocol(State(integrations): State<crate::integrations::Configured>) -> Json<Value> {
-    Json(json!({"versions":integrations.as_ref().and_then(|c|c.protocol.as_ref())}))
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Replacement {

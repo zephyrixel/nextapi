@@ -48,3 +48,10 @@ pub fn id(value: &str) -> Result<i64, Error> {
         .filter(|&v| v > 0)
         .ok_or(Error::InvalidInput)
 }
+
+pub fn text(value: String) -> Result<String, Error> {
+    if value.trim().is_empty() || value.len() > 128 {
+        return Err(Error::InvalidInput);
+    }
+    Ok(value)
+}

@@ -216,7 +216,7 @@ installation → identity → commerce → billing
 
 ### 第 2 批　接通 R1 的公共依赖
 
-1. 拆 [common](../crates/nextapi/src/http/common.rs) 和 [boundary](../crates/nextapi/src/http/boundary.rs)。`User / Admin` 从局部状态取会话读取与限流能力。`access` 根据 `admin_only / exempt_admin_control` 等事实决定准入。保留重操作、来源、解压、支付回调例外、拒绝顺序和计数。
+1. 拆 [common](../crates/nextapi/src/http/common.rs) 和 [boundary](../crates/api/src/http/boundary.rs)。`User / Admin` 从局部状态取会话读取与限流能力。`access` 根据 `admin_only / exempt_admin_control` 等事实决定准入。保留重操作、来源、解压、支付回调例外、拒绝顺序和计数。
 2. 从 `WriteRequest` 提取 `WriteMeta`，将 [mcp::Binding](../crates/storage/src/pg/mcp.rs) 归入 `access::delegation`。推理来源由已认证的 `Invocation` 提供授权、组与通道事实。存储方法固定动作和目标，在内部构造 `Command`。
 3. 新旧控制路由各自绑定状态后合并，共用 `origin`，只挂一次 `/api/v2`。保留全站 `context / enforce`、请求大小与唯一回退。已有 [ControlApi](../crates/nextapi/src/http/control.rs) 声明随处理器迁移，按路径和方法合并，保持原有导出范围。
 
@@ -373,7 +373,7 @@ installation → identity → commerce → billing
 
 **7A　查询与报表**
 
-- [workspace_view / operations_view](../crates/nextapi/src/http/control/overview.rs) 与 MCP 共用 `application::overview` 的范围和结果。`pg::reports` 保持并行读取与各指标取时。相同 `as_of` 不代表同一快照。
+- [workspace_view / operations_view](../crates/api/src/http/control/overview.rs) 与 MCP 共用 `application::overview` 的范围和结果。`pg::reports` 保持并行读取与各指标取时。相同 `as_of` 不代表同一快照。
 - 合并 `user_page` 的 50 与 [users](../crates/storage/src/pg/reports.rs) 的 51，按页长多取一条生成游标。[management](../crates/storage/src/pg/management.rs) 拆出成员、权益详情与跨域统计。移除 SQL 中的展示文案、字符串 ID 拼装和 [profiles](../crates/storage/src/pg/profiles.rs) 的 `ToSchema`。
 - 用量、现金流、导出和重建共用各自的去重、冲正、时区与迟到结果口径。拆分费率、推荐、属性和候选接口。迁完剩余 MCP 查询和连接入口，移除 `Tools` 容器。
 
@@ -381,9 +381,9 @@ installation → identity → commerce → billing
 
 | 来源 | 切换内容 |
 | --- | --- |
-| [发布](../crates/nextapi/src/http/control/publication.rs)与[设置](../crates/nextapi/src/http/control/settings.rs) | `application::site` 组合公开内容、价格范围、可修改字段与清空语义。`access` 决定可见性。部署输入与图片清理在加载时完成，`api` 只编码公开结果 |
+| [发布](../crates/nextapi/src/http/control/publication.rs)与[设置](../crates/api/src/http/control/settings.rs) | `application::site` 组合公开内容、价格范围、可修改字段与清空语义。`access` 决定可见性。部署输入与图片清理在加载时完成，`api` 只编码公开结果 |
 | [通知](../crates/storage/src/pg/operations.rs)与[信号](../crates/storage/src/pg/signals.rs) | `notifications` 决定阈值、日界、接收范围和续投。数据库聚合、去重、领取和条件提交。区分运营邮件第 5 次失败终止、站内通知延迟清理、邮箱挑战指数退避 |
-| [入口计数](../crates/nextapi/src/http/health.rs)与[维护](../crates/runtime/src/maintenance.rs) | `api` 记录四类拒绝，`runtime` 读取计数快照并投递差值，失败不盲目重放。按原时限更新日志级别 |
+| [入口计数](../crates/api/src/http/health.rs)与[维护](../crates/runtime/src/maintenance.rs) | `api` 记录四类拒绝，`runtime` 读取计数快照并投递差值，失败不盲目重放。按原时限更新日志级别 |
 | [维护循环](../crates/runtime/src/maintenance.rs) | 保留候选与信号 30 秒、维护循环 10 秒的节奏，授权探测归 `checks`。保留备份、汇总、归档与清理的领取及取消边界 |
 
 **7C　命令与进程**

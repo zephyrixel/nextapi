@@ -1,4 +1,5 @@
 use super::*;
+use crate::http::inference::InvocationCredential as _;
 use reqwest::multipart::{Form, Part};
 
 #[derive(Deserialize, Serialize)]

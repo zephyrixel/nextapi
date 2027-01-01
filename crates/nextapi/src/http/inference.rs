@@ -9,7 +9,6 @@ use super::{common::*, dto::ErrorCode};
 use crate::invoke::Request;
 use ::inference::chat::Chat;
 use gateway::{Invoke, chat};
-use inference::intent::Intent;
 use tokio::time::{Duration, timeout};
 use wire::chat::{Format, MessagesRequest, ResponsesRequest};
 use wire::native::Input;
@@ -27,81 +26,24 @@ pub(crate) struct InvocationAccess {
     pub(crate) admission: storage::PgAdmission,
     pub(crate) waiting: std::sync::Arc<storage::RedisWaitRoom>,
 }
-/// Carries the verified transport source across upgrades. A socket stores
-/// neither a grant id nor a decision that could outlive a policy change.
-pub(super) struct Credential {
-    intent: Intent,
-    dedicated: bool,
-    digest: Vec<u8>,
-    source: std::net::IpAddr,
-    previous: Option<core_types::CallId>,
-    affinity: Option<Vec<u8>>,
-}
+pub(super) use api::http::inference::Credential;
 
-impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Credential {
-    type Rejection = ErrorCode;
-    async fn from_request_parts(parts: &mut axum::http::request::Parts, _: &S) -> Result<Self> {
-        let source = parts
-            .extensions
-            .get::<std::net::IpAddr>()
-            .copied()
-            .ok_or(ErrorCode::Forbidden)?;
-        if ["x-nextapi-previous-call", "x-nextapi-affinity"]
-            .iter()
-            .any(|name| parts.headers.get_all(*name).iter().count() > 1)
-        {
-            return Err(ErrorCode::InvalidInput);
-        }
-        let previous = parts
-            .headers
-            .get("x-nextapi-previous-call")
-            .map(|v| typed_id(v.to_str().map_err(|_| ErrorCode::InvalidInput)?))
-            .transpose()?;
-        let grant = grant_digest(&parts.headers)?;
-        let affinity = parts
-            .headers
-            .get("x-nextapi-affinity")
-            .map(|v| {
-                if !(1..=128).contains(&v.as_bytes().len()) {
-                    return Err(ErrorCode::InvalidInput);
-                }
-                Ok(digest([grant.as_slice(), v.as_bytes()].concat()))
-            })
-            .transpose()?;
-        Ok(Self {
-            intent: parts
-                .extensions
-                .get::<Intent>()
-                .cloned()
-                .unwrap_or_default(),
-            dedicated: parts.uri.path().starts_with("/antigravity/"),
-            digest: grant,
-            previous,
-            affinity,
-            source,
-        })
-    }
-}
-
-impl Credential {
-    pub(super) fn command(&self, invocation: chat::Invocation) -> Invoke {
-        Invoke {
-            invocation,
-            previous: self.previous,
-            affinity: self.affinity.clone(),
-            turn: None,
-        }
-    }
-
-    pub(super) fn request<'a>(
+pub(super) trait InvocationCredential {
+    fn request<'a>(&self, engine: &'a crate::invoke::Driver, input: Input) -> Request<'a>;
+    async fn authenticate(
         &self,
-        engine: &'a crate::invoke::Driver,
-        input: Input,
-    ) -> Request<'a> {
+        gate: &InvocationAccess,
+        category: &'static str,
+        limit: i64,
+    ) -> Result<chat::Invocation>;
+}
+
+impl InvocationCredential for Credential {
+    fn request<'a>(&self, engine: &'a crate::invoke::Driver, input: Input) -> Request<'a> {
         engine.request(input, self.intent.clone())
     }
 
-    pub(super) async fn authenticate(
+    async fn authenticate(
         &self,
         gate: &InvocationAccess,
         category: &'static str,
@@ -233,7 +175,7 @@ async fn run(
             .fallback(&request, async {
                 let mut alternate = HeaderMap::new();
                 alternate.insert("x-api-key", value.clone());
-                material.digest = grant_digest(&alternate)?;
+                material.digest = api::http::inference::grant_digest(&alternate)?;
                 material.authenticate(&gate, "inference", 3000).await
             })
             .await?;
@@ -267,27 +209,6 @@ async fn respond(request: Request<'_>, command: Invoke, diagnostics: bool) -> Re
         })
         .await,
     )
-}
-
-pub(super) fn grant_digest(headers: &HeaderMap) -> Result<Vec<u8>> {
-    let mut bearer = headers.get_all("authorization").iter();
-    let mut keys = headers
-        .get_all("x-api-key")
-        .iter()
-        .chain(headers.get_all("x-goog-api-key"));
-    let value = match (bearer.next(), keys.next()) {
-        (Some(auth), None) if bearer.next().is_none() => auth
-            .to_str()
-            .ok()
-            .and_then(|v| v.split_once(' '))
-            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-            .map(|(_, v)| v),
-        (None, Some(key)) if keys.next().is_none() => key.to_str().ok(),
-        _ => None,
-    }
-    .filter(|s| !s.is_empty() && s.len() <= 256 && !s.contains([',', ' ']))
-    .ok_or(ErrorCode::Unauthenticated)?;
-    Ok(digest(value))
 }
 
 pub async fn usage(

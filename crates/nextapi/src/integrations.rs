@@ -1,4 +1,5 @@
 //! Process configuration. Secrets never enter control DTOs or database settings.
+use api::http::boundary::ProtocolPolicy;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use providers::{
     adaptation::Limits,
@@ -42,16 +43,6 @@ struct ProxyConfig {
     fallback: Option<String>,
 }
 
-#[derive(Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProtocolPolicy {
-    pub minimum: semver::Version,
-    pub maximum: semver::Version,
-    pub recommended: semver::Version,
-    pub capabilities: Vec<String>,
-    #[serde(default)]
-    pub required: bool,
-}
 pub(crate) type Configured = Option<std::sync::Arc<Integrations>>;
 
 pub struct Integrations {

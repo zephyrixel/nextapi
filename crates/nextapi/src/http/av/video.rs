@@ -1,4 +1,5 @@
 use super::*;
+use crate::http::inference::InvocationCredential as _;
 use ::inference::MediaMeasurement;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use runtime::media::video::{ARK, resolution};
@@ -411,7 +412,7 @@ fn metadata(key: i64, a: storage::pg::production::Artifact) -> Value {
 }
 
 fn operation(path: &str) -> &'static str {
-    if path.contains(SEEDANCE) {
+    if path.contains(api::http::media::SEEDANCE) {
         "seedance"
     } else {
         "videos"

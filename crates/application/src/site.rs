@@ -47,3 +47,25 @@ impl Setting {
         }
     }
 }
+
+pub struct Settings {
+    pub revision: i64,
+    pub title: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+pub trait SettingsStore: Clone + Send + Sync + 'static {
+    fn read_settings(
+        &self,
+        section: &str,
+        actor: &access::Actor,
+    ) -> impl std::future::Future<Output = Result<Settings, crate::write::Failure>> + Send;
+
+    fn configure(
+        &self,
+        actor: &access::Actor,
+        write: crate::write::WriteMeta,
+        section: &str,
+        settings: Settings,
+    ) -> impl std::future::Future<Output = Result<(), crate::write::Failure>> + Send;
+}

@@ -13,33 +13,17 @@ where
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
-pub struct Money {
-    pub amount: String,
-    pub currency: String,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
 pub struct Tender {
     pub minor_units: String,
     pub currency: String,
     pub scale: u8,
 }
 
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct Page<T> {
-    pub items: Vec<T>,
-    #[schema(required = true)]
-    pub next_cursor: Option<String>,
-    pub as_of: String,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct FieldError {
-    pub field: String,
-    pub row_id: Option<String>,
-    pub code: String,
-    pub message: String,
-}
+pub use api::http::{
+    dto::{Money, NullableEdit},
+    error::ErrorEnvelope,
+    page::Page,
+};
 
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -60,20 +44,6 @@ pub enum ErrorCode {
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
-pub struct ApiError {
-    pub code: ErrorCode,
-    pub message: String,
-    pub request_id: String,
-    pub field_errors: Option<Vec<FieldError>>,
-    pub retry_after_ms: Option<u32>,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct ErrorEnvelope {
-    pub error: ApiError,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
 pub struct Reference {
     pub id: String,
     pub revision: String,
@@ -85,13 +55,6 @@ pub struct OperationView {
     pub operation: String,
     pub status: String,
     pub resource: Option<Reference>,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
-pub enum NullableEdit<T> {
-    Clear {},
-    Set { value: T },
 }
 
 // Keep the JSON parser and OpenAPI schema in agreement for all patch fields.
@@ -113,14 +76,12 @@ mod catalog;
 mod commerce;
 mod identity;
 mod pricing;
-mod settings;
 mod usage;
 
 pub use catalog::*;
 pub use commerce::*;
 pub use identity::*;
 pub use pricing::*;
-pub use settings::*;
 pub use usage::*;
 
 #[cfg(test)]
@@ -162,7 +123,7 @@ mod tests {
         }
         assert!(from_value::<KeyPatch>(json!({"quota": null})).is_err());
         assert!(
-            from_value::<SettingsPatch>(json!({
+            from_value::<api::http::control::settings::SettingsPatch>(json!({
                 "fields": [{"name": "mail", "configured": true}]
             }))
             .is_err()
@@ -181,25 +142,6 @@ mod tests {
             let row = from_value::<CallView>(input.clone()).unwrap();
             assert_eq!(to_value(row).unwrap(), input);
         }
-    }
-}
-
-impl From<&core_types::Amount> for Money {
-    fn from(value: &core_types::Amount) -> Self {
-        Self {
-            currency: value.currency().code().to_owned(),
-            amount: value.to_string(),
-        }
-    }
-}
-
-impl TryFrom<Money> for core_types::Amount {
-    type Error = ErrorCode;
-
-    fn try_from(value: Money) -> Result<Self, ErrorCode> {
-        let currency =
-            core_types::Currency::parse(&value.currency).map_err(|_| ErrorCode::InvalidInput)?;
-        Self::parse_exact(currency, &value.amount).map_err(|_| ErrorCode::InvalidInput)
     }
 }
 

@@ -13,27 +13,18 @@ pub fn routes(
     waiting: std::sync::Arc<storage::RedisWaitRoom>,
     integrations: crate::integrations::Configured,
 ) -> Router {
-    Router::new()
-        .route(
-            "/me/organizations",
-            get(organizations).with_state(db.presence()),
-        )
-        .route(
-            "/me/notifications",
-            get(list)
-                .with_state(db.presence())
-                .merge(post(verify).with_state((outbox.clone(), db.presence(), waiting.clone()))),
-        )
-        .route(
-            "/me/notifications/{id}",
-            put(change)
-                .with_state(db.presence())
-                .merge(delete(remove).with_state(db.presence())),
-        )
-        .route(
-            "/notifications/unsubscribe",
-            get(confirm).merge(post(unsubscribe).with_state((integrations.clone(), db.presence()))),
-        )
+    api::http::control::routes::Notifications {
+        me_organizations: get(organizations).with_state(db.presence()),
+        me_notifications: get(list)
+            .with_state(db.presence())
+            .merge(post(verify).with_state((outbox.clone(), db.presence(), waiting.clone()))),
+        me_notifications_id: put(change)
+            .with_state(db.presence())
+            .merge(delete(remove).with_state(db.presence())),
+        notifications_unsubscribe: get(confirm)
+            .merge(post(unsubscribe).with_state((integrations.clone(), db.presence()))),
+    }
+    .bind()
 }
 async fn organizations(
     State(presence): State<storage::PgPresence>,

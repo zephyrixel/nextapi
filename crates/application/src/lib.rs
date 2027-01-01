@@ -8,3 +8,5 @@ pub mod notifications;
 pub mod site;
 
 pub mod mcp;
+
+pub mod profiles;

@@ -1,38 +1,111 @@
-use crate::http::{common::*, dto::*};
 use access::Actor;
-use storage::pg::control::Settings;
+use application::site::{self, Settings, SettingsStore};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::HeaderMap,
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
-use application::site;
+use crate::http::{
+    dto::{Money, NullableEdit},
+    error::{Error, ErrorEnvelope},
+    session::User,
+    write::{metadata, revision, text},
+};
+
+type Result<T> = std::result::Result<T, Error>;
+
+pub fn routes<S: SettingsStore>(store: S) -> Router {
+    Router::new().route(
+        "/admin/settings/{section}",
+        get(get_settings::<S>)
+            .patch(update_settings::<S>)
+            .with_state(store),
+    )
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Section {
+    Site,
+    Identity,
+    Mail,
+    Gateway,
+    Billing,
+    Operations,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum SettingValue {
+    Text(String),
+    Flag(bool),
+    Count(u32),
+    List(Vec<String>),
+    Money(Money),
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Setting {
+    Value { name: String, value: SettingValue },
+    Configured { name: String, configured: bool },
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct SettingsView {
+    pub section: Section,
+    pub revision: String,
+    pub fields: Vec<Setting>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SettingChange {
+    pub name: String,
+    pub change: NullableEdit<SettingValue>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsPatch {
+    pub fields: Vec<SettingChange>,
+}
 
 fn setting(section: &Section) -> Result<site::Setting> {
     match section {
         Section::Site => Ok(site::Setting::Title),
         Section::Billing => Ok(site::Setting::OrdersOpen),
         Section::Gateway => Ok(site::Setting::AdmissionOpen),
-        _ => Err(ErrorCode::Unsatisfied),
+        _ => Err(Error::Unsatisfied),
     }
 }
 
-async fn view(control: &storage::PgControl, actor: &Actor, section: Section) -> Result<Response> {
+async fn view(control: &impl SettingsStore, actor: &Actor, section: Section) -> Result<Response> {
     let (key, name) = setting(&section)?.key();
-    let row = control.settings(key, Some(actor)).await?;
+    let row = control.read_settings(key, actor).await?;
     let value = match (row.title, row.enabled) {
         (Some(title), None) => SettingValue::Text(title),
         (None, Some(enabled)) => SettingValue::Flag(enabled),
-        _ => return Err(ErrorCode::Unavailable),
+        _ => return Err(Error::Unavailable),
     };
     let rev = row.revision.to_string();
-    Ok(tagged(
-        &rev,
-        SettingsView {
+    Ok((
+        [("etag", format!("\"{rev}\""))],
+        Json(SettingsView {
             section,
             revision: rev.clone(),
             fields: vec![Setting::Value {
                 name: name.into(),
                 value,
             }],
-        },
-    ))
+        }),
+    )
+        .into_response())
 }
 
 #[utoipa::path(
@@ -43,12 +116,14 @@ async fn view(control: &storage::PgControl, actor: &Actor, section: Section) -> 
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn get_settings(
-    State(control): State<storage::PgControl>,
+pub async fn get_settings<S: SettingsStore>(
+    State(control): State<S>,
     User(actor): User,
     Path(section): Path<Section>,
 ) -> Result<Response> {
-    actor.require("read_settings")?;
+    actor
+        .require("read_settings")
+        .map_err(|_| Error::Forbidden)?;
     view(&control, &actor, section).await
 }
 
@@ -64,23 +139,23 @@ pub async fn get_settings(
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn update_settings(
-    State(control): State<storage::PgControl>,
+pub async fn update_settings<S: SettingsStore>(
+    State(control): State<S>,
     User(actor): User,
     Path(section): Path<Section>,
     headers: HeaderMap,
     Json(body): Json<SettingsPatch>,
 ) -> Result<Response> {
-    actor.require("settings")?;
+    actor.require("settings").map_err(|_| Error::Forbidden)?;
     let setting = setting(&section)?;
     let (key, name) = setting.key();
     let rev = revision(&headers)?;
-    let cmd = command(&actor, &headers, "settings", None, &(key, &body))?;
+    let write = metadata(&headers, None, &(key, &body))?;
     let [change] = body.fields.as_slice() else {
-        return Err(ErrorCode::InvalidInput);
+        return Err(Error::InvalidInput);
     };
     if change.name != name {
-        return Err(ErrorCode::InvalidInput);
+        return Err(Error::InvalidInput);
     }
     let edit = match &change.change {
         NullableEdit::Set {
@@ -90,15 +165,16 @@ pub async fn update_settings(
             value: SettingValue::Flag(flag),
         } => site::Edit::Flag(*flag),
         NullableEdit::Clear {} => site::Edit::Clear,
-        _ => return Err(ErrorCode::InvalidInput),
+        _ => return Err(Error::InvalidInput),
     };
-    let (title, enabled) = match setting.apply(edit).ok_or(ErrorCode::InvalidInput)? {
+    let (title, enabled) = match setting.apply(edit).ok_or(Error::InvalidInput)? {
         site::Value::Text(title) => (Some(text(title)?), None),
         site::Value::Flag(flag) => (None, Some(flag)),
     };
     control
         .configure(
-            cmd,
+            &actor,
+            write,
             key,
             Settings {
                 revision: rev,

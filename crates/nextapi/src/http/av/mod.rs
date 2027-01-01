@@ -47,25 +47,6 @@ pub(crate) struct MediaStream {
     pub(crate) launch: MediaLaunch,
     pub(crate) downloads: crate::composition::Downloads,
 }
-const SEEDANCE: &str = "/contents/generations/tasks";
-pub(super) fn is_media_path(path: &str) -> bool {
-    [
-        "/videos",
-        "/files",
-        "/tts",
-        "/stt",
-        "/custom-voices",
-        "/realtime",
-        SEEDANCE,
-        "/v3/contents/generations/tasks",
-        "/api/v3/contents/generations/tasks",
-    ]
-    .iter()
-    .any(|base| {
-        path.strip_prefix(base)
-            .is_some_and(|s| s.is_empty() || s.starts_with('/'))
-    })
-}
 
 pub(super) fn routes(
     db: &storage::PgPools,
@@ -82,140 +63,78 @@ pub(super) fn routes(
         outbound: media_client.clone(),
         voices: db.voices(),
     };
-    let mut routes = Router::new();
-    for prefix in ["", "/v1"] {
-        routes = routes
-            .route(
-                &format!("{prefix}/files"),
-                post(video::upload)
-                    .with_state((
-                        invocation_access.clone(),
-                        downloads.clone(),
-                        integrations.clone(),
-                        db.media_jobs(),
-                    ))
-                    .layer(DefaultBodyLimit::max(media::VIDEO_LIMIT + 16384)),
+    api::http::media::Endpoints {
+        upload: post(video::upload)
+            .with_state((
+                invocation_access.clone(),
+                downloads.clone(),
+                integrations.clone(),
+                db.media_jobs(),
+            ))
+            .layer(DefaultBodyLimit::max(media::VIDEO_LIMIT + 16384)),
+        file: get(video::file)
+            .with_state((
+                invocation_access.clone(),
+                integrations.clone(),
+                db.media_jobs(),
+                downloads.clone(),
+            ))
+            .merge(
+                delete(video::delete_file).with_state((invocation_access.clone(), db.media_jobs())),
+            ),
+        speech: post(audio::tts).with_state((
+            invocation_access.clone(),
+            inference.clone(),
+            db.voices(),
+            media_stream.clone(),
+        )),
+        transcribe: post(audio::stt)
+            .with_state((
+                invocation_access.clone(),
+                inference.clone(),
+                media_stream.clone(),
+            ))
+            .layer(DefaultBodyLimit::max(media::AUDIO_LIMIT + 16384)),
+        voices: get(voice::list)
+            .with_state((invocation_access.clone(), db.voices()))
+            .merge(post(voice::create).with_state((
+                invocation_access.clone(),
+                voice_service.clone(),
+                downloads.clone(),
+            )))
+            .layer(DefaultBodyLimit::max(media::AUDIO_LIMIT + 16384)),
+        voice: get(voice::detail)
+            .with_state((invocation_access.clone(), db.voices()))
+            .merge(
+                patch(voice::edit).with_state((invocation_access.clone(), voice_service.clone())),
             )
-            .route(
-                &format!("{prefix}/files/{{id}}"),
-                get(video::file)
-                    .with_state((
-                        invocation_access.clone(),
-                        integrations.clone(),
-                        db.media_jobs(),
-                        downloads.clone(),
-                    ))
-                    .merge(
-                        delete(video::delete_file)
-                            .with_state((invocation_access.clone(), db.media_jobs())),
-                    ),
-            )
-            .route(
-                &format!("{prefix}/tts"),
-                post(audio::tts).with_state((
-                    invocation_access.clone(),
-                    inference.clone(),
-                    db.voices(),
-                    media_stream.clone(),
-                )),
-            )
-            .route(
-                &format!("{prefix}/stt"),
-                post(audio::stt)
-                    .with_state((
-                        invocation_access.clone(),
-                        inference.clone(),
-                        media_stream.clone(),
-                    ))
-                    .layer(DefaultBodyLimit::max(media::AUDIO_LIMIT + 16384)),
-            )
-            .route(
-                &format!("{prefix}/custom-voices"),
-                get(voice::list)
-                    .with_state((invocation_access.clone(), db.voices()))
-                    .merge(post(voice::create).with_state((
-                        invocation_access.clone(),
-                        voice_service.clone(),
-                        downloads.clone(),
-                    )))
-                    .layer(DefaultBodyLimit::max(media::AUDIO_LIMIT + 16384)),
-            )
-            .route(
-                &format!("{prefix}/custom-voices/{{id}}"),
-                get(voice::detail)
-                    .with_state((invocation_access.clone(), db.voices()))
-                    .merge(
-                        patch(voice::edit)
-                            .with_state((invocation_access.clone(), voice_service.clone())),
-                    )
-                    .merge(
-                        delete(voice::delete)
-                            .with_state((invocation_access.clone(), voice_service.clone())),
-                    ),
-            )
-            .route(
-                &format!("{prefix}/custom-voices/{{id}}/audio"),
-                get(voice::preview).with_state((
-                    invocation_access.clone(),
-                    voice_service.clone(),
-                    downloads.clone(),
-                )),
-            )
-            .route(
-                &format!("{prefix}/realtime"),
-                get(realtime::connect).with_state((live_calls.clone(), media_launch.clone())),
-            );
-        for action in ["", "/generations", "/edits", "/extensions"] {
-            let path = format!("{prefix}/videos{action}");
-            routes = routes
-                .route(
-                    &path,
-                    post(video::create)
-                        .with_state((invocation_access.clone(), media_stream.clone())),
-                )
-                .route(
-                    &format!("{path}/{{id}}"),
-                    get(video::status).with_state((invocation_access.clone(), db.media_jobs())),
-                )
-                .route(
-                    &format!("{path}/{{id}}/content"),
-                    get(video::content).with_state((
-                        invocation_access.clone(),
-                        db.media_jobs(),
-                        integrations.clone(),
-                        downloads.clone(),
-                    )),
-                );
-        }
+            .merge(
+                delete(voice::delete)
+                    .with_state((invocation_access.clone(), voice_service.clone())),
+            ),
+        voice_preview: get(voice::preview).with_state((
+            invocation_access.clone(),
+            voice_service.clone(),
+            downloads.clone(),
+        )),
+        realtime: get(realtime::connect).with_state((live_calls.clone(), media_launch.clone())),
+        create: post(video::create).with_state((invocation_access.clone(), media_stream.clone())),
+        status: get(video::status).with_state((invocation_access.clone(), db.media_jobs())),
+        content: get(video::content).with_state((
+            invocation_access.clone(),
+            db.media_jobs(),
+            integrations.clone(),
+            downloads.clone(),
+        )),
+        seedance_status: get(video::status)
+            .with_state((invocation_access.clone(), db.media_jobs()))
+            .merge(delete(video::cancel).with_state((
+                invocation_access.clone(),
+                media_client.clone(),
+                db.media_jobs(),
+            ))),
     }
-    for prefix in ["", "/v1", "/v3", "/api/v3"] {
-        let path = format!("{prefix}{SEEDANCE}");
-        routes = routes
-            .route(
-                &path,
-                post(video::create).with_state((invocation_access.clone(), media_stream.clone())),
-            )
-            .route(
-                &format!("{path}/{{id}}"),
-                get(video::status)
-                    .with_state((invocation_access.clone(), db.media_jobs()))
-                    .merge(delete(video::cancel).with_state((
-                        invocation_access.clone(),
-                        media_client.clone(),
-                        db.media_jobs(),
-                    ))),
-            )
-            .route(
-                &format!("{path}/{{id}}/content"),
-                get(video::content).with_state((
-                    invocation_access.clone(),
-                    db.media_jobs(),
-                    integrations.clone(),
-                    downloads.clone(),
-                )),
-            );
-    }
-    routes
+    .routes()
 }
 
 async fn client(

@@ -1,11 +1,8 @@
 use super::*;
 
-#[derive(sqlx::FromRow)]
-pub struct Settings {
-    pub revision: i64,
-    pub title: Option<String>,
-    pub enabled: Option<bool>,
-}
+use application::site::Settings;
+use application::write::{Failure, WriteMeta};
+use sqlx::Row;
 
 #[derive(Clone)]
 pub struct PgControl {
@@ -14,7 +11,7 @@ pub struct PgControl {
 
 impl PgControl {
     pub async fn settings(&self, section: &str, actor: Option<&access::Actor>) -> Result<Settings> {
-        sqlx::query_as(
+        sqlx::query(
             "SELECT revision,title,enabled FROM operator_settings WHERE section=$1
             AND (($2::bigint IS NULL AND section='site')
                 OR section IN (SELECT visible_setting_sections($2,$3)))",
@@ -22,6 +19,13 @@ impl PgControl {
         .bind(section)
         .bind(actor.map(|a| a.id))
         .bind(actor.map(|a| a.revision))
+        .try_map(|row: sqlx::postgres::PgRow| {
+            Ok(Settings {
+                revision: row.try_get("revision")?,
+                title: row.try_get("title")?,
+                enabled: row.try_get("enabled")?,
+            })
+        })
         .fetch_optional(&self.ordinary)
         .await?
         .ok_or(Error::Forbidden)
@@ -166,5 +170,26 @@ impl PgAccountBatches {
         }
         w.commit().await?;
         Ok(batch)
+    }
+}
+
+impl application::site::SettingsStore for PgControl {
+    async fn read_settings(
+        &self,
+        section: &str,
+        actor: &access::Actor,
+    ) -> std::result::Result<Settings, Failure> {
+        Ok(self.settings(section, Some(actor)).await?)
+    }
+
+    async fn configure(
+        &self,
+        actor: &access::Actor,
+        write: WriteMeta,
+        section: &str,
+        settings: Settings,
+    ) -> std::result::Result<(), Failure> {
+        let cmd = Operation::from(write).by(actor, "settings", None);
+        Ok(PgControl::configure(self, cmd, section, settings).await?)
     }
 }

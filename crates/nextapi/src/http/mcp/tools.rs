@@ -1,6 +1,7 @@
 //! Bind the shared control operations to the MCP catalog.
-use crate::http::control::{catalog, commerce, identity, overview, subscriptions, usage};
+use crate::http::control::{catalog, commerce, identity, subscriptions, usage};
 use crate::http::{common::*, dto::ErrorCode};
+use api::http::control::overview;
 use api::http::mcp::tools::{Arguments, Operation};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -142,7 +143,7 @@ pub(super) fn dispatcher(
                             members::rename_member(&member_admin, write, member, input(name.clone())?)
                                 .await?;
                         } else if fields.contains_key("enabled") {
-                            overview::set_member_status(&member_admin, write, member, input(args)?)
+                            crate::http::control::overview::set_member_status(&member_admin, write, member, input(args)?)
                                 .await?;
                         } else {
                             let mut batch = args;

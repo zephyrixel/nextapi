@@ -1,71 +1,17 @@
 use super::*;
+use application::overview::{
+    Member, OperationsReport, PaymentTotals, ProviderActivity, UsageBucket, UserSummary,
+    WorkspaceReport,
+};
 use application::overview::{Operations, USER_PAGE_LENGTH, UsageScope, Workspace};
+use application::write::Failure;
 use core_types::UserId;
-
-#[derive(sqlx::FromRow)]
-pub struct UsageBucket {
-    pub day: Option<String>,
-    pub model: Option<String>,
-    pub calls: i64,
-    pub settled: i64,
-    pub released: i64,
-    pub reviews: i64,
-    pub tokens: String,
-    pub charge: String,
-}
-
-#[derive(sqlx::FromRow)]
-pub struct Member {
-    pub id: i64,
-    pub name: String,
-    pub platform: String,
-    pub rpm: i32,
-    pub default_rpm: i32,
-    pub price_factor: String,
-}
-
-#[derive(sqlx::FromRow)]
-pub struct ProviderActivity {
-    pub id: i64,
-    pub name: String,
-    pub active: i64,
-    pub capacity: i32,
-    pub attempts: i64,
-    pub rejected: i64,
-    pub unknown: i64,
-    pub p95_ms: Option<i64>,
-    pub health: Option<String>,
-    pub checked_at: Option<Time>,
-    pub units: String,
-    pub cost: String,
-}
-
-#[derive(sqlx::FromRow)]
-pub struct PaymentTotals {
-    pub currency: String,
-    pub paid: i64,
-    pub received: String,
-    pub refunded: String,
-}
-
-#[derive(sqlx::FromRow)]
-pub struct UserSummary {
-    pub id: i64,
-    pub display_name: String,
-    pub enabled: bool,
-    pub revision: i64,
-    pub groups: Vec<i64>,
-    pub capacity: i32,
-    pub rpm: i32,
-}
+use sqlx::Row;
 
 #[derive(Clone)]
 pub struct PgOverview {
     pub(super) ordinary: PgPool,
 }
-
-pub type WorkspaceReport = Workspace<Vec<Member>, Vec<serde_json::Value>, Vec<UsageBucket>>;
-pub type OperationsReport = Operations<Vec<UsageBucket>, Vec<ProviderActivity>, Vec<PaymentTotals>>;
 
 impl PgOverview {
     /// Individual reads use separate connections and retain their original observation times.
@@ -96,7 +42,7 @@ impl PgOverview {
     }
 
     pub async fn usage_buckets(&self, scope: UsageScope, at: Time) -> Result<Vec<UsageBucket>> {
-        Ok(sqlx::query_as(
+        Ok(sqlx::query(
             "WITH source AS (
             SELECT (created_at AT TIME ZONE 'UTC')::date AS day, model,state,amount,settled_tokens
             FROM report_calls WHERE ($1::bigint IS NULL OR user_id=$1) AND created_at<=$2
@@ -112,17 +58,39 @@ impl PgOverview {
         )
         .bind(scope.member().map(UserId::get))
         .bind(at)
+        .try_map(|row: sqlx::postgres::PgRow| {
+            Ok(UsageBucket {
+                day: row.try_get("day")?,
+                model: row.try_get("model")?,
+                calls: row.try_get("calls")?,
+                settled: row.try_get("settled")?,
+                released: row.try_get("released")?,
+                reviews: row.try_get("reviews")?,
+                tokens: row.try_get("tokens")?,
+                charge: row.try_get("charge")?,
+            })
+        })
         .fetch_all(&self.ordinary)
         .await?)
     }
 
     pub async fn user_groups(&self, user: i64) -> Result<Vec<Member>> {
-        Ok(sqlx::query_as(
+        Ok(sqlx::query(
             "SELECT g.id,g.name,c.platform,coalesce(m.rpm_override,m.rpm) rpm,coalesce(m.price_factor,1)::text price_factor,m.rpm default_rpm
             FROM memberships m JOIN groups g ON g.id=m.group_id JOIN channels c ON c.group_id=g.id
             WHERE m.user_id=$1 ORDER BY g.id",
         )
         .bind(user)
+        .try_map(|row: sqlx::postgres::PgRow| {
+            Ok(Member {
+                id: row.try_get("id")?,
+                name: row.try_get("name")?,
+                platform: row.try_get("platform")?,
+                rpm: row.try_get("rpm")?,
+                default_rpm: row.try_get("default_rpm")?,
+                price_factor: row.try_get("price_factor")?,
+            })
+        })
         .fetch_all(&self.ordinary)
         .await?)
     }
@@ -130,7 +98,7 @@ impl PgOverview {
     /// Aggregate attempts once per account, independently of how many
     /// groups expose it. Percentiles use only completed upstream attempts.
     pub async fn activity(&self, at: Time, accounts: &[i64]) -> Result<Vec<ProviderActivity>> {
-        Ok(sqlx::query_as("WITH stats AS (
+        Ok(sqlx::query("WITH stats AS (
             SELECT a.account_id,count(*) attempts,sum(a.cost) cost,
                 count(*) FILTER (WHERE a.acceptance='rejected') rejected,
                 count(*) FILTER (WHERE a.acceptance='unknown') unknown,
@@ -153,12 +121,28 @@ impl PgOverview {
             LEFT JOIN account_authorizations h ON h.account_id=coalesce(a.parent_id,a.id)
             WHERE cardinality($2)=0 OR a.id=ANY($2)
             ORDER BY active DESC,attempts DESC,a.id LIMIT 100")
-            .bind(at).bind(accounts).fetch_all(&self.ordinary).await?)
+        .bind(at).bind(accounts)
+        .try_map(|row: sqlx::postgres::PgRow| {
+            Ok(ProviderActivity {
+                id: row.try_get("id")?,
+                name: row.try_get("name")?,
+                active: row.try_get("active")?,
+                capacity: row.try_get("capacity")?,
+                attempts: row.try_get("attempts")?,
+                rejected: row.try_get("rejected")?,
+                unknown: row.try_get("unknown")?,
+                p95_ms: row.try_get("p95_ms")?,
+                health: row.try_get("health")?,
+                checked_at: row.try_get("checked_at")?,
+                units: row.try_get("units")?,
+                cost: row.try_get("cost")?,
+            })
+        }).fetch_all(&self.ordinary).await?)
     }
 
     /// Attribute receipts and refund settlements to their own UTC days.
     pub async fn payment_totals(&self, at: Time) -> Result<Vec<PaymentTotals>> {
-        Ok(sqlx::query_as(
+        Ok(sqlx::query(
             "SELECT currency::text,
                 count(*) FILTER (WHERE kind='receipt') paid,
                 coalesce(sum(minor) FILTER (WHERE kind='receipt'),0)::text received,
@@ -168,17 +152,26 @@ impl PgOverview {
              GROUP BY currency ORDER BY currency",
         )
         .bind(at)
+        .try_map(|row: sqlx::postgres::PgRow| {
+            Ok(PaymentTotals {
+                currency: row.try_get("currency")?,
+                paid: row.try_get("paid")?,
+                received: row.try_get("received")?,
+                refunded: row.try_get("refunded")?,
+            })
+        })
         .fetch_all(&self.ordinary)
         .await?)
     }
 
     pub async fn member_details(&self, user: UserId) -> Result<UserSummary> {
-        Ok(sqlx::query_as("SELECT u.id,coalesce(u.display_name,u.name) display_name,u.enabled,u.revision,
+        Ok(sqlx::query("SELECT u.id,coalesce(u.display_name,u.name) display_name,u.enabled,u.revision,
             ARRAY(SELECT m.group_id FROM memberships m WHERE m.user_id=u.id ORDER BY m.group_id) AS groups,
             c.ceiling capacity,c.rpm
             FROM users u JOIN capacity c ON c.kind='user' AND c.resource_id=u.id
             WHERE u.id=$1 AND u.deleted_at IS NULL")
-            .bind(user.get()).fetch_one(&self.ordinary).await?)
+        .bind(user.get())
+        .try_map(user_summary).fetch_one(&self.ordinary).await?)
     }
 
     pub async fn users(
@@ -187,14 +180,16 @@ impl PgOverview {
         before: Option<i64>,
         name: Option<&str>,
     ) -> Result<Vec<UserSummary>> {
-        Ok(sqlx::query_as("SELECT u.id,coalesce(u.display_name,u.name) display_name,u.enabled,u.revision,
+        Ok(sqlx::query("SELECT u.id,coalesce(u.display_name,u.name) display_name,u.enabled,u.revision,
             ARRAY(SELECT m.group_id FROM memberships m WHERE m.user_id=u.id ORDER BY m.group_id) AS groups,
             c.ceiling capacity,c.rpm
             FROM users u JOIN capacity c ON c.kind='user' AND c.resource_id=u.id
             WHERE u.deleted_at IS NULL AND ($1::bigint IS NULL OR EXISTS(SELECT FROM memberships m WHERE m.user_id=u.id AND m.group_id=$1))
               AND ($2::bigint IS NULL OR u.id<$2)
               AND ($3::text IS NULL OR strpos(lower(coalesce(u.display_name,u.name)),lower($3))>0)
-            ORDER BY u.id DESC LIMIT $4").bind(group).bind(before).bind(name).bind((USER_PAGE_LENGTH+1) as i64).fetch_all(&self.ordinary).await?)
+            ORDER BY u.id DESC LIMIT $4")
+        .bind(group).bind(before).bind(name).bind((USER_PAGE_LENGTH+1) as i64)
+        .try_map(user_summary).fetch_all(&self.ordinary).await?)
     }
 }
 
@@ -238,4 +233,47 @@ impl PgOverview {
         .fetch_all(&self.ordinary)
         .await?)
     }
+}
+
+impl application::overview::Reports for PgOverview {
+    async fn workspace(
+        &self,
+        user: UserId,
+        at: Time,
+    ) -> std::result::Result<WorkspaceReport, Failure> {
+        Ok(PgOverview::workspace(self, user, at).await?)
+    }
+
+    async fn operations(&self, at: Time) -> std::result::Result<OperationsReport, Failure> {
+        Ok(PgOverview::operations(self, at).await?)
+    }
+
+    async fn users(
+        &self,
+        group: Option<i64>,
+        before: Option<i64>,
+        name: Option<&str>,
+    ) -> std::result::Result<Vec<UserSummary>, Failure> {
+        Ok(PgOverview::users(self, group, before, name).await?)
+    }
+
+    async fn activity(
+        &self,
+        at: Time,
+        accounts: &[i64],
+    ) -> std::result::Result<Vec<ProviderActivity>, Failure> {
+        Ok(PgOverview::activity(self, at, accounts).await?)
+    }
+}
+
+fn user_summary(row: sqlx::postgres::PgRow) -> std::result::Result<UserSummary, sqlx::Error> {
+    Ok(UserSummary {
+        id: row.try_get("id")?,
+        display_name: row.try_get("display_name")?,
+        enabled: row.try_get("enabled")?,
+        revision: row.try_get("revision")?,
+        groups: row.try_get("groups")?,
+        capacity: row.try_get("capacity")?,
+        rpm: row.try_get("rpm")?,
+    })
 }

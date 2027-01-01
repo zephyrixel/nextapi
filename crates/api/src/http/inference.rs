@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 
-use super::error::Error;
+use super::{error::Error, session::digest};
 
 pub fn read_intent(headers: &HeaderMap, path: &str, socket: bool) -> Result<Intent, Error> {
     use Error::{InvalidInput as Invalid, Unsatisfied as Capability};
@@ -129,6 +129,166 @@ pub async fn deliver<E: Send + 'static>(
     };
     response.headers_mut().insert("x-call-id", id.into());
     response
+}
+
+/// Bound inference methods. Protocol prefixes and aliases are defined here.
+pub struct Endpoints {
+    pub alpha_search: axum::routing::MethodRouter,
+    pub compact: axum::routing::MethodRouter,
+    pub models: axum::routing::MethodRouter,
+    pub model: axum::routing::MethodRouter,
+    pub responses: axum::routing::MethodRouter,
+    pub search: axum::routing::MethodRouter,
+    pub chat: axum::routing::MethodRouter,
+    pub live: axum::routing::MethodRouter,
+    pub response_tokens: axum::routing::MethodRouter,
+    pub message_tokens: axum::routing::MethodRouter,
+    pub messages: axum::routing::MethodRouter,
+    pub embeddings: axum::routing::MethodRouter,
+    pub generate: axum::routing::MethodRouter,
+    pub usage: axum::routing::MethodRouter,
+    pub system_one: axum::routing::MethodRouter,
+    pub interactions: axum::routing::MethodRouter,
+    pub caches: axum::routing::MethodRouter,
+    pub cache: axum::routing::MethodRouter,
+}
+
+impl Endpoints {
+    pub fn routes(self) -> axum::Router {
+        use axum::Router;
+        let responses = Router::new()
+            .route("/alpha/search", self.alpha_search)
+            .route("/responses/compact", self.compact)
+            .route("/models", self.models.clone())
+            .route("/models/{model}", self.model)
+            .route("/responses", self.responses);
+        let openai = responses
+            .clone()
+            .route("/web_search", self.search.clone())
+            .route("/x_search", self.search)
+            .route("/chat/completions", self.chat);
+        Router::new()
+            .nest("/backend-api/codex", responses)
+            .nest("/v1", openai.clone())
+            .merge(openai)
+            .route(
+                "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+                self.live,
+            )
+            .route("/v1/responses/input_tokens", self.response_tokens)
+            .route("/v1/messages/count_tokens", self.message_tokens.clone())
+            .route("/v1/messages", self.messages.clone())
+            .route("/v1/embeddings", self.embeddings)
+            .route("/v1beta/models", self.models.clone())
+            .route("/v1beta/models/{model}", self.generate.clone())
+            .route("/v1/usage", self.usage.clone())
+            .route("/antigravity/models", self.models.clone())
+            .route("/antigravity/v1/models", self.models.clone())
+            .route("/antigravity/v1/usage", self.usage)
+            .route("/antigravity/v1/messages", self.messages)
+            .route("/antigravity/v1/messages/count_tokens", self.message_tokens)
+            .route("/antigravity/v1beta/models", self.models)
+            .route("/antigravity/v1beta/models/{model}", self.generate)
+            .route("/v1/systemone", self.system_one)
+            .route("/v1beta/interactions", self.interactions)
+            .route("/v1beta/cachedContents", self.caches)
+            .route("/v1beta/cachedContents/{id}", self.cache)
+    }
+}
+
+/// Carries the verified transport source across upgrades. A socket stores
+/// neither a grant id nor a decision that could outlive a policy change.
+pub struct Credential {
+    pub intent: Intent,
+    pub dedicated: bool,
+    pub digest: Vec<u8>,
+    pub source: std::net::IpAddr,
+    previous: Option<core_types::CallId>,
+    affinity: Option<Vec<u8>>,
+}
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Credential {
+    type Rejection = Error;
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &S,
+    ) -> Result<Self, Error> {
+        let source = parts
+            .extensions
+            .get::<std::net::IpAddr>()
+            .copied()
+            .ok_or(Error::Forbidden)?;
+        if ["x-nextapi-previous-call", "x-nextapi-affinity"]
+            .iter()
+            .any(|name| parts.headers.get_all(*name).iter().count() > 1)
+        {
+            return Err(Error::InvalidInput);
+        }
+        let previous = parts
+            .headers
+            .get("x-nextapi-previous-call")
+            .map(|v| {
+                super::write::id(v.to_str().map_err(|_| Error::InvalidInput)?)?
+                    .try_into()
+                    .map_err(|_| Error::InvalidInput)
+            })
+            .transpose()?;
+        let grant = grant_digest(&parts.headers)?;
+        let affinity = parts
+            .headers
+            .get("x-nextapi-affinity")
+            .map(|v| {
+                if !(1..=128).contains(&v.as_bytes().len()) {
+                    return Err(Error::InvalidInput);
+                }
+                Ok(digest([grant.as_slice(), v.as_bytes()].concat()))
+            })
+            .transpose()?;
+        Ok(Self {
+            intent: parts
+                .extensions
+                .get::<Intent>()
+                .cloned()
+                .unwrap_or_default(),
+            dedicated: parts.uri.path().starts_with("/antigravity/"),
+            digest: grant,
+            previous,
+            affinity,
+            source,
+        })
+    }
+}
+
+pub fn grant_digest(headers: &HeaderMap) -> Result<Vec<u8>, Error> {
+    let mut bearer = headers.get_all("authorization").iter();
+    let mut keys = headers
+        .get_all("x-api-key")
+        .iter()
+        .chain(headers.get_all("x-goog-api-key"));
+    let value = match (bearer.next(), keys.next()) {
+        (Some(auth), None) if bearer.next().is_none() => auth
+            .to_str()
+            .ok()
+            .and_then(|v| v.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, v)| v),
+        (None, Some(key)) if keys.next().is_none() => key.to_str().ok(),
+        _ => None,
+    }
+    .filter(|s| !s.is_empty() && s.len() <= 256 && !s.contains([',', ' ']))
+    .ok_or(Error::Unauthenticated)?;
+    Ok(digest(value))
+}
+
+impl Credential {
+    pub fn command(&self, invocation: gateway::chat::Invocation) -> gateway::Invoke {
+        gateway::Invoke {
+            invocation,
+            previous: self.previous,
+            affinity: self.affinity.clone(),
+            turn: None,
+        }
+    }
 }
 
 #[cfg(test)]

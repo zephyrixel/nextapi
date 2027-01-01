@@ -1,5 +1,6 @@
 //! Credential-authenticated inference endpoints.
 use super::{Generation, download, submit};
+use crate::http::inference::InvocationCredential as _;
 use crate::http::{common::*, dto::ErrorCode, inference::Credential};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gateway::media::ImageAction;
@@ -192,7 +193,7 @@ pub(in crate::http) async fn tool(
 }
 
 pub(in crate::http) async fn edit(
-    State((generation, inflating)): State<(GenerationRequest, crate::composition::InflationLimit)>,
+    State((generation, inflating)): State<(GenerationRequest, api::http::boundary::InflationLimit)>,
     headers: HeaderMap,
     material: Credential,
     mut multipart: axum::extract::Multipart,

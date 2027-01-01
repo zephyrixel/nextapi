@@ -16,39 +16,31 @@ pub fn routes(
     integrations: crate::integrations::Configured,
     waiting: std::sync::Arc<storage::RedisWaitRoom>,
 ) -> Router {
-    Router::new()
-        .route(
-            "/me/passkeys",
-            get(list).with_state((origin.clone(), db.presence())),
-        )
-        .route(
-            "/me/passkeys/register",
-            post(register).with_state((verification.clone(), origin.clone(), db.presence())),
-        )
-        .route(
-            "/me/passkeys/finish",
-            post(enroll).with_state((origin.clone(), db.presence())),
-        )
-        .route(
-            "/me/passkeys/{id}",
-            put(rename)
-                .with_state(db.presence())
-                .merge(delete(remove).with_state((verification.clone(), db.presence()))),
-        )
-        .route(
-            "/passkeys/login",
-            post(login).with_state((
-                origin.clone(),
-                db.presence(),
-                db.identity(),
-                integrations.clone(),
-                waiting.clone(),
-            )),
-        )
-        .route(
-            "/passkeys/finish",
-            post(authenticate).with_state((db.presence(), db.factors(), issuer.clone())),
-        )
+    api::http::control::routes::Passkeys {
+        me_passkeys: get(list).with_state((origin.clone(), db.presence())),
+        me_passkeys_register: post(register).with_state((
+            verification.clone(),
+            origin.clone(),
+            db.presence(),
+        )),
+        me_passkeys_finish: post(enroll).with_state((origin.clone(), db.presence())),
+        me_passkeys_id: put(rename)
+            .with_state(db.presence())
+            .merge(delete(remove).with_state((verification.clone(), db.presence()))),
+        passkeys_login: post(login).with_state((
+            origin.clone(),
+            db.presence(),
+            db.identity(),
+            integrations.clone(),
+            waiting.clone(),
+        )),
+        passkeys_finish: post(authenticate).with_state((
+            db.presence(),
+            db.factors(),
+            issuer.clone(),
+        )),
+    }
+    .bind()
 }
 fn site(site_origin: &str) -> Result<(Webauthn, String)> {
     let origin = url::Url::parse(site_origin).map_err(|_| ErrorCode::Unavailable)?;

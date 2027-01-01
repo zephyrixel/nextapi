@@ -6,7 +6,6 @@ pub(crate) use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use axum::{extract::FromRequestParts, http::request::Parts};
 use chrono::{DateTime, Utc};
 use rand::{Rng, rngs::OsRng};
 use serde::Serialize;
@@ -79,31 +78,7 @@ pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>>
 pub fn session_digest(headers: &HeaderMap) -> Result<Vec<u8>> {
     api::http::session::session_digest(headers).map_err(Into::into)
 }
-pub struct User(pub Actor);
-pub struct Admin(pub Actor);
-
-impl<S: Send + Sync> FromRequestParts<S> for User {
-    type Rejection = ErrorCode;
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self> {
-        let session = parts
-            .extensions
-            .get::<api::http::session::Session>()
-            .ok_or(ErrorCode::Unavailable)?
-            .clone();
-        Ok(Self(session.user(parts).await?))
-    }
-}
-impl<S: Send + Sync> FromRequestParts<S> for Admin {
-    type Rejection = ErrorCode;
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self> {
-        let session = parts
-            .extensions
-            .get::<api::http::session::Session>()
-            .ok_or(ErrorCode::Unavailable)?
-            .clone();
-        Ok(Self(session.admin(parts).await?))
-    }
-}
+pub use api::http::session::{Admin, User};
 
 pub fn command(
     actor: &Actor,
@@ -249,10 +224,7 @@ pub fn ids(values: &[String]) -> Result<Vec<i64>> {
     values.iter().map(|s| id(s)).collect()
 }
 pub fn text(value: String) -> Result<String> {
-    if value.trim().is_empty() || value.len() > 128 {
-        return Err(ErrorCode::InvalidInput);
-    }
-    Ok(value)
+    api::http::write::text(value).map_err(Into::into)
 }
 pub fn instant(value: &str) -> Result<DateTime<Utc>> {
     parse_instant(value)?;
@@ -273,16 +245,6 @@ pub fn cursor_page<T>(
         result.next_cursor = result.items.last().map(key).cloned();
     }
     result
-}
-
-impl<T> FromIterator<T> for Page<T> {
-    fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Self {
-        Self {
-            items: items.into_iter().collect(),
-            next_cursor: None,
-            as_of: Utc::now().to_rfc3339(),
-        }
-    }
 }
 
 pub fn page<T>(items: impl IntoIterator<Item = T>) -> Json<Page<T>> {
@@ -310,6 +272,9 @@ impl From<api::http::error::Error> for ErrorCode {
             Error::PreconditionRequired => Self::PreconditionRequired,
             Error::RateLimited => Self::RateLimited,
             Error::Unavailable => Self::Unavailable,
+            Error::Capacity => Self::Capacity,
+            Error::Timeout => Self::Timeout,
+            Error::Upstream => Self::Upstream,
         }
     }
 }

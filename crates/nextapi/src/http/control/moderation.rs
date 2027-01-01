@@ -17,31 +17,19 @@ pub fn routes(
     moderation: crate::composition::DetectorLimit,
     detector_probe: crate::moderation::DetectorProbe,
 ) -> Router {
-    Router::new()
-        .route(
-            "/admin/moderation/{id}",
-            get(status).with_state((integrations.clone(), moderation.clone(), db.moderation())),
-        )
-        .route(
-            "/admin/moderation",
-            put(publish).with_state((detector_probe.clone(), db.operation_results())),
-        )
-        .route(
-            "/admin/moderation/test",
-            post(probe).with_state(detector_probe.clone()),
-        )
-        .route(
-            "/admin/moderation/preview",
-            post(preview).with_state((db.moderation(), integrations.clone())),
-        )
-        .route(
-            "/admin/moderation/events",
-            post(events).with_state(db.moderation()),
-        )
-        .route(
-            "/admin/moderation/actions",
-            post(action).with_state(db.moderation()),
-        )
+    api::http::control::routes::Moderation {
+        admin_moderation_id: get(status).with_state((
+            integrations.clone(),
+            moderation.clone(),
+            db.moderation(),
+        )),
+        admin_moderation: put(publish).with_state((detector_probe.clone(), db.operation_results())),
+        admin_moderation_test: post(probe).with_state(detector_probe.clone()),
+        admin_moderation_preview: post(preview).with_state((db.moderation(), integrations.clone())),
+        admin_moderation_events: post(events).with_state(db.moderation()),
+        admin_moderation_actions: post(action).with_state(db.moderation()),
+    }
+    .bind()
 }
 
 #[derive(Serialize, ToSchema)]

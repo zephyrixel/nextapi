@@ -1,4 +1,16 @@
-use crate::http::{common::*, dto::ErrorEnvelope};
+use crate::http::{
+    error::{Error, ErrorEnvelope},
+    session::User,
+    write,
+};
+use axum::{
+    Json, Router,
+    extract::{Query, State},
+    routing::get,
+};
+
+type Result<T> = std::result::Result<T, Error>;
+
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -11,8 +23,8 @@ pub struct ScopedCandidate {
     ceiling: i32,
 }
 
-impl From<storage::pg::profiles::ScopedCandidate> for ScopedCandidate {
-    fn from(row: storage::pg::profiles::ScopedCandidate) -> Self {
+impl From<application::profiles::ScopedCandidate> for ScopedCandidate {
+    fn from(row: application::profiles::ScopedCandidate) -> Self {
         Self {
             account_id: row.account_id.to_string(),
             platform: row.platform,
@@ -32,17 +44,27 @@ pub struct MatchQuery {
 
 #[utoipa::path(get,path="/api/v2/admin/candidates",operation_id="scopedCandidates",params(MatchQuery),
  responses((status=200,body=[ScopedCandidate]),(status="default",body=ErrorEnvelope)))]
-pub async fn candidates(
-    State(candidates): State<storage::PgCandidates>,
+pub async fn candidates<S: application::profiles::Candidates>(
+    State(candidates): State<S>,
     User(actor): User,
     Query(q): Query<MatchQuery>,
 ) -> Result<Json<Vec<ScopedCandidate>>> {
     Ok(Json(
         candidates
-            .scoped_candidates(&actor, typed_id(&q.group_id)?, text(q.model)?)
+            .scoped(
+                &actor,
+                write::id(&q.group_id)?
+                    .try_into()
+                    .map_err(|_| Error::InvalidInput)?,
+                write::text(q.model)?,
+            )
             .await?
             .into_iter()
             .map(Into::into)
             .collect(),
     ))
+}
+
+pub fn routes<S: application::profiles::Candidates>(store: S) -> Router {
+    Router::new().route("/admin/candidates", get(candidates::<S>).with_state(store))
 }

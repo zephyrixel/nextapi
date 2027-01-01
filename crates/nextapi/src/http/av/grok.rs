@@ -1,4 +1,5 @@
 use super::*;
+use crate::http::inference::InvocationCredential as _;
 use crate::http::inference::run_authenticated;
 use gateway::chat;
 use tokio::{

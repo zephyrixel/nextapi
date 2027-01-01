@@ -12,72 +12,38 @@ use utoipa::{IntoParams, ToSchema};
 
 pub fn routes(db: &storage::PgPools, mail_configured: bool) -> Router {
     let mail_configured = MailConfigured(mail_configured);
-    Router::new()
-        .route(
-            "/traffic/minutes",
-            get(traffic).with_state(db.traffic_reports()),
-        )
-        .route(
-            "/admin/traffic/rebuild",
-            post(rebuild).with_state(db.telemetry()),
-        )
-        .route(
-            "/admin/ops/policy",
-            get(policy)
-                .with_state(db.operations())
-                .merge(put(update).with_state(db.telemetry())),
-        )
-        .route(
-            "/admin/ops/log",
-            get(level)
-                .with_state(db.operations())
-                .merge(put(set_level).with_state(db.operation_commands())),
-        )
-        .route(
-            "/admin/ops/reports",
-            get(reports)
-                .with_state((db.operations(), mail_configured))
-                .merge(put(subscribe).with_state(db.operation_commands()))
-                .merge(post(test).with_state((
-                    db.operation_commands(),
-                    mail_configured,
-                    db.operation_results(),
-                ))),
-        )
-        .route(
-            "/admin/ops/backup",
-            get(backup_status)
-                .with_state(db.operations())
-                .merge(post(request_backup).with_state(db.operation_commands())),
-        )
-        .route(
-            "/admin/ops/cleanup",
-            get(jobs)
-                .with_state(db.operations())
-                .merge(post(clean).with_state(db.telemetry())),
-        )
-        .route(
-            "/admin/ops/cleanup/preview",
-            get(preview).with_state(db.operations()),
-        )
-        .route(
-            "/admin/ops/cleanup/{id}",
-            delete(cancel).with_state(db.telemetry()),
-        )
-        .route(
-            "/admin/probe-templates",
-            get(templates)
-                .with_state(db.operations())
-                .merge(put(save).with_state(db.operation_commands())),
-        )
-        .route(
-            "/admin/probe-templates/impact",
-            get(impact).with_state(db.operations()),
-        )
-        .route(
-            "/admin/probe-templates/apply",
-            post(apply).with_state(db.operation_commands()),
-        )
+    api::http::control::routes::OperationsSettings {
+        traffic_minutes: get(traffic).with_state(db.traffic_reports()),
+        admin_traffic_rebuild: post(rebuild).with_state(db.telemetry()),
+        admin_ops_policy: get(policy)
+            .with_state(db.operations())
+            .merge(put(update).with_state(db.telemetry())),
+        admin_ops_log: get(level)
+            .with_state(db.operations())
+            .merge(put(set_level).with_state(db.operation_commands())),
+        admin_ops_reports: get(reports)
+            .with_state((db.operations(), mail_configured))
+            .merge(put(subscribe).with_state(db.operation_commands()))
+            .merge(post(test).with_state((
+                db.operation_commands(),
+                mail_configured,
+                db.operation_results(),
+            ))),
+        admin_ops_backup: get(backup_status)
+            .with_state(db.operations())
+            .merge(post(request_backup).with_state(db.operation_commands())),
+        admin_ops_cleanup: get(jobs)
+            .with_state(db.operations())
+            .merge(post(clean).with_state(db.telemetry())),
+        admin_ops_cleanup_preview: get(preview).with_state(db.operations()),
+        admin_ops_cleanup_id: delete(cancel).with_state(db.telemetry()),
+        admin_probe_templates: get(templates)
+            .with_state(db.operations())
+            .merge(put(save).with_state(db.operation_commands())),
+        admin_probe_templates_impact: get(impact).with_state(db.operations()),
+        admin_probe_templates_apply: post(apply).with_state(db.operation_commands()),
+    }
+    .bind()
 }
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in=Query)]

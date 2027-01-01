@@ -1,6 +1,7 @@
 //! Realtime is metered in connected seconds. Neither peer can terminate the
 //! accounting task by closing the WebSocket or by repeating a final event.
 use super::*;
+use crate::http::inference::InvocationCredential as _;
 use crate::http::inference::LiveCalls;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use futures_util::{SinkExt, StreamExt};

@@ -1,6 +1,9 @@
 use access::{Actor, session::ConsolePolicy};
 use application::write::Failure;
-use axum::http::HeaderMap;
+use axum::{
+    extract::FromRequestParts,
+    http::{HeaderMap, request::Parts},
+};
 use sha2::{Digest, Sha256};
 use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -79,5 +82,32 @@ impl Session {
         let actor = self.user(parts).await?;
         ConsolePolicy::admin(&actor).map_err(|_| Error::Forbidden)?;
         Ok(actor)
+    }
+}
+
+pub struct User(pub Actor);
+pub struct Admin(pub Actor);
+
+fn session(parts: &Parts) -> Result<Session, Error> {
+    parts
+        .extensions
+        .get::<Session>()
+        .cloned()
+        .ok_or(Error::Unavailable)
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for User {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Error> {
+        Ok(Self(session(parts)?.user(parts).await?))
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Admin {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Error> {
+        Ok(Self(session(parts)?.admin(parts).await?))
     }
 }

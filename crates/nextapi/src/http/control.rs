@@ -1,7 +1,6 @@
 //! Control handlers and the forward contract for later milestones. The operation names are the TypeScript client keys.
 pub mod accounts;
 pub mod audit;
-pub mod candidates;
 pub mod catalog;
 pub mod commerce;
 pub mod community;
@@ -17,7 +16,6 @@ pub mod monitor;
 pub mod notifications;
 pub mod overview;
 pub mod passkeys;
-pub mod profiles;
 pub mod referrals;
 pub mod tariffs;
 
@@ -27,7 +25,6 @@ pub mod products;
 pub mod promotions;
 pub mod proxies;
 pub mod publication;
-pub mod settings;
 pub mod signals;
 pub mod stores;
 pub mod subscriptions;
@@ -73,10 +70,10 @@ use utoipa::OpenApi;
     referrals::list,
     referrals::rules,
     referrals::payout,
-    profiles::profiles,
-    profiles::save_profiles,
-    candidates::candidates,
-    super::health::ingress,
+    api::http::control::profiles::profiles,
+    api::http::control::profiles::save_profiles,
+    api::http::control::candidates::candidates,
+    api::http::health::ingress,
     super::payment::wechat_start,
     monitor::monitor,
     monitor::policy,
@@ -119,7 +116,7 @@ use utoipa::OpenApi;
     templates::restore,
     products::publish,
     products::list,
-    publication::content,
+    api::http::control::site::public_content,
     promotions::list,
     promotions::get,
     promotions::uses,
@@ -140,10 +137,10 @@ use utoipa::OpenApi;
     accounts::change_password,
     accounts::update_profile,
     accounts::unlink,
-    overview::workspace,
-    overview::operations,
-    overview::activity,
-    overview::users,
+    api::http::control::overview::workspace,
+    api::http::control::overview::operations,
+    api::http::control::overview::activity,
+    api::http::control::overview::users,
     overview::set_status,
     overview::set_rpm,
     community::list,
@@ -225,8 +222,8 @@ use utoipa::OpenApi;
     commerce::pending_refunds,
     commerce::approve_refund,
     commerce::retry_fulfillment,
-    settings::get_settings,
-    settings::update_settings,
+    api::http::control::settings::get_settings,
+    api::http::control::settings::update_settings,
     commerce::list_admin_orders,
     get_operation,
     usage::list_reviews,
