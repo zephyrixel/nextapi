@@ -304,7 +304,48 @@ pub(crate) fn application(
         shutdown: shutdown.clone(),
         tasks: tasks.clone(),
     };
-    let policy_routes = group_policy(storage, session.clone(), model_routes.clone());
+    let publication = routing::pricing::Publication {
+        catalog: storage.catalog(),
+        models: model_routes.clone(),
+        prices: storage.pricing(),
+    };
+    let previews = routing::pricing::Previews {
+        catalog: storage.catalog(),
+        models: model_routes.clone(),
+        tariffs: storage.tariffs(),
+    };
+    let bound_control = group_policy(storage, session.clone(), model_routes.clone())
+        .merge(api::http::control::pricing::routes(
+            move |write, price| {
+                let publication = publication.clone();
+                async move { publication.publish(write, price).await }
+            },
+            move |request| {
+                let previews = previews.clone();
+                async move { previews.preview(request).await }
+            },
+        ))
+        .merge(api::http::control::tariffs::routes(
+            {
+                let tariffs = storage.tariffs();
+                move |group| {
+                    let tariffs = tariffs.clone();
+                    async move { tariffs.tariff(group).await.map_err(Into::into) }
+                }
+            },
+            {
+                let pricing = storage.pricing();
+                move |write, group, revision, policy| {
+                    let pricing = pricing.clone();
+                    async move {
+                        pricing
+                            .save_tariff(write, group, revision, policy)
+                            .await
+                            .map_err(Into::into)
+                    }
+                }
+            },
+        ));
     let router = http::routes(
         storage,
         http::Runtime {
@@ -330,7 +371,7 @@ pub(crate) fn application(
             simulator,
         },
         session,
-        policy_routes,
+        bound_control,
     );
     let external = integrations.map(|config| lifecycle::External {
         media: runtime::media::Runtime {

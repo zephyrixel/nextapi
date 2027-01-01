@@ -19,12 +19,9 @@ macro_rules! route_groups {
 
 route_groups! {
     Billing {
-        admin_groups_id_tariff => "/admin/groups/{id}/tariff",
         admin_accounts_id_limits => "/admin/accounts/{id}/limits",
         admin_limits => "/admin/limits",
         admin_accounts_id_limits_limit_reset => "/admin/accounts/{id}/limits/{limit}/reset",
-        admin_prices => "/admin/prices",
-        admin_prices_preview => "/admin/prices/preview",
         admin_wallets_id_rebuild => "/admin/wallets/{id}/rebuild",
         wallet => "/wallet",
         usage => "/usage",
@@ -122,7 +119,6 @@ route_groups! {
         admin_traffic => "/admin/traffic",
         admin_alerts => "/admin/alerts",
         admin_alerts_id => "/admin/alerts/{id}",
-        admin_routes_preview => "/admin/routes/preview",
         admin_operations_archive => "/admin/operations/archive",
         operations_id => "/operations/{id}",
         notices => "/notices",

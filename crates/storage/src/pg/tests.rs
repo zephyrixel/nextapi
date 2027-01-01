@@ -878,3 +878,48 @@ async fn operator_reports_keep_one_daily_mail_and_stop_after_the_fifth_attempt()
     assert!(storage.operations().next_notice().await?.is_none());
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
+async fn tariff_projection_preserves_the_distinct_discovery_and_grant_amounts() -> TestResult {
+    let storage = setup("tariff_projection").await?;
+    let db = &storage.admission().ordinary;
+    let member = storage.identity().login("member").await?;
+    sqlx::raw_sql(include_str!("../../tests/fixtures/accounting.sql"))
+        .execute(db)
+        .await?;
+    let material = b"tariff-grant";
+    sqlx::query("INSERT INTO grants(id,user_id,group_id,digest,label) VALUES (14,$1,10,$2,'test')")
+        .bind(member.id)
+        .bind(material.as_slice())
+        .execute(db)
+        .await?;
+    sqlx::raw_sql(
+        "INSERT INTO tariffs VALUES (10,7,false,true,now()-interval '1 minute');
+         INSERT INTO tariff_periods VALUES
+             (10,7,'group','UTC',false,0,1440,1.00000001),
+             (10,7,'channel','UTC',false,0,1440,1.00000001);",
+    )
+    .execute(db)
+    .await?;
+    let group = 10.try_into()?;
+    let tariffs = storage.tariffs();
+    let tariff = tariffs.tariff(group).await?;
+    assert_eq!(tariff.revision, Some(7));
+    assert_eq!(tariff.periods[0].layer, "channel");
+    assert_eq!(tariffs.time_price(group, None).await?.0, usd("1.00000002")?);
+    let (usage, tariff, exact) = storage
+        .usage()
+        .grant_usage(material, std::net::Ipv4Addr::LOCALHOST.into(), false)
+        .await?;
+    assert_eq!(usage.price_factor, "1.25000000");
+    assert_eq!(tariff.revision, Some(7));
+    assert_eq!(exact, "1.0000000200000001");
+    let models = storage
+        .catalog()
+        .models(member.id, &[10], MeterSpec::TOKENS)
+        .await?;
+    assert_eq!(models.len(), 1);
+    assert!(models[0].factor.is_none());
+    Ok(())
+}

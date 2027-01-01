@@ -175,7 +175,7 @@ async fn revalidate(
     let price_factor = if retry {
         facts.frozen_factor.clone().ok_or(Error::Stale)?
     } else {
-        facts.tariff.factor(&facts.membership_factor)?
+        facts.tariff.rounded(&facts.membership_factor)?.to_string()
     };
     if !catalog::supports_margin(&facts.cost_multiplier, Some(&price_factor), facts.margin)? {
         return Err(Error::Stale);

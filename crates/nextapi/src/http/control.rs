@@ -17,10 +17,8 @@ pub mod notifications;
 pub mod overview;
 pub mod passkeys;
 pub mod referrals;
-pub mod tariffs;
 
 pub mod operations;
-pub mod pricing;
 pub mod products;
 pub mod promotions;
 pub mod proxies;
@@ -34,6 +32,7 @@ use super::{
     common::*,
     dto::{ErrorEnvelope, OperationView, Reference},
 };
+use api::http::control::{pricing, tariffs};
 use utoipa::OpenApi;
 
 #[derive(OpenApi)]

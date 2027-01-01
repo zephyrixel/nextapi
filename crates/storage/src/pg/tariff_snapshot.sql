@@ -10,11 +10,11 @@ LEFT JOIN LATERAL (
 ) current ON true
 CROSS JOIN LATERAL (
     SELECT jsonb_agg(jsonb_build_object(
-        'layer', p.layer, 'factor', p.factor::text, 'weekdays', p.weekdays,
-        'start', p.start_minute, 'end', p.end_minute,
+        'layer', p.layer, 'zone', p.zone, 'factor', p.factor::text, 'weekdays', p.weekdays,
+        'start_minute', p.start_minute, 'end_minute', p.end_minute,
         'minute', (extract(hour FROM t.local_time)*60+extract(minute FROM t.local_time))::int,
         'day', extract(isodow FROM t.local_time)::int
-    )) facts
+    ) ORDER BY p.layer,p.start_minute) facts
     FROM tariff_periods p
     CROSS JOIN LATERAL (SELECT tariff_input.at AT TIME ZONE p.zone AS local_time) t
     WHERE (p.group_id,p.revision)=(tariff_input.group_id,current.revision)

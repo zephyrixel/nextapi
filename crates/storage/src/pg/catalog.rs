@@ -93,17 +93,6 @@ impl From<RateRow> for ::ledger::Rate {
     }
 }
 
-pub struct Price {
-    pub basis: &'static str,
-    pub basis_name: Option<String>,
-    pub group: GroupId,
-    pub model: String,
-    pub rate: ::ledger::Rate,
-    pub source: String,
-    pub meter: MeterSpec,
-    pub from: Time,
-    pub to: Time,
-}
 #[derive(sqlx::FromRow)]
 pub struct Model {
     pub group_id: i64,
@@ -111,6 +100,7 @@ pub struct Model {
     pub composite: bool,
     pub rules: sqlx::types::Json<Vec<pool::routes::Rule>>,
     pub platforms: Vec<String>,
+    #[sqlx(rename = "group_revision")]
     pub revision: i64,
     pub model: String,
     pub billable: bool,
@@ -118,7 +108,8 @@ pub struct Model {
     pub platform: String,
     pub providers: Vec<String>,
     pub costs: Vec<String>,
-    pub factor: String,
+    #[sqlx(skip)]
+    pub factor: Option<Amount>,
     pub margin: i32,
 }
 
@@ -164,10 +155,9 @@ impl Catalog {
         .ok_or(Error::Denied)
     }
 
-    pub fn apply_margin(&mut self, factor: &str) -> Result<()> {
-        let factor = ::ledger::charge::usd(factor).map_err(|_| Error::Invalid)?;
+    pub fn apply_margin(&mut self, factor: &Amount) -> Result<()> {
         self.selection
-            .retain_profitable(&self.costs, &factor, self.margin)
+            .retain_profitable(&self.costs, factor, self.margin)
             .map_err(|_| Error::Denied)
     }
 
@@ -402,7 +392,8 @@ impl PgPricing {
     pub async fn add_price(
         &self,
         write: AuthenticatedWrite,
-        price: Price,
+        price: gateway::pricing::Price,
+        basis_name: Option<String>,
     ) -> Result<core_types::PriceId> {
         let cmd = Command::authenticated(write, "create_price", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
@@ -428,7 +419,7 @@ impl PgPricing {
                 .bind(numeric(&::ledger::charge::usd(&price.rate.unit).map_err(|_|Error::Invalid)?))
                 .bind(price.from)
                 .bind(price.to)
-                .bind(price.rate.denominator).bind(price.rate.factors).bind(price.source).bind(price.meter.name()).bind(steps).bind(price.rate.output_unit).bind(price.rate.flex_multiplier).bind(price.rate.cached_unit).bind(price.basis).bind(price.basis_name)
+                .bind(price.rate.denominator).bind(price.rate.factors).bind(price.source).bind(price.meter.name()).bind(steps).bind(price.rate.output_unit).bind(price.rate.flex_multiplier).bind(price.rate.cached_unit).bind(price.basis.name()).bind(basis_name)
                 .execute(&mut *w.tx)
                 .await?;
         }
@@ -445,7 +436,21 @@ impl PgCatalog {
             WHERE $1::bigint IS NULL OR a.id=$1 ORDER BY created_at DESC,id DESC").bind(id.map(AccountId::get)).fetch_all(&self.ordinary).await?)
     }
     pub async fn models(&self, user: i64, groups: &[i64], meter: MeterSpec) -> Result<Vec<Model>> {
-        Ok(sqlx::query_as("SELECT g.id group_id,g.revision,r.model,coalesce(r.adapter,ch.platform) platform,g.composite,g.route_rules rules,
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            #[sqlx(flatten)]
+            model: Model,
+            membership_factor: String,
+            #[sqlx(flatten)]
+            tariff: tariffs::Snapshot,
+        }
+        let rows: Vec<Row> = sqlx::query_as(concat!(
+            "WITH group_tariffs AS MATERIALIZED (
+                SELECT tariff_input.group_id, tariff.* FROM
+                    (SELECT id AS group_id,now() AS at FROM groups WHERE id=ANY($1)) tariff_input
+                CROSS JOIN LATERAL (", include_str!("tariff_snapshot.sql"), ") tariff
+            )
+            SELECT g.id group_id,g.revision AS group_revision,r.model,coalesce(r.adapter,ch.platform) platform,g.composite,g.route_rules rules,
             ($2='total_tokens' AND EXISTS(SELECT FROM routing_defaults d WHERE d.group_id=g.id AND d.fallback_model=r.model)
               AND NOT EXISTS(SELECT FROM routes named WHERE named.group_id=g.id AND named.model='default')) is_fallback,
             ARRAY(SELECT DISTINCT a.platform FROM account_groups ag JOIN accounts a ON a.id=ag.account_id WHERE ag.group_id=g.id) platforms,p.id IS NOT NULL billable,p.basis_name,
@@ -455,15 +460,32 @@ impl PgCatalog {
             ARRAY(SELECT owner.cost_multiplier::text FROM inference_routes a
                   JOIN accounts owner ON owner.id=a.id
                   WHERE a.group_id=g.id AND a.model=r.model ORDER BY a.id) costs,
-            (coalesce(m.price_factor,1)*(SELECT factor FROM tariff_at(g.id,now())))::text factor,
+            coalesce(m.price_factor,1)::text membership_factor,t.usage_only,t.enforce_grant_window,t.periods,t.revision,
             g.min_margin_bps+g.buffer_bps margin
             FROM routes r JOIN channels ch ON ch.group_id=r.group_id JOIN groups g ON g.id=r.group_id
+            JOIN group_tariffs t ON t.group_id=g.id
             JOIN memberships m ON m.group_id=g.id AND m.user_id=$3
             LEFT JOIN LATERAL (SELECT id,basis_name FROM prices
                 WHERE group_id=g.id AND model=r.model AND dimension=$2 AND now()>=starts_at AND now()<ends_at
                 ORDER BY priority,id DESC LIMIT 1) p ON true
-            WHERE g.id=ANY($1) ORDER BY g.id,r.model")
-            .bind(groups).bind(meter.name()).bind(user).fetch_all(&self.ordinary).await?)
+            WHERE g.id=ANY($1) ORDER BY g.id,r.model"))
+            .bind(groups).bind(meter.name()).bind(user).fetch_all(&self.ordinary).await?;
+        let mut factors = std::collections::BTreeMap::new();
+        rows.into_iter()
+            .map(|mut row| {
+                let factor = match factors.entry(row.model.group_id) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
+                        row.tariff
+                            .factors()?
+                            .discovery(&row.membership_factor)
+                            .map_err(|_| Error::Invalid)?,
+                    ),
+                };
+                row.model.factor.clone_from(factor);
+                Ok(row.model)
+            })
+            .collect()
     }
 }
 
@@ -611,14 +633,24 @@ pub(super) async fn personalize<'a>(
     previous: Option<CallId>,
     affinity: Option<&[u8]>,
 ) -> Result<()> {
-    let (factor, account): (String, Option<i64>) = sqlx::query_as(
-        "SELECT (coalesce(m.price_factor,1)*(SELECT factor FROM tariff_at($2,now())))::ledger_amount::text,
+    #[derive(sqlx::FromRow)]
+    struct Context {
+        membership_factor: String,
+        account: Option<i64>,
+        #[sqlx(flatten)]
+        tariff: tariffs::Snapshot,
+    }
+    let Context { membership_factor, account, tariff } = sqlx::query_as(concat!(
+        "SELECT coalesce(m.price_factor,1)::text membership_factor,t.*,
             (SELECT a.account_id FROM calls c JOIN quotes q ON q.id=c.id JOIN attempts a ON a.id=c.output_attempt
              WHERE c.user_id=$1 AND c.grant_id=$3 AND c.group_id=$2 AND c.model=$4 AND q.grant_revision=$5
                AND c.state='settled' AND (c.id=$6 OR ($6 IS NULL AND q.affinity=$7 AND q.created_at>now()-interval '1 hour'))
-             ORDER BY q.created_at DESC LIMIT 1)
-         FROM memberships m WHERE m.user_id=$1 AND m.group_id=$2",
-    )
+             ORDER BY q.created_at DESC LIMIT 1) account
+         FROM memberships m
+         CROSS JOIN (SELECT $2::bigint AS group_id,now() AS at) tariff_input
+         CROSS JOIN LATERAL (", include_str!("tariff_snapshot.sql"), ") t
+         WHERE m.user_id=$1 AND m.group_id=$2"
+    ))
     .bind(invocation.user.get())
     .bind(invocation.group.get())
     .bind(invocation.grant.get())
@@ -628,7 +660,7 @@ pub(super) async fn personalize<'a>(
     .bind(affinity)
     .fetch_one(db)
     .await?;
-    catalog.apply_margin(&factor)?;
+    catalog.apply_margin(&tariff.rounded(&membership_factor)?)?;
     if let Some(id) = account {
         catalog.selection.prefer(id.try_into()?, previous.is_some())
     } else if previous.is_some() {

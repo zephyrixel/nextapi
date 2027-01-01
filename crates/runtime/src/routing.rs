@@ -62,10 +62,7 @@ impl ModelRoutes {
     }
 
     pub fn model(&self, platform: &str, alias: &str) -> Option<&Model> {
-        self.providers()?
-            .values()
-            .filter(|p| p.upstream() == Some(platform))
-            .find_map(|p| p.models().get(alias))
+        providers::models::Directory::new(self.providers()?).model(platform, alias)
     }
 
     pub fn route(
@@ -76,21 +73,14 @@ impl ModelRoutes {
         operation: &str,
     ) -> Option<Route<'_>> {
         match self {
-            Self::Integration(providers) => providers.iter().find_map(|(name, client)| {
-                let upstream = client.upstream()?;
-                if upstream != platform
-                    || operation == "proxy_search" && client.search_quota(group).is_none()
-                {
-                    return None;
-                }
-                let (protocol, model) = client.route(alias, operation)?;
-                Some(Route::Remote {
-                    provider: name,
-                    platform: upstream,
+            Self::Integration(providers) => providers::models::Directory::new(providers)
+                .route(group, platform, alias, operation)
+                .map(|(provider, platform, protocol, model)| Route::Remote {
+                    provider,
+                    platform,
                     protocol,
                     model,
-                })
-            }),
+                }),
             #[cfg(feature = "fixtures")]
             Self::Fixtures => (matches!(platform, "simulated" | "compatible")
                 && matches!(
@@ -115,22 +105,18 @@ impl<'a> Route<'a> {
     }
 
     fn available(&self, row: &storage::pg::catalog::Model) -> bool {
-        if row
-            .basis_name
-            .as_deref()
-            .is_some_and(|name| name != self.model(&row.model))
-        {
+        if !gateway::pricing::matches_basis(row.basis_name.as_deref(), self.model(&row.model)) {
             return false;
         }
         match self {
             Self::Remote { provider, .. } => {
-                let Ok(factor) = ::ledger::charge::usd(&row.factor) else {
+                let Some(factor) = &row.factor else {
                     return false;
                 };
                 row.providers.iter().zip(&row.costs).any(|(name, cost)| {
                     name == provider
                         && ::ledger::charge::usd(cost).ok().is_some_and(|cost| {
-                            pool::selection::profitable(&cost, &factor, row.margin)
+                            pool::selection::profitable(&cost, factor, row.margin)
                         })
                 })
             }
@@ -251,9 +237,7 @@ impl ModelRoutes {
         let rule = matched.rule.cloned();
         routes.retain(|r| {
             r.allowed(dedicated)
-                && c.basis_name
-                    .as_deref()
-                    .is_none_or(|name| name == r.model(&c.route.model))
+                && gateway::pricing::matches_basis(c.basis_name.as_deref(), r.model(&c.route.model))
         });
         if routes.is_empty() {
             return Err(Error::Unsatisfied);
@@ -290,3 +274,5 @@ impl gateway::invoke::Route for Route<'_> {
         }
     }
 }
+
+pub mod pricing;

@@ -2,6 +2,9 @@
 use core_types::{AccountId, Amount};
 use std::collections::BTreeMap;
 
+/// Factors exposed by the route preview contract.
+pub const PREVIEW_FACTORS: &[&str] = &["utilization", "id"];
+
 #[derive(Clone, Copy, Debug)]
 pub struct OptionState {
     pub account: AccountId,

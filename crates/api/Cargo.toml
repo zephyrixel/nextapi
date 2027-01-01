@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+ledger.workspace = true
 gateway.workspace = true
 flate2.workspace = true
 core-types.workspace = true

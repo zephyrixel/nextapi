@@ -1,13 +1,6 @@
 use super::*;
 
 #[derive(Serialize, Deserialize, ToSchema)]
-pub struct MeterValue {
-    pub dimension: String,
-    pub unit: String,
-    pub value: String,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Delivery {
     Unsent,

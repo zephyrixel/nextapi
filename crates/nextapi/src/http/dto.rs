@@ -20,7 +20,7 @@ pub struct Tender {
 }
 
 pub use api::http::{
-    dto::{Money, NullableEdit},
+    dto::{MeterValue, Money, NullableEdit, Reference},
     error::ErrorEnvelope,
     page::Page,
 };
@@ -41,12 +41,6 @@ pub enum ErrorCode {
     Upstream,
     Unavailable,
     Timeout,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct Reference {
-    pub id: String,
-    pub revision: String,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -78,6 +72,7 @@ mod identity;
 mod pricing;
 mod usage;
 
+pub use api::http::control::pricing::Exclusion;
 pub use catalog::*;
 pub use commerce::*;
 pub use identity::*;
@@ -145,23 +140,7 @@ mod tests {
     }
 }
 
-pub fn parse_instant(value: &str) -> Result<core_types::InstantUtc, ErrorCode> {
-    let time = chrono::DateTime::parse_from_rfc3339(value).map_err(|_| ErrorCode::InvalidInput)?;
-    let nanos = time.timestamp_subsec_nanos();
-    // RFC3339 permits more fractional digits than chrono stores.
-    if nanos >= 1_000_000_000
-        || value.split_once('.').is_some_and(|(_, tail)| {
-            tail.bytes()
-                .take_while(u8::is_ascii_digit)
-                .skip(6)
-                .any(|digit| digit != b'0')
-        })
-    {
-        return Err(ErrorCode::InvalidInput);
-    }
-    core_types::InstantUtc::from_micros(time.timestamp_micros())
-        .map_err(|_| ErrorCode::InvalidInput)
-}
+pub use api::http::dto::parse_instant;
 
 #[cfg(test)]
 mod value_tests {

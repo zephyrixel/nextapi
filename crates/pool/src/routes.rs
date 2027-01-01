@@ -181,6 +181,19 @@ impl<'a> Match<'a> {
     }
 }
 
+/// Resolve the declared adapter of a named route before consulting the model
+/// directory. Publication has no operation and binds the declared route.
+pub fn model_platform<'a>(
+    default: &'a str,
+    adapters: &'a [(String, String)],
+    model: &str,
+) -> &'a str {
+    adapters
+        .iter()
+        .find(|(alias, _)| alias == model)
+        .map_or(default, |(_, platform)| platform)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -49,7 +49,7 @@ pub mod runs;
 pub mod search;
 pub mod signals;
 mod slots;
-pub mod tariffs;
+mod tariffs;
 pub mod telemetry;
 #[cfg(test)]
 mod tests;

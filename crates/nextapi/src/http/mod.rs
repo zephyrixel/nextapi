@@ -14,7 +14,7 @@ use axum::{
     extract::DefaultBodyLimit,
     routing::{delete, get, patch, post},
 };
-use control::{accounts, audit, catalog, commerce, identity, pricing, usage};
+use control::{accounts, audit, catalog, commerce, identity, usage};
 use std::sync::Arc;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use utoipa::{OpenApi, openapi};
@@ -68,7 +68,7 @@ pub(crate) fn routes(
     db: &storage::PgPools,
     runtime: Runtime,
     session: api::http::session::Session,
-    group_policy: Router,
+    bound_control: Router,
 ) -> Router {
     use axum::routing::put;
     use control::{community, overview, promotions};
@@ -433,11 +433,6 @@ pub(crate) fn routes(
                 admin_alerts_id: post(control::signals::acknowledge)
                     .with_state(db.signals())
                     .merge(delete(control::metrics::disable).with_state(db.metrics())),
-                admin_routes_preview: post(pricing::preview_route).with_state((
-                    db.catalog(),
-                    db.tariffs(),
-                    model_routes.clone(),
-                )),
                 admin_operations_archive: post(control::finance::archive).with_state(db.rebuild()),
                 operations_id: get(control::get_operation).with_state(db.operation_results()),
                 notices: get(control::finance::notices).with_state(db.user_signals()),
@@ -592,24 +587,11 @@ pub(crate) fn routes(
         )
         .merge(
             api::http::control::routes::Billing {
-                admin_groups_id_tariff: get(control::tariffs::tariff)
-                    .with_state(db.tariffs())
-                    .merge(put(control::tariffs::change_tariff).with_state(db.pricing())),
                 admin_accounts_id_limits: get(control::finance::account_limits)
                     .with_state(db.entitlements()),
                 admin_limits: post(control::finance::create_limit).with_state(db.hard_limits()),
                 admin_accounts_id_limits_limit_reset: post(control::finance::reset_account_limit)
                     .with_state(db.hard_limits()),
-                admin_prices: post(pricing::create_price).with_state((
-                    db.catalog(),
-                    model_routes.clone(),
-                    db.pricing(),
-                )),
-                admin_prices_preview: post(pricing::preview_price).with_state((
-                    db.catalog(),
-                    db.tariffs(),
-                    model_routes.clone(),
-                )),
                 admin_wallets_id_rebuild: post(control::finance::rebuild).with_state(db.rebuild()),
                 wallet: get(commerce::wallet).with_state(db.ledger()),
                 usage: get(usage::list_usage).with_state(db.usage()),
@@ -682,7 +664,7 @@ pub(crate) fn routes(
     let control = control.merge(api::http::fixtures::control_notice(
         post(commerce::simulate_notice).with_state((simulator.clone(), db.payments())),
     ));
-    let control = control.merge(group_policy);
+    let control = control.merge(bound_control);
     let routes = Router::new()
         .merge(av::routes(
             db,

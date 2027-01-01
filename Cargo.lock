@@ -76,6 +76,7 @@ dependencies = [
  "gateway",
  "hex",
  "inference",
+ "ledger",
  "pool",
  "rand 0.8.8",
  "semver",
@@ -1091,6 +1092,7 @@ dependencies = [
 name = "gateway"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "core-types",
  "getset",
  "inference",
@@ -1703,6 +1705,7 @@ dependencies = [
 name = "ledger"
 version = "0.1.0"
 dependencies = [
+ "bigdecimal",
  "core-types",
  "num-rational",
  "num-traits",

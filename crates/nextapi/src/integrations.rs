@@ -145,7 +145,6 @@ impl Integrations {
             return Err("invalid protocol policy");
         }
         let mut oauth = BTreeMap::new();
-        let mut routes = std::collections::BTreeSet::new();
         for (name, config) in file.oauth {
             if !(1..=40).contains(&name.len())
                 || !name
@@ -162,12 +161,10 @@ impl Integrations {
             let provider =
                 Provider::configured(config, callback, local, &file.client_adaptation, &profiles)
                     .map_err(|_| "invalid authorization provider")?;
-            for alias in provider.models().keys() {
-                if !routes.insert((provider.upstream(), alias.clone())) {
-                    return Err("ambiguous inference model");
-                }
-            }
             oauth.insert(name, provider);
+        }
+        if !providers::models::Directory::new(&oauth).unique_aliases() {
+            return Err("ambiguous inference model");
         }
         let mut rails = Vec::new();
         let mut revisions = std::collections::BTreeSet::new();

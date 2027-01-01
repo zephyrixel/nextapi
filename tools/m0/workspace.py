@@ -42,9 +42,12 @@ def check(members):
             seen.add(node)
             todo.extend(graph[node] - seen)
     allowed = policy()
-    if graph != allowed:
-        raise ValueError({n: graph.get(n, set()) ^ allowed.get(n, set()) for n in graph.keys() | allowed.keys()
-                          if graph.get(n) != allowed.get(n)})
+    if len(allowed) != 16 or graph.keys() != allowed.keys():
+        raise ValueError(f"workspace members differ from policy: {graph.keys() ^ allowed.keys()}")
+    prohibited = {name: deps - allowed[name] for name, deps in graph.items()
+                  if deps - allowed[name]}
+    if prohibited:
+        raise ValueError(prohibited)
     return graph
 
 

@@ -472,6 +472,10 @@ impl Provider {
 
     pub fn route(&self, alias: &str, operation: &str) -> Option<(Protocol, &Model)> {
         let model = self.models().get(alias)?;
+        Some((self.model_protocol(model, operation)?, model))
+    }
+
+    pub(crate) fn model_protocol(&self, model: &Model, operation: &str) -> Option<Protocol> {
         if self.config.platform == Platform::Antigravity
             && model.operations.is_none()
             && ((operation == "messages" && !model.upstream.starts_with("claude"))
@@ -485,7 +489,7 @@ impl Provider {
         if model.retired || !model.supports(self.config.platform, operation) {
             return None;
         }
-        Some((Protocol::resolve(self.config.platform, operation)?, model))
+        Protocol::resolve(self.config.platform, operation)
     }
 
     pub async fn count_tokens(

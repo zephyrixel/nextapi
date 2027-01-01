@@ -34,3 +34,33 @@ impl TryFrom<Money> for core_types::Amount {
         Self::parse_exact(currency, &value.amount).map_err(|_| Error::InvalidInput)
     }
 }
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Reference {
+    pub id: String,
+    pub revision: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct MeterValue {
+    pub dimension: String,
+    pub unit: String,
+    pub value: String,
+}
+
+pub fn parse_instant(value: &str) -> Result<core_types::InstantUtc, Error> {
+    let time = chrono::DateTime::parse_from_rfc3339(value).map_err(|_| Error::InvalidInput)?;
+    let nanos = time.timestamp_subsec_nanos();
+    // RFC3339 permits more fractional digits than chrono stores.
+    if nanos >= 1_000_000_000
+        || value.split_once('.').is_some_and(|(_, tail)| {
+            tail.bytes()
+                .take_while(u8::is_ascii_digit)
+                .skip(6)
+                .any(|digit| digit != b'0')
+        })
+    {
+        return Err(Error::InvalidInput);
+    }
+    core_types::InstantUtc::from_micros(time.timestamp_micros()).map_err(|_| Error::InvalidInput)
+}

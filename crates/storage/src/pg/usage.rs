@@ -121,7 +121,6 @@ impl PgUsage {
 pub struct GrantUsage {
     channel_supported: bool,
     pub rates: Vec<GrantRate>,
-    pub tariff: serde_json::Value,
     pub price_factor: String,
     pub rpm: i32,
     pub grant_id: i64,
@@ -143,8 +142,15 @@ impl PgUsage {
         digest: &[u8],
         source: std::net::IpAddr,
         dedicated: bool,
-    ) -> Result<GrantUsage> {
-        let usage: GrantUsage = sqlx::query_as(
+    ) -> Result<(GrantUsage, ::ledger::pricing::tariff::Tariff, String)> {
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            #[sqlx(flatten)]
+            usage: GrantUsage,
+            #[sqlx(flatten)]
+            tariff: tariffs::Snapshot,
+        }
+        let Row { usage, tariff } = sqlx::query_as(concat!(
             "WITH auth AS (SELECT * FROM active_grant($1,$2::text::inet,$3)), rules AS (
                 SELECT h.*, CASE h.dimension WHEN '5h' THEN interval '5 hours'
                     WHEN 'day' THEN interval '24 hours' ELSE interval '168 hours' END AS span
@@ -164,12 +170,7 @@ impl PgUsage {
                     p.output_unit_price::text,p.cached_input_unit_price::text,p.basis)
                   FROM prices p WHERE p.group_id=g.group_id AND p.starts_at<=now() AND p.ends_at>now()
                   ORDER BY p.model,p.dimension) rates,
-                jsonb_build_object('revision',coalesce(t.revision,0)::text,'factor',t.factor::text,
-                    'usage_only',t.usage_only,'enforce_grant_window',t.enforce_grant_window,
-                    'periods',ARRAY(SELECT jsonb_build_object('layer',p.layer,'zone',p.zone,'weekdays',p.weekdays,
-                        'start_minute',p.start_minute,'end_minute',p.end_minute,'factor',p.factor::text)
-                        FROM tariff_periods p WHERE p.group_id=g.group_id AND p.revision=t.revision
-                        ORDER BY p.layer,p.start_minute)) tariff,
+                t.*,
                 g.channel_supported,g.id AS grant_id,now() AS as_of,date_trunc('day',now(),'UTC') AS since,
                 totals.calls,totals.amount,coalesce(m.price_factor,1)::text price_factor,coalesce(m.rpm_override,m.rpm) rpm,
                 ARRAY(SELECT ROW(dimension,ceiling::text,used::text,held::text,
@@ -178,8 +179,10 @@ impl PgUsage {
                 SELECT count(*) AS calls,coalesce(sum(amount),0)::text AS amount
                 FROM report_calls WHERE grant_id=g.id AND state='settled'
                   AND created_at>=date_trunc('day',now(),'UTC') AND created_at<=now()
-            ) totals CROSS JOIN LATERAL tariff_at(g.group_id,now()) t",
-        )
+            ) totals
+            CROSS JOIN LATERAL (SELECT g.group_id,now() AS at) tariff_input
+            CROSS JOIN LATERAL (", include_str!("tariff_snapshot.sql"), ") t"
+        ))
         .bind(digest)
         .bind(source.to_canonical().to_string())
         .bind(dedicated)
@@ -189,7 +192,8 @@ impl PgUsage {
         if !usage.channel_supported {
             return Err(Error::Denied);
         }
-        Ok(usage)
+        let exact_factor = tariff.factors()?.exact("1").map_err(|_| Error::Invalid)?;
+        Ok((usage, tariff.into_tariff(), exact_factor))
     }
 }
 

@@ -13,3 +13,5 @@ pub use media::{AcceptedJob, MediaJobs};
 
 pub mod moderation;
 pub use moderation::ModerationDecision;
+
+pub mod pricing;

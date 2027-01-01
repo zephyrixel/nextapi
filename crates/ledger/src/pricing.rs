@@ -1,3 +1,6 @@
+pub mod publication;
+pub mod tariff;
+
 use core_types::Amount;
 
 /// A provider-independent usage snapshot used by the frozen rate model.
@@ -163,6 +166,38 @@ pub fn tariff_period_applies(start: i32, end: i32, weekdays: bool, minute: i32, 
     let continuation = overnight && minute < end;
     let day = if continuation { (day + 5) % 7 + 1 } else { day };
     (!weekdays || day < 6) && (continuation || (minute >= start && (overnight || minute < end)))
+}
+
+/// Compute a preview at the same rounding boundary as the frozen rate.
+pub fn preview(
+    rate: &Rate,
+    usage: Option<Usage>,
+    factor: &str,
+    cost_factor: Option<&str>,
+    usage_only: bool,
+) -> Result<(Option<Amount>, Option<Amount>), PricingError> {
+    let quote = |factor: &str| match &usage {
+        Some(usage) => rate.charge_with(usage, Some(factor)),
+        None => rate.clone().with_factor(factor).maximum(1),
+    };
+    let price = if usage_only {
+        Some(crate::charge::usd("0").map_err(|_| PricingError::InvalidRule)?)
+    } else if usage.is_some() || rate.output_unit.is_none() {
+        Some(quote(factor)?)
+    } else {
+        None
+    };
+    let profit = match (&price, cost_factor) {
+        (Some(price), Some(cost)) => Some(
+            Amount::from_atoms(
+                price.currency().clone(),
+                price.atoms() - quote(cost)?.atoms(),
+            )
+            .map_err(|_| PricingError::Overflow)?,
+        ),
+        _ => None,
+    };
+    Ok((price, profit))
 }
 
 #[cfg(test)]

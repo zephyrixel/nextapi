@@ -221,7 +221,7 @@ pub async fn usage(
     if query.is_some() {
         return Err(ErrorCode::InvalidInput);
     }
-    let usage = usage
+    let (usage, tariff, factor) = usage
         .grant_usage(&material.digest, material.source, material.dedicated)
         .await?;
     waiting
@@ -253,6 +253,6 @@ pub async fn usage(
         "as_of": usage.as_of, "since": usage.since, "currency": "USD",
         "settled_calls": usage.calls, "amount": usage.amount, "limits": limits,
         "rates": rates, "price_factor": usage.price_factor, "group_rpm": usage.rpm,
-        "timezone": "UTC", "tariff": usage.tariff
+        "timezone": "UTC", "tariff": api::http::control::tariffs::UsageTariff::new(tariff, factor)
     })))
 }
