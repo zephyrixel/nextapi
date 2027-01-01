@@ -12,7 +12,6 @@ pub(crate) mod payment;
 use crate::{composition, moderation};
 use axum::{
     Router,
-    extract::DefaultBodyLimit,
     routing::{delete, get, patch, post},
 };
 use control::{accounts, audit, catalog, commerce, identity, usage};
@@ -144,14 +143,21 @@ pub(crate) fn routes(
         tasks: tasks.clone(),
         shutdown: shutdown.clone(),
     };
+    let media_transport =
+        integrations
+            .as_ref()
+            .map(|config| runtime::media::admission::Transport {
+                connections: config.connections.clone(),
+                sealing: config.sealing.clone(),
+            });
     let media_client = av::MediaClient {
-        integrations: integrations.clone(),
+        transport: media_transport.clone(),
         proxy_routes: db.proxy_routes(),
     };
     let media_launch = av::MediaLaunch {
         outbound: media_client.clone(),
         catalog: db.catalog(),
-        admission_budget: admission_budget.clone(),
+        admission_budget: admission_budget.0.clone(),
         media_jobs: db.media_jobs(),
         screening: inspection.clone(),
     };
@@ -211,16 +217,20 @@ pub(crate) fn routes(
         proxy_routes: db.proxy_routes(),
         resets: db.resets(),
     };
+    let image_downloads = runtime::media::images::Downloads {
+        slots: downloads.0.clone(),
+        transport: media_transport,
+    };
     let batch_submission = images::BatchSubmission {
         catalog: db.catalog(),
-        integrations: integrations.clone(),
-        media_jobs: db.media_jobs(),
+        transport: media_client.transport.clone(),
+        jobs: db.media_jobs(),
         screening: inspection.clone(),
     };
     let generation_request = images::api::GenerationRequest {
         batch: batch_submission.clone(),
         access: invocation_access.clone(),
-        downloads: downloads.clone(),
+        downloads: image_downloads.clone(),
         shutdown: shutdown.clone(),
     };
     let discovery = inference::models::Discovery {
@@ -411,7 +421,7 @@ pub(crate) fn routes(
                     ),
                 images_grant_id: post(images::console::change).with_state(db.media_jobs()),
                 images_grant_id_kind: get(images::console::download)
-                    .with_state((downloads.clone(), db.media_jobs())),
+                    .with_state((image_downloads.clone(), db.media_jobs())),
                 admin_image_stores: get(control::stores::stores)
                     .with_state(db.image_stores())
                     .merge(put(control::stores::set_store).with_state(db.media_jobs())),
@@ -673,43 +683,10 @@ pub(crate) fn routes(
             media_stream.clone(),
             live_calls.clone(),
         ))
-        .merge(
-            api::http::media::Images {
-                edit_image: post(images::api::edit)
-                    .with_state((generation_request.clone(), inflating.clone()))
-                    .layer(DefaultBodyLimit::max(8 * 1024 * 1024 + 16384)),
-                generate_image: post(images::api::sync).with_state(generation_request.clone()),
-                queue_image: post(images::api::create)
-                    .with_state((invocation_access.clone(), batch_submission.clone())),
-                image_batch: get(images::api::batch)
-                    .with_state((invocation_access.clone(), db.media_jobs()))
-                    .merge(
-                        delete(images::api::batch)
-                            .with_state((invocation_access.clone(), db.media_jobs())),
-                    ),
-                cancel_batch: post(images::api::batch)
-                    .with_state((invocation_access.clone(), db.media_jobs())),
-                batch_content: get(images::api::archive).with_state((
-                    invocation_access.clone(),
-                    downloads.clone(),
-                    db.media_jobs(),
-                )),
-                image_task: get(images::api::task)
-                    .with_state((invocation_access.clone(), db.media_jobs()))
-                    .merge(
-                        delete(images::api::task)
-                            .with_state((invocation_access.clone(), db.media_jobs())),
-                    ),
-                cancel_task: post(images::api::task)
-                    .with_state((invocation_access.clone(), db.media_jobs())),
-                task_content: get(images::api::content).with_state((
-                    invocation_access.clone(),
-                    downloads.clone(),
-                    db.media_jobs(),
-                )),
-            }
-            .routes(),
-        );
+        .merge(images::api::routes(
+            generation_request.clone(),
+            inflating.clone(),
+        ));
     #[cfg(feature = "fixtures")]
     let routes = routes.merge(api::http::fixtures::payment_notice(
         post(payment::receive).with_state((simulator, db.payments())),
@@ -721,12 +698,12 @@ pub(crate) fn routes(
             .with_state((inference.clone(), invocation_access.clone())),
         models: get(inference::models::list).with_state(discovery.clone()),
         model: get(inference::models::get).with_state(discovery.clone()),
-        responses: post(inference::responses)
-            .with_state((
-                inference.clone(),
-                media_stream.clone(),
-                generation_request.clone(),
-            ))
+        responses: post(api::http::inference::responses::<inference::Responses>)
+            .with_state(inference::Responses {
+                engine: inference.clone(),
+                video: media_stream.clone(),
+                images: generation_request.clone(),
+            })
             .merge(get(inference::socket::responses).with_state(live_calls.clone())),
         search: post(inference::search::search)
             .with_state((inference.clone(), invocation_access.clone())),

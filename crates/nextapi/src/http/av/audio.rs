@@ -1,16 +1,8 @@
 use super::*;
 use crate::http::inference::InvocationCredential as _;
-use reqwest::multipart::{Form, Part};
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::http) struct Speech {
-    pub(in crate::http) model: String,
-    #[serde(alias = "input")]
-    pub(in crate::http) text: String,
-    pub(in crate::http) voice_id: String,
-    pub(in crate::http) language: Option<String>,
-}
+pub(super) use api::http::media::audio::Speech;
+
 pub(super) async fn tts(
     State((gate, engine, voices, MediaStream { launch, downloads })): State<(
         super::super::inference::InvocationAccess,
@@ -59,33 +51,20 @@ pub(super) async fn tts(
             .as_ref()
             .and_then(|v| v.remote_id.as_deref())
             .unwrap_or(&body.voice_id);
-        let mut input = json!({"text":body.text,"voice_id":remote,"model":job.upstream});
-        if let Some(lang) = body.language {
-            input["language"] = lang.into()
-        }
-        let result = async {
-            let res = media::send(c.request(Method::POST, "/v1/tts")?.json(&input)).await?;
-            read_audio(res).await
-        }
-        .await;
-        match result {
-            Ok((mime, bytes)) => {
-                publish(
-                    &launch.media_jobs,
-                    &launch.outbound.integrations,
-                    &job,
-                    chars as u32,
-                    mime,
-                    bytes,
-                )
-                .await?
-            }
-            Err(e) => failed(&launch.media_jobs, job.id, e).await?,
-        }
+        runtime::media::audio::synthesize(
+            &launch,
+            &job,
+            &c,
+            &body.text,
+            remote,
+            body.language.as_deref(),
+            chars as u32,
+        )
+        .await?;
     }
     download(
         &launch.media_jobs,
-        &launch.outbound.integrations,
+        &launch.outbound.transport,
         &downloads,
         &i,
         intent.id,
@@ -94,111 +73,8 @@ pub(super) async fn tts(
     .await
 }
 
-pub(super) async fn read_audio(res: reqwest::Response) -> media::Result<(&'static str, Vec<u8>)> {
-    let audio = media::read(res, media::AUDIO_LIMIT).await?;
-    let mime = if wav_ms(&audio).is_some() {
-        "audio/wav"
-    } else if audio.len() > 16
-        && (audio.starts_with(b"ID3") || audio[0] == 255 && audio[1] & 224 == 224)
-    {
-        "audio/mpeg"
-    } else {
-        return Err(Failure::Unknown);
-    };
-    Ok((mime, audio))
-}
+pub(super) use runtime::media::audio::duration as wav_ms;
 
-// Only canonical PCM WAV. Derive the billable duration from complete frames,
-// never from the declared rate, multipart fields, or elapsed HTTP latency.
-fn wav_ms(data: &[u8]) -> Option<u32> {
-    let word = |pos| Some(u16::from_le_bytes(data.get(pos..pos + 2)?.try_into().ok()?));
-    let dword = |pos| Some(u32::from_le_bytes(data.get(pos..pos + 4)?.try_into().ok()?));
-    if data.get(..4)? != b"RIFF"
-        || data.get(8..16)? != b"WAVEfmt "
-        || data.get(36..40)? != b"data"
-        || dword(4)? as usize != data.len() - 8
-        || dword(16)? != 16
-        || word(20)? != 1
-        || word(34)? != 16
-    {
-        return None;
-    }
-    let rate = dword(24)?;
-    let channels = u32::from(word(22)?);
-    let len = dword(40)?;
-    if !(8000..=96000).contains(&rate)
-        || !(1..=2).contains(&channels)
-        || len == 0
-        || len as usize != data.len() - 44
-        || !len.is_multiple_of(2 * channels)
-        || u32::from(word(32)?) != 2 * channels
-        || dword(28)? != rate * 2 * channels
-    {
-        return None;
-    }
-    spec(CallOperation::Transcribe).duration(u64::from(len), u64::from(rate * 2 * channels))
-}
-
-pub(super) struct Sample {
-    pub model: String,
-    pub name: Option<String>,
-    pub bytes: Vec<u8>,
-    ms: u32,
-}
-impl Sample {
-    pub async fn parse(mut form: Multipart) -> Result<Self> {
-        let (mut model, mut name, mut bytes) = (None, None, None);
-        while let Some(field) = form
-            .next_field()
-            .await
-            .map_err(|_| ErrorCode::InvalidInput)?
-        {
-            match field.name() {
-                Some("file" | "audio") if bytes.is_none() => {
-                    bytes = Some(
-                        field
-                            .bytes()
-                            .await
-                            .map_err(|_| ErrorCode::InvalidInput)?
-                            .to_vec(),
-                    )
-                }
-                Some("model") if model.is_none() => {
-                    model = Some(text(
-                        field.text().await.map_err(|_| ErrorCode::InvalidInput)?,
-                    )?)
-                }
-                Some("name") if name.is_none() => {
-                    name = Some(text(
-                        field.text().await.map_err(|_| ErrorCode::InvalidInput)?,
-                    )?)
-                }
-                _ => return Err(ErrorCode::InvalidInput),
-            }
-        }
-        let bytes = bytes
-            .filter(|b| b.len() <= media::AUDIO_LIMIT)
-            .ok_or(ErrorCode::InvalidInput)?;
-        let ms = wav_ms(&bytes).ok_or(ErrorCode::InvalidInput)?;
-        Ok(Self {
-            model: model.ok_or(ErrorCode::InvalidInput)?,
-            name,
-            bytes,
-            ms,
-        })
-    }
-    pub fn form(self, key: &'static str) -> Result<Form> {
-        let audio = Part::bytes(self.bytes)
-            .file_name("audio.wav")
-            .mime_str("audio/wav")
-            .map_err(|_| ErrorCode::InvalidInput)?;
-        let mut form = Form::new().part(key, audio);
-        if let Some(name) = self.name {
-            form = form.text("name", name)
-        }
-        Ok(form)
-    }
-}
 pub(super) async fn stt(
     State((gate, engine, MediaStream { launch, downloads })): State<(
         super::super::inference::InvocationAccess,
@@ -214,7 +90,7 @@ pub(super) async fn stt(
         return super::grok::transcription(engine, auth, i, headers, form).await;
     }
     let _slot = downloads.0.try_acquire().map_err(|_| ErrorCode::Capacity)?;
-    let audio = Sample::parse(form).await?;
+    let audio = api::http::media::audio::Sample::parse(form).await?;
     if audio.name.is_some() {
         return Err(ErrorCode::InvalidInput);
     }
@@ -223,7 +99,7 @@ pub(super) async fn stt(
         None,
         &(i.grant.get(), &audio.model, digest(&audio.bytes)),
     )?;
-    let ms = audio.ms;
+    let ms = wav_ms(&audio.bytes).ok_or(ErrorCode::InvalidInput)?;
     let intent = begin(
         &launch,
         &i,
@@ -239,33 +115,12 @@ pub(super) async fn stt(
     )
     .await?;
     if let Some((job, c)) = intent.dispatch {
-        let form = audio.form("file")?.text("model", job.upstream.clone());
-        let result = async {
-            let reply = media::json(c.request(Method::POST, "/v1/stt")?.multipart(form)).await?;
-            let transcript = reply["text"].as_str().ok_or(Failure::Unknown)?;
-            serde_json::to_vec(&json!({"text":transcript,"duration_ms":ms}))
-                .map_err(|_| Failure::Unknown)
-        }
-        .await;
-        match result {
-            Ok(data) => {
-                publish(
-                    &launch.media_jobs,
-                    &launch.outbound.integrations,
-                    &job,
-                    ms,
-                    "application/json",
-                    data,
-                )
-                .await?
-            }
-            Err(e) => failed(&launch.media_jobs, job.id, e).await?,
-        }
+        runtime::media::audio::transcribe(&launch, &job, &c, audio.bytes, ms).await?;
     }
     drop(_slot);
     download(
         &launch.media_jobs,
-        &launch.outbound.integrations,
+        &launch.outbound.transport,
         &downloads,
         &i,
         intent.id,

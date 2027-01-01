@@ -4,7 +4,7 @@ use super::*;
 use gateway::{
     MediaJobs,
     chat::{Invocation, Plan},
-    media::{PollClaim, ResultData, VideoQueue},
+    media::{PollClaim, ResultData, VideoQueue, admission::MediaOperation},
 };
 use runs::{Staged, stage};
 
@@ -90,44 +90,6 @@ impl PgMediaJobs {
         sqlx::query("DELETE FROM video_files WHERE id=$1 AND owner_id=$2 AND grant_id=$3 AND group_id=$4 RETURNING id")
             .bind(id).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).fetch_one(&self.ordinary).await?;
         Ok(())
-    }
-}
-
-#[derive(Clone, Copy)]
-pub enum MediaOperation {
-    Speech,
-    Transcription,
-    Realtime,
-    Seedance,
-    Video,
-    VideoEdit,
-    VideoExtension,
-    GrokVideo,
-    VideoRead,
-}
-
-impl MediaOperation {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Speech => "tts",
-            Self::Transcription => "stt",
-            Self::Realtime => "realtime",
-            Self::Seedance => "seedance",
-            Self::Video | Self::GrokVideo => "generations",
-            Self::VideoEdit => "edits",
-            Self::VideoExtension => "extensions",
-            Self::VideoRead => "video_read",
-        }
-    }
-
-    fn action(self) -> &'static str {
-        match self {
-            Self::Seedance | Self::Video | Self::VideoEdit | Self::VideoExtension => {
-                "generate_video"
-            }
-            Self::GrokVideo => "grok_video",
-            operation => operation.name(),
-        }
     }
 }
 

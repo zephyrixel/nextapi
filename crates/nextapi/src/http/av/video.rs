@@ -2,64 +2,35 @@ use super::*;
 use crate::http::inference::InvocationCredential as _;
 use ::inference::MediaMeasurement;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use runtime::media::video::{ARK, resolution};
-use tokio::time::{Duration, sleep, timeout};
+use gateway::media::video::resolution;
+use tokio::time::{Duration, sleep};
 
 pub(super) async fn upload(
-    State((gate, downloads, integrations, jobs)): State<(
+    State((gate, downloads, transport, jobs)): State<(
         super::super::inference::InvocationAccess,
         crate::composition::Downloads,
-        crate::integrations::Configured,
+        Option<Transport>,
         storage::PgMediaJobs,
     )>,
     headers: HeaderMap,
     auth: Credential,
-    mut form: Multipart,
+    form: Multipart,
 ) -> Result<Json<Value>> {
     let i = auth.authenticate(&gate, "video_upload", 12).await?;
     let _permit = downloads.0.try_acquire().map_err(|_| ErrorCode::Capacity)?;
-    let mut purpose = None;
-    let mut file = None;
-    timeout(Duration::from_secs(60), async {
-        while let Some(field) = form
-            .next_field()
-            .await
-            .map_err(|_| ErrorCode::InvalidInput)?
-        {
-            match field.name() {
-                Some("purpose") if purpose.is_none() => {
-                    purpose = Some(field.text().await.map_err(|_| ErrorCode::InvalidInput)?)
-                }
-                Some("file") if file.is_none() && field.content_type() == Some("video/mp4") => {
-                    file = Some(field.bytes().await.map_err(|_| ErrorCode::InvalidInput)?)
-                }
-                _ => return Err(ErrorCode::InvalidInput),
-            }
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|_| ErrorCode::Timeout)??;
-    let data = file
-        .filter(|f| {
-            f.len() <= media::VIDEO_LIMIT
-                && matches!(media::video_duration(f),
-                    Some(MediaMeasurement::Elapsed { ticks, ticks_per_second })
-                        if ticks <= 120 * ticks_per_second)
-        })
-        .ok_or(ErrorCode::InvalidInput)?;
-    if purpose.as_deref() != Some("user_data") {
+    let data = api::http::media::video::upload(form).await?;
+    if data.len() > media::VIDEO_LIMIT
+        || !matches!(media::video_duration(&data), Some(MediaMeasurement::Elapsed {
+            ticks, ticks_per_second,
+        }) if ticks <= 120 * ticks_per_second)
+    {
         return Err(ErrorCode::InvalidInput);
     }
+    let len = data.len();
     let meta = write_metadata(&headers, None, &(i.grant.get(), digest(&data)))?;
-    let sealed = integrations
-        .as_ref()
-        .ok_or(ErrorCode::Unsatisfied)?
-        .sealing
-        .seal(format!("video/{}", i.id.get()).as_bytes(), data.to_vec())?;
-    let task = jobs.stage_video(meta, &i, sealed).await?;
+    let task = runtime::media::artifacts::stage(&jobs, transport.as_ref(), meta, &i, data).await?;
     Ok(Json(
-        json!({"id":task.to_string(),"object":"file","purpose":"user_data","bytes":data.len()}),
+        json!({"id":task.to_string(),"object":"file","purpose":"user_data","bytes":len}),
     ))
 }
 
@@ -76,25 +47,10 @@ pub(super) async fn delete_file(
     Ok(Json(json!({"id":key.to_string(),"deleted":true})))
 }
 
-async fn staged(
-    integrations: &crate::integrations::Configured,
-    jobs: &storage::PgMediaJobs,
-    i: &Invocation,
-    key: i64,
-) -> Result<Vec<u8>> {
-    let mut data = jobs.video_file(i, key).await?;
-    Ok(integrations
-        .as_ref()
-        .ok_or(ErrorCode::Unsatisfied)?
-        .sealing
-        .open(format!("video/{key}").as_bytes(), &mut data)?
-        .to_vec())
-}
-
 pub(super) async fn file(
-    State((gate, integrations, jobs, downloads)): State<(
+    State((gate, transport, jobs, downloads)): State<(
         super::super::inference::InvocationAccess,
-        crate::integrations::Configured,
+        Option<Transport>,
         storage::PgMediaJobs,
         crate::composition::Downloads,
     )>,
@@ -108,7 +64,7 @@ pub(super) async fn file(
             ("content-type", "video/mp4"),
             ("cache-control", "private, no-store"),
         ],
-        staged(&integrations, &jobs, &i, key).await?,
+        runtime::media::artifacts::staged(&jobs, transport.as_ref(), &i, key).await?,
     )
         .into_response())
 }
@@ -218,9 +174,9 @@ pub(super) async fn create(
         json!({"prompt":prompt})
     };
     if let Some(file) = body.file_id {
-        let bytes = staged(
-            &streaming.launch.outbound.integrations,
+        let bytes = runtime::media::artifacts::staged(
             &streaming.launch.media_jobs,
+            streaming.launch.outbound.transport.as_ref(),
             &i,
             id(&file)?,
         )
@@ -260,7 +216,7 @@ pub(super) async fn create(
     let task = intent.id;
     if let Some((job, client)) = intent.dispatch {
         submit(
-            &streaming.launch.outbound.integrations,
+            &streaming.launch.outbound.transport,
             &streaming.launch.media_jobs,
             &job,
             client,
@@ -324,7 +280,7 @@ async fn grok_video(
     if let Some((job, client)) = intent.dispatch {
         let input = json!({"duration":body.duration,"prompt":body.prompt});
         submit(
-            &streaming.launch.outbound.integrations,
+            &streaming.launch.outbound.transport,
             &streaming.launch.media_jobs,
             &job,
             client,
@@ -340,7 +296,7 @@ async fn grok_video(
             "settled" => {
                 return download(
                     &streaming.launch.media_jobs,
-                    &streaming.launch.outbound.integrations,
+                    &streaming.launch.outbound.transport,
                     &streaming.downloads,
                     i,
                     id,
@@ -360,19 +316,14 @@ async fn grok_video(
 }
 
 async fn submit(
-    integrations: &crate::integrations::Configured,
+    transport: &Option<Transport>,
     jobs: &storage::PgMediaJobs,
     job: &Job,
     client: Client,
     input: Value,
 ) -> Result<()> {
-    let config = integrations.as_ref().ok_or(ErrorCode::Unavailable)?;
-    let send = runtime::media::video::submit(&config.sealing, job, client, input);
-    if gateway::MediaJobs::submit_video(jobs, job.id.try_into()?, send).await? {
-        Ok(())
-    } else {
-        Err(ErrorCode::Upstream)
-    }
+    let config = transport.as_ref().ok_or(ErrorCode::Unavailable)?;
+    Ok(runtime::media::video::submit(jobs, &config.sealing, job, client, input).await?)
 }
 
 fn metadata(key: i64, a: storage::pg::production::Artifact) -> Value {
@@ -391,7 +342,8 @@ fn metadata(key: i64, a: storage::pg::production::Artifact) -> Value {
             data["video"] = json!({"duration_ms":units,"url":format!("/v1/videos/{key}/content")});
         } else if ark {
             data["usage"] = json!({"completion_tokens":units});
-            data["content"] = json!({"video_url":format!("{ARK}/{key}/content")});
+            data["content"] =
+                json!({"video_url":format!("/api/v3{}/{key}/content", api::http::media::SEEDANCE)});
         } else {
             data["video"] = json!({"duration":units,"resolution":resolution(a.meter),"url":format!("/v1/videos/{key}/content")});
         }
@@ -424,10 +376,10 @@ pub(super) async fn status(
     Ok(Json(metadata(key, a)))
 }
 pub(super) async fn content(
-    State((gate, jobs, integrations, downloads)): State<(
+    State((gate, jobs, transport, downloads)): State<(
         super::super::inference::InvocationAccess,
         storage::PgMediaJobs,
-        crate::integrations::Configured,
+        Option<Transport>,
         crate::composition::Downloads,
     )>,
     auth: Credential,
@@ -437,7 +389,7 @@ pub(super) async fn content(
     let i = auth.authenticate(&gate, "video_read", 60).await?;
     download(
         &jobs,
-        &integrations,
+        &transport,
         &downloads,
         &i,
         key,
@@ -463,7 +415,6 @@ pub(super) async fn cancel(
         return Ok(StatusCode::NO_CONTENT);
     }
     let mut job = jobs.media_job(key).await?;
-    let handle = job.remote_id.as_deref().ok_or(ErrorCode::Conflict)?;
     let c = client(
         &outbound,
         &mut job.access,
@@ -472,78 +423,29 @@ pub(super) async fn cancel(
         Some(&job.upstream),
     )
     .await?;
-    let request = c
-        .request(Method::DELETE, &format!("{ARK}/{handle}"))
-        .map_err(|_| ErrorCode::Upstream)?;
-    let reply = media::send(request)
-        .await
-        .map_err(|_| ErrorCode::Upstream)?;
-    if reply.status() == StatusCode::NO_CONTENT {
-        jobs.finish_media(job.poll_claim()?, ResultData::Cancelled)
-            .await?;
-    }
-    Ok(reply.status())
+    let status = runtime::media::video::cancel(&jobs, &job, &c).await?;
+    StatusCode::from_u16(status).map_err(|_| ErrorCode::Upstream)
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::http) struct Read {
-    model: String,
-    input: Vec<Turn>,
-    max_output_tokens: Option<u32>,
-}
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Turn {
-    role: String,
-    content: Vec<Input>,
-}
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-enum Input {
-    #[serde(rename = "input_text")]
-    Text { text: String },
-    #[serde(rename = "input_video")]
-    Video { file_id: String },
-    #[serde(rename = "input_file")]
-    File { file_id: String },
-}
-
-pub(in crate::http) async fn read(
+pub(in crate::http) async fn understand(
     streaming: &MediaStream,
     gate: &super::super::inference::InvocationAccess,
     headers: &HeaderMap,
     auth: Credential,
-    input: Read,
+    input: api::http::media::video::Read,
 ) -> Result<Response> {
     let i = auth.authenticate(gate, "video_read", 30).await?;
-    let [turn] = input.input.as_slice() else {
-        return Err(ErrorCode::InvalidInput);
-    };
-    if turn.role != "user" || turn.content.len() != 2 {
-        return Err(ErrorCode::InvalidInput);
-    }
-    let mut file = None;
-    let mut prompt = None;
-    for part in &turn.content {
-        match part {
-            Input::File { file_id } | Input::Video { file_id } => file = Some(id(file_id)?),
-            Input::Text { text } => prompt = Some(text.as_str()),
-        }
-    }
-    let prompt = prompt
-        .filter(|s| !s.trim().is_empty() && s.len() <= 8192)
-        .ok_or(ErrorCode::InvalidInput)?;
+    let (file, prompt) = input.file_and_prompt()?;
     let _slot = streaming
         .downloads
         .0
         .try_acquire()
         .map_err(|_| ErrorCode::Capacity)?;
-    let bytes = staged(
-        &streaming.launch.outbound.integrations,
+    let bytes = runtime::media::artifacts::staged(
         &streaming.launch.media_jobs,
+        streaming.launch.outbound.transport.as_ref(),
         &i,
-        file.ok_or(ErrorCode::InvalidInput)?,
+        file,
     )
     .await?;
     let meta = write_metadata(headers, None, &(i.grant.get(), &input))?;
@@ -562,52 +464,28 @@ pub(in crate::http) async fn read(
     )
     .await?;
     if let Some((job, c)) = intent.dispatch {
-        let result=async{
-            let mut payload=json!({"model":job.upstream,"store":false,"input":[{"role":"user","content":[
-                {"type":"input_text","text":prompt},{"type":"input_file","filename":"video.mp4",
-                    "file_data":format!("data:video/mp4;base64,{}",STANDARD.encode(bytes))}]}]});
-            if let Some(n)=input.max_output_tokens{
-                if n==0||i64::from(n)>i64::from(job.ceiling){return Err(Failure::NotSent)}
-                payload["max_output_tokens"]=n.into()
-            }
-            let mut reply=media::json(c.request(Method::POST,"/v1/responses")?.json(&payload)).await?;
-            if reply["status"]!="completed"||reply["output"].as_array().is_none_or(Vec::is_empty){return Err(Failure::Unknown)}
-            let usage=&reply["usage"];
-            let count=|v:&Value|v.as_u64().and_then(|n|u32::try_from(n).ok()).ok_or(Failure::Unknown);
-            let input=count(&usage["input_tokens"])?;
-            let total=count(&usage["total_tokens"])?;
-            if input.checked_add(count(&usage["output_tokens"])?)!=Some(total){return Err(Failure::Unknown)}
-            let cached_input=usage["input_tokens_details"].get("cached_tokens").map(count).transpose()?;
-            if cached_input.is_some_and(|n|n>input){return Err(Failure::Unknown)}
-            let evidence=gateway::chat::Usage{total,input:Some(input),cached_input,cache_written:None,tier:None};
-            reply["id"]=job.id.to_string().into();
-            reply["model"]=job.model.clone().into();
-            let data=serde_json::to_vec(&reply).map_err(|_|Failure::Unknown)?;
-            Ok((evidence,data))
-        }.await;
-        match result {
-            Ok((usage, data)) => {
-                let sealed = streaming
-                    .launch
-                    .outbound
-                    .integrations
-                    .as_ref()
-                    .ok_or(ErrorCode::Unavailable)?
-                    .sealing
-                    .seal_artifact(job.id, data)?;
-                streaming
-                    .launch
-                    .media_jobs
-                    .finish_media(job.poll_claim()?, ResultData::Response { usage, sealed })
-                    .await?;
-            }
-            Err(error) => failed(&streaming.launch.media_jobs, job.id, error).await?,
-        }
+        let sealing = &streaming
+            .launch
+            .outbound
+            .transport
+            .as_ref()
+            .ok_or(ErrorCode::Unavailable)?
+            .sealing;
+        runtime::media::video::understand(
+            &streaming.launch.media_jobs,
+            sealing,
+            &job,
+            c,
+            prompt,
+            &bytes,
+            input.max_output_tokens,
+        )
+        .await?;
     }
     drop(_slot);
     download(
         &streaming.launch.media_jobs,
-        &streaming.launch.outbound.integrations,
+        &streaming.launch.outbound.transport,
         &streaming.downloads,
         &i,
         intent.id,

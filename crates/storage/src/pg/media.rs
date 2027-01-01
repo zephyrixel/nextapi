@@ -70,32 +70,25 @@ impl PgMediaJobs {
             gateway::meter::spec(gateway::meter::CallOperation::Image),
         )
         .await?;
-        match &batch.source {
+        let target = match &batch.source {
             ImageSource::Provider {
                 provider, upstream, ..
             } => {
-                catalog
-                    .require_model_provider(provider, upstream)
-                    .map_err(|_| Error::Denied)?;
                 let context =
                     catalog::selection_context(&mut *w.tx, &catalog.route.model, &inv, None, None)
                         .await?;
                 catalog
                     .personalize(context, false)
                     .map_err(|_| Error::Denied)?;
+                Some(gateway::media::admission::Target {
+                    provider,
+                    upstream,
+                    account: None,
+                })
             }
-            ImageSource::Local
-                if !matches!(
-                    catalog.route.platform,
-                    gateway::chat::Platform::Simulated | gateway::chat::Platform::Compatible
-                ) =>
-            {
-                return Err(Error::Denied);
-            }
-            ImageSource::Local => {}
-        }
-        let mut plan = catalog
-            .into_plan(inv.clone(), false, 1, None)
+            ImageSource::Local => None,
+        };
+        let mut plan = gateway::media::admission::plan(catalog, inv.clone(), target, false, 1)
             .map_err(|_| Error::Denied)?;
         for n in 0..batch.count {
             inv.id = if n == 0 {

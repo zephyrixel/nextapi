@@ -12,3 +12,5 @@ pub mod sse;
 pub use decode::{DecodeBudget, DecodeError};
 
 pub mod history;
+
+pub mod media;

@@ -90,6 +90,7 @@ dependencies = [
  "url",
  "utoipa",
  "wire",
+ "zip",
 ]
 
 [[package]]
@@ -1945,7 +1946,6 @@ dependencies = [
  "tencent-cloud-common",
  "tokio",
  "tokio-rustls",
- "tokio-tungstenite",
  "tokio-util",
  "totp-rs",
  "tower",
@@ -1953,7 +1953,6 @@ dependencies = [
  "utoipa",
  "webauthn-rs",
  "wire",
- "zip",
 ]
 
 [[package]]

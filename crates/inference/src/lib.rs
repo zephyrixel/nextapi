@@ -8,3 +8,5 @@ pub use target::Platform;
 pub mod chat;
 
 pub mod failure;
+
+pub mod media;

@@ -13,7 +13,13 @@ use storage::{
 use tokio::time::{Duration, sleep, timeout};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+pub mod admission;
+pub mod artifacts;
+pub mod audio;
+pub mod images;
+pub mod realtime;
 pub mod video;
+pub mod voices;
 
 pub struct Runtime {
     pub jobs: PgMediaJobs,
@@ -121,13 +127,6 @@ pub async fn client(
     Ok(Client::new(provider, tokens))
 }
 
-pub fn capability(operation: &str) -> &str {
-    match operation {
-        "generations" | "extensions" | "edits" => "videos",
-        other => other,
-    }
-}
-
 async fn produce(app: &Runtime, mut job: Pending) -> Result<ImageSubmission, Failure> {
     use providers::images::ImageFailure;
     let config = &app.config;
@@ -146,11 +145,7 @@ async fn produce(app: &Runtime, mut job: Pending) -> Result<ImageSubmission, Fai
         .sealing
         .open(context.as_bytes(), &mut job.sealed)
         .map_err(|_| Failure::NotSent)?;
-    let (prompt, source) = match prompt.iter().position(|&b| b == 0) {
-        Some(end) => (&prompt[..end], Some(prompt[end + 1..].to_vec())),
-        None => (prompt, None),
-    };
-    let prompt = std::str::from_utf8(prompt).map_err(|_| Failure::NotSent)?;
+    let (prompt, source) = gateway::media::images::Input::decode(prompt).ok_or(Failure::NotSent)?;
     let (client, _) = config
         .routed(&app.routes, provider, &policy)
         .await
@@ -187,17 +182,22 @@ async fn produce(app: &Runtime, mut job: Pending) -> Result<ImageSubmission, Fai
             ImageFailure::Uncertain => Failure::Unknown,
         })?;
     let grok = client.upstream() == Some("grok");
-    tokio::task::spawn_blocking(move || providers::images::clean_output(bytes, grok))
+    let output = tokio::task::spawn_blocking(move || providers::images::clean_output(bytes, grok))
         .await
         .map_err(|_| Failure::Unknown)?
-        .map(ImageSubmission::Output)
-        .ok_or(Failure::Unknown)
+        .ok_or(Failure::Unknown)?;
+    Ok(ImageSubmission::Output(images::seal_image(
+        &app.sealing,
+        job.id,
+        output,
+    )?))
 }
 
 struct Reader {
     client: providers::media::Client,
     protocol: String,
     id: i64,
+    sealing: Arc<Sealer>,
 }
 
 async fn open(app: &Runtime, remote: storage::pg::batch::Remote) -> Result<Reader, ()> {
@@ -218,6 +218,7 @@ async fn open(app: &Runtime, remote: storage::pg::batch::Remote) -> Result<Reade
         client,
         protocol: remote.protocol,
         id: remote.id,
+        sealing: app.sealing.clone(),
     })
 }
 
@@ -244,7 +245,8 @@ impl BatchReader for Reader {
             tokio::task::spawn_blocking(move || providers::images::clean_png(bytes))
                 .await
                 .ok()?
-                .ok_or(Failure::Unknown),
+                .ok_or(Failure::Unknown)
+                .and_then(|output| images::seal_image(&self.sealing, self.id, output)),
         )
     }
 }

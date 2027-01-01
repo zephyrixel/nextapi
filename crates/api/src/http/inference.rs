@@ -1,4 +1,5 @@
 use axum::{
+    Json,
     body::Body,
     http::{HeaderMap, HeaderName},
     response::{IntoResponse, Response},
@@ -288,6 +289,55 @@ impl Credential {
             turn: None,
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub enum ResponseInput {
+    Conversation(wire::chat::ResponsesRequest),
+    Image(super::media::images::ImageTool),
+    Search(wire::native::search::Native),
+    Video(super::media::video::Read),
+}
+
+pub trait ResponseOperations: Clone + Send + Sync + 'static {
+    fn conversation(
+        &self,
+        headers: HeaderMap,
+        material: Credential,
+        input: wire::native::Input,
+    ) -> impl Future<Output = Response> + Send;
+    fn image(
+        &self,
+        headers: HeaderMap,
+        material: Credential,
+        input: super::media::images::ImageTool,
+    ) -> impl Future<Output = Response> + Send;
+    fn video(
+        &self,
+        headers: HeaderMap,
+        material: Credential,
+        input: super::media::video::Read,
+    ) -> impl Future<Output = Response> + Send;
+}
+
+pub async fn responses<S: ResponseOperations>(
+    axum::extract::State(operations): axum::extract::State<S>,
+    headers: HeaderMap,
+    material: Credential,
+    Json(input): Json<ResponseInput>,
+) -> Result<Response, Error> {
+    use wire::{chat::Format, native::Input};
+    let input = match input {
+        ResponseInput::Conversation(chat) => Input::Conversation(
+            chat.into_chat().ok_or(Error::InvalidInput)?,
+            Format::Responses,
+        ),
+        ResponseInput::Search(search) => search.input().ok_or(Error::Unsatisfied)?,
+        ResponseInput::Image(image) => return Ok(operations.image(headers, material, image).await),
+        ResponseInput::Video(video) => return Ok(operations.video(headers, material, video).await),
+    };
+    Ok(operations.conversation(headers, material, input).await)
 }
 
 #[cfg(test)]

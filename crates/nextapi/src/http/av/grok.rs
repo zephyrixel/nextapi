@@ -2,15 +2,8 @@ use super::*;
 use crate::http::inference::InvocationCredential as _;
 use crate::http::inference::run_authenticated;
 use gateway::chat;
-use tokio::{
-    sync::mpsc,
-    time::{Duration, timeout},
-};
 
-use axum::extract::{
-    Multipart,
-    ws::{Message, WebSocketUpgrade},
-};
+use axum::extract::{Multipart, ws::WebSocketUpgrade};
 use wire::native::action::{Action, Kind};
 
 pub async fn speech(
@@ -43,38 +36,10 @@ pub async fn transcription(
     material: Credential,
     invocation: chat::Invocation,
     headers: HeaderMap,
-    mut form: Multipart,
+    form: Multipart,
 ) -> Result<Response> {
-    let (mut model, mut file, mut language) = (None, None, None);
-    while let Some(part) = form
-        .next_field()
-        .await
-        .map_err(|_| ErrorCode::InvalidInput)?
-    {
-        match part.name() {
-            Some("model") if model.is_none() => {
-                model = Some(part.text().await.map_err(|_| ErrorCode::InvalidInput)?)
-            }
-            Some("language") if language.is_none() => {
-                language = Some(part.text().await.map_err(|_| ErrorCode::InvalidInput)?)
-            }
-            Some("file") if file.is_none() => {
-                let bytes = part.bytes().await.map_err(|_| ErrorCode::InvalidInput)?;
-                if bytes.is_empty() {
-                    return Err(ErrorCode::InvalidInput);
-                }
-                file = Some(bytes.to_vec());
-            }
-            _ => return Err(ErrorCode::InvalidInput),
-        }
-    }
-    let mut a = Action::new(
-        Kind::Stt,
-        model.ok_or(ErrorCode::InvalidInput)?,
-        json!({"language":language}),
-    );
-    a.file = Some(file.ok_or(ErrorCode::InvalidInput)?);
-    run_authenticated(engine, headers, material, invocation, a.input()).await
+    let input = api::http::media::audio::transcription(form).await?;
+    run_authenticated(engine, headers, material, invocation, input).await
 }
 
 pub async fn voice(
@@ -85,25 +50,16 @@ pub async fn voice(
     model: String,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
-    let pending = tasks.token();
-    Ok(ws.max_message_size(256*1024).max_frame_size(256*1024).on_upgrade(move|mut socket| async move{
-        let _pending=pending;
-        let (tx,rx)=mpsc::channel(8);
-        let input=Action::new(Kind::Realtime,model,json!({})).input();
-        let Ok((_,mut replies))=material.request(&engine, input).start(material.command(invocation),false,Some(rx)) else{return};
-        loop {
-            tokio::select! {
-                received=socket.recv()=>match received{
-                    Some(Ok(Message::Text(frame)))=>if tx.try_send(frame.to_string()).is_err(){break},
-                    Some(Ok(Message::Ping(_)|Message::Pong(_)))=>continue,
-                    _=>break,
-                },
-                reply=replies.recv()=>{
-                    let Some(Ok(bytes))=reply else{break};
-                    let Ok(text)=String::from_utf8(bytes) else{break};
-                    if !matches!(timeout(Duration::from_secs(5),socket.send(Message::Text(text.into()))).await,Ok(Ok(()))){break}
-                }
-            }
-        }
-    }))
+    Ok(api::http::media::realtime::upgrade(
+        ws,
+        tasks,
+        move |input| async move {
+            let request = Action::new(Kind::Realtime, model, json!({})).input();
+            let (_, replies) = material
+                .request(&engine, request)
+                .start(material.command(invocation), false, Some(input))
+                .ok()?;
+            Some(replies)
+        },
+    ))
 }

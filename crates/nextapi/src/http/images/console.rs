@@ -41,7 +41,7 @@ pub async fn create(
     Json(body): Json<BatchCreate>,
 ) -> Result<(StatusCode, Json<BatchReference>)> {
     let inv = submission
-        .media_jobs
+        .jobs
         .owned_grant(actor.id, id(&body.grant_id)?, ip)
         .await?;
     waiting
@@ -120,7 +120,7 @@ pub async fn change(
 #[utoipa::path(get,path="/api/v2/images/{grant}/{id}/{kind}",operation_id="downloadImages",params(("grant"=String,Path),("id"=String,Path),("kind"=String,Path)),
  responses((status=200,content_type="application/octet-stream",body=Vec<u8>),(status="default",body=ErrorEnvelope)))]
 pub async fn download(
-    State((downloads, jobs)): State<(crate::composition::Downloads, storage::PgMediaJobs)>,
+    State((downloads, jobs)): State<(runtime::media::images::Downloads, storage::PgMediaJobs)>,
     User(actor): User,
     Extension(ip): Extension<IpAddr>,
     Path((grant, id, kind)): Path<(i64, i64, String)>,

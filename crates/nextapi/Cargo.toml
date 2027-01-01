@@ -12,11 +12,9 @@ url.workspace = true
 serde_urlencoded.workspace = true
 aliyun-captcha-rust-sdk = { version = "0.1", default-features = false, features = ["rustls-tls"] }
 tencent-cloud-common = "0.2"
-tokio-tungstenite = "0.29"
 futures-util = { workspace = true, features = ["sink"] }
 totp-rs = { version = "5", features = ["gen_secret"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
-zip.workspace = true
 outbound.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 base64.workspace = true

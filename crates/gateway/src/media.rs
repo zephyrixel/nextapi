@@ -1,4 +1,9 @@
 //! Durable media decisions. A committed send is never a retryable poll.
+pub mod admission;
+pub mod images;
+pub mod realtime;
+pub mod video;
+pub mod voices;
 use crate::{
     CallState,
     chat::{Finish, Lease, Proof, Usage},

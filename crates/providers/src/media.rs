@@ -9,7 +9,7 @@ use std::time::Duration;
 pub const VIDEO_LIMIT: usize = 32 * 1024 * 1024;
 pub const AUDIO_LIMIT: usize = 16 * 1024 * 1024;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
     NotSent,
     Rejected,
@@ -216,3 +216,8 @@ mod tests {
         assert!(handle(&Value::from("../example")).is_err());
     }
 }
+
+pub mod audio;
+pub mod realtime;
+pub mod video;
+pub mod voices;

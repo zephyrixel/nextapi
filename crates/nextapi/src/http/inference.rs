@@ -86,62 +86,58 @@ pub async fn infer(
     .await
 }
 
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-pub enum ResponseInput {
-    Conversation(ResponsesRequest),
-    Image(super::images::api::ImageTool),
-    Search(wire::native::search::Native),
-    Video(super::av::video::Read),
+#[derive(Clone)]
+pub(super) struct Responses {
+    pub engine: crate::invoke::Driver,
+    pub video: super::av::MediaStream,
+    pub images: super::images::api::GenerationRequest,
 }
 
-pub async fn responses(
-    State((engine, streaming, generation)): State<(
-        crate::invoke::Driver,
-        super::av::MediaStream,
-        super::images::api::GenerationRequest,
-    )>,
-    headers: HeaderMap,
-    material: Credential,
-    Json(input): Json<ResponseInput>,
-) -> Result<Response> {
-    let input = match input {
-        ResponseInput::Search(s) => {
-            return run(
-                engine,
-                generation.access,
-                headers,
-                material,
-                s.input().ok_or(ErrorCode::Unsatisfied)?,
-            )
-            .await;
-        }
-        ResponseInput::Video(input) => {
-            return super::av::video::read(
-                &streaming,
-                &generation.access,
-                &headers,
-                material,
-                input,
-            )
-            .await;
-        }
-        ResponseInput::Image(tool) => {
-            return super::images::api::tool(generation, headers, material, tool).await;
-        }
-        ResponseInput::Conversation(chat) => chat,
-    };
-    run(
-        engine,
-        generation.access,
-        headers,
-        material,
-        Input::Conversation(
-            input.into_chat().ok_or(ErrorCode::InvalidInput)?,
-            Format::Responses,
-        ),
-    )
-    .await
+impl api::http::inference::ResponseOperations for Responses {
+    async fn conversation(
+        &self,
+        headers: HeaderMap,
+        material: Credential,
+        input: Input,
+    ) -> Response {
+        run(
+            self.engine.clone(),
+            self.images.access.clone(),
+            headers,
+            material,
+            input,
+        )
+        .await
+        .unwrap_or_else(IntoResponse::into_response)
+    }
+
+    async fn image(
+        &self,
+        headers: HeaderMap,
+        material: Credential,
+        input: api::http::media::images::ImageTool,
+    ) -> Response {
+        super::images::api::generate(
+            self.images.clone(),
+            headers,
+            material,
+            input.generation(),
+            true,
+        )
+        .await
+        .unwrap_or_else(IntoResponse::into_response)
+    }
+
+    async fn video(
+        &self,
+        headers: HeaderMap,
+        material: Credential,
+        input: api::http::media::video::Read,
+    ) -> Response {
+        super::av::video::understand(&self.video, &self.images.access, &headers, material, input)
+            .await
+            .unwrap_or_else(IntoResponse::into_response)
+    }
 }
 
 pub async fn messages(

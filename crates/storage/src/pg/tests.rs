@@ -578,7 +578,7 @@ async fn media_handoff_and_uncertain_submission() -> TestResult {
                 &plan,
                 "provider",
                 "media",
-                production::MediaOperation::Video,
+                gateway::media::admission::MediaOperation::Video,
                 None,
             )
         };

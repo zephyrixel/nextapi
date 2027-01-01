@@ -2,17 +2,15 @@
 use super::{Generation, download, submit};
 use crate::http::inference::InvocationCredential as _;
 use crate::http::{common::*, dto::ErrorCode, inference::Credential};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use gateway::media::ImageAction;
 use serde_json::{Value, json};
 use storage::pg::jobs::Image;
-use tokio::time::{Duration, sleep};
 
 #[derive(Clone)]
 pub(crate) struct GenerationRequest {
     pub(crate) batch: super::BatchSubmission,
     pub(crate) access: super::super::inference::InvocationAccess,
-    pub(crate) downloads: crate::composition::Downloads,
+    pub(crate) downloads: runtime::media::images::Downloads,
     pub(crate) shutdown: tokio_util::sync::CancellationToken,
 }
 pub(in crate::http) async fn create(
@@ -38,56 +36,25 @@ pub(in crate::http) async fn sync(
     generate(generation, headers, material, body, false).await
 }
 
-async fn generate(
+pub(in crate::http) async fn generate(
     generation: GenerationRequest,
     headers: HeaderMap,
     material: Credential,
     body: Generation,
     tool: bool,
 ) -> Result<Response> {
-    if body.n.unwrap_or(1) != 1 || generation.batch.integrations.as_ref().is_none() {
+    if body.n.unwrap_or(1) != 1 || generation.batch.transport.as_ref().is_none() {
         return Err(ErrorCode::Unsatisfied);
     }
     let inv = material
         .authenticate(&generation.access, "images", 120)
         .await?;
     let batch = submit(&generation.batch, &headers, inv.clone(), body).await?;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(125);
-    loop {
-        sleep(Duration::from_millis(500)).await;
-        if generation.shutdown.is_cancelled() || tokio::time::Instant::now() >= deadline {
-            return Ok(
-                (StatusCode::ACCEPTED, Json(json!({"id":batch.to_string()}))).into_response(),
-            );
-        }
-        let job = generation
-            .batch
-            .media_jobs
-            .image(&inv, batch, ImageAction::Read)
-            .await?;
-        match job.state.as_str() {
-            "sending" | "queued" => continue,
-            "completed" => {
-                let _slot = generation
-                    .downloads
-                    .0
-                    .try_acquire()
-                    .map_err(|_| ErrorCode::Capacity)?;
-                let image = generation
-                    .batch
-                    .media_jobs
-                    .image(&inv, batch, ImageAction::Content)
-                    .await?;
-                let data = STANDARD.encode(image.output.ok_or(ErrorCode::NotFound)?);
-                if tool {
-                    return Ok(Json(json!({"id":batch.to_string(),"object":"response","status":"completed","created_at":chrono::Utc::now().timestamp(),
-                        "output":[{"type":"image_generation_call","id":format!("{batch}.0"),"status":"completed","result":data}]})).into_response());
-                }
-                return Ok(Json(json!({"id":batch.to_string(),"created":chrono::Utc::now().timestamp(),"data":[{"b64_json":data}]})).into_response());
-            }
-            _ => return Err(ErrorCode::Upstream),
-        }
-    }
+    let data = generation
+        .downloads
+        .wait(&generation.batch.jobs, &inv, batch, &generation.shutdown)
+        .await?;
+    Ok(api::http::media::images::generated(batch, data, tool))
 }
 
 fn action(method: axum::http::Method) -> ImageAction {
@@ -134,7 +101,7 @@ pub(in crate::http) async fn batch(
 pub(in crate::http) async fn content(
     State((gate, downloads, jobs)): State<(
         super::super::inference::InvocationAccess,
-        crate::composition::Downloads,
+        runtime::media::images::Downloads,
         storage::PgMediaJobs,
     )>,
     material: Credential,
@@ -146,7 +113,7 @@ pub(in crate::http) async fn content(
 pub(in crate::http) async fn archive(
     State((gate, downloads, jobs)): State<(
         super::super::inference::InvocationAccess,
-        crate::composition::Downloads,
+        runtime::media::images::Downloads,
         storage::PgMediaJobs,
     )>,
     material: Credential,
@@ -156,104 +123,67 @@ pub(in crate::http) async fn archive(
     download(&downloads, &jobs, &inv, id, true).await
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::http) struct ImageTool {
-    model: String,
-    input: String,
-    tools: [Tool; 1],
-}
-#[derive(serde::Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-enum Tool {
-    ImageGeneration { size: Option<String> },
-}
-
-pub(in crate::http) async fn tool(
-    generation: GenerationRequest,
-    headers: HeaderMap,
-    material: Credential,
-    tool: ImageTool,
-) -> Result<Response> {
-    let [Tool::ImageGeneration { size }] = tool.tools;
-    generate(
-        generation,
-        headers,
-        material,
-        Generation {
-            model: tool.model,
-            prompt: tool.input,
-            n: Some(1),
-            size,
-            source: None,
-        },
-        true,
-    )
-    .await
-}
-
 pub(in crate::http) async fn edit(
     State((generation, inflating)): State<(GenerationRequest, api::http::boundary::InflationLimit)>,
     headers: HeaderMap,
     material: Credential,
-    mut multipart: axum::extract::Multipart,
+    multipart: axum::extract::Multipart,
 ) -> Result<Response> {
-    let _permit = inflating.0.try_acquire().map_err(|_| ErrorCode::Capacity)?;
-    let mut source = None;
-    let mut fields = std::collections::BTreeMap::new();
-    let read = async {
-        while let Some(mut field) = multipart
-            .next_field()
+    let body = api::http::media::images::edit(&inflating, multipart, async |image| {
+        runtime::media::images::clean_edit(image)
             .await
-            .map_err(|_| ErrorCode::InvalidInput)?
-        {
-            let name = field.name().ok_or(ErrorCode::InvalidInput)?.to_string();
-            let image = name == "image";
-            if image && (source.is_some() || field.content_type() != Some("image/png"))
-                || !image
-                    && (!matches!(name.as_str(), "model" | "prompt" | "size" | "n")
-                        || fields.contains_key(&name))
-            {
-                return Err(ErrorCode::InvalidInput);
-            }
-            let limit = if image { 8 * 1024 * 1024 } else { 4096 };
-            let mut data = Vec::new();
-            while let Some(chunk) = field.chunk().await.map_err(|_| ErrorCode::InvalidInput)? {
-                if data.len() + chunk.len() > limit {
-                    return Err(ErrorCode::InvalidInput);
-                }
-                data.extend_from_slice(&chunk);
-            }
-            if image {
-                source = Some(data)
-            } else {
-                fields.insert(
-                    name,
-                    String::from_utf8(data).map_err(|_| ErrorCode::InvalidInput)?,
-                );
-            }
-        }
-        Ok(())
-    };
-    tokio::time::timeout(Duration::from_secs(30), read)
-        .await
-        .map_err(|_| ErrorCode::Timeout)??;
-    let image = source.ok_or(ErrorCode::InvalidInput)?;
-    let image = tokio::task::spawn_blocking(move || providers::images::clean_png(image))
-        .await
-        .map_err(|_| ErrorCode::Unavailable)?
-        .ok_or(ErrorCode::InvalidInput)?;
-    drop(_permit);
-    let body = Generation {
-        model: fields.remove("model").ok_or(ErrorCode::InvalidInput)?,
-        prompt: fields.remove("prompt").ok_or(ErrorCode::InvalidInput)?,
-        size: fields.remove("size"),
-        n: fields
-            .remove("n")
-            .map(|n| n.parse())
-            .transpose()
-            .map_err(|_| ErrorCode::InvalidInput)?,
-        source: Some(image),
-    };
+            .map_err(super::super::common::media_error)
+    })
+    .await?;
     generate(generation, headers, material, body, false).await
+}
+
+pub(in crate::http) fn routes(
+    generation: GenerationRequest,
+    inflating: api::http::boundary::InflationLimit,
+) -> axum::Router {
+    use axum::{
+        extract::DefaultBodyLimit,
+        routing::{get, post},
+    };
+    let reads = (generation.access.clone(), generation.batch.jobs.clone());
+    let download = (
+        generation.access.clone(),
+        generation.downloads.clone(),
+        generation.batch.jobs.clone(),
+    );
+    let queue = (generation.access.clone(), generation.batch.clone());
+    axum::Router::new()
+        .route(
+            "/v1/images/edits",
+            post(edit)
+                .with_state((generation.clone(), inflating))
+                .layer(DefaultBodyLimit::max(8 * 1024 * 1024 + 16384)),
+        )
+        .route("/v1/images/generations", post(sync).with_state(generation))
+        .route(
+            "/v1/images/generations/async",
+            post(create).with_state(queue),
+        )
+        .route(
+            "/v1/images/batches/{id}",
+            get(batch).delete(batch).with_state(reads.clone()),
+        )
+        .route(
+            "/v1/images/batches/{id}/cancel",
+            post(batch).with_state(reads.clone()),
+        )
+        .route(
+            "/v1/images/batches/{id}/content",
+            get(archive).with_state(download.clone()),
+        )
+        .route(
+            "/v1/images/tasks/{id}",
+            get(task).delete(task).with_state(reads.clone()),
+        )
+        .route("/v1/images/tasks/{id}/cancel", post(task).with_state(reads))
+        .route(
+            "/v1/images/tasks/{id}/content",
+            get(content).with_state(download),
+        )
 }

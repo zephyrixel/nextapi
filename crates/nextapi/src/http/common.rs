@@ -286,3 +286,11 @@ impl From<runtime::sealing::Error> for ErrorCode {
         runtime::Error::from(error).into()
     }
 }
+
+pub(super) fn media_error(error: runtime::Error) -> api::http::error::Error {
+    use api::http::error::Error;
+    match error {
+        runtime::Error::InvalidInput => Error::InvalidInput,
+        _ => Error::Unavailable,
+    }
+}
