@@ -42,3 +42,5 @@ impl Config {
         })
     }
 }
+
+pub(crate) mod publication;

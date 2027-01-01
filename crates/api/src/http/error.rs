@@ -153,3 +153,9 @@ pub fn response(code: impl Serialize, status: StatusCode, retry_after: Option<u3
     }
     response
 }
+
+impl From<core_types::IdError> for Error {
+    fn from(_: core_types::IdError) -> Self {
+        Self::InvalidInput
+    }
+}

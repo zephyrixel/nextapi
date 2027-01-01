@@ -3,7 +3,6 @@ use crate::http::common::*;
 use crate::http::dto::*;
 use crate::http::payment;
 use commerce::{ConfirmPayment, PlaceOrder};
-use storage::PgAdjustments;
 
 #[derive(Clone)]
 pub(crate) struct Checkout {
@@ -73,51 +72,6 @@ pub async fn get_order(
 ) -> Result<Response> {
     let view = read_order(&checkout, actor.id, id).await?;
     Ok(tagged(&view.revision, &view))
-}
-
-#[utoipa::path(
-    post, path = "/api/v2/admin/adjustments", operation_id = "adjustBalance",
-    params(("Idempotency-Key" = String, Header)),
-    request_body = Adjustment,
-    responses(
-        (status = 201, body = Reference),
-        (status = 409, body = ErrorEnvelope),
-        (status = "default", body = ErrorEnvelope),
-    )
-)]
-pub async fn adjust_balance(
-    State(adjustments): State<storage::PgAdjustments>,
-    Admin(actor): Admin,
-    headers: HeaderMap,
-    Json(body): Json<Adjustment>,
-) -> Result<(StatusCode, Json<Reference>)> {
-    let result = adjust(&adjustments, WriteRequest::console(&actor, &headers), body).await?;
-    Ok((StatusCode::CREATED, Json(result)))
-}
-
-pub(crate) async fn adjust(
-    adjustments: &PgAdjustments,
-    write: WriteRequest<'_>,
-    body: Adjustment,
-) -> Result<Reference> {
-    let actor = write.actor;
-    let op = write.metadata(None, &body)?;
-    let adjustment = ledger::Adjustment {
-        actor: actor.id.try_into()?,
-        authority_revision: actor.revision,
-        owner: id(&body.owner_id)?.try_into()?,
-        original: match body.original_id {
-            Some(value) => Some(id(&value)?.try_into()?),
-            None => None,
-        },
-        change: amount(body.change)?,
-        reason: text(body.reason)?,
-    };
-    let result = adjustments.adjust(op, adjustment).await?;
-    Ok(Reference {
-        id: result.get().to_string(),
-        revision: "1".into(),
-    })
 }
 
 #[utoipa::path(
@@ -355,29 +309,6 @@ pub async fn confirm_order(
     )
     .await?;
     Ok(Json(read_order(&checkout, actor.id, id).await?))
-}
-#[cfg(feature = "fixtures")]
-pub async fn simulate_notice(
-    State((simulator, payments)): State<(
-        Option<std::sync::Arc<payments::simulated::Simulated>>,
-        storage::PgPayments,
-    )>,
-    User(actor): User,
-    Path(id): Path<i64>,
-) -> Result<Json<SimulatedNotice>> {
-    let Some(rail) = simulator else {
-        return Err(ErrorCode::NotFound);
-    };
-    let payment = payments.simulate_capture(actor.id, id).await?;
-    let proof = rail.issue_notice(payment);
-    Ok(Json(SimulatedNotice {
-        order_id: id.to_string(),
-        instance_id: payment.instance.to_string(),
-        transaction_id: payment.transaction.to_string(),
-        minor_units: payment.minor.to_string(),
-        currency: "USD".into(),
-        proof,
-    }))
 }
 #[utoipa::path(get,path="/api/v2/wallet",operation_id="getWallet",responses((status=200,body=WalletView),(status="default",body=ErrorEnvelope)))]
 pub async fn wallet(

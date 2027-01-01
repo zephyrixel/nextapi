@@ -9,4 +9,8 @@ pub mod site;
 
 pub mod mcp;
 
+pub mod audit;
+pub mod checkout;
+pub mod login;
 pub mod profiles;
+pub mod subscriptions;

@@ -1,4 +1,5 @@
-use application::write::WriteMeta;
+use access::Actor;
+use application::write::{AuthenticatedWrite, WriteMeta};
 use axum::http::HeaderMap;
 use serde::Serialize;
 
@@ -54,4 +55,96 @@ pub fn text(value: String) -> Result<String, Error> {
         return Err(Error::InvalidInput);
     }
     Ok(value)
+}
+
+pub fn authenticated(
+    actor: &access::Actor,
+    headers: &HeaderMap,
+    target: Option<i64>,
+    body: &impl Serialize,
+) -> Result<AuthenticatedWrite, Error> {
+    Ok(AuthenticatedWrite::new(
+        actor,
+        metadata(headers, target, body)?,
+    ))
+}
+
+/// The panel and MCP share material construction and command fingerprints.
+pub struct WriteRequest<'a> {
+    pub actor: &'a Actor,
+    source: WriteSource<'a>,
+}
+
+enum WriteSource<'a> {
+    Console(&'a HeaderMap),
+    Delegated {
+        key: Option<String>,
+        revision: Option<i64>,
+        binding: access::delegation::Binding,
+    },
+}
+
+impl<'a> WriteRequest<'a> {
+    pub fn console(actor: &'a Actor, headers: &'a HeaderMap) -> Self {
+        Self {
+            actor,
+            source: WriteSource::Console(headers),
+        }
+    }
+
+    pub fn delegated(
+        actor: &'a Actor,
+        key: Option<String>,
+        revision: Option<i64>,
+        binding: access::delegation::Binding,
+    ) -> Self {
+        Self {
+            actor,
+            source: WriteSource::Delegated {
+                key,
+                revision,
+                binding,
+            },
+        }
+    }
+
+    pub fn revision(&self) -> Result<i64, Error> {
+        match &self.source {
+            WriteSource::Console(headers) => revision(headers),
+            WriteSource::Delegated { revision, .. } => revision.ok_or(Error::PreconditionRequired),
+        }
+    }
+
+    pub fn metadata(self, target: Option<i64>, body: &impl Serialize) -> Result<WriteMeta, Error> {
+        match self.source {
+            WriteSource::Console(headers) => metadata(headers, target, body),
+            WriteSource::Delegated {
+                key,
+                revision,
+                binding,
+            } => {
+                let key = key
+                    .filter(|value| {
+                        value
+                            .bytes()
+                            .all(|byte| (32..=126).contains(&byte) || byte == b'\t')
+                    })
+                    .ok_or(Error::InvalidInput)?;
+                let tag = revision.map(|n| format!("\"{n}\""));
+                Ok(
+                    fingerprint(key, tag.as_deref().map(str::as_bytes), target, body)?
+                        .delegated(binding),
+                )
+            }
+        }
+    }
+
+    pub fn authenticated(
+        self,
+        target: Option<i64>,
+        body: &impl Serialize,
+    ) -> Result<AuthenticatedWrite, Error> {
+        let actor = self.actor;
+        Ok(AuthenticatedWrite::new(actor, self.metadata(target, body)?))
+    }
 }

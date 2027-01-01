@@ -38,29 +38,23 @@ impl From<StorageError> for ErrorCode {
 }
 impl IntoResponse for ErrorCode {
     fn into_response(self) -> Response {
-        let retry = matches!(self, Self::RateLimited).then_some(60);
-        self.response(retry)
-    }
-}
-
-impl ErrorCode {
-    pub(crate) fn response(self, retry_after: Option<u32>) -> Response {
-        use ErrorCode::*;
-        let status = match self {
-            InvalidInput => StatusCode::BAD_REQUEST,
-            Unauthenticated => StatusCode::UNAUTHORIZED,
-            Forbidden => StatusCode::FORBIDDEN,
-            NotFound => StatusCode::NOT_FOUND,
-            Conflict => StatusCode::CONFLICT,
-            RevisionMismatch => StatusCode::PRECONDITION_FAILED,
-            Unsatisfied => StatusCode::UNPROCESSABLE_ENTITY,
-            PreconditionRequired => StatusCode::PRECONDITION_REQUIRED,
-            RateLimited | Capacity => StatusCode::TOO_MANY_REQUESTS,
-            Upstream => StatusCode::BAD_GATEWAY,
-            Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-            Timeout => StatusCode::GATEWAY_TIMEOUT,
+        use api::http::error::Error;
+        let error = match self {
+            Self::InvalidInput => Error::InvalidInput,
+            Self::Unauthenticated => Error::Unauthenticated,
+            Self::Forbidden => Error::Forbidden,
+            Self::NotFound => Error::NotFound,
+            Self::Conflict => Error::Conflict,
+            Self::RevisionMismatch => Error::RevisionMismatch,
+            Self::Unsatisfied => Error::Unsatisfied,
+            Self::PreconditionRequired => Error::PreconditionRequired,
+            Self::RateLimited => Error::RateLimited,
+            Self::Capacity => Error::Capacity,
+            Self::Upstream => Error::Upstream,
+            Self::Unavailable => Error::Unavailable,
+            Self::Timeout => Error::Timeout,
         };
-        api::http::error::response(self, status, retry_after)
+        error.into_response()
     }
 }
 
@@ -84,97 +78,12 @@ pub fn authenticated_write(
     target: Option<i64>,
     body: &impl Serialize,
 ) -> Result<AuthenticatedWrite> {
-    WriteRequest::console(actor, headers).authenticated(target, body)
+    Ok(api::http::write::authenticated(
+        actor, headers, target, body,
+    )?)
 }
 
-/// The panel and MCP share material construction and command fingerprints.
-pub(crate) struct WriteRequest<'a> {
-    pub actor: &'a Actor,
-    source: WriteSource<'a>,
-}
-
-enum WriteSource<'a> {
-    Console(&'a HeaderMap),
-    Delegated {
-        key: Option<String>,
-        revision: Option<i64>,
-        binding: access::delegation::Binding,
-    },
-}
-
-impl<'a> WriteRequest<'a> {
-    pub fn console(actor: &'a Actor, headers: &'a HeaderMap) -> Self {
-        Self {
-            actor,
-            source: WriteSource::Console(headers),
-        }
-    }
-
-    pub fn delegated(
-        actor: &'a Actor,
-        key: Option<String>,
-        revision: Option<i64>,
-        binding: access::delegation::Binding,
-    ) -> Self {
-        Self {
-            actor,
-            source: WriteSource::Delegated {
-                key,
-                revision,
-                binding,
-            },
-        }
-    }
-
-    pub fn revision(&self) -> Result<i64> {
-        match &self.source {
-            WriteSource::Console(headers) => revision(headers),
-            WriteSource::Delegated { revision, .. } => {
-                revision.ok_or(ErrorCode::PreconditionRequired)
-            }
-        }
-    }
-
-    pub fn metadata(
-        self,
-        target: Option<i64>,
-        body: &impl Serialize,
-    ) -> Result<application::write::WriteMeta> {
-        match self.source {
-            WriteSource::Console(headers) => Ok(api::http::write::metadata(headers, target, body)?),
-            WriteSource::Delegated {
-                key,
-                revision,
-                binding,
-            } => {
-                let key = key
-                    .filter(|value| {
-                        value
-                            .bytes()
-                            .all(|byte| (32..=126).contains(&byte) || byte == b'\t')
-                    })
-                    .ok_or(ErrorCode::InvalidInput)?;
-                let tag = revision.map(|n| format!("\"{n}\""));
-                Ok(api::http::write::fingerprint(
-                    key,
-                    tag.as_deref().map(str::as_bytes),
-                    target,
-                    body,
-                )?
-                .delegated(binding))
-            }
-        }
-    }
-
-    pub fn authenticated(
-        self,
-        target: Option<i64>,
-        body: &impl Serialize,
-    ) -> Result<AuthenticatedWrite> {
-        let actor = self.actor;
-        Ok(AuthenticatedWrite::new(actor, self.metadata(target, body)?))
-    }
-}
+pub use api::http::write::WriteRequest;
 
 pub fn write_metadata(
     headers: &HeaderMap,
@@ -218,15 +127,8 @@ pub fn money(amount: String) -> Money {
         currency: "USD".into(),
     }
 }
-pub fn cursor_page<T>(
-    mut rows: impl Iterator<Item = T>,
-    key: impl Fn(&T) -> &String,
-) -> Json<Page<T>> {
-    let mut result = page(rows.by_ref().take(50));
-    if rows.next().is_some() {
-        result.next_cursor = result.items.last().map(key).cloned();
-    }
-    result
+pub fn cursor_page<T>(rows: impl Iterator<Item = T>, key: impl Fn(&T) -> &String) -> Json<Page<T>> {
+    Json(Page::with_cursor(rows, 50, |row| key(row).clone()))
 }
 
 pub fn page<T>(items: impl IntoIterator<Item = T>) -> Json<Page<T>> {
@@ -234,10 +136,7 @@ pub fn page<T>(items: impl IntoIterator<Item = T>) -> Json<Page<T>> {
 }
 
 pub fn amount(money: Money) -> Result<core_types::Amount> {
-    if money.currency != "USD" {
-        return Err(ErrorCode::InvalidInput);
-    }
-    ledger::charge::usd(&money.amount).map_err(|_| ErrorCode::InvalidInput)
+    Ok(api::http::dto::usd_amount(money)?)
 }
 
 impl From<api::http::error::Error> for ErrorCode {

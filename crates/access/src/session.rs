@@ -30,3 +30,31 @@ pub fn valid_new_password(password: &str) -> bool {
 pub fn valid_presented_password(password: &str) -> bool {
     PASSWORD_LENGTH.contains(&password.len())
 }
+
+pub const LIFETIME_SECONDS: u32 = 8 * 60 * 60;
+
+pub fn valid_login(name: &str, password: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= 96 && valid_presented_password(password)
+}
+
+pub enum LoginStep {
+    Factor,
+    ConfirmEmail(String),
+    IssueSession,
+}
+
+pub fn next_login_step(factor_started: bool, email: Option<String>) -> LoginStep {
+    match (factor_started, email) {
+        (true, _) => LoginStep::Factor,
+        (false, Some(address)) => LoginStep::ConfirmEmail(address),
+        (false, None) => LoginStep::IssueSession,
+    }
+}
+
+#[derive(Debug)]
+pub struct SessionRequest {
+    pub user: i64,
+    pub revision: i64,
+    pub generation: Option<i64>,
+    pub replace: Option<Vec<u8>>,
+}

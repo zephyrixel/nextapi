@@ -68,28 +68,6 @@ pub struct Diagnostic {
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
-pub struct SubscriptionWindow {
-    pub dimension: String,
-    pub from: String,
-    pub to: String,
-    pub limit: Money,
-    pub used: Money,
-    pub held: Money,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct Subscription {
-    pub user_id: String,
-    pub revision: String,
-    pub revoked: bool,
-    pub id: String,
-    pub group_id: String,
-    pub valid_until: String,
-    pub timezone: String,
-    pub windows: Vec<SubscriptionWindow>,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
 pub struct Review {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirmed_cached_input: Option<i64>,
@@ -116,17 +94,6 @@ pub struct ReviewDecision {
     pub reason: String,
 }
 
-#[derive(Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SubscriptionRequest {
-    pub user_id: String,
-    pub group_id: String,
-    pub days: i32,
-    pub timezone: String,
-    pub daily: Money,
-    pub weekly: Option<Money>,
-    pub monthly: Option<Money>,
-}
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct BalanceCheck {
     pub owner_id: String,

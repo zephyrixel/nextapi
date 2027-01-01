@@ -12,7 +12,7 @@ use storage::pg::accounts::Mail;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    pub smtp: Option<Submission>,
+    pub smtp: Option<runtime::mail::Submission>,
     pub registration_terms: Option<String>,
     #[serde(default)]
     pub require_invitation: bool,
@@ -261,72 +261,6 @@ pub async fn deliver(
             };
             tokio::join!(join_all(deliveries), notices);
         }
-    }
-}
-
-/// An administrator may probe only the operator-configured submission host
-/// and mailbox. No user-supplied destination, relay address or message body.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Submission {
-    host: String,
-    port: Option<std::num::NonZeroU16>,
-    ca_certificate: Option<String>,
-    username: String,
-    password: String,
-    from: String,
-    recipient: String,
-}
-
-impl Submission {
-    pub async fn probe(&self, deliver: bool) -> Result<(), crate::http::dto::ErrorCode> {
-        use crate::http::dto::ErrorCode;
-        use lettre::{
-            AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
-            transport::smtp::authentication::Credentials,
-        };
-        if !domain_ok(&self.host) || self.username.is_empty() || self.password.is_empty() {
-            return Err(ErrorCode::InvalidInput);
-        }
-        let message = Message::builder()
-            .from(self.from.parse().map_err(|_| ErrorCode::InvalidInput)?)
-            .to(self
-                .recipient
-                .parse()
-                .map_err(|_| ErrorCode::InvalidInput)?)
-            .subject("NextAPI mail delivery check")
-            .body("Mail submission succeeded.".to_owned())
-            .map_err(|_| ErrorCode::InvalidInput)?;
-        use lettre::transport::smtp::client::{Certificate, Tls, TlsParameters};
-        let mut tls = TlsParameters::builder(self.host.clone());
-        if let Some(pem) = &self.ca_certificate {
-            let ca = Certificate::from_pem(pem.as_bytes()).map_err(|_| ErrorCode::InvalidInput)?;
-            tls = tls.add_root_certificate(ca);
-        }
-        let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&self.host)
-            .port(self.port.map_or(465, u16::from))
-            .tls(Tls::Wrapper(
-                tls.build().map_err(|_| ErrorCode::InvalidInput)?,
-            ))
-            .timeout(Some(Duration::from_secs(8)))
-            .credentials(Credentials::new(
-                self.username.clone(),
-                self.password.clone(),
-            ))
-            .build();
-        if deliver {
-            transport
-                .send(message)
-                .await
-                .map_err(|_| ErrorCode::Upstream)?;
-        } else if !transport
-            .test_connection()
-            .await
-            .map_err(|_| ErrorCode::Upstream)?
-        {
-            return Err(ErrorCode::Upstream);
-        }
-        Ok(())
     }
 }
 

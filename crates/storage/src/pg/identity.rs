@@ -122,8 +122,8 @@ impl PgIdentity {
             }
         }
         sqlx::query("INSERT INTO sessions(digest,user_id,revision,expires_at,authenticated_at)
-            SELECT $1,id,revision,now()+interval '8 hours',CASE WHEN $4 THEN now() END FROM users WHERE id=$2 AND revision=$3 AND enabled")
-            .bind(digest).bind(user).bind(revision).bind(old.is_none()).execute(&mut *tx).await?;
+            SELECT $1,id,revision,now()+$5::integer * interval '1 second',CASE WHEN $4 THEN now() END FROM users WHERE id=$2 AND revision=$3 AND enabled")
+            .bind(digest).bind(user).bind(revision).bind(old.is_none()).bind(access::session::LIFETIME_SECONDS as i32).execute(&mut *tx).await?;
         tx.commit().await?;
         session(&self.ordinary, digest).await
     }

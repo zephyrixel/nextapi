@@ -18,7 +18,7 @@ struct File {
     #[serde(default)]
     detectors: BTreeMap<String, crate::moderation::DetectorConfig>,
     #[serde(default)]
-    publication: crate::http::control::publication::Publication,
+    publication: crate::config::publication::PublicationInput,
     origin: String,
     compliance_notice: Option<String>,
     trusted_proxy: Option<std::net::IpAddr>,
@@ -51,7 +51,8 @@ pub struct Integrations {
     pub inference_credentials: Arc<runtime::credentials::InferenceCredentials>,
     pub protocol: Option<ProtocolPolicy>,
     pub screening: Arc<runtime::moderation::Settings>,
-    pub publication: crate::http::control::publication::Publication,
+    pub publication: application::site::Publication,
+    pub external_groups: crate::config::publication::ExternalGroups,
     pub origin: String,
     pub compliance_notice: Option<String>,
     pub trusted_proxy: Option<std::net::IpAddr>,
@@ -65,7 +66,7 @@ impl Integrations {
         let path =
             std::env::var_os("NEXTAPI_INTEGRATIONS").ok_or("integration configuration missing")?;
         let data = fs::read(path).map_err(|_| "integration configuration unreadable")?;
-        let mut file: File =
+        let file: File =
             serde_json::from_slice(&data).map_err(|_| "invalid integration configuration")?;
         if file
             .compliance_notice
@@ -74,9 +75,7 @@ impl Integrations {
         {
             return Err("invalid compliance notice");
         }
-        if !file.publication.prepare() {
-            return Err("invalid public content");
-        }
+        let (publication, external_groups) = file.publication.load()?;
         let local = file.origin.starts_with("http://");
         let origin = outbound::browser_url(&file.origin, local).ok_or("invalid public origin")?;
         if origin.origin().ascii_serialization() != file.origin {
@@ -215,7 +214,8 @@ impl Integrations {
             inference_credentials,
             screening,
             protocol: file.protocol,
-            publication: file.publication,
+            publication,
+            external_groups,
             email: file
                 .email
                 .map(|c| crate::mail::Mailer::new(c, local))

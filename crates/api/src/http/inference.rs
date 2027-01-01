@@ -1,3 +1,5 @@
+pub mod socket;
+
 use axum::{
     Json,
     body::Body,
@@ -140,7 +142,6 @@ pub struct Endpoints {
     pub responses: axum::routing::MethodRouter,
     pub search: axum::routing::MethodRouter,
     pub chat: axum::routing::MethodRouter,
-    pub live: axum::routing::MethodRouter,
     pub response_tokens: axum::routing::MethodRouter,
     pub message_tokens: axum::routing::MethodRouter,
     pub messages: axum::routing::MethodRouter,
@@ -171,10 +172,6 @@ impl Endpoints {
             .nest("/backend-api/codex", responses)
             .nest("/v1", openai.clone())
             .merge(openai)
-            .route(
-                "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
-                self.live,
-            )
             .route("/v1/responses/input_tokens", self.response_tokens)
             .route("/v1/messages/count_tokens", self.message_tokens.clone())
             .route("/v1/messages", self.messages.clone())

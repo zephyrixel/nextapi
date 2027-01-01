@@ -1,6 +1,62 @@
 //! Sequential text and function turns. The socket owns no execution rights. Every turn
 //! authenticates again and claims its id in the admission transaction.
-use super::*;
+use super::Credential;
+use crate::http::{error::Error, session::digest};
+use axum::{Router, extract::State, response::Response, routing::get};
+use gateway::invoke::delivery::DeliveryError;
+use inference::chat::Chat;
+use std::future::Future;
+use tokio::{
+    sync::mpsc,
+    time::{Duration, timeout},
+};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use wire::{
+    chat::{Format, ResponsesRequest},
+    native::Input,
+};
+
+type Result<T> = std::result::Result<T, Error>;
+pub type Frames = mpsc::Receiver<std::result::Result<Vec<u8>, DeliveryError>>;
+
+pub trait SocketOperations: Clone + Send + Sync + 'static {
+    fn authorize(&self, credential: &Credential) -> impl Future<Output = Result<()>> + Send;
+    fn start_turn(
+        &self,
+        credential: &Credential,
+        input: Input,
+        turn: Vec<u8>,
+    ) -> impl Future<Output = Result<Frames>> + Send;
+}
+
+#[derive(Clone)]
+struct Calls<O> {
+    operations: O,
+    tasks: TaskTracker,
+    shutdown: CancellationToken,
+}
+
+pub fn routes<O: SocketOperations>(
+    operations: O,
+    tasks: TaskTracker,
+    shutdown: CancellationToken,
+) -> Router {
+    let calls = Calls {
+        operations,
+        tasks,
+        shutdown,
+    };
+    let responses = get(responses::<O>).with_state(calls.clone());
+    Router::new()
+        .route("/responses", responses.clone())
+        .route("/v1/responses", responses.clone())
+        .route("/backend-api/codex/responses", responses)
+        .route(
+            "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+            get(live::<O>).with_state(calls),
+        )
+}
+
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use serde::Deserialize;
 use serde_json::json;
@@ -11,41 +67,40 @@ enum Session {
     Live(LiveSession),
 }
 
-pub async fn responses(
-    State(calls): State<LiveCalls>,
+async fn responses<O: SocketOperations>(
+    State(calls): State<Calls<O>>,
     material: Credential,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
     upgrade(calls, material, ws, Session::Responses).await
 }
 
-pub async fn live(
-    State(calls): State<LiveCalls>,
+async fn live<O: SocketOperations>(
+    State(calls): State<Calls<O>>,
     material: Credential,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
     upgrade(calls, material, ws, Session::Live(LiveSession::default())).await
 }
 
-async fn upgrade(
-    LiveCalls {
-        engine,
-        gate,
+async fn upgrade<O: SocketOperations>(
+    Calls {
+        operations,
         tasks,
         shutdown,
-    }: LiveCalls,
+    }: Calls<O>,
     material: Credential,
     ws: WebSocketUpgrade,
     mode: Session,
 ) -> Result<Response> {
-    material.authenticate(&gate, "socket", 60).await?;
+    operations.authorize(&material).await?;
     let pending = tasks.token();
     Ok(ws
         .max_message_size(256 * 1024)
         .max_frame_size(256 * 1024)
         .on_upgrade(move |socket| async move {
             let _pending = pending;
-            let _ = serve(socket, mode, engine, gate, shutdown, material).await;
+            let _ = serve(socket, mode, operations, shutdown, material).await;
         }))
 }
 
@@ -61,7 +116,7 @@ enum Command {
 
 impl Session {
     fn parse(&mut self, raw: &str) -> Result<Option<(String, Chat)>> {
-        let invalid = || ErrorCode::InvalidInput;
+        let invalid = || Error::InvalidInput;
         match self {
             Self::Responses => {
                 let Command::Create { event_id, response } =
@@ -71,7 +126,7 @@ impl Session {
                 Ok(Some((event_id, chat)))
             }
             Self::Live(session) => session.parse(raw).map_err(|error| match error {
-                wire::DecodeError::EventOrder => ErrorCode::Conflict,
+                wire::DecodeError::EventOrder => Error::Conflict,
                 _ => invalid(),
             }),
         }
@@ -84,15 +139,14 @@ async fn send(socket: &mut WebSocket, text: String) -> Result<()> {
         socket.send(Message::Text(text.into())),
     )
     .await
-    .map_err(|_| ErrorCode::Timeout)?
-    .map_err(|_| ErrorCode::Unavailable)
+    .map_err(|_| Error::Timeout)?
+    .map_err(|_| Error::Unavailable)
 }
 
 async fn serve(
     mut socket: WebSocket,
     mut mode: Session,
-    engine: crate::invoke::Driver,
-    gate: InvocationAccess,
+    operations: impl SocketOperations,
     shutdown: tokio_util::sync::CancellationToken,
     material: Credential,
 ) -> Result<()> {
@@ -111,7 +165,7 @@ async fn serve(
             Message::Ping(_) | Message::Pong(_) => continue,
             Message::Text(text) => {
                 if let Err(error) =
-                    exchange(&mut socket, &mut mode, &engine, &gate, &material, &text).await
+                    exchange(&mut socket, &mut mode, &operations, &material, &text).await
                 {
                     send(
                         &mut socket,
@@ -129,8 +183,7 @@ async fn serve(
 async fn exchange(
     socket: &mut WebSocket,
     mode: &mut Session,
-    engine: &crate::invoke::Driver,
-    gate: &InvocationAccess,
+    operations: &impl SocketOperations,
     material: &Credential,
     raw: &str,
 ) -> Result<()> {
@@ -138,7 +191,7 @@ async fn exchange(
         return send(socket, json!({"setupComplete":{}}).to_string()).await;
     };
     if id.trim().is_empty() || id.len() > 128 {
-        return Err(ErrorCode::InvalidInput);
+        return Err(Error::InvalidInput);
     }
     let (key, format) = match mode {
         Session::Responses => ("responses", Format::Responses),
@@ -146,15 +199,16 @@ async fn exchange(
     };
     let mut history =
         (format == Format::Live && !chat.tools.is_empty()).then(|| chat.messages.clone());
-    let mut command = material.command(material.authenticate(gate, "inference", 3000).await?);
-    command.turn = Some(digest(format!("{key}/{id}")));
-    let (_, mut rx) = material
-        .request(engine, Input::Conversation(chat, format))
-        .start(command, false, None)
-        .map_err(|failure| api::http::error::Error::from(failure.code))?;
+    let mut rx = operations
+        .start_turn(
+            material,
+            Input::Conversation(chat, format),
+            digest(format!("{key}/{id}")),
+        )
+        .await?;
     while let Some(frame) = rx.recv().await {
-        let bytes = frame.map_err(|failure| api::http::error::Error::from(failure.code))?;
-        let text = std::str::from_utf8(&bytes).map_err(|_| ErrorCode::Upstream)?;
+        let bytes = frame.map_err(|failure| Error::from(failure.code))?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| Error::Upstream)?;
         // The renderer owns event boundaries. A single upstream chunk may
         // produce several events, each sent as its own WebSocket message.
         for line in text.lines() {
@@ -163,7 +217,7 @@ async fn exchange(
                 if let (Session::Live(session), Some(input)) = (&mut *mode, &mut history) {
                     session
                         .delivered(data, input)
-                        .map_err(|_| ErrorCode::Upstream)?;
+                        .map_err(|_| Error::Upstream)?;
                 }
             }
         }

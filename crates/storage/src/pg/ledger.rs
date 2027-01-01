@@ -54,12 +54,12 @@ pub struct PgAdjustments {
     pub(super) ordinary: PgPool,
 }
 
-impl PgAdjustments {
-    pub async fn adjust(
+impl application::write::Adjustments for PgAdjustments {
+    async fn adjust(
         &self,
         operation: WriteMeta,
         adjustment: Adjustment,
-    ) -> Result<AdjustmentId> {
+    ) -> std::result::Result<AdjustmentId, application::write::Failure> {
         let cmd = Command::new(
             operation,
             adjustment.actor.get(),
@@ -77,7 +77,8 @@ impl PgAdjustments {
                     .bind(settlement)
                     .bind(owner)
                     .fetch_one(&mut *w.tx)
-                    .await?;
+                    .await
+                    .map_err(Error::from)?;
             }
             let settlement = post(
                 &mut w.tx,
@@ -96,9 +97,10 @@ impl PgAdjustments {
                 .bind(original)
                 .bind(settlement)
                 .execute(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
         }
-        Ok(w.commit().await?.try_into()?)
+        Ok(w.commit().await?.try_into().map_err(Error::from)?)
     }
 }
 

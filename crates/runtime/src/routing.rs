@@ -262,3 +262,31 @@ impl gateway::invoke::Route for Route<'_> {
 }
 
 pub mod pricing;
+
+pub async fn public_prices(
+    members: &storage::PgMembers,
+    model_routes: &ModelRoutes,
+    groups: &[core_types::GroupId],
+) -> std::result::Result<Vec<application::site::PublicPrice>, application::write::Failure> {
+    use application::write::Failure;
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut prices = Vec::new();
+    for row in members.public_prices(groups).await? {
+        let meter = ledger::MeterSpec::named(&row.dimension).ok_or(Failure::Invalid)?;
+        if inference::CallOperation::NAMED
+            .iter()
+            .any(|&(op, operation)| {
+                op != "live"
+                    && gateway::meter::spec(operation) == meter
+                    && model_routes
+                        .route(row.group_id.get(), &row.platform, &row.model, op)
+                        .is_some()
+            })
+        {
+            prices.push(row);
+        }
+    }
+    Ok(prices)
+}

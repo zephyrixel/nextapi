@@ -17,17 +17,7 @@ struct PublicPriceRow {
     pub output: Option<String>,
     pub cached: Option<String>,
 }
-#[derive(Debug)]
-pub struct PublicPrice {
-    pub group_id: GroupId,
-    pub platform: String,
-    pub model: String,
-    pub dimension: String,
-    pub price: String,
-    pub denominator: String,
-    pub output: Option<String>,
-    pub cached: Option<String>,
-}
+use application::site::PublicPrice;
 
 impl PgMembers {
     pub async fn public_prices(&self, groups: &[GroupId]) -> Result<Vec<PublicPrice>> {
@@ -75,16 +65,37 @@ impl PgMembers {
     }
 }
 
+#[derive(sqlx::FromRow)]
+struct ChannelRow {
+    group_id: i64,
+    name: String,
+    platform: String,
+    models: Vec<String>,
+}
+
 impl PgMembers {
-    pub async fn member_channels(&self, user: UserId) -> Result<Vec<serde_json::Value>> {
-        Ok(sqlx::query_scalar(
-            "SELECT jsonb_build_object('group_id',g.id::text,'name',g.name,'platform',c.platform,
-        'models',ARRAY(SELECT model FROM routes WHERE group_id=g.id ORDER BY model))
-        FROM memberships m JOIN groups g ON g.id=m.group_id JOIN channels c ON c.group_id=g.id
-        WHERE m.user_id=$1 ORDER BY g.sort_order,g.id",
+    pub async fn member_channels(
+        &self,
+        user: UserId,
+    ) -> Result<Vec<application::members::MemberChannel>> {
+        let rows: Vec<ChannelRow> = sqlx::query_as(
+            "SELECT g.id group_id,g.name,c.platform,
+                ARRAY(SELECT model FROM routes WHERE group_id=g.id ORDER BY model) models
+             FROM memberships m JOIN groups g ON g.id=m.group_id JOIN channels c ON c.group_id=g.id
+             WHERE m.user_id=$1 ORDER BY g.sort_order,g.id",
         )
         .bind(user.get())
         .fetch_all(&self.ordinary)
-        .await?)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(application::members::MemberChannel {
+                    group_id: row.group_id.try_into()?,
+                    name: row.name,
+                    platform: row.platform,
+                    models: row.models,
+                })
+            })
+            .collect()
     }
 }

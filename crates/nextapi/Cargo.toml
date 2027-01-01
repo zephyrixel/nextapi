@@ -14,7 +14,6 @@ aliyun-captcha-rust-sdk = { version = "0.1", default-features = false, features 
 tencent-cloud-common = "0.2"
 futures-util = { workspace = true, features = ["sink"] }
 totp-rs = { version = "5", features = ["gen_secret"] }
-lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
 outbound.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 base64.workspace = true

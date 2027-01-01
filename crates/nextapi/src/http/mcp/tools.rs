@@ -1,8 +1,9 @@
 //! Bind the shared control operations to the MCP catalog.
-use crate::http::control::{catalog, commerce, identity, subscriptions, usage};
+use crate::http::control::{catalog, identity, usage};
 use crate::http::{common::*, dto::ErrorCode};
-use api::http::control::overview;
+use api::http::control::{overview, subscriptions};
 use api::http::mcp::tools::{Arguments, Operation};
+use application::subscriptions::{Read as _, Write as _};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -56,40 +57,95 @@ async fn update_member(
     Ok(())
 }
 
+struct MemberTools {
+    member_admin: storage::PgMemberAdmin,
+    members: storage::PgMembers,
+    identity: storage::PgIdentity,
+    routing: storage::PgRouting,
+}
+
+struct CatalogTools {
+    catalog: storage::PgCatalog,
+    catalog_admin: storage::PgCatalogAdmin,
+    management: storage::PgManagement,
+}
+
+struct ReadingTools {
+    overview: storage::PgOverview,
+    usage: storage::PgUsage,
+}
+
+struct CommerceTools {
+    entitlements: storage::PgEntitlements,
+    subscriptions: storage::PgSubscriptions,
+    adjustments: storage::PgAdjustments,
+}
+
+struct Tools {
+    member: MemberTools,
+    catalog: CatalogTools,
+    reports: ReadingTools,
+    commerce: CommerceTools,
+    model_routes: crate::routing::ModelRoutes,
+    waiting: std::sync::Arc<storage::RedisWaitRoom>,
+}
+
 pub(super) fn dispatcher(
     db: &storage::PgPools,
     model_routes: crate::routing::ModelRoutes,
     waiting: std::sync::Arc<storage::RedisWaitRoom>,
 ) -> api::http::mcp::Dispatch {
-    let subscriptions = db.subscriptions();
-    let member_admin = db.member_admin();
-    let catalog = db.catalog();
-    let catalog_admin = db.catalog_admin();
-    let routing = db.routing();
-    let entitlements = db.entitlements();
-    let members = db.members();
-    let management = db.management();
-    let overview = db.overview();
-    let identity = db.identity();
-    let adjustments = db.adjustments();
-    let usage = db.usage();
+    let tools = std::sync::Arc::new(Tools {
+        member: MemberTools {
+            member_admin: db.member_admin(),
+            members: db.members(),
+            identity: db.identity(),
+            routing: db.routing(),
+        },
+        catalog: CatalogTools {
+            catalog: db.catalog(),
+            catalog_admin: db.catalog_admin(),
+            management: db.management(),
+        },
+        reports: ReadingTools {
+            overview: db.overview(),
+            usage: db.usage(),
+        },
+        commerce: CommerceTools {
+            entitlements: db.entitlements(),
+            subscriptions: db.subscriptions(),
+            adjustments: db.adjustments(),
+        },
+        model_routes,
+        waiting,
+    });
     std::sync::Arc::new(move |actor, binding, operation, arguments| {
-        let model_routes = model_routes.clone();
-        let waiting = waiting.clone();
-        let subscriptions = subscriptions.clone();
-        let member_admin = member_admin.clone();
-        let catalog = catalog.clone();
-        let catalog_admin = catalog_admin.clone();
-        let routing = routing.clone();
-        let entitlements = entitlements.clone();
-        let members = members.clone();
-        let management = management.clone();
-        let overview = overview.clone();
-        let identity = identity.clone();
-        let adjustments = adjustments.clone();
-        let usage = usage.clone();
+        let tools = tools.clone();
         Box::pin(async move {
             let result: Result<Value> = async move {
+                let MemberTools {
+                    member_admin,
+                    members,
+                    identity,
+                    routing,
+                } = &tools.member;
+                let CatalogTools {
+                    catalog,
+                    catalog_admin,
+                    management,
+                } = &tools.catalog;
+                let ReadingTools { overview, usage } = &tools.reports;
+                let CommerceTools {
+                    subscriptions,
+                    entitlements,
+                    adjustments,
+                } = &tools.commerce;
+                let Tools {
+                    model_routes,
+                    waiting,
+                    ..
+                } = &*tools;
+
                 let user = actor.id;
                 let Arguments {
                     key,
@@ -102,7 +158,7 @@ pub(super) fn dispatcher(
                 let resource = || target.ok_or(ErrorCode::InvalidInput);
                 use Operation::*;
                 match operation {
-                    UserGetProfile => output(identity::me(actor)),
+                    UserGetProfile => output(api::http::control::sessions::me(actor)),
                     UserGetPlatformQuotas => {
                         output(overview.platform_quotas(user.try_into()?).await?)
                     }
@@ -123,20 +179,27 @@ pub(super) fn dispatcher(
                                 .collect::<Vec<_>>(),
                         )
                     }
-                    UserListChannels => output(members.member_channels(user.try_into()?).await?),
-                    UserListApiKeys => output(identity::key_page(&identity, user).await?),
-                    UserGetApiKey => output(identity::read(&identity, user, resource()?).await?),
+                    UserListChannels => output(
+                        members
+                            .member_channels(user.try_into()?)
+                            .await?
+                            .into_iter()
+                            .map(api::http::mcp::views::member_channel)
+                            .collect::<Vec<_>>(),
+                    ),
+                    UserListApiKeys => output(identity::key_page(identity, user).await?),
+                    UserGetApiKey => output(identity::read(identity, user, resource()?).await?),
                     UserCreateApiKey => {
-                        output(identity::issue_key(&identity, &routing, write, input(args)?).await?)
+                        output(identity::issue_key(identity, routing, write, input(args)?).await?)
                     }
                     UserUpdateApiKey => output(
-                        identity::edit_key(&identity, write, resource()?, input(args)?).await?,
+                        identity::edit_key(identity, write, resource()?, input(args)?).await?,
                     ),
                     UserDeleteApiKey => {
-                        identity::remove_key(&identity, write, resource()?).await?;
+                        identity::remove_key(identity, write, resource()?).await?;
                         Ok(json!({}))
                     }
-                    UserListUsage => output(usage::usage_page(&usage, &actor, input(args)?).await?),
+                    UserListUsage => output(usage::usage_page(usage, &actor, input(args)?).await?),
                     UserGetUsageStats | AdminGetUsageStats => {
                         let scope = if operation == AdminGetUsageStats {
                             application::overview::UsageScope::Operations
@@ -153,41 +216,47 @@ pub(super) fn dispatcher(
                         )
                     }
                     UserGetDashboard => {
-                        output(overview::workspace_view(&overview, user.try_into()?).await?)
+                        output(overview::workspace_view(overview, user.try_into()?).await?)
                     }
                     UserListSubscriptions => output(
                         subscriptions::read(
-                            &entitlements,
+                            entitlements,
                             Some(user.try_into()?),
                             None,
                             input::<subscriptions::Cursor>(args)?.cursor,
                         )
                         .await?,
                     ),
-                    UserGetSubscriptionSummary => {
-                        output(entitlements.subscription_summary(user.try_into()?).await?)
-                    }
-                    AdminGetDashboard => output(overview::operations_view(&overview).await?),
-                    AdminListUsers => output(overview::user_page(&overview, input(args)?).await?),
+                    UserGetSubscriptionSummary => output(
+                        entitlements
+                            .subscription_summary(user.try_into()?)
+                            .await?
+                            .into_iter()
+                            .map(api::http::mcp::views::subscription_summary)
+                            .collect::<Vec<_>>(),
+                    ),
+                    AdminGetDashboard => output(overview::operations_view(overview).await?),
+                    AdminListUsers => output(overview::user_page(overview, input(args)?).await?),
                     AdminGetUser => output(overview::UserRow::from(
                         overview.member_details(resource()?.try_into()?).await?,
                     )),
                     AdminUpdateUser => {
-                        update_member(&member_admin, write, target, args).await?;
+                        update_member(member_admin, write, target, args).await?;
                         Ok(json!({}))
                     }
-                    AdminUpdateUserBalance => {
-                        output(commerce::adjust(&adjustments, write, input(args)?).await?)
-                    }
-                    AdminListGroups => output(catalog::group_page(&catalog).await?),
+                    AdminUpdateUserBalance => output(
+                        api::http::control::adjustments::adjust(adjustments, write, input(args)?)
+                            .await?,
+                    ),
+                    AdminListGroups => output(catalog::group_page(catalog).await?),
                     AdminGetGroup => {
-                        output(catalog::group_view(&catalog, resource()?.try_into()?).await?)
+                        output(catalog::group_view(catalog, resource()?.try_into()?).await?)
                     }
                     AdminCreateGroup => output(
                         catalog::add_group(
-                            &catalog,
-                            &catalog_admin,
-                            &model_routes,
+                            catalog,
+                            catalog_admin,
+                            model_routes,
                             write,
                             input(args)?,
                         )
@@ -212,15 +281,15 @@ pub(super) fn dispatcher(
                             .await?;
                         Ok(json!({}))
                     }
-                    AdminListAccounts => output(catalog::account_page(&catalog).await?),
+                    AdminListAccounts => output(catalog::account_page(catalog).await?),
                     AdminGetAccount => {
-                        output(catalog::account_view(&catalog, resource()?.try_into()?).await?)
+                        output(catalog::account_view(catalog, resource()?.try_into()?).await?)
                     }
                     AdminUpdateAccount | AdminSetAccountSchedulable => output(
                         catalog::edit_account(
-                            &catalog,
-                            &catalog_admin,
-                            &waiting,
+                            catalog,
+                            catalog_admin,
+                            waiting,
                             write,
                             resource()?,
                             input(args)?,
@@ -257,13 +326,15 @@ pub(super) fn dispatcher(
                             .collect::<Vec<_>>(),
                     ),
                     AdminListSubscriptions => {
-                        output(subscriptions::admin_page(&entitlements, input(args)?).await?)
+                        output(subscriptions::admin_page(entitlements, input(args)?).await?)
                     }
-                    AdminGetSubscription => Ok(entitlements
-                        .subscription_detail(resource()?.try_into()?)
-                        .await?),
+                    AdminGetSubscription => Ok(api::http::mcp::views::subscription_detail(
+                        entitlements
+                            .subscription_detail(resource()?.try_into()?)
+                            .await?,
+                    )),
                     AdminAssignSubscription => output(
-                        subscriptions::assign_subscription(&subscriptions, write, input(args)?)
+                        subscriptions::assign_subscription(subscriptions, write, input(args)?)
                             .await?,
                     ),
                     AdminExtendSubscription => {

@@ -1,5 +1,6 @@
 use super::*;
-use commerce::subscription;
+use application::write::Failure;
+use commerce::subscription::{self, Grant, ListedWindow};
 use core_types::{AccountId, Amount, GrantId, GroupId, PlatformId, SubscriptionId, UserId};
 
 /// Reading entitlements does not grant permission to change a subscription.
@@ -58,78 +59,7 @@ struct SubscriptionWindowRow {
     pub held: String,
 }
 
-pub struct SubscriptionWindow {
-    pub user_id: UserId,
-    pub revision: i64,
-    pub revoked: bool,
-    pub id: SubscriptionId,
-    pub group_id: GroupId,
-    pub valid_until: Time,
-    pub timezone: String,
-    pub dimension: String,
-    pub starts_at: Time,
-    pub ends_at: Time,
-    pub ceiling: String,
-    pub used: String,
-    pub held: String,
-}
-
-pub struct SubscriptionGrant {
-    pub user: UserId,
-    pub group: GroupId,
-    pub days: i32,
-    pub timezone: String,
-    pub daily: Amount,
-    pub weekly: Option<Amount>,
-    pub monthly: Option<Amount>,
-}
-
 impl PgEntitlements {
-    pub async fn subscriptions(
-        &self,
-        user: Option<UserId>,
-        group: Option<GroupId>,
-        before: Option<SubscriptionId>,
-    ) -> Result<Vec<SubscriptionWindow>> {
-        let rows: Vec<SubscriptionWindowRow> = sqlx::query_as(
-            "WITH plans AS (
-                SELECT * FROM subscriptions
-                WHERE ($1::bigint IS NULL OR user_id=$1) AND ($2::bigint IS NULL OR group_id=$2)
-                  AND ($3::bigint IS NULL OR id<$3) AND valid_until>now()
-                ORDER BY id DESC LIMIT 51
-            )
-            SELECT s.id,s.user_id,s.revision,s.revoked_at IS NOT NULL revoked,
-                   s.group_id,s.valid_until,s.timezone,w.dimension,w.starts_at,w.ends_at,
-                   w.ceiling::text,w.used::text,w.held::text
-            FROM plans s JOIN quota_windows w ON w.scope_kind='subscription' AND w.scope_id=s.id
-            WHERE w.starts_at<=now() AND now()<w.ends_at ORDER BY s.id DESC,w.dimension",
-        )
-        .bind(user.map(UserId::get))
-        .bind(group.map(GroupId::get))
-        .bind(before.map(SubscriptionId::get))
-        .fetch_all(&self.ordinary)
-        .await?;
-        rows.into_iter()
-            .map(|row| {
-                Ok(SubscriptionWindow {
-                    user_id: row.user_id.try_into()?,
-                    revision: row.revision,
-                    revoked: row.revoked,
-                    id: row.id.try_into()?,
-                    group_id: row.group_id.try_into()?,
-                    valid_until: row.valid_until,
-                    timezone: row.timezone,
-                    dimension: row.dimension,
-                    starts_at: row.starts_at,
-                    ends_at: row.ends_at,
-                    ceiling: row.ceiling,
-                    used: row.used,
-                    held: row.held,
-                })
-            })
-            .collect()
-    }
-
     pub async fn account_limits(&self, account: AccountId) -> Result<Vec<(i64, String, String)>> {
         Ok(sqlx::query_as(
             "SELECT id,dimension,ceiling::text FROM hard_limits
@@ -146,14 +76,14 @@ pub struct PgSubscriptions {
     pub(super) ordinary: PgPool,
 }
 
-impl PgSubscriptions {
-    pub async fn set_subscription(
+impl application::subscriptions::Write for PgSubscriptions {
+    async fn set_subscription(
         &self,
         write: AuthenticatedWrite,
         subscription: i64,
         expected: i64,
         revoked: bool,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), Failure> {
         let cmd = Command::authenticated(
             write,
             if revoked {
@@ -172,29 +102,32 @@ impl PgSubscriptions {
             .bind(w.id)
             .bind(expected)
             .fetch_optional(&mut *w.tx)
-            .await?
+            .await
+            .map_err(Error::from)?
             .ok_or(Error::Stale)?;
             let now: Time = sqlx::query_scalar("SELECT clock_timestamp()")
                 .fetch_one(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
             if !subscription::can_set_revoked(now, until, current, revoked) {
-                return Err(Error::Stale);
+                return Err(Error::Stale.into());
             }
             sqlx::query("UPDATE subscriptions SET revision=revision+1,revoked_at=$2 WHERE id=$1")
                 .bind(w.id)
                 .bind(revoked.then_some(now))
                 .execute(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
         }
         w.commit().await?;
         Ok(())
     }
 
-    pub async fn subscribe(
+    async fn subscribe(
         &self,
         write: AuthenticatedWrite,
-        grant: SubscriptionGrant,
-    ) -> Result<(SubscriptionId, i64)> {
+        grant: Grant,
+    ) -> std::result::Result<(SubscriptionId, i64), Failure> {
         let cmd = Command::authenticated(write, "subscribe", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
@@ -204,42 +137,43 @@ impl PgSubscriptions {
         let revision = sqlx::query_scalar("SELECT revision FROM subscriptions WHERE id=$1")
             .bind(w.id)
             .fetch_one(&mut *w.tx)
-            .await?;
-        let id = w.id.try_into()?;
+            .await
+            .map_err(Error::from)?;
+        let id = w.id.try_into().map_err(Error::from)?;
         w.commit().await?;
         Ok((id, revision))
     }
 
-    pub async fn extend_subscription(
+    async fn extend_subscription(
         &self,
         write: AuthenticatedWrite,
         subscription: i64,
         expected: i64,
         days: i32,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), Failure> {
         let cmd = Command::authenticated(write, "extend_subscription", Some(subscription));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             // Copy the final generation, even when that period starts in the future.
             // Follow grant_subscription's wallet-before-plan lock order.
             sqlx::query("SELECT owner_id FROM wallets WHERE owner_id=(SELECT user_id FROM subscriptions WHERE id=$1) FOR UPDATE")
-                .bind(w.id).fetch_one(&mut *w.tx).await?;
+                .bind(w.id).fetch_one(&mut *w.tx).await.map_err(Error::from)?;
             let (user,group,timezone,generation,now,until,revoked):(i64,i64,String,i64,Time,Time,bool)=sqlx::query_as(
                 "SELECT user_id,group_id,timezone,generation,now(),valid_until,revoked_at IS NOT NULL FROM subscriptions
                  WHERE id=$1 AND revision=$2 FOR UPDATE")
-                .bind(w.id).bind(expected).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+                .bind(w.id).bind(expected).fetch_optional(&mut *w.tx).await.map_err(Error::from)?.ok_or(Error::Stale)?;
             if !subscription::can_extend(now, until, revoked) {
-                return Err(Error::Stale);
+                return Err(Error::Stale.into());
             }
             let (daily,weekly,monthly):(String,Option<String>,Option<String>)=sqlx::query_as(
                 "SELECT (max(ceiling) FILTER(WHERE dimension='daily'))::text,
                     (max(ceiling) FILTER(WHERE dimension='weekly'))::text,(max(ceiling) FILTER(WHERE dimension='monthly'))::text
                  FROM quota_windows WHERE scope_kind='subscription' AND scope_id=$1 AND generation=$2")
-                .bind(w.id).bind(generation).fetch_one(&mut *w.tx).await?;
+                .bind(w.id).bind(generation).fetch_one(&mut *w.tx).await.map_err(Error::from)?;
             let usd = |s: &str| ::ledger::charge::usd(s).map_err(|_| Error::Invalid);
-            let grant = SubscriptionGrant {
-                user: user.try_into()?,
-                group: group.try_into()?,
+            let grant = Grant {
+                user: user.try_into().map_err(Error::from)?,
+                group: group.try_into().map_err(Error::from)?,
                 days,
                 timezone,
                 daily: usd(&daily)?,
@@ -253,11 +187,7 @@ impl PgSubscriptions {
     }
 }
 
-pub(super) async fn grant_subscription(
-    tx: &mut Tx<'_>,
-    id: i64,
-    grant: SubscriptionGrant,
-) -> Result<i64> {
+pub(super) async fn grant_subscription(tx: &mut Tx<'_>, id: i64, grant: Grant) -> Result<i64> {
     let windows = ::ledger::windows::subscription_windows(
         grant.days,
         &grant.daily,
@@ -414,23 +344,149 @@ impl PgHardLimits {
     }
 }
 
-impl PgEntitlements {
-    pub async fn subscription_summary(&self, user: UserId) -> Result<Vec<serde_json::Value>> {
-        Ok(sqlx::query_scalar("SELECT jsonb_build_object('dimension',w.dimension,'plans',count(*),
-        'ceiling',sum(w.ceiling)::text,'used',sum(w.used)::text,'held',sum(w.held)::text)
-        FROM subscriptions s JOIN quota_windows w ON w.scope_kind='subscription' AND w.scope_id=s.id
-        WHERE s.user_id=$1 AND s.revoked_at IS NULL AND s.valid_until>now() AND w.starts_at<=now() AND w.ends_at>now()
-        GROUP BY w.dimension ORDER BY w.dimension").bind(user.get()).fetch_all(&self.ordinary).await?)
-    }
+#[derive(sqlx::FromRow)]
+struct SummaryRow {
+    dimension: String,
+    plans: i64,
+    ceiling: String,
+    used: String,
+    held: String,
 }
 
-impl PgEntitlements {
-    pub async fn subscription_detail(&self, plan: SubscriptionId) -> Result<serde_json::Value> {
-        Ok(sqlx::query_scalar("SELECT jsonb_build_object('id',s.id::text,'user_id',s.user_id::text,'group_id',s.group_id::text,
-        'revision',s.revision::text,'valid_until',s.valid_until,'revoked',s.revoked_at IS NOT NULL,'timezone',s.timezone,
-        'windows',ARRAY(SELECT jsonb_build_object('dimension',dimension,'from',starts_at,'to',ends_at,'limit',ceiling::text,
-            'used',used::text,'held',held::text) FROM quota_windows
-            WHERE scope_kind='subscription' AND scope_id=s.id AND starts_at<=now() AND ends_at>now() ORDER BY dimension))
-        FROM subscriptions s WHERE id=$1").bind(plan.get()).fetch_one(&self.ordinary).await?)
+#[derive(sqlx::FromRow)]
+struct DetailRow {
+    id: i64,
+    user_id: i64,
+    group_id: i64,
+    revision: i64,
+    valid_until: Time,
+    revoked: bool,
+    timezone: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct DetailWindowRow {
+    dimension: String,
+    starts_at: Time,
+    ends_at: Time,
+    ceiling: String,
+    used: String,
+    held: String,
+}
+
+impl application::subscriptions::Read for PgEntitlements {
+    async fn subscriptions(
+        &self,
+        user: Option<UserId>,
+        group: Option<GroupId>,
+        before: Option<SubscriptionId>,
+    ) -> std::result::Result<Vec<ListedWindow>, Failure> {
+        let rows: Vec<SubscriptionWindowRow> = sqlx::query_as(
+            "WITH plans AS (
+                SELECT * FROM subscriptions
+                WHERE ($1::bigint IS NULL OR user_id=$1) AND ($2::bigint IS NULL OR group_id=$2)
+                  AND ($3::bigint IS NULL OR id<$3) AND valid_until>now()
+                ORDER BY id DESC LIMIT 51
+            )
+            SELECT s.id,s.user_id,s.revision,s.revoked_at IS NOT NULL revoked,
+                   s.group_id,s.valid_until,s.timezone,w.dimension,w.starts_at,w.ends_at,
+                   w.ceiling::text,w.used::text,w.held::text
+            FROM plans s JOIN quota_windows w ON w.scope_kind='subscription' AND w.scope_id=s.id
+            WHERE w.starts_at<=now() AND now()<w.ends_at ORDER BY s.id DESC,w.dimension",
+        )
+        .bind(user.map(UserId::get))
+        .bind(group.map(GroupId::get))
+        .bind(before.map(SubscriptionId::get))
+        .fetch_all(&self.ordinary)
+        .await
+        .map_err(Error::from)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(ListedWindow {
+                    user_id: row.user_id.try_into().map_err(Error::from)?,
+                    revision: row.revision,
+                    revoked: row.revoked,
+                    id: row.id.try_into().map_err(Error::from)?,
+                    group_id: row.group_id.try_into().map_err(Error::from)?,
+                    valid_until: row.valid_until,
+                    timezone: row.timezone,
+                    dimension: row.dimension,
+                    starts_at: row.starts_at,
+                    ends_at: row.ends_at,
+                    ceiling: row.ceiling,
+                    used: row.used,
+                    held: row.held,
+                })
+            })
+            .collect()
+    }
+
+    async fn subscription_summary(
+        &self,
+        user: UserId,
+    ) -> std::result::Result<Vec<subscription::Summary>, Failure> {
+        let rows: Vec<SummaryRow> = sqlx::query_as(
+            "SELECT w.dimension,count(*) plans,sum(w.ceiling)::text ceiling,
+                    sum(w.used)::text used,sum(w.held)::text held
+             FROM subscriptions s JOIN quota_windows w ON w.scope_kind='subscription' AND w.scope_id=s.id
+             WHERE s.user_id=$1 AND s.revoked_at IS NULL AND s.valid_until>now()
+               AND w.starts_at<=now() AND w.ends_at>now()
+             GROUP BY w.dimension ORDER BY w.dimension",
+        ).bind(user.get()).fetch_all(&self.ordinary).await.map_err(Error::from)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| subscription::Summary {
+                dimension: row.dimension,
+                plans: row.plans,
+                ceiling: row.ceiling,
+                used: row.used,
+                held: row.held,
+            })
+            .collect())
+    }
+
+    async fn subscription_detail(
+        &self,
+        plan: SubscriptionId,
+    ) -> std::result::Result<subscription::Detail, Failure> {
+        let mut tx = self.ordinary.begin().await.map_err(Error::from)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .map_err(Error::from)?;
+        let row: DetailRow = sqlx::query_as(
+            "SELECT id,user_id,group_id,revision,valid_until,revoked_at IS NOT NULL revoked,timezone
+             FROM subscriptions WHERE id=$1",
+        ).bind(plan.get()).fetch_one(&mut *tx).await.map_err(Error::from)?;
+        let windows: Vec<DetailWindowRow> = sqlx::query_as(
+            "SELECT dimension,starts_at,ends_at,ceiling::text,used::text,held::text
+             FROM quota_windows WHERE scope_kind='subscription' AND scope_id=$1
+               AND starts_at<=now() AND ends_at>now() ORDER BY dimension",
+        )
+        .bind(plan.get())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(Error::from)?;
+        tx.commit().await.map_err(Error::from)?;
+        Ok(subscription::Detail {
+            id: row.id.try_into().map_err(Error::from)?,
+            user_id: row.user_id.try_into().map_err(Error::from)?,
+            group_id: row.group_id.try_into().map_err(Error::from)?,
+            revision: row.revision,
+            valid_until: row.valid_until,
+            revoked: row.revoked,
+            timezone: row.timezone,
+            windows: windows
+                .into_iter()
+                .map(|row| subscription::Window {
+                    dimension: row.dimension,
+                    starts_at: row.starts_at,
+                    ends_at: row.ends_at,
+                    ceiling: row.ceiling,
+                    used: row.used,
+                    held: row.held,
+                })
+                .collect(),
+        })
     }
 }

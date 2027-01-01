@@ -14,34 +14,13 @@ use axum::{
     Router,
     routing::{delete, get, patch, post},
 };
-use control::{accounts, audit, catalog, commerce, identity, usage};
+use control::{accounts, catalog, commerce, identity, usage};
 use std::sync::Arc;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use utoipa::{OpenApi, openapi};
 
 pub fn contract() -> openapi::OpenApi {
-    let meters = gateway::meter::CallOperation::NAMED
-        .iter()
-        .map(|&(name, operation)| {
-            use gateway::meter::CallOperation::*;
-            let meter = gateway::meter::spec(operation);
-            // Preview-only operations have no publishable input profile.
-            let transports = match operation {
-                Transcribe => &["multipart"][..],
-                AudioTurn => &["ws"][..],
-                _ => &["json"][..],
-            };
-            (
-                name,
-                serde_json::json!({
-                    "dimension": meter.name(),
-                    "unit": meter.unit().as_str(),
-                    "transports": transports,
-                }),
-            )
-        })
-        .collect::<std::collections::BTreeMap<_, _>>();
-    api::contract::complete(control::ControlApi::openapi(), meters)
+    api::contract::export(control::RemainingControlApi::openapi())
 }
 
 pub(crate) struct Runtime {
@@ -168,8 +147,15 @@ pub(crate) fn routes(
     let outbox = control::accounts::Outbox {
         accounts: db.accounts(),
         integrations: integrations.clone(),
-        mail_templates: db.mail_templates(),
-        origin: origin.clone(),
+        challenges: integrations.as_ref().and_then(|cfg| {
+            cfg.email.as_ref().map(|mail| runtime::mail::Challenges {
+                accounts: db.accounts(),
+                mail_templates: db.mail_templates(),
+                sealing: cfg.sealing.clone(),
+                sender: mail.config.sender.clone(),
+                origin: origin.clone(),
+            })
+        }),
     };
     let checkout = control::commerce::Checkout {
         orders: db.orders(),
@@ -396,8 +382,6 @@ pub(crate) fn routes(
                 admin_error_visibility: put(control::metrics::visibility).with_state(db.metrics()),
                 admin_system_events: get(control::metrics::events).with_state(db.monitoring()),
                 me_errors: get(control::signals::failures).with_state(db.user_signals()),
-                admin_mail_probe: post(control::templates::probe)
-                    .with_state((integrations.clone(), waiting.clone())),
                 public_integrations: get(federation::options::list)
                     .with_state((integrations.clone(), db.payments())),
                 auth_callback_provider: get(federation::callback).with_state((
@@ -405,14 +389,6 @@ pub(crate) fn routes(
                     issuer.clone(),
                     account_link.clone(),
                 )),
-                admin_audit: get(audit::list).with_state(db.audit()),
-                admin_audit_retention: get(audit::policy)
-                    .with_state(db.audit())
-                    .merge(put(audit::update_policy).with_state(db.audit())),
-                admin_audit_id: get(audit::get).with_state(db.audit()),
-                admin_compliance: get(audit::compliance)
-                    .with_state((integrations.clone(), db.audit()))
-                    .merge(post(audit::confirm).with_state((integrations.clone(), db.audit()))),
                 images: get(images::console::list)
                     .with_state(db.media_jobs())
                     .merge(
@@ -427,14 +403,6 @@ pub(crate) fn routes(
                     .merge(put(control::stores::set_store).with_state(db.media_jobs())),
                 admin_image_stores_check: post(control::stores::test_store)
                     .with_state(db.media_jobs()),
-                admin_templates_event_locale: get(control::templates::get)
-                    .with_state((db.mail_templates(), origin.clone())),
-                admin_templates: put(control::templates::save)
-                    .with_state((db.mail_templates(), origin.clone())),
-                admin_templates_preview: post(control::templates::preview)
-                    .with_state(origin.clone()),
-                admin_templates_event_locale_restore: post(control::templates::restore)
-                    .with_state(db.mail_templates()),
                 inbox: get(control::signals::inbox).with_state(db.user_signals()),
                 availability: get(control::signals::availability).with_state(db.user_signals()),
                 admin_traffic: get(control::signals::traffic).with_state(db.monitoring()),
@@ -445,7 +413,6 @@ pub(crate) fn routes(
                     .with_state(db.signals())
                     .merge(delete(control::metrics::disable).with_state(db.metrics())),
                 admin_operations_archive: post(control::finance::archive).with_state(db.rebuild()),
-                operations_id: get(control::get_operation).with_state(db.operation_results()),
                 notices: get(control::finance::notices).with_state(db.user_signals()),
             }
             .bind(),
@@ -481,8 +448,7 @@ pub(crate) fn routes(
                 )),
                 public_site: get(identity::public_site)
                     .with_state((db.control(), integrations.clone())),
-                me: get(identity::current_user)
-                    .merge(patch(accounts::update_profile).with_state(db.personal_profile())),
+                me: patch(accounts::update_profile).with_state(db.personal_profile()),
                 me_password: post(accounts::change_password).with_state((
                     verification.clone(),
                     db.accounts(),
@@ -509,18 +475,7 @@ pub(crate) fn routes(
                     db.accounts(),
                 )),
                 me_identities: get(federation::identities).with_state(providers.clone()),
-                sessions: post(identity::create_session)
-                    .with_state((
-                        db.factors(),
-                        outbox.clone(),
-                        issuer.clone(),
-                        login_budget.clone(),
-                        waiting.clone(),
-                    ))
-                    .merge(delete(accounts::end_all).with_state(db.accounts())),
-                sessions_refresh: post(identity::refresh_session).with_state(issuer.clone()),
-                sessions_current: delete(identity::end_session)
-                    .with_state((db.identity(), origin.clone())),
+                sessions: delete(accounts::end_all).with_state(db.accounts()),
                 keys: get(identity::list_keys)
                     .with_state(db.identity())
                     .merge(post(identity::create_key).with_state((db.identity(), db.routing()))),
@@ -569,30 +524,9 @@ pub(crate) fn routes(
                 admin_orders_id_refunds: get(commerce::pending_refunds).with_state(db.refunds()),
                 admin_refunds: post(commerce::approve_refund).with_state(refund_driver.clone()),
                 orders: post(commerce::create_order).with_state(checkout.clone()),
-                orders_id_wechat: post(payment::wechat_start).with_state((
-                    integrations.clone(),
-                    db.orders(),
-                    origin.clone(),
-                    db.payments(),
-                )),
-                wechat_payment_callback: get(payment::wechat_callback).with_state((
-                    integrations.clone(),
-                    db.identity(),
-                    db.orders(),
-                    db.payments(),
-                )),
                 orders_id: get(commerce::get_order).with_state(checkout.clone()),
                 orders_id_cancel: post(commerce::cancel_order).with_state(checkout.clone()),
                 orders_id_confirm: post(commerce::confirm_order).with_state(checkout.clone()),
-                admin_subscriptions: get(control::subscriptions::admin)
-                    .with_state(db.entitlements())
-                    .merge(
-                        post(control::subscriptions::grant_subscription)
-                            .with_state(db.subscriptions()),
-                    ),
-                subscriptions: get(control::subscriptions::list).with_state(db.entitlements()),
-                admin_subscriptions_id: put(control::subscriptions::set)
-                    .with_state(db.subscriptions()),
             }
             .bind(),
         )
@@ -613,7 +547,6 @@ pub(crate) fn routes(
                     .with_state(db.reconciliation()),
                 admin_windows_id_rebuild: post(control::finance::rebuild_window)
                     .with_state(db.rebuild()),
-                admin_adjustments: post(commerce::adjust_balance).with_state(db.adjustments()),
                 admin_calls_id: get(usage::diagnose_call).with_state(db.usage()),
                 admin_reviews: get(usage::list_reviews).with_state(db.usage()),
                 admin_reviews_id_resolve: post(usage::resolve_review)
@@ -621,11 +554,74 @@ pub(crate) fn routes(
             }
             .bind(),
         )
+        .merge(api::http::payment::wechat::routes(
+            runtime::checkout::wechat::Checkout {
+                orders: db.orders(),
+                payments: db.payments(),
+                identity: db.identity(),
+                channel: integrations
+                    .as_ref()
+                    .map(|cfg| runtime::checkout::wechat::Channel {
+                        rails: cfg.rails.clone(),
+                        sealing: cfg.sealing.clone(),
+                    }),
+            },
+            origin.clone(),
+        ))
+        .merge(api::http::control::subscriptions::routes(
+            db.entitlements(),
+            db.subscriptions(),
+        ))
+        .merge(api::http::control::sessions::routes(
+            identity::Sessions {
+                login: runtime::identity::password::Login {
+                    identity: db.identity(),
+                    factors: db.factors(),
+                    members: db.members(),
+                    waiting: waiting.clone(),
+                    budget: login_budget.0.clone(),
+                },
+                outbox: outbox.clone(),
+                issuer: issuer.clone(),
+            },
+            origin.clone(),
+        ))
+        .merge(api::http::control::adjustments::routes(db.adjustments()))
+        .merge(api::http::control::receipts::routes(db.operation_results()))
         .merge(api::http::control::overview::routes(db.overview()))
-        .merge(control::publication::routes(
-            integrations.clone(),
-            db.members(),
-            model_routes.clone(),
+        .merge(api::http::control::site::routes(
+            {
+                let integrations = integrations.clone();
+                let members = db.members();
+                let routes = model_routes.clone();
+                move || {
+                    let integrations = integrations.clone();
+                    let members = members.clone();
+                    let routes = routes.clone();
+                    async move {
+                        let publication = integrations.as_ref().map(|cfg| &cfg.publication);
+                        let groups = publication
+                            .map(application::site::Publication::public_groups)
+                            .transpose()?
+                            .unwrap_or_default();
+                        let prices =
+                            runtime::routing::public_prices(&members, &routes, &groups).await?;
+                        Ok::<_, dto::ErrorCode>(api::http::control::site::content(
+                            publication,
+                            prices,
+                        ))
+                    }
+                }
+            },
+            {
+                let integrations = integrations.clone();
+                move |id| {
+                    integrations
+                        .as_ref()
+                        .and_then(|cfg| cfg.publication.published().find(|doc| doc.id == id))
+                        .and_then(|doc| doc.png.clone())
+                }
+            },
         ))
         .merge(control::governance::routes(
             db,
@@ -652,6 +648,31 @@ pub(crate) fn routes(
             confirmation.clone(),
             verification.clone(),
         ))
+        .merge(api::http::control::audit::routes(
+            db.audit(),
+            integrations
+                .as_ref()
+                .and_then(|config| config.compliance_notice.clone()),
+        ))
+        .merge(api::http::control::templates::routes(
+            db.mail_templates(),
+            origin.clone(),
+        ))
+        .merge(api::http::control::templates::probe_route({
+            let integrations = integrations.clone();
+            let waiting = waiting.clone();
+            move |actor, deliver| {
+                let integrations = integrations.clone();
+                let waiting = waiting.clone();
+                async move {
+                    let submission = integrations
+                        .as_ref()
+                        .and_then(|cfg| cfg.email.as_ref())
+                        .and_then(|mailer| mailer.config.smtp.as_ref());
+                    runtime::mail::probe(submission, &waiting, actor, deliver).await
+                }
+            }
+        }))
         .merge(api::http::control::profiles::routes(db.profile_fields()))
         .merge(api::http::control::candidates::routes(db.candidates()))
         .merge(control::moderation::routes(
@@ -672,9 +693,18 @@ pub(crate) fn routes(
         ))
         .merge(api::http::control::settings::routes(db.control()));
     #[cfg(feature = "fixtures")]
-    let control = control.merge(api::http::fixtures::control_notice(
-        post(commerce::simulate_notice).with_state((simulator.clone(), db.payments())),
-    ));
+    let simulated = runtime::checkout::simulated::Checkout {
+        simulator,
+        payments: db.payments(),
+    };
+    #[cfg(feature = "fixtures")]
+    let control = control.merge(api::http::fixtures::payment::order_routes({
+        let simulated = simulated.clone();
+        move |user, order| {
+            let simulated = simulated.clone();
+            async move { simulated.issue(user, order).await }
+        }
+    }));
     let control = control.merge(bound_control);
     let routes = Router::new()
         .merge(av::routes(
@@ -688,8 +718,11 @@ pub(crate) fn routes(
             inflating.clone(),
         ));
     #[cfg(feature = "fixtures")]
-    let routes = routes.merge(api::http::fixtures::payment_notice(
-        post(payment::receive).with_state((simulator, db.payments())),
+    let routes = routes.merge(api::http::fixtures::payment::notice_routes(
+        move |payment, proof, currency| {
+            let simulated = simulated.clone();
+            async move { simulated.receive(payment, proof, currency).await }
+        },
     ));
     let inference_routes = api::http::inference::Endpoints {
         alpha_search: post(inference::search::alpha)
@@ -698,17 +731,16 @@ pub(crate) fn routes(
             .with_state((inference.clone(), invocation_access.clone())),
         models: get(inference::models::list).with_state(discovery.clone()),
         model: get(inference::models::get).with_state(discovery.clone()),
-        responses: post(api::http::inference::responses::<inference::Responses>)
-            .with_state(inference::Responses {
+        responses: post(api::http::inference::responses::<inference::Responses>).with_state(
+            inference::Responses {
                 engine: inference.clone(),
                 video: media_stream.clone(),
                 images: generation_request.clone(),
-            })
-            .merge(get(inference::socket::responses).with_state(live_calls.clone())),
+            },
+        ),
         search: post(inference::search::search)
             .with_state((inference.clone(), invocation_access.clone())),
         chat: post(inference::infer).with_state((inference.clone(), invocation_access.clone())),
-        live: get(inference::socket::live).with_state(live_calls.clone()),
         response_tokens: post(inference::models::response_tokens)
             .with_state((inference.clone(), invocation_access.clone())),
         message_tokens: post(inference::models::count)
@@ -758,6 +790,11 @@ pub(crate) fn routes(
             waiting.clone(),
         ))
         .merge(inference_routes)
+        .merge(api::http::inference::socket::routes(
+            live_calls,
+            tasks,
+            shutdown.clone(),
+        ))
         .merge(notices);
     api::http::router(routes, control, session, boundary, readiness, rejections)
 }

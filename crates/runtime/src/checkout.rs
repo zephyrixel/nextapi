@@ -51,3 +51,8 @@ pub fn open(sealing: &Sealer, id: i64, sealed: &mut [u8]) -> Result<StoredAction
     let bytes = sealing.open(format!("checkout/{id}").as_bytes(), sealed)?;
     serde_json::from_slice(bytes).map_err(|_| Error::Unavailable)
 }
+
+pub mod wechat;
+
+#[cfg(feature = "fixtures")]
+pub mod simulated;

@@ -207,8 +207,8 @@ fn registration_policy(
     application::registration::ExternalPolicy {
         admin_only: config.publication.admin_only,
         terms_revision: config.publication.revision(),
-        external_group: config.publication.external_group,
-        first_binding_group: config.publication.first_binding_group,
+        external_group: config.external_groups.registration,
+        first_binding_group: config.external_groups.first_binding,
         email_registration_restricted: config.email.as_ref().is_some_and(|mail| {
             !mail.config.registration_open
                 || mail.config.require_invitation

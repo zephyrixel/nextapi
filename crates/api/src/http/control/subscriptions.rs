@@ -1,14 +1,63 @@
-use crate::http::{common::*, dto::*};
+use crate::http::{
+    dto::{Money, Reference, usd_amount},
+    error::{Error, ErrorEnvelope},
+    page::Page,
+    session::{Admin, User},
+    write::{self, WriteRequest, id, text},
+};
+use application::subscriptions::{Read, Write};
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    routing,
+};
+use commerce::subscription::Grant;
 use core_types::{GroupId, SubscriptionId, UserId};
 use serde::{Deserialize, Serialize};
-use storage::pg::entitlements::SubscriptionGrant;
 use utoipa::{IntoParams, ToSchema};
 
-#[utoipa::path(post,path="/api/v2/admin/subscriptions",operation_id="grantSubscription",
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct SubscriptionWindow {
+    pub dimension: String,
+    pub from: String,
+    pub to: String,
+    pub limit: Money,
+    pub used: Money,
+    pub held: Money,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Subscription {
+    pub user_id: String,
+    pub revision: String,
+    pub revoked: bool,
+    pub id: String,
+    pub group_id: String,
+    pub valid_until: String,
+    pub timezone: String,
+    pub windows: Vec<SubscriptionWindow>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubscriptionRequest {
+    pub user_id: String,
+    pub group_id: String,
+    pub days: i32,
+    pub timezone: String,
+    pub daily: Money,
+    pub weekly: Option<Money>,
+    pub monthly: Option<Money>,
+}
+
+#[utoipa::path(post,path="/api/v2/admin/subscriptions",operation_id="grantSubscription", tag = "subscriptions",
  params(("Idempotency-Key"=String,Header)),request_body=SubscriptionRequest,
  responses((status=201,body=Reference),(status="default",body=ErrorEnvelope)))]
-pub async fn grant_subscription(
-    State(subscriptions): State<storage::PgSubscriptions>,
+pub async fn grant_subscription<S: Write>(
+    State(subscriptions): State<S>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<SubscriptionRequest>,
@@ -26,20 +75,20 @@ pub async fn grant_subscription(
     ))
 }
 
-pub(crate) async fn assign_subscription(
-    subscriptions: &storage::PgSubscriptions,
+pub async fn assign_subscription(
+    subscriptions: &impl Write,
     write: WriteRequest<'_>,
     body: SubscriptionRequest,
 ) -> Result<Reference> {
     let cmd = write.authenticated(None, &body)?;
-    let grant = SubscriptionGrant {
+    let grant = Grant {
         user: typed_id(&body.user_id)?,
         group: typed_id(&body.group_id)?,
         days: body.days,
         timezone: text(body.timezone)?,
-        daily: amount(body.daily)?,
-        weekly: body.weekly.map(amount).transpose()?,
-        monthly: body.monthly.map(amount).transpose()?,
+        daily: usd_amount(body.daily)?,
+        weekly: body.weekly.map(usd_amount).transpose()?,
+        monthly: body.monthly.map(usd_amount).transpose()?,
     };
     let (root, revision) = subscriptions.subscribe(cmd, grant).await?;
     Ok(Reference {
@@ -59,13 +108,13 @@ pub struct Filters {
 
 #[derive(Deserialize)]
 pub struct Cursor {
-    pub(crate) cursor: Option<String>,
+    pub cursor: Option<String>,
 }
 
-#[utoipa::path(get,path="/api/v2/subscriptions",operation_id="listSubscriptions",
+#[utoipa::path(get,path="/api/v2/subscriptions",operation_id="listSubscriptions", tag = "subscriptions",
  params(("cursor"=Option<String>,Query)), responses((status=200,body=Page<Subscription>),(status="default",body=ErrorEnvelope)))]
-pub async fn list(
-    State(entitlements): State<storage::PgEntitlements>,
+pub async fn list<S: Read>(
+    State(entitlements): State<S>,
     User(actor): User,
     Query(q): Query<Cursor>,
 ) -> Result<Json<Page<Subscription>>> {
@@ -74,20 +123,17 @@ pub async fn list(
     ))
 }
 
-#[utoipa::path(get,path="/api/v2/admin/subscriptions",operation_id="adminSubscriptions",
+#[utoipa::path(get,path="/api/v2/admin/subscriptions",operation_id="adminSubscriptions", tag = "subscriptions",
  params(Filters), responses((status=200,body=Page<Subscription>),(status="default",body=ErrorEnvelope)))]
-pub async fn admin(
-    State(entitlements): State<storage::PgEntitlements>,
+pub async fn admin<S: Read>(
+    State(entitlements): State<S>,
     Admin(_): Admin,
     Query(q): Query<Filters>,
 ) -> Result<Json<Page<Subscription>>> {
     Ok(Json(admin_page(&entitlements, q).await?))
 }
 
-pub(crate) async fn admin_page(
-    entitlements: &storage::PgEntitlements,
-    q: Filters,
-) -> Result<Page<Subscription>> {
+pub async fn admin_page(entitlements: &impl Read, q: Filters) -> Result<Page<Subscription>> {
     read(
         entitlements,
         q.user_id
@@ -107,8 +153,8 @@ pub(crate) async fn admin_page(
     .await
 }
 
-pub(crate) async fn read(
-    entitlements: &storage::PgEntitlements,
+pub async fn read(
+    entitlements: &impl Read,
     user: Option<UserId>,
     group: Option<GroupId>,
     cursor: Option<String>,
@@ -146,12 +192,9 @@ pub(crate) async fn read(
             held: money(w.held),
         });
     }
-    let more = plans.len() > 50;
-    let mut result: Page<_> = plans.into_values().rev().take(50).collect();
-    if more {
-        result.next_cursor = result.items.last().map(|p| p.id.clone());
-    }
-    Ok(result)
+    Ok(Page::with_cursor(plans.into_values().rev(), 50, |plan| {
+        plan.id.clone()
+    }))
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -161,19 +204,48 @@ pub struct StatusChange {
     revoked: bool,
 }
 
-#[utoipa::path(put,path="/api/v2/admin/subscriptions/{id}",operation_id="setSubscription",
+#[utoipa::path(put,path="/api/v2/admin/subscriptions/{id}",operation_id="setSubscription", tag = "subscriptions",
  params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=StatusChange,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
-pub async fn set(
-    State(subscriptions): State<storage::PgSubscriptions>,
+pub async fn set<S: Write>(
+    State(subscriptions): State<S>,
     Admin(actor): Admin,
     Path(plan): Path<i64>,
     headers: HeaderMap,
     Json(body): Json<StatusChange>,
 ) -> Result<StatusCode> {
-    let cmd = authenticated_write(&actor, &headers, Some(plan), &body)?;
+    let cmd = write::authenticated(&actor, &headers, Some(plan), &body)?;
     subscriptions
         .set_subscription(cmd, plan, id(&body.revision)?, body.revoked)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn typed_id<T: TryFrom<i64, Error = core_types::IdError>>(value: &str) -> Result<T> {
+    Ok(id(value)?.try_into()?)
+}
+
+fn money(amount: String) -> Money {
+    Money {
+        amount,
+        currency: "USD".into(),
+    }
+}
+
+pub fn routes<R: Read, W: Write>(read: R, write: W) -> Router {
+    Router::new()
+        .route(
+            "/subscriptions",
+            routing::get(list::<R>).with_state(read.clone()),
+        )
+        .route(
+            "/admin/subscriptions",
+            routing::get(admin::<R>)
+                .with_state(read)
+                .merge(routing::post(grant_subscription::<W>).with_state(write.clone())),
+        )
+        .route(
+            "/admin/subscriptions/{id}",
+            routing::put(set::<W>).with_state(write),
+        )
 }

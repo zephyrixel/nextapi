@@ -297,3 +297,4 @@ async fn message<S: Store>(
         _ => Ok(rpc_error(id, -32601, "Method not found")),
     }
 }
+pub mod views;

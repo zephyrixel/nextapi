@@ -7,9 +7,6 @@ use gateway::{chat::Invocation, media::images};
 use runtime::media::images::Downloads;
 pub(crate) use runtime::media::images::Submission as BatchSubmission;
 
-pub(crate) const MAX_IMAGES: u8 = gateway::MediaJobs::MAX_IMAGES;
-pub(crate) const MAX_PROMPT_BYTES: usize = images::MAX_PROMPT_BYTES;
-
 async fn submit(
     submission: &BatchSubmission,
     headers: &HeaderMap,

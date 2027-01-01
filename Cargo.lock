@@ -99,7 +99,9 @@ version = "0.1.0"
 dependencies = [
  "access",
  "chrono",
+ "commerce",
  "core-types",
+ "ledger",
  "pool",
  "serde_json",
 ]
@@ -571,6 +573,7 @@ dependencies = [
 name = "commerce"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "core-types",
  "ledger",
 ]
@@ -1928,7 +1931,6 @@ dependencies = [
  "inference",
  "ipnet",
  "ledger",
- "lettre",
  "outbound",
  "payments",
  "pool",
@@ -2717,6 +2719,7 @@ dependencies = [
  "hex",
  "inference",
  "ledger",
+ "lettre",
  "outbound",
  "payments",
  "pool",

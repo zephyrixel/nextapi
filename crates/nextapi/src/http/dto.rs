@@ -43,14 +43,6 @@ pub enum ErrorCode {
     Timeout,
 }
 
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct OperationView {
-    pub id: String,
-    pub operation: String,
-    pub status: String,
-    pub resource: Option<Reference>,
-}
-
 // Keep the JSON parser and OpenAPI schema in agreement for all patch fields.
 macro_rules! patch {
     ($name:ident { $($field:ident: $ty:ty),+ $(,)? }) => {

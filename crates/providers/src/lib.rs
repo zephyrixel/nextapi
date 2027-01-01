@@ -30,4 +30,5 @@ mod safeguard;
 
 pub mod models;
 
+pub mod moderation;
 pub mod objects;

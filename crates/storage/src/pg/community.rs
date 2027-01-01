@@ -248,7 +248,7 @@ pub(super) async fn redeem_credit(
                 entitlements::grant_subscription(
                     tx,
                     id,
-                    entitlements::SubscriptionGrant {
+                    commerce::subscription::Grant {
                         user: owner.try_into()?,
                         group: group.try_into()?,
                         days,

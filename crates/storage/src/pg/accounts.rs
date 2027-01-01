@@ -277,7 +277,7 @@ impl PgPersonalProfile {
 }
 
 #[derive(sqlx::FromRow)]
-pub struct Template {
+struct TemplateRow {
     pub event: String,
     pub locale: String,
     pub title: String,
@@ -285,34 +285,47 @@ pub struct Template {
     pub revision: i64,
 }
 
-impl PgMailTemplates {
-    pub async fn template(&self, event: &str, locale: &str) -> Result<Option<Template>> {
-        Ok(
-            sqlx::query_as("SELECT * FROM mail_templates WHERE event=$1 AND locale=$2")
-                .bind(event)
-                .bind(locale)
-                .fetch_optional(&self.ordinary)
-                .await?,
-        )
-    }
-}
-
 #[derive(Clone)]
 pub struct PgMailTemplates {
     pub(super) ordinary: PgPool,
 }
 
-impl PgMailTemplates {
-    pub async fn set_template(&self, write: AuthenticatedWrite, t: Template) -> Result<()> {
+impl application::notifications::Templates for PgMailTemplates {
+    async fn template(
+        &self,
+        event: &str,
+        locale: &str,
+    ) -> std::result::Result<
+        Option<application::notifications::Template>,
+        application::write::Failure,
+    > {
+        let row: Option<TemplateRow> = sqlx::query_as(
+            "SELECT event,locale,title,body,revision FROM mail_templates WHERE event=$1 AND locale=$2",
+        )
+        .bind(event).bind(locale).fetch_optional(&self.ordinary).await.map_err(Error::from)?;
+        Ok(row.map(|row| application::notifications::Template {
+            event: row.event,
+            locale: row.locale,
+            title: row.title,
+            body: row.body,
+            revision: row.revision,
+        }))
+    }
+
+    async fn set_template(
+        &self,
+        write: AuthenticatedWrite,
+        t: application::notifications::Template,
+    ) -> std::result::Result<(), application::write::Failure> {
         let cmd = Command::authenticated(write, "save_template", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let saved = if t.revision == 0 {
                 sqlx::query_scalar("INSERT INTO mail_templates(id,event,locale,title,body) VALUES($1,$2,$3,$4,$5) RETURNING id")
-                    .bind(w.id).bind(t.event).bind(t.locale).bind(t.title).bind(t.body).fetch_one(&mut *w.tx).await?
+                    .bind(w.id).bind(t.event).bind(t.locale).bind(t.title).bind(t.body).fetch_one(&mut *w.tx).await.map_err(Error::from)?
             } else {
                 sqlx::query_scalar("UPDATE mail_templates SET title=$3,body=$4,revision=revision+1 WHERE event=$1 AND locale=$2 AND revision=$5 RETURNING id")
-                    .bind(t.event).bind(t.locale).bind(t.title).bind(t.body).bind(t.revision).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?
+                    .bind(t.event).bind(t.locale).bind(t.title).bind(t.body).bind(t.revision).fetch_optional(&mut *w.tx).await.map_err(Error::from)?.ok_or(Error::Stale)?
             };
             w.set_result(saved).await?;
         }
@@ -320,13 +333,13 @@ impl PgMailTemplates {
         Ok(())
     }
 
-    pub async fn restore_template(
+    async fn restore_template(
         &self,
         write: AuthenticatedWrite,
         event: &str,
         locale: &str,
         expected: i64,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), application::write::Failure> {
         let cmd = Command::authenticated(write, "restore_template", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
@@ -338,7 +351,8 @@ impl PgMailTemplates {
             .bind(locale)
             .bind(expected)
             .fetch_optional(&mut *w.tx)
-            .await?;
+            .await
+            .map_err(Error::from)?;
             if deleted.is_none() {
                 let current: Option<i64> = sqlx::query_scalar(
                     "SELECT revision FROM mail_templates WHERE event=$1 AND locale=$2",
@@ -346,9 +360,10 @@ impl PgMailTemplates {
                 .bind(event)
                 .bind(locale)
                 .fetch_optional(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
                 if current.is_some() || expected != 0 {
-                    return Err(Error::Stale);
+                    return Err(Error::Stale.into());
                 }
             }
         }

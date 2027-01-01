@@ -3,6 +3,7 @@ use crate::http::common::*;
 use crate::http::dto::*;
 use access::Actor;
 use access::policy::Permissions;
+use api::http::control::sessions;
 use storage::pg::identity::{Grant, GrantChange, NewGrant};
 
 #[derive(Clone)]
@@ -39,145 +40,6 @@ pub async fn public_site(
             revision: rev.clone(),
         },
     ))
-}
-
-#[utoipa::path(
-    get, path = "/api/v2/me", operation_id = "currentUser",
-    responses(
-        (status = 200, body = Me, headers(("ETag" = String, description = "Resource revision"))),
-        (status = "default", body = ErrorEnvelope),
-    )
-)]
-pub async fn current_user(User(actor): User) -> Response {
-    tagged(&actor.revision.to_string(), me(actor))
-}
-
-#[utoipa::path(
-    post, path = "/api/v2/sessions", operation_id = "createSession",
-    request_body = SessionRequest,
-    responses(
-        (status = 201, body = SessionResult),
-        (status = "default", body = ErrorEnvelope),
-    )
-)]
-pub async fn create_session(
-    State((factors, outbox, issuer, login_budget, waiting)): State<(
-        storage::PgFactors,
-        super::accounts::Outbox,
-        Issuer,
-        crate::composition::LoginBudget,
-        std::sync::Arc<storage::RedisWaitRoom>,
-    )>,
-    headers: HeaderMap,
-    Json(input): Json<SessionRequest>,
-) -> Result<Response> {
-    if let Some(cfg) = outbox.integrations.as_ref() {
-        cfg.publication.check(input.terms_revision.as_deref())?
-    }
-    if input.name.trim().is_empty()
-        || input.name.len() > 96
-        || !access::session::valid_presented_password(&input.password)
-    {
-        return Err(ErrorCode::Unauthenticated);
-    }
-    let permit = login_budget
-        .0
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| ErrorCode::RateLimited)?;
-    let mailer = outbox.integrations.as_ref().and_then(|i| i.email.as_ref());
-    let login = match issuer.identity.login(&input.name).await {
-        Err(storage::StorageError::Authentication)
-            if mailer.is_some() && input.name.contains('@') =>
-        {
-            let canonical = mailer
-                .and_then(|m| m.address(&input.name))
-                .ok_or(ErrorCode::Unauthenticated)?;
-            issuer.identity.login(&canonical).await?
-        }
-        result => result?,
-    };
-    waiting.throttle_subject("login", login.id, 20).await?;
-    runtime::credentials::verify_with_permit(permit, input.password, login.verifier).await?;
-    if let Some(revision) = input.terms_revision.as_deref() {
-        issuer.members.login_consent(login.id, revision).await?;
-    }
-    if let Some(response) = super::factors::challenge(
-        &factors,
-        &outbox.origin,
-        login.id,
-        login.password_generation,
-        false,
-    )
-    .await?
-    {
-        return Ok(response);
-    }
-    if mailer.is_some_and(|m| m.config.confirm_login)
-        && let Some(address) = login.verified_email
-    {
-        let flow_id = random_value();
-        super::accounts::queue(
-            &outbox,
-            "login",
-            &address,
-            Some(login.password_generation),
-            &flow_id,
-            super::templates::language(&headers),
-        )
-        .await?;
-        return Ok((StatusCode::CREATED, Json(SessionResult::Verify { flow_id })).into_response());
-    }
-    issue(
-        &issuer,
-        login.id,
-        login.revision,
-        None,
-        Some(login.password_generation),
-    )
-    .await
-}
-
-#[utoipa::path(
-    post, path = "/api/v2/sessions/refresh", operation_id = "refreshSession",
-    responses(
-        (status = 200, body = SessionResult),
-        (status = "default", body = ErrorEnvelope),
-    )
-)]
-pub async fn refresh_session(
-    State(issuer): State<Issuer>,
-    User(actor): User,
-    headers: HeaderMap,
-) -> Result<Response> {
-    issue(
-        &issuer,
-        actor.id,
-        actor.revision,
-        Some(session_digest(&headers)?),
-        Some(actor.password_generation),
-    )
-    .await
-}
-
-#[utoipa::path(
-    delete, path = "/api/v2/sessions/current", operation_id = "endSession",
-    responses(
-        (status = 204),
-        (status = "default", body = ErrorEnvelope),
-    )
-)]
-pub async fn end_session(
-    State((identity, site_origin)): State<(storage::PgIdentity, String)>,
-    User(_): User,
-    headers: HeaderMap,
-) -> Result<Response> {
-    identity.logout(&session_digest(&headers)?).await?;
-    Ok((
-        StatusCode::NO_CONTENT,
-        [("set-cookie", cookie("", 0, &site_origin))],
-    )
-        .into_response())
 }
 
 #[utoipa::path(
@@ -388,37 +250,6 @@ pub(crate) async fn remove_key(
     Ok(())
 }
 
-pub(crate) fn me(actor: Actor) -> Me {
-    Me {
-        avatar: actor.avatar,
-        id: actor.id.to_string(),
-        display_name: actor.display_name.unwrap_or(actor.name),
-        groups: actor.groups.iter().map(i64::to_string).collect(),
-        delegated_actions: actor.scopes,
-        setting_sections: actor.setting_sections,
-        reconciliation_owner_ids: actor
-            .reconciliation_owners
-            .iter()
-            .map(i64::to_string)
-            .collect(),
-        order_instance_ids: actor.order_instances.iter().map(i64::to_string).collect(),
-        review_group_ids: actor.review_groups.iter().map(i64::to_string).collect(),
-        batch_group_ids: actor.batch_groups.iter().map(i64::to_string).collect(),
-        actions: access::console::actions(actor.admin)
-            .into_iter()
-            .map(Action::from)
-            .collect(),
-        authority_revision: actor.revision.to_string(),
-    }
-}
-fn cookie(value: &str, age: u32, origin: &str) -> String {
-    let secure = if origin.starts_with("https:") {
-        "; Secure"
-    } else {
-        ""
-    };
-    format!("session={value}; HttpOnly; SameSite=Strict; Path=/api/v2; Max-Age={age}{secure}")
-}
 pub(crate) async fn issue(
     issuer: &Issuer,
     user: i64,
@@ -426,33 +257,125 @@ pub(crate) async fn issue(
     old: Option<Vec<u8>>,
     generation: Option<i64>,
 ) -> Result<Response> {
-    if issuer
-        .integrations
-        .as_ref()
-        .is_some_and(|c| c.publication.admin_only)
-        && !issuer.members.is_admin(user.try_into()?).await?
-    {
-        return Err(ErrorCode::Forbidden);
-    }
-    let value = random_value();
-    let actor = issuer
-        .identity
-        .issue(user, revision, &digest(&value), old.as_deref(), generation)
-        .await?;
     let status = if old.is_some() {
         StatusCode::OK
     } else {
         StatusCode::CREATED
     };
-    Ok((
-        status,
-        [("set-cookie", cookie(&value, 28800, &issuer.origin))],
-        Json(SessionResult::Authenticated {
-            user: Box::new(me(actor)),
-        }),
+    let (actor, value) = issue_session(
+        issuer,
+        access::session::SessionRequest {
+            user,
+            revision,
+            generation,
+            replace: old,
+        },
     )
-        .into_response())
+    .await?;
+    Ok(sessions::authenticated(
+        actor,
+        &value,
+        &issuer.origin,
+        status,
+    ))
 }
+
+async fn issue_session(
+    issuer: &Issuer,
+    request: access::session::SessionRequest,
+) -> std::result::Result<(Actor, String), application::write::Failure> {
+    runtime::identity::password::issue(
+        &issuer.identity,
+        &issuer.members,
+        issuer
+            .integrations
+            .as_ref()
+            .is_some_and(|c| c.publication.admin_only),
+        request,
+    )
+    .await
+}
+
+#[derive(Clone)]
+pub(crate) struct Sessions {
+    pub(crate) login: runtime::identity::password::Login,
+    pub(crate) outbox: super::accounts::Outbox,
+    pub(crate) issuer: Issuer,
+}
+
+impl application::login::Sessions for Sessions {
+    async fn password(
+        &self,
+        input: application::login::Password,
+        locale: &'static str,
+    ) -> std::result::Result<application::login::Outcome, application::write::Failure> {
+        use application::login::Outcome;
+        use runtime::identity::password::{Attempt, Outcome as Auth};
+        let config = self.outbox.integrations.as_ref();
+        if let Some(cfg) = config {
+            cfg.publication.check(input.terms_revision.as_deref())?;
+        }
+        let mailer = config.and_then(|i| i.email.as_ref());
+        let attempt = Attempt {
+            name: input.name,
+            password: input.password,
+            terms_revision: input.terms_revision,
+            confirm_email: mailer.is_some_and(|m| m.config.confirm_login),
+        };
+        Ok(
+            match self
+                .login
+                .authenticate(attempt, |name| mailer.and_then(|m| m.address(name)))
+                .await?
+            {
+                Auth::Factor { flow_id } => Outcome::Factor { flow_id },
+                Auth::ConfirmEmail {
+                    address,
+                    generation,
+                } => {
+                    let flow_id = random_value();
+                    self.outbox
+                        .queue("login", &address, Some(generation), &flow_id, locale)
+                        .await?;
+                    Outcome::ConfirmEmail { flow_id }
+                }
+                Auth::Issue {
+                    user,
+                    revision,
+                    generation,
+                } => {
+                    let (actor, value) = self
+                        .issue(access::session::SessionRequest {
+                            user,
+                            revision,
+                            generation: Some(generation),
+                            replace: None,
+                        })
+                        .await?;
+                    Outcome::Authenticated {
+                        actor: Box::new(actor),
+                        value,
+                    }
+                }
+            },
+        )
+    }
+
+    async fn issue(
+        &self,
+        request: access::session::SessionRequest,
+    ) -> std::result::Result<(Actor, String), application::write::Failure> {
+        issue_session(&self.issuer, request).await
+    }
+
+    async fn logout(
+        &self,
+        digest: Vec<u8>,
+    ) -> std::result::Result<(), application::write::Failure> {
+        Ok(self.issuer.identity.logout(&digest).await?)
+    }
+}
+
 fn member(actor: &Actor, groups: &[String]) -> Result<i64> {
     let [group] = groups else {
         return Err(ErrorCode::Unsatisfied);

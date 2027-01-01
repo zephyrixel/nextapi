@@ -64,3 +64,10 @@ pub fn parse_instant(value: &str) -> Result<core_types::InstantUtc, Error> {
     }
     core_types::InstantUtc::from_micros(time.timestamp_micros()).map_err(|_| Error::InvalidInput)
 }
+
+pub fn usd_amount(money: Money) -> Result<core_types::Amount, super::error::Error> {
+    if money.currency != "USD" {
+        return Err(super::error::Error::InvalidInput);
+    }
+    ledger::charge::usd(&money.amount).map_err(|_| super::error::Error::InvalidInput)
+}

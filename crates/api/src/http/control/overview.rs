@@ -239,12 +239,11 @@ pub async fn user_page(overview: &impl Reports, query: SearchUsers) -> Result<Pa
             query.name.map(text).transpose()?.as_deref(),
         )
         .await?;
-    let (rows, next_cursor) = application::overview::user_page(rows, |row| row.id);
-    Ok(Page {
-        next_cursor: next_cursor.map(|id| id.to_string()),
-        as_of: Utc::now().to_rfc3339(),
-        items: rows.into_iter().map(UserRow::from).collect(),
-    })
+    Ok(Page::with_cursor(
+        rows.into_iter().map(UserRow::from),
+        application::overview::USER_PAGE_LENGTH,
+        |row| row.id.clone(),
+    ))
 }
 
 impl From<ProviderActivity> for AccountActivity {

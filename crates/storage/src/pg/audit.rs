@@ -2,26 +2,24 @@
 //! bodies, provider responses, sessions or evidence into audit responses.
 use super::*;
 use access::Actor;
-use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use application::{
+    audit::{Audit, Entry, Retention},
+    write::Failure,
+};
 
-#[derive(sqlx::FromRow, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct AuditPolicy {
+#[derive(sqlx::FromRow)]
+struct AuditPolicy {
     revision: String,
-    /// Null keeps all events. A write must explicitly choose a retention policy.
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[schema(required = true, minimum = 30, maximum = 3650)]
     retention_days: Option<i32>,
 }
 
 #[derive(sqlx::FromRow)]
-pub struct Entry {
-    pub id: i64,
-    pub actor: Option<i64>,
-    pub action: String,
-    pub subject: i64,
-    pub created_at: Time,
+struct EntryRow {
+    id: i64,
+    actor: Option<i64>,
+    action: String,
+    subject: i64,
+    created_at: Time,
 }
 
 #[derive(Clone)]
@@ -29,14 +27,14 @@ pub struct PgAudit {
     pub(super) ordinary: PgPool,
 }
 
-impl PgAudit {
-    pub async fn audit_entries(
+impl Audit for PgAudit {
+    async fn audit_entries(
         &self,
         before: Option<i64>,
         id: Option<i64>,
         limit: i64,
-    ) -> Result<Vec<Entry>> {
-        Ok(sqlx::query_as(
+    ) -> std::result::Result<Vec<Entry>, Failure> {
+        let rows: Vec<EntryRow> = sqlx::query_as(
             "SELECT id,actor,action,subject,created_at FROM audit
             WHERE ($1::bigint IS NULL OR id<$1) AND ($2::bigint IS NULL OR id=$2)
             ORDER BY id DESC LIMIT $3",
@@ -45,18 +43,37 @@ impl PgAudit {
         .bind(id)
         .bind(limit)
         .fetch_all(&self.ordinary)
-        .await?)
+        .await
+        .map_err(Error::from)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| Entry {
+                id: row.id,
+                actor: row.actor,
+                action: row.action,
+                subject: row.subject,
+                created_at: row.created_at,
+            })
+            .collect())
     }
 
-    pub async fn audit_policy(&self) -> Result<AuditPolicy> {
-        Ok(
+    async fn audit_policy(&self) -> std::result::Result<Retention, Failure> {
+        let row: AuditPolicy =
             sqlx::query_as("SELECT revision::text, retention_days FROM audit_policy")
                 .fetch_one(&self.ordinary)
-                .await?,
-        )
+                .await
+                .map_err(Error::from)?;
+        Ok(Retention {
+            revision: row.revision,
+            retention_days: row.retention_days,
+        })
     }
 
-    pub async fn confirmation(&self, actor: i64, digest: &[u8]) -> Result<Option<Time>> {
+    async fn confirmation(
+        &self,
+        actor: i64,
+        digest: &[u8],
+    ) -> std::result::Result<Option<Time>, Failure> {
         Ok(sqlx::query_scalar(
             "SELECT confirmed_at FROM compliance_confirmations
             WHERE actor=$1 AND notice_digest=$2",
@@ -64,16 +81,15 @@ impl PgAudit {
         .bind(actor)
         .bind(digest)
         .fetch_optional(&self.ordinary)
-        .await?)
+        .await
+        .map_err(Error::from)?)
     }
-}
 
-impl PgAudit {
-    pub async fn save_audit_policy(
+    async fn save_audit_policy(
         &self,
         write: AuthenticatedWrite,
-        policy: AuditPolicy,
-    ) -> Result<i64> {
+        policy: Retention,
+    ) -> std::result::Result<i64, Failure> {
         let cmd = Command::authenticated(write, "audit_retention", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
@@ -84,12 +100,39 @@ impl PgAudit {
             .bind(policy.retention_days)
             .bind(policy.revision)
             .fetch_optional(&mut *w.tx)
-            .await?
+            .await
+            .map_err(Error::from)?
             .ok_or(Error::Stale)?;
         }
-        w.commit().await
+        Ok(w.commit().await?)
     }
 
+    async fn confirm_notice(
+        &self,
+        actor: &Actor,
+        digest: &[u8],
+    ) -> std::result::Result<(), Failure> {
+        let mut tx = self.ordinary.begin().await.map_err(Error::from)?;
+        sqlx::query(
+            "SELECT id FROM users WHERE id=$1 AND enabled AND admin AND revision=$2 FOR SHARE",
+        )
+        .bind(actor.id)
+        .bind(actor.revision)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(Error::from)?
+        .ok_or(Error::Forbidden)?;
+        sqlx::query("WITH accepted AS (
+            INSERT INTO compliance_confirmations(actor,notice_digest) VALUES($1,$2)
+            ON CONFLICT (actor,notice_digest) DO NOTHING RETURNING id)
+            INSERT INTO audit(actor,action,subject) SELECT $1,'confirm_compliance',id FROM accepted")
+            .bind(actor.id).bind(digest).execute(&mut *tx).await.map_err(Error::from)?;
+        tx.commit().await.map_err(Error::from)?;
+        Ok(())
+    }
+}
+
+impl PgAudit {
     pub async fn prune_audit(&self) -> Result<()> {
         // A batch holds the policy row until its receipt commits. Other workers
         // skip this tick, and a concurrent policy change cannot race the cutoff.
@@ -109,25 +152,6 @@ impl PgAudit {
         )
         .execute(&self.ordinary)
         .await?;
-        Ok(())
-    }
-
-    pub async fn confirm_notice(&self, actor: &Actor, digest: &[u8]) -> Result<()> {
-        let mut tx = self.ordinary.begin().await?;
-        sqlx::query(
-            "SELECT id FROM users WHERE id=$1 AND enabled AND admin AND revision=$2 FOR SHARE",
-        )
-        .bind(actor.id)
-        .bind(actor.revision)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(Error::Forbidden)?;
-        sqlx::query("WITH accepted AS (
-            INSERT INTO compliance_confirmations(actor,notice_digest) VALUES($1,$2)
-            ON CONFLICT (actor,notice_digest) DO NOTHING RETURNING id)
-            INSERT INTO audit(actor,action,subject) SELECT $1,'confirm_compliance',id FROM accepted")
-            .bind(actor.id).bind(digest).execute(&mut *tx).await?;
-        tx.commit().await?;
         Ok(())
     }
 }

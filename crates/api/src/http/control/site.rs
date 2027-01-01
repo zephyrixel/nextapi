@@ -89,3 +89,48 @@ async fn document_image<I: Fn(&str) -> Option<Arc<[u8]>>>(
     )
         .into_response())
 }
+
+pub fn content(
+    publication: Option<&application::site::Publication>,
+    prices: Vec<application::site::PublicPrice>,
+) -> PublicContent {
+    let limits = PublicContent {
+        batch_limit: gateway::media::MediaJobs::MAX_IMAGES,
+        prompt_bytes: gateway::media::images::MAX_PROMPT_BYTES as u32,
+        ..Default::default()
+    };
+    let Some(publication) = publication else {
+        return limits;
+    };
+    let visible = access::site::visible(publication.admin_only, false);
+    PublicContent {
+        admin_only: publication.admin_only,
+        contact: publication.contact.clone().filter(|_| visible),
+        icon: publication.icon.clone().filter(|_| visible),
+        documents: publication
+            .published()
+            .map(|document| Document {
+                id: document.id.clone(),
+                has_image: document.png.is_some(),
+                title: document.title.clone(),
+                body: document.body.clone(),
+                published: document.published,
+            })
+            .collect(),
+        login_terms: publication.login_terms.clone(),
+        login_revision: publication.revision(),
+        prices: prices
+            .into_iter()
+            .map(|row| PublicPrice {
+                model: row.model,
+                platform: row.platform,
+                dimension: row.dimension,
+                price: row.price,
+                denominator: row.denominator,
+                output: row.output,
+                cached: row.cached,
+            })
+            .collect(),
+        ..limits
+    }
+}

@@ -7,16 +7,7 @@ use axum::{
 use inference::chat::{Chat, Message, Parameters};
 use serde_json::{Value, json};
 
-pub fn control_notice(method: axum::routing::MethodRouter) -> Router {
-    Router::new().route("/orders/{id}/notice", method)
-}
-
-pub fn payment_notice(method: axum::routing::MethodRouter) -> Router {
-    Router::new().route(
-        "/payments/simulated/notify",
-        method.layer(axum::extract::DefaultBodyLimit::max(2048)),
-    )
-}
+pub mod payment;
 
 pub async fn model() -> Result<std::net::SocketAddr, &'static str> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))

@@ -252,3 +252,5 @@ fn flow_namespace(name: &str, provider: &Provider, policy: &ExternalPolicy) -> S
         policy.terms_revision.as_deref().unwrap_or_default()
     )
 }
+
+pub mod password;

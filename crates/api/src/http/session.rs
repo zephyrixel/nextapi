@@ -111,3 +111,12 @@ impl<S: Send + Sync> FromRequestParts<S> for Admin {
         Ok(Self(session(parts)?.admin(parts).await?))
     }
 }
+
+pub fn session_cookie(value: &str, age: u32, origin: &str) -> String {
+    let secure = if origin.starts_with("https:") {
+        "; Secure"
+    } else {
+        ""
+    };
+    format!("session={value}; HttpOnly; SameSite=Strict; Path=/api/v2; Max-Age={age}{secure}")
+}

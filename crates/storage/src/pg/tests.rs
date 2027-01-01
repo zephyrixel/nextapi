@@ -1,6 +1,8 @@
 //! Disposable databases for command and transaction boundaries.
 use super::*;
 use ::ledger::{Adjustment, MeterSpec, charge::usd};
+use application::subscriptions::Write as _;
+use application::write::{Adjustments as _, OperationResults as _};
 use commerce::{Offers, Place, Placed, Quote};
 use gateway::AcceptedJob;
 use gateway::media::{PollClaim, ResultData, VideoQueue};
@@ -84,7 +86,8 @@ async fn write_operations_bind_their_own_permission_and_replay_namespace() -> Te
     assert_eq!(
         results
             .operation(member.id.try_into()?, "moderation", "same-key")
-            .await?,
+            .await
+            .map_err(Error::from)?,
         saved
     );
     assert!(matches!(
@@ -124,7 +127,12 @@ async fn session_and_adjustment_authority() -> TestResult {
         original: None,
         change: usd(amount).unwrap(),
     };
-    let adjust = |input| adjustments.adjust(operation("credit", 1), input);
+    let adjust = |input| async {
+        adjustments
+            .adjust(operation("credit", 1), input)
+            .await
+            .map_err(Error::from)
+    };
     assert!(matches!(
         adjust(change(&member, member.id, "1")).await,
         Err(Error::Stale)
@@ -143,12 +151,18 @@ async fn session_and_adjustment_authority() -> TestResult {
     let mut wrong_owner = change(&admin, admin.id, "-1");
     wrong_owner.original = Some(settlement.try_into()?);
     assert!(matches!(
-        adjustments.adjust(operation("undo", 2), wrong_owner).await,
+        adjustments
+            .adjust(operation("undo", 2), wrong_owner)
+            .await
+            .map_err(Error::from),
         Err(Error::Missing)
     ));
     let different = change(&admin, member.id, "2");
     assert!(matches!(
-        adjustments.adjust(operation("credit", 2), different).await,
+        adjustments
+            .adjust(operation("credit", 2), different)
+            .await
+            .map_err(Error::from),
         Err(Error::Conflict)
     ));
     let replay = || Command::by(operation("credit", 1), &actor, "adjust", None);
@@ -156,7 +170,8 @@ async fn session_and_adjustment_authority() -> TestResult {
     assert!(matches!(
         operation_results
             .operation(member.id.try_into()?, "adjust", "credit")
-            .await,
+            .await
+            .map_err(Error::from),
         Err(Error::Missing)
     ));
     let wallets = reconciliation.reconcile(&actor).await?;
@@ -196,7 +211,8 @@ async fn session_and_adjustment_authority() -> TestResult {
     assert!(matches!(
         adjustments
             .adjust(operation("stale", 3), change(&admin, member.id, "2"))
-            .await,
+            .await
+            .map_err(Error::from),
         Err(Error::Stale)
     ));
     sqlx::query("UPDATE users SET admin=false WHERE id=$1")
@@ -250,7 +266,7 @@ async fn subscription_replay_keeps_the_original_plan() -> TestResult {
             revision: actor.revision,
             meta: operation(key, days),
         };
-        let plan = entitlements::SubscriptionGrant {
+        let plan = commerce::subscription::Grant {
             user,
             group,
             days: days.into(),
@@ -259,7 +275,10 @@ async fn subscription_replay_keeps_the_original_plan() -> TestResult {
             weekly: None,
             monthly: None,
         };
-        subscriptions.subscribe(command, plan).await
+        subscriptions
+            .subscribe(command, plan)
+            .await
+            .map_err(Error::from)
     };
     assert!(matches!(grant(&member, "self", 1).await, Err(Error::Stale)));
     assert!(matches!(
@@ -436,7 +455,7 @@ async fn reports_scope_before_pagination() -> TestResult {
     assert_eq!(inbox.len(), 1);
     assert_eq!(inbox[0].resource_id, member);
     let channels = storage.members().member_channels(user).await?;
-    assert_eq!(channels[0]["group_id"], "10");
+    assert_eq!(channels[0].group_id.get(), 10);
     assert_eq!(storage.account_reports().cost_report(group).await?.len(), 2);
     Ok(())
 }
@@ -713,7 +732,7 @@ async fn delegated_replay_keeps_its_scope_across_tasks() -> TestResult {
             original: None,
         };
         let writer = adjustments.clone();
-        tokio::spawn(async move { writer.adjust(op, input).await })
+        tokio::spawn(async move { writer.adjust(op, input).await.map_err(Error::from) })
     };
     let (one, two) = tokio::try_join!(post(a, 1), post(b, 2))?;
     let (one, two) = (one?, two?);

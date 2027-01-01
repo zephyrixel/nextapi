@@ -71,3 +71,5 @@ where
     )
         .into_response())
 }
+
+pub mod wechat;

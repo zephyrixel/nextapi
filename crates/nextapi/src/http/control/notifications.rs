@@ -77,15 +77,15 @@ async fn verify(
             .await?;
     } else {
         waiting.throttle_subject("mailbox", actor.id, 5).await?;
-        super::accounts::queue(
-            &outbox,
-            "notify",
-            &address,
-            Some(actor.password_generation),
-            &actor.id.to_string(),
-            super::templates::language(&h),
-        )
-        .await?;
+        outbox
+            .queue(
+                "notify",
+                &address,
+                Some(actor.password_generation),
+                &actor.id.to_string(),
+                api::http::control::templates::language(&h),
+            )
+            .await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

@@ -3,13 +3,11 @@ pub(super) mod history;
 pub(super) mod models;
 pub(super) mod objects;
 pub(super) mod search;
-pub(super) mod socket;
 
 use super::{common::*, dto::ErrorCode};
 use crate::invoke::Request;
 use ::inference::chat::Chat;
 use gateway::{Invoke, chat};
-use tokio::time::{Duration, timeout};
 use wire::chat::{Format, MessagesRequest, ResponsesRequest};
 use wire::native::Input;
 
@@ -19,6 +17,32 @@ pub(crate) struct LiveCalls {
     pub(crate) gate: InvocationAccess,
     pub(crate) tasks: tokio_util::task::TaskTracker,
     pub(crate) shutdown: tokio_util::sync::CancellationToken,
+}
+
+impl api::http::inference::socket::SocketOperations for LiveCalls {
+    async fn authorize(&self, credential: &Credential) -> Result<(), api::http::error::Error> {
+        self.gate.authenticate(credential, "socket", 60).await?;
+        Ok(())
+    }
+
+    async fn start_turn(
+        &self,
+        credential: &Credential,
+        input: Input,
+        turn: Vec<u8>,
+    ) -> Result<api::http::inference::socket::Frames, api::http::error::Error> {
+        let invocation = self
+            .gate
+            .authenticate(credential, "inference", 3000)
+            .await?;
+        let mut command = credential.command(invocation);
+        command.turn = Some(turn);
+        let (_, frames) = credential
+            .request(&self.engine, input)
+            .start(command, false, None)
+            .map_err(|error| api::http::error::Error::from(error.code))?;
+        Ok(frames)
+    }
 }
 
 #[derive(Clone)]
@@ -49,11 +73,22 @@ impl InvocationCredential for Credential {
         category: &'static str,
         limit: i64,
     ) -> Result<chat::Invocation> {
-        let invocation = gate
+        Ok(gate.authenticate(self, category, limit).await?)
+    }
+}
+
+impl InvocationAccess {
+    async fn authenticate(
+        &self,
+        credential: &Credential,
+        category: &'static str,
+        limit: i64,
+    ) -> std::result::Result<chat::Invocation, application::write::Failure> {
+        let invocation = self
             .admission
-            .authenticate(&self.digest, self.source, self.dedicated)
+            .authenticate(&credential.digest, credential.source, credential.dedicated)
             .await?;
-        gate.waiting
+        self.waiting
             .throttle_subject(category, invocation.grant.get(), limit)
             .await?;
         Ok(invocation)

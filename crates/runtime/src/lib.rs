@@ -14,4 +14,5 @@ pub mod maintenance;
 pub mod media;
 pub mod releases;
 
+pub mod mail;
 pub mod sealing;

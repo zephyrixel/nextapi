@@ -1,6 +1,5 @@
 //! Control handlers and the forward contract for later milestones. The operation names are the TypeScript client keys.
 pub mod accounts;
-pub mod audit;
 pub mod catalog;
 pub mod commerce;
 pub mod community;
@@ -22,16 +21,9 @@ pub mod operations;
 pub mod products;
 pub mod promotions;
 pub mod proxies;
-pub mod publication;
 pub mod signals;
 pub mod stores;
-pub mod subscriptions;
-pub mod templates;
 pub mod usage;
-use super::{
-    common::*,
-    dto::{ErrorEnvelope, OperationView, Reference},
-};
 use api::http::control::{pricing, tariffs};
 use utoipa::OpenApi;
 
@@ -73,7 +65,6 @@ use utoipa::OpenApi;
     api::http::control::profiles::save_profiles,
     api::http::control::candidates::candidates,
     api::http::health::ingress,
-    super::payment::wechat_start,
     monitor::monitor,
     monitor::policy,
     monitor::sync,
@@ -104,15 +95,10 @@ use utoipa::OpenApi;
     stores::stores,
     stores::set_store,
     stores::test_store,
-    templates::get,
     proxies::list,
     proxies::save,
     proxies::remove,
     proxies::clear,
-    templates::probe,
-    templates::save,
-    templates::preview,
-    templates::restore,
     products::publish,
     products::list,
     api::http::control::site::public_content,
@@ -156,12 +142,6 @@ use utoipa::OpenApi;
     community::redemptions,
     community::redeem,
     community::revoke,
-    audit::list,
-    audit::get,
-    audit::policy,
-    audit::update_policy,
-    audit::compliance,
-    audit::confirm,
     super::federation::options::list,
     super::federation::start,
     super::federation::identities,
@@ -173,12 +153,8 @@ use utoipa::OpenApi;
     super::federation::checks::refresh_batch,
     super::federation::checks::disconnect,
     identity::public_site,
-    identity::current_user,
     identity::set_permissions,
     catalog::capabilities,
-    identity::create_session,
-    identity::refresh_session,
-    identity::end_session,
     identity::list_keys,
     identity::create_key,
     identity::get_key,
@@ -202,10 +178,6 @@ use utoipa::OpenApi;
     commerce::cancel_order,
     usage::list_usage,
     usage::get_call,
-    subscriptions::list,
-    subscriptions::admin,
-    subscriptions::set,
-    subscriptions::grant_subscription,
     finance::account_limits,
     finance::create_limit,
     finance::reset_account_limit,
@@ -216,7 +188,6 @@ use utoipa::OpenApi;
     finance::archive,
     finance::rebuild,
     usage::diagnose_call,
-    commerce::adjust_balance,
     commerce::request_refund,
     commerce::pending_refunds,
     commerce::approve_refund,
@@ -224,11 +195,10 @@ use utoipa::OpenApi;
     api::http::control::settings::get_settings,
     api::http::control::settings::update_settings,
     commerce::list_admin_orders,
-    get_operation,
     usage::list_reviews,
     usage::resolve_review,
 ))]
-pub struct ControlApi;
+pub struct RemainingControlApi;
 
 #[derive(serde::Deserialize, serde::Serialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -247,36 +217,4 @@ pub struct ListQuery {
 pub struct CapabilityQuery {
     pub group_id: Option<String>,
     pub operation: Option<String>,
-}
-
-#[utoipa::path(
-    get, path = "/api/v2/operations/{id}", operation_id = "getOperation",
-    params(("id" = String, Path), ("operation" = String, Query)),
-    responses(
-        (status = 200, body = OperationView),
-        (status = "default", body = ErrorEnvelope),
-    )
-)]
-pub async fn get_operation(
-    State(results): State<storage::PgOperationResults>,
-    User(actor): User,
-    Path(id): Path<String>,
-    Query(q): Query<OperationQuery>,
-) -> Result<Json<OperationView>> {
-    let resource = results
-        .operation(actor.id.try_into()?, &q.operation, &id)
-        .await?;
-    Ok(Json(OperationView {
-        id,
-        operation: q.operation,
-        status: "committed".into(),
-        resource: Some(Reference {
-            id: resource.to_string(),
-            revision: "1".into(),
-        }),
-    }))
-}
-#[derive(serde::Deserialize)]
-pub struct OperationQuery {
-    operation: String,
 }

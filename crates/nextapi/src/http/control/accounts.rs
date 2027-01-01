@@ -3,15 +3,13 @@ use crate::http::{
     dto::{ErrorCode, ErrorEnvelope, SessionResult},
 };
 use serde::{Deserialize, Serialize};
-use storage::pg::accounts::Challenge;
 use utoipa::ToSchema;
 
 #[derive(Clone)]
 pub(crate) struct Outbox {
     pub(crate) accounts: storage::PgAccounts,
     pub(crate) integrations: crate::integrations::Configured,
-    pub(crate) mail_templates: storage::PgMailTemplates,
-    pub(crate) origin: String,
+    pub(crate) challenges: Option<runtime::mail::Challenges>,
 }
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -64,54 +62,21 @@ pub struct Profile {
     display_name: String,
 }
 
-pub(super) async fn queue(
-    outbox: &Outbox,
-    purpose: &'static str,
-    address: &str,
-    generation: Option<i64>,
-    flow: &str,
-    locale: &str,
-) -> Result<()> {
-    let config = outbox.integrations.as_ref().ok_or(ErrorCode::Unsatisfied)?;
-    let mailer = config.email.as_ref().ok_or(ErrorCode::Unsatisfied)?;
-    let code = random_value();
-    let (title, message) = super::templates::render(
-        &outbox.mail_templates,
-        &outbox.origin,
-        if matches!(purpose, "bind" | "notify") {
-            "register"
-        } else {
-            purpose
-        },
-        locale,
-        &code,
-    )
-    .await?;
-    let digest = digest(format!("{flow}/{code}"));
-    let body = serde_json::json!({
-        "from":mailer.config.sender,"to":[address],"subject":title,
-        "text":message
-    });
-    let sealed = config.sealing.seal(
-        &digest,
-        serde_json::to_vec(&body).map_err(|_| ErrorCode::Unavailable)?,
-    )?;
-    outbox
-        .accounts
-        .challenge(Challenge {
-            user: if matches!(purpose, "bind" | "notify") {
-                Some(id(flow)?)
-            } else {
-                None
-            },
-            purpose,
-            address,
-            generation,
-            digest: &digest,
-            sealed: &sealed,
-        })
-        .await?;
-    Ok(())
+impl Outbox {
+    pub(super) async fn queue(
+        &self,
+        purpose: &'static str,
+        address: &str,
+        generation: Option<i64>,
+        flow: &str,
+        locale: &str,
+    ) -> std::result::Result<(), application::write::Failure> {
+        self.challenges
+            .as_ref()
+            .ok_or(application::write::Failure::Denied)?
+            .queue(purpose, address, generation, flow, locale)
+            .await
+    }
 }
 
 fn mailbox<'a>(
@@ -171,15 +136,15 @@ pub async fn request_email(
         Purpose::Register => "register",
         Purpose::Reset => "reset",
     };
-    queue(
-        &outbox,
-        purpose,
-        &address,
-        None,
-        "",
-        super::templates::language(&headers),
-    )
-    .await?;
+    outbox
+        .queue(
+            purpose,
+            &address,
+            None,
+            "",
+            api::http::control::templates::language(&headers),
+        )
+        .await?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -498,15 +463,15 @@ pub async fn bind(
                 super::factors::reauthenticate(&confirmation, &actor, password).await?;
             }
             super::factors::sensitive(&verification, actor.id, &h).await?;
-            queue(
-                &outbox,
-                "bind",
-                &address,
-                Some(actor.password_generation),
-                &flow,
-                super::templates::language(&h),
-            )
-            .await?;
+            outbox
+                .queue(
+                    "bind",
+                    &address,
+                    Some(actor.password_generation),
+                    &flow,
+                    api::http::control::templates::language(&h),
+                )
+                .await?;
         }
         BindEmail::Confirm { code, .. } => {
             if code.len() != 64 {

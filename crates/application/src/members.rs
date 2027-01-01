@@ -66,6 +66,13 @@ pub struct Edit<'a> {
     pub rpm: Option<i32>,
 }
 
+pub struct MemberChannel {
+    pub group_id: core_types::GroupId,
+    pub name: String,
+    pub platform: String,
+    pub models: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
