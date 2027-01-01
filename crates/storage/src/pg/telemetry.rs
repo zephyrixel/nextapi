@@ -203,8 +203,8 @@ pub struct PgTelemetry {
 }
 
 impl PgTelemetry {
-    pub async fn save_ops(&self, intent: WriteIntent, policy: OpsPolicy) -> Result<i64> {
-        let cmd = Command::from(intent);
+    pub async fn save_ops(&self, write: AuthenticatedWrite, policy: OpsPolicy) -> Result<i64> {
+        let cmd = Command::authenticated(write, command::OPERATIONS, None);
         if policy.hidden_models.len() > 100
             || policy
                 .hidden_models
@@ -223,8 +223,13 @@ impl PgTelemetry {
         w.commit().await
     }
 
-    pub async fn rebuild_minutes(&self, intent: WriteIntent, from: Time, to: Time) -> Result<i64> {
-        let cmd = Command::from(intent);
+    pub async fn rebuild_minutes(
+        &self,
+        write: AuthenticatedWrite,
+        from: Time,
+        to: Time,
+    ) -> Result<i64> {
+        let cmd = Command::authenticated(write, "analytics", None);
         if from >= to || to - from > chrono::Duration::days(1) {
             return Err(Error::Invalid);
         }
@@ -239,11 +244,19 @@ impl PgTelemetry {
         w.commit().await
     }
 
-    pub async fn clean_usage(&self, intent: WriteIntent, cutoff: Option<Time>) -> Result<i64> {
-        let cmd = Command::from(intent);
+    pub async fn clean_usage(
+        &self,
+        write: AuthenticatedWrite,
+        cleanup: CleanupChange,
+    ) -> Result<i64> {
+        let job = match cleanup {
+            CleanupChange::Schedule(_) => None,
+            CleanupChange::Cancel(job) => Some(job),
+        };
+        let cmd = Command::authenticated(write, command::OPERATIONS, job);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
-            if let Some(edge) = cutoff {
+            if let CleanupChange::Schedule(edge) = cleanup {
                 sqlx::query(
                     "INSERT INTO cleanup_tasks(id,actor,cutoff) SELECT $1,$2,$3 FROM ops_policy
                  WHERE $3<=now()-make_interval(days=>retention_days) RETURNING id",
@@ -261,4 +274,10 @@ impl PgTelemetry {
         }
         w.commit().await
     }
+}
+
+/// Schedule a new cleanup job or cancel an existing one.
+pub enum CleanupChange {
+    Schedule(Time),
+    Cancel(i64),
 }

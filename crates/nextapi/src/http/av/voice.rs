@@ -129,10 +129,8 @@ pub(super) async fn create(
                 .find(|(_, p)| p.route(&audio.model, "voices").is_some())
         })
         .ok_or(ErrorCode::Unsatisfied)?;
-    let cmd = invocation_command(
-        &i,
+    let cmd = write_metadata(
         &headers,
-        "create_voice",
         None,
         &(i.grant.get(), name, &audio.model, digest(&audio.bytes)),
     )?;
@@ -194,17 +192,12 @@ async fn change(
     key: i64,
     name: Option<&str>,
 ) -> Result<()> {
-    let op = if name.is_some() {
-        "rename_voice"
-    } else {
-        "delete_voice"
-    };
-    let cmd = invocation_command(i, headers, op, Some(key), &(i.grant.get(), name))?;
+    let cmd = write_metadata(headers, Some(key), &(i.grant.get(), name))?;
     let v = ready(&voices.voices, i, key).await?;
     let revision = id(&v.revision)?;
     if !voices
         .voices
-        .change_voice(cmd, i, revision, name.is_none())
+        .change_voice(cmd, key, i, revision, name.is_none())
         .await?
     {
         return Ok(());

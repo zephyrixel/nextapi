@@ -32,7 +32,7 @@ pub async fn create(
     {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(&actor, &h, "create_member", None, &name)?;
+    let cmd = authenticated_write(&actor, &h, None, &name)?;
     let verifier = runtime::credentials::password_hash(budget, input.password, None).await?;
     let key = members.create_member(cmd, name, verifier).await?;
     Ok((
@@ -113,9 +113,9 @@ pub(crate) async fn rename_member(
         return Err(ErrorCode::InvalidInput);
     }
     let expected = write.revision()?;
-    let cmd = write.command("rename_member", Some(key), &name)?;
+    let cmd = write.authenticated(Some(key), &name)?;
     members
-        .maintain_member(cmd, expected, Some(text(name)?))
+        .maintain_member(cmd, key, expected, Some(text(name)?))
         .await?;
     Ok(())
 }
@@ -128,8 +128,10 @@ pub async fn delete(
     h: HeaderMap,
     Path(key): Path<i64>,
 ) -> Result<StatusCode> {
-    let cmd = command(&actor, &h, "delete_member", Some(key), &())?;
-    members.maintain_member(cmd, revision(&h)?, None).await?;
+    let cmd = authenticated_write(&actor, &h, Some(key), &())?;
+    members
+        .maintain_member(cmd, key, revision(&h)?, None)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

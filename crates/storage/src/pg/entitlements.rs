@@ -5,8 +5,8 @@ use core_types::{AccountId, Amount, GrantId, GroupId, PlatformId, SubscriptionId
 /// Reading entitlements does not grant permission to change a subscription.
 ///
 /// ```compile_fail,E0599
-/// async fn revoke(read: &storage::PgEntitlements, cmd: application::write::WriteIntent) {
-///     read.set_subscription(cmd, 1, true).await.unwrap();
+/// async fn revoke(read: &storage::PgEntitlements, cmd: application::write::AuthenticatedWrite) {
+///     read.set_subscription(cmd, 1, 1, true).await.unwrap();
 /// }
 /// ```
 #[derive(Clone)]
@@ -149,11 +149,20 @@ pub struct PgSubscriptions {
 impl PgSubscriptions {
     pub async fn set_subscription(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
+        subscription: i64,
         expected: i64,
         revoked: bool,
     ) -> Result<()> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(
+            write,
+            if revoked {
+                "revoke_subscription"
+            } else {
+                "restore_subscription"
+            },
+            Some(subscription),
+        );
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let (until, current): (Time, bool) = sqlx::query_as(
@@ -183,10 +192,10 @@ impl PgSubscriptions {
 
     pub async fn subscribe(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         grant: SubscriptionGrant,
     ) -> Result<(SubscriptionId, i64)> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "subscribe", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let root = grant_subscription(&mut w.tx, w.id, grant).await?;
@@ -203,11 +212,12 @@ impl PgSubscriptions {
 
     pub async fn extend_subscription(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
+        subscription: i64,
         expected: i64,
         days: i32,
     ) -> Result<()> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "extend_subscription", Some(subscription));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             // Copy the final generation, even when that period starts in the future.
@@ -341,11 +351,11 @@ impl PgHardLimits {
     /// Start a new generation. Pending holds and settlements keep their original window.
     pub async fn reset_account_limit(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         account: AccountId,
         previous: i64,
     ) -> Result<i64> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "reset_account_limit", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query(LOCK_ACCOUNT)
@@ -375,12 +385,12 @@ impl PgHardLimits {
 
     pub async fn add_limit(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         scope: LimitScope,
         period: &str,
         ceiling: &Amount,
     ) -> Result<i64> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "create_limit", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let (kind, scope, lock) = match scope {

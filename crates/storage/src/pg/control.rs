@@ -120,11 +120,11 @@ impl PgAccountBatches {
 
     pub async fn schedule(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         id: i64,
         edit: Scheduling,
     ) -> Result<Snapshot> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "batch", None);
         if !edit.valid() {
             return Err(Error::Invalid);
         }

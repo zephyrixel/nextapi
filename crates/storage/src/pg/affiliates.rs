@@ -104,11 +104,11 @@ pub struct PgAffiliateRules {
 impl PgAffiliateRules {
     pub async fn affiliate_rules(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         mut rules: Vec<AffiliateRule>,
         reason: String,
     ) -> Result<i64> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "affiliates", None);
         if !(1..=100).contains(&rules.len()) {
             return Err(Error::Invalid);
         }
@@ -161,11 +161,18 @@ pub struct PgPayouts {
 impl PgPayouts {
     pub async fn cash_out(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         value: core_types::Amount,
         destination: Destination,
     ) -> Result<i64> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(
+            write,
+            match &destination {
+                Destination::Wallet => "transfer_rebate",
+                Destination::Offline { .. } => "payout",
+            },
+            None,
+        );
         let (user, receipt, withdrawal, mut w) = match destination {
             Destination::Wallet => (
                 cmd.actor,

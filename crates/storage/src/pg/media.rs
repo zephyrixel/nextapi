@@ -289,7 +289,7 @@ impl PgMediaJobs {
             sqlx::query("UPDATE image_stores SET active=false WHERE active")
                 .execute(&mut *w.tx)
                 .await?;
-            if w.command.target.is_some() {
+            if target.is_some() {
                 sqlx::query("UPDATE image_stores SET active=true WHERE id=$1 AND retired_at IS NULL RETURNING id")
                     .bind(w.id)
                     .fetch_one(&mut *w.tx)

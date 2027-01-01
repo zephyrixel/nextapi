@@ -48,7 +48,7 @@ pub async fn transfer(
     h: HeaderMap,
     Json(body): Json<Money>,
 ) -> Result<Json<String>> {
-    let cmd = command(&actor, &h, "transfer_rebate", None, &body)?;
+    let cmd = authenticated_write(&actor, &h, None, &body)?;
     Ok(Json(
         payouts
             .cash_out(cmd, amount(body)?, Destination::Wallet)
@@ -96,7 +96,7 @@ pub async fn rules(
     h: HeaderMap,
     Json(body): Json<RuleChanges>,
 ) -> Result<Json<String>> {
-    let cmd = command(&actor, &h, "affiliates", None, &body)?;
+    let cmd = authenticated_write(&actor, &h, None, &body)?;
     Ok(Json(
         rules
             .affiliate_rules(cmd, body.rules, text(body.reason)?)
@@ -126,7 +126,7 @@ pub async fn payout(
     if !body.confirmed {
         return Err(ErrorCode::PreconditionRequired);
     }
-    let cmd = command(&actor, &h, "payout", None, &body)?;
+    let cmd = authenticated_write(&actor, &h, None, &body)?;
     let receipt = digest(text(body.receipt)?.trim());
     Ok(Json(
         payouts

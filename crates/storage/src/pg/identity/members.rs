@@ -9,11 +9,11 @@ pub struct PgMemberAdmin {
 impl PgMemberAdmin {
     pub async fn create_member(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         name: String,
         verifier: String,
     ) -> Result<i64> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "create_member", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("INSERT INTO users(id,name,verifier) VALUES($1,$2,$3)")
@@ -109,11 +109,20 @@ impl PgMemberAdmin {
 
     pub async fn maintain_member(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
+        member: i64,
         expected: i64,
         name: Option<String>,
     ) -> Result<()> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(
+            write,
+            if name.is_some() {
+                "rename_member"
+            } else {
+                "delete_member"
+            },
+            Some(member),
+        );
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let delete = name.is_none();
@@ -143,11 +152,12 @@ impl PgMemberAdmin {
 
     pub async fn change_rpm(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
+        member: i64,
         group: GroupId,
         rpm: Option<i32>,
     ) -> Result<()> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "group_rpm", Some(member));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE memberships SET rpm_override=$3 WHERE user_id=$1 AND group_id=$2 RETURNING id")
@@ -159,11 +169,12 @@ impl PgMemberAdmin {
 
     pub async fn set_enabled(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
+        member: i64,
         revision: i64,
         enabled: bool,
     ) -> Result<()> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "user_status", Some(member));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE users SET enabled=$3,revision=revision+1,password_generation=password_generation+1

@@ -102,7 +102,7 @@ pub async fn rebuild(
     h: HeaderMap,
     Json(body): Json<MinuteRange>,
 ) -> Result<Json<String>> {
-    let cmd = command(&actor, &h, "analytics", None, &body)?;
+    let cmd = authenticated_write(&actor, &h, None, &body)?;
     Ok(Json(
         telemetry
             .rebuild_minutes(cmd, instant(&body.from)?, instant(&body.to)?)
@@ -127,7 +127,7 @@ pub async fn update(
     h: HeaderMap,
     Json(body): Json<OpsPolicy>,
 ) -> Result<Json<String>> {
-    let cmd = command(&actor, &h, "operations", None, &("policy", &body))?;
+    let cmd = authenticated_write(&actor, &h, None, &("policy", &body))?;
     Ok(Json(telemetry.save_ops(cmd, body).await?.to_string()))
 }
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -152,7 +152,7 @@ pub async fn set_level(
     h: HeaderMap,
     Json(body): Json<LogRequest>,
 ) -> Result<Json<LogLevel>> {
-    let cmd = command(&actor, &h, "operations", None, &("log", &body))?;
+    let cmd = authenticated_write(&actor, &h, None, &("log", &body))?;
     let changed = commands
         .set_log(cmd, body.level.as_deref(), body.seconds)
         .await?;
@@ -203,14 +203,12 @@ pub async fn subscribe(
     h: HeaderMap,
     Json(body): Json<Preference>,
 ) -> Result<Json<String>> {
-    let action = if actor.require("operations").is_ok() {
-        "operations"
-    } else {
-        "moderation"
-    };
-    let cmd = command(&actor, &h, action, None, &("report", &body))?;
+    let meta = write_metadata(&h, None, &("report", &body))?;
     Ok(Json(
-        commands.change_report(cmd, Some(body)).await?.to_string(),
+        commands
+            .change_report(&actor, meta, Some(body))
+            .await?
+            .to_string(),
     ))
 }
 #[utoipa::path(post,path="/api/v2/admin/ops/reports",operation_id="testReport",params(("Idempotency-Key"=String,Header)),responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
@@ -223,16 +221,21 @@ pub(super) async fn test(
     User(actor): User,
     h: HeaderMap,
 ) -> Result<Json<String>> {
-    let cmd = command(&actor, &h, "operations", None, &"test")?;
+    let meta = write_metadata(&h, None, &"test")?;
     if !configured {
         actor.require("operations")?;
         let result = results
-            .replay_admin(&cmd)
+            .replay_test_report(&actor, meta)
             .await?
             .ok_or(ErrorCode::Unsatisfied)?;
         return Ok(Json(result.to_string()));
     }
-    Ok(Json(commands.change_report(cmd, None).await?.to_string()))
+    Ok(Json(
+        commands
+            .change_report(&actor, meta, None)
+            .await?
+            .to_string(),
+    ))
 }
 
 #[utoipa::path(get,path="/api/v2/admin/ops/backup",operation_id="backupStatus",
@@ -257,7 +260,7 @@ pub async fn request_backup(
     h: HeaderMap,
     Json(body): Json<BackupRequest>,
 ) -> Result<(StatusCode, Json<String>)> {
-    let cmd = command(&actor, &h, "backup", None, &body)?;
+    let cmd = authenticated_write(&actor, &h, None, &body)?;
     let id = commands.request_backup(cmd).await?;
     Ok((StatusCode::ACCEPTED, Json(id.to_string())))
 }
@@ -294,10 +297,13 @@ pub async fn clean(
     h: HeaderMap,
     Json(body): Json<Retention>,
 ) -> Result<Json<String>> {
-    let cmd = command(&actor, &h, "operations", None, &("cleanup", &body))?;
+    let cmd = authenticated_write(&actor, &h, None, &("cleanup", &body))?;
     Ok(Json(
         telemetry
-            .clean_usage(cmd, Some(instant(&body.cutoff)?))
+            .clean_usage(
+                cmd,
+                storage::pg::telemetry::CleanupChange::Schedule(instant(&body.cutoff)?),
+            )
             .await?
             .to_string(),
     ))
@@ -310,8 +316,14 @@ pub async fn cancel(
     h: HeaderMap,
     Path(key): Path<String>,
 ) -> Result<Json<String>> {
-    let cmd = command(&actor, &h, "operations", Some(id(&key)?), &"cancel")?;
-    Ok(Json(telemetry.clean_usage(cmd, None).await?.to_string()))
+    let job = id(&key)?;
+    let cmd = authenticated_write(&actor, &h, Some(job), &"cancel")?;
+    Ok(Json(
+        telemetry
+            .clean_usage(cmd, storage::pg::telemetry::CleanupChange::Cancel(job))
+            .await?
+            .to_string(),
+    ))
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -342,18 +354,13 @@ pub async fn save(
     if body.id.is_some() != body.revision.is_some() || body.remove == body.name.is_some() {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(
-        &actor,
-        &h,
-        "probe_template",
-        body.id.as_deref().map(id).transpose()?,
-        &body,
-    )?;
+    let template = body.id.as_deref().map(id).transpose()?;
+    let cmd = authenticated_write(&actor, &h, template, &body)?;
     Ok(Json(
         commands
             .save_template(
                 cmd,
-                body.revision.as_deref().map(id).transpose()?,
+                template.zip(body.revision.as_deref().map(id).transpose()?),
                 body.name.map(text).transpose()?,
                 body.seconds,
             )
@@ -393,7 +400,7 @@ pub async fn apply(
     h: HeaderMap,
     Json(body): Json<ApplicationRequest>,
 ) -> Result<Json<String>> {
-    let cmd = command(&actor, &h, "apply_probe_template", None, &body)?;
+    let cmd = authenticated_write(&actor, &h, None, &body)?;
     if !(1..=100).contains(&body.targets.len()) {
         return Err(ErrorCode::InvalidInput);
     }

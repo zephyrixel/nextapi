@@ -77,17 +77,18 @@ pub struct PgProxies {
 impl PgProxies {
     pub async fn save_proxy(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         route: Route,
         allowed: &[i64],
     ) -> Result<()> {
-        let cmd = Command::from(intent);
+        let target = Some(route.id).filter(|id| *id != 0);
+        let cmd = Command::authenticated(write, "save_proxy", target);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("LOCK TABLE proxy_routes IN SHARE ROW EXCLUSIVE MODE")
                 .execute(&mut *w.tx)
                 .await?;
-            if w.command.target.is_none() {
+            if target.is_none() {
                 sqlx::query("INSERT INTO proxy_routes(id,name,transport,fallback,expires_at) VALUES($1,$2,$3,$4,$5)")
                  .bind(w.id).bind(route.name).bind(route.transport).bind(route.fallback).bind(route.expires_at).execute(&mut *w.tx).await?;
             } else {
@@ -102,8 +103,13 @@ impl PgProxies {
         Ok(())
     }
 
-    pub async fn delete_proxy(&self, intent: WriteIntent, rev: i64) -> Result<()> {
-        let cmd = Command::from(intent);
+    pub async fn delete_proxy(
+        &self,
+        write: AuthenticatedWrite,
+        proxy: i64,
+        rev: i64,
+    ) -> Result<()> {
+        let cmd = Command::authenticated(write, "remove_proxy", Some(proxy));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("DELETE FROM proxy_routes p WHERE id=$1 AND revision=$2 AND NOT EXISTS(SELECT FROM accounts WHERE proxy_name=p.name) RETURNING id")
@@ -113,8 +119,13 @@ impl PgProxies {
         Ok(())
     }
 
-    pub async fn clear_limit(&self, intent: WriteIntent, model: String) -> Result<()> {
-        let cmd = Command::from(intent);
+    pub async fn clear_limit(
+        &self,
+        write: AuthenticatedWrite,
+        limit: i64,
+        model: String,
+    ) -> Result<()> {
+        let cmd = Command::authenticated(write, "clear_limit", Some(limit));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("DELETE FROM model_pauses WHERE account_id=$1 AND model=$2 AND reason='limited' RETURNING account_id")

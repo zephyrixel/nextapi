@@ -1,7 +1,7 @@
 //! Raw inputs live only in this bounded check. No prompt, detector response
 //! or keyword is included in a persisted event or client-facing error.
 use crate::{Error, upstream::Upstream};
-use application::write::WriteIntent;
+use application::write::AuthenticatedWrite;
 
 pub struct Settings {
     pub detectors: BTreeMap<String, Detector>,
@@ -378,12 +378,12 @@ pub async fn publish(
     probe: &DetectorProbe,
     operation_results: &storage::PgOperationResults,
     actor: &access::identity::Actor,
-    cmd: WriteIntent,
+    cmd: AuthenticatedWrite,
     mut p: ModerationPolicy,
     replace: Option<Vec<String>>,
     remove: Option<u32>,
 ) -> Result<i64> {
-    if let Some(result) = operation_results.replay_admin(&cmd).await? {
+    if let Some(result) = operation_results.replay_moderation(&cmd).await? {
         return Ok(result);
     }
     let policy = p.policy()?;

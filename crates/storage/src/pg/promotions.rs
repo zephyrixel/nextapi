@@ -61,12 +61,17 @@ pub struct PgPromotions {
 impl PgPromotions {
     pub async fn save_promotion(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         offer: Offer,
-        expected: Option<i64>,
+        existing: Option<(i64, i64)>,
         digest: &[u8],
     ) -> Result<(i64, bool)> {
-        let cmd = Command::from(intent);
+        let cmd = match existing {
+            Some((promotion, _)) => {
+                Command::authenticated(write, "edit_promotion", Some(promotion))
+            }
+            None => Command::authenticated(write, "create_promotion", None),
+        };
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             if !promotion::valid_terms(
@@ -77,7 +82,7 @@ impl PgPromotions {
             ) {
                 return Err(Error::Invalid);
             }
-            let sql = if expected.is_some() {
+            let sql = if existing.is_some() {
                 "UPDATE promotions SET label=$2,domain=$3,reward=$4,starts_at=$5,ends_at=$6,use_limit=$7,revision=revision+1
                  WHERE id=$1 AND revision=$8 AND retired_at IS NULL AND used<=$7 AND $6>clock_timestamp() RETURNING id"
             } else {
@@ -92,8 +97,8 @@ impl PgPromotions {
                 .bind(offer.starts_at)
                 .bind(offer.ends_at)
                 .bind(offer.use_limit);
-            let q = match expected {
-                Some(rev) => q.bind(rev),
+            let q = match existing {
+                Some((_, rev)) => q.bind(rev),
                 None => q.bind(digest),
             };
             q.fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
@@ -102,8 +107,13 @@ impl PgPromotions {
         Ok((w.commit().await?, fresh))
     }
 
-    pub async fn retire_promotion(&self, intent: WriteIntent, expected: i64) -> Result<()> {
-        let cmd = Command::from(intent);
+    pub async fn retire_promotion(
+        &self,
+        write: AuthenticatedWrite,
+        promotion: i64,
+        expected: i64,
+    ) -> Result<()> {
+        let cmd = Command::authenticated(write, "retire_promotion", Some(promotion));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query(

@@ -67,7 +67,7 @@ pub async fn set(
     headers: HeaderMap,
     Json(body): Json<DispatchView>,
 ) -> Result<StatusCode> {
-    let cmd = command(&actor, &headers, "dispatch", Some(group), &body)?;
+    let cmd = authenticated_write(&actor, &headers, Some(group), &body)?;
     if !(0..=10000).contains(&body.min_margin_bps)
         || !(0..=10000 - body.min_margin_bps).contains(&body.buffer_bps)
         || body.rules.len() > gateway::invoke::PUBLIC_CAUSES.len()
@@ -118,7 +118,7 @@ pub async fn set(
             retry_seconds: r.retry_seconds,
         })
         .collect();
-    routing.update_dispatch(cmd, policy, rules).await?;
+    routing.update_dispatch(cmd, group, policy, rules).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -138,7 +138,7 @@ pub async fn factors(
     headers: HeaderMap,
     Json(body): Json<MemberFactors>,
 ) -> Result<StatusCode> {
-    let cmd = command(&actor, &headers, "price_factor", Some(group), &body)?;
+    let cmd = authenticated_write(&actor, &headers, Some(group), &body)?;
     if !(1..=100).contains(&body.user_ids.len()) {
         return Err(ErrorCode::InvalidInput);
     }
@@ -149,7 +149,7 @@ pub async fn factors(
         .transpose()
         .map_err(|_| ErrorCode::InvalidInput)?;
     pricing
-        .update_factors(cmd, typed_ids(&body.user_ids)?, factor)
+        .update_factors(cmd, group, typed_ids(&body.user_ids)?, factor)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

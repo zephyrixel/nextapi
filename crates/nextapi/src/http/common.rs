@@ -1,6 +1,6 @@
 use super::dto::*;
 use access::Actor;
-use application::write::{Source, WriteIntent, WriteMeta};
+use application::write::{AuthenticatedWrite, WriteMeta};
 pub(crate) use axum::{
     Json,
     extract::{Path, Query, State},
@@ -78,36 +78,13 @@ pub fn session_digest(headers: &HeaderMap) -> Result<Vec<u8>> {
 }
 pub use api::http::session::{Admin, User};
 
-pub fn command(
+pub fn authenticated_write(
     actor: &Actor,
     headers: &HeaderMap,
-    action: &'static str,
     target: Option<i64>,
     body: &impl Serialize,
-) -> Result<WriteIntent> {
-    WriteRequest::console(actor, headers).command(action, target, body)
-}
-
-pub fn invocation_command(
-    i: &gateway::chat::Invocation,
-    headers: &HeaderMap,
-    action: &'static str,
-    target: Option<i64>,
-    body: &impl Serialize,
-) -> Result<WriteIntent> {
-    let mut meta = write_metadata(headers, target, body)?;
-    meta.source = Source::Invocation {
-        grant: i.grant.get(),
-        group: i.group.get(),
-        dedicated: i.dedicated,
-    };
-    Ok(WriteIntent {
-        actor: i.user.get(),
-        revision: i.revision,
-        meta,
-        action,
-        target,
-    })
+) -> Result<AuthenticatedWrite> {
+    WriteRequest::console(actor, headers).authenticated(target, body)
 }
 
 /// The panel and MCP share material construction and command fingerprints.
@@ -189,19 +166,13 @@ impl<'a> WriteRequest<'a> {
         }
     }
 
-    pub fn command(
+    pub fn authenticated(
         self,
-        action: &'static str,
         target: Option<i64>,
         body: &impl Serialize,
-    ) -> Result<WriteIntent> {
+    ) -> Result<AuthenticatedWrite> {
         let actor = self.actor;
-        Ok(WriteIntent::console(
-            actor,
-            self.metadata(target, body)?,
-            action,
-            target,
-        ))
+        Ok(AuthenticatedWrite::new(actor, self.metadata(target, body)?))
     }
 }
 

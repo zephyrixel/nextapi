@@ -20,7 +20,7 @@ pub async fn change_tariff(
     Json(body): Json<Tariff>,
 ) -> Result<Json<String>> {
     let group: core_types::GroupId = typed_id(&group)?;
-    let cmd = command(&actor, &h, "tariff", Some(group.get()), &body)?;
+    let cmd = authenticated_write(&actor, &h, Some(group.get()), &body)?;
     Ok(Json(
         pricing.save_tariff(cmd, group, body).await?.to_string(),
     ))

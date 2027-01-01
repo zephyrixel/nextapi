@@ -87,7 +87,7 @@ async fn account_batch_rechecks_scope_before_applying() -> TestResult {
         .map_err(Error::from)?;
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].account_id, 13);
-    let cmd = WriteIntent::console(&actor, operation("batch", 2), "batch", None);
+    let cmd = AuthenticatedWrite::new(&actor, operation("batch", 2));
     assert!(matches!(
         s.account_batches().schedule(cmd, preview.id, edit()).await,
         Err(Error::Stale)

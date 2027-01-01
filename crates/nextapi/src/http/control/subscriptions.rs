@@ -31,7 +31,7 @@ pub(crate) async fn assign_subscription(
     write: WriteRequest<'_>,
     body: SubscriptionRequest,
 ) -> Result<Reference> {
-    let cmd = write.command("subscribe", None, &body)?;
+    let cmd = write.authenticated(None, &body)?;
     let grant = SubscriptionGrant {
         user: typed_id(&body.user_id)?,
         group: typed_id(&body.group_id)?,
@@ -171,14 +171,9 @@ pub async fn set(
     headers: HeaderMap,
     Json(body): Json<StatusChange>,
 ) -> Result<StatusCode> {
-    let action = if body.revoked {
-        "revoke_subscription"
-    } else {
-        "restore_subscription"
-    };
-    let cmd = command(&actor, &headers, action, Some(plan), &body)?;
+    let cmd = authenticated_write(&actor, &headers, Some(plan), &body)?;
     subscriptions
-        .set_subscription(cmd, id(&body.revision)?, body.revoked)
+        .set_subscription(cmd, plan, id(&body.revision)?, body.revoked)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

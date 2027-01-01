@@ -37,8 +37,8 @@ pub async fn set_policy(
     {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(&actor, &headers, "grok_policy", Some(id), &p)?;
-    grok.set_grok_policy(cmd, p.media, p.team.map(digest), p.free_calls, p.reset)
+    let cmd = authenticated_write(&actor, &headers, Some(id), &p)?;
+    grok.set_grok_policy(cmd, id, p.media, p.team.map(digest), p.free_calls, p.reset)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

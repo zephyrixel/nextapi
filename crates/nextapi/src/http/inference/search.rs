@@ -151,7 +151,7 @@ pub async fn connector(
             .await
             .map_err(|_| ErrorCode::Upstream)?;
     } else if method == axum::http::Method::DELETE {
-        let cmd = command(&actor, &headers, "reset_search", Some(group), &provider)?;
+        let cmd = authenticated_write(&actor, &headers, Some(group), &provider)?;
         search.reset_search(cmd, &provider, group).await?;
     }
     let used = search.search_used(&provider, group).await?;

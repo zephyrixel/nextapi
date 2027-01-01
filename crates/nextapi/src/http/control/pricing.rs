@@ -47,7 +47,7 @@ pub async fn create_price(
     {
         return Err(ErrorCode::Unsatisfied);
     }
-    let cmd = command(&actor, &headers, "create_price", None, &body)?;
+    let cmd = authenticated_write(&actor, &headers, None, &body)?;
     for rate in std::iter::once(&body.price.amount).chain(&body.output_unit_price) {
         if ledger::charge::usd(rate)
             .map_err(|_| ErrorCode::InvalidInput)?

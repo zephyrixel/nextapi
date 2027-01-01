@@ -116,7 +116,7 @@ pub async fn publish(
     Json(body): Json<GuardUpdate>,
 ) -> Result<Json<String>> {
     actor.require("moderation")?;
-    let cmd = command(&actor, &h, "moderation", None, &body)?;
+    let cmd = authenticated_write(&actor, &h, None, &body)?;
     Ok(Json(
         moderation::publish(
             &probe,
@@ -204,7 +204,7 @@ pub async fn action(
     Json(q): Json<ReviewEvents>,
 ) -> Result<Json<String>> {
     actor.require("moderation")?;
-    let cmd = command(&actor, &h, "moderation", None, &q)?;
+    let cmd = authenticated_write(&actor, &h, None, &q)?;
     let review = moderation::review(
         id(&q.group_id)?,
         ids(&q.events)?,

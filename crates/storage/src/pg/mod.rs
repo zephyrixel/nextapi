@@ -108,7 +108,7 @@ pub use telemetry::{PgTelemetry, PgTrafficReports};
 pub use usage::PgUsage;
 pub use voices::PgVoices;
 
-use application::write::{WriteIntent, WriteMeta};
+use application::write::{AuthenticatedWrite, WriteMeta};
 use command::Command;
 pub use command::PgOperationResults;
 

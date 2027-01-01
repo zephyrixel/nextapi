@@ -105,7 +105,7 @@ async fn preview(
     Json(batch): Json<Transfer>,
 ) -> Result<Json<Preview>> {
     validate(&policy, &batch).await?;
-    let cmd = command(&actor, &h, "import_resources", None, &batch)?;
+    let cmd = authenticated_write(&actor, &h, None, &batch)?;
     Ok(Json(
         governance
             .preview_resources(actor.id.try_into()?, cmd.fingerprint(), &batch)
@@ -125,7 +125,7 @@ async fn import(
     Json(input): Json<Apply>,
 ) -> Result<Json<String>> {
     validate(&policy, &input.batch).await?;
-    let cmd = command(&actor, &h, "import_resources", None, &input.batch)?;
+    let cmd = authenticated_write(&actor, &h, None, &input.batch)?;
     Ok(Json(
         governance
             .import_resources(cmd, id(&input.preview_id)?, input.batch)
@@ -153,7 +153,7 @@ async fn shadow(
     {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(&actor, &h, "create_shadow", None, &(parent, &b))?;
+    let cmd = authenticated_write(&actor, &h, None, &(parent, &b))?;
     Ok(Json(
         governance
             .shadow(
@@ -187,8 +187,10 @@ async fn save_policy(
 ) -> Result<StatusCode> {
     providers::oauth::override_headers(&b.headers, i64::MAX, i64::MAX)?;
     ledger::charge::usd(&b.upstream_rate).map_err(|_| ErrorCode::InvalidInput)?;
-    let cmd = command(&actor, &h, "account_policy", Some(account), &b)?;
-    governance.set_account_policy(cmd, revision(&h)?, b).await?;
+    let cmd = authenticated_write(&actor, &h, Some(account), &b)?;
+    governance
+        .set_account_policy(cmd, account, revision(&h)?, b)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn costs(
@@ -211,7 +213,7 @@ async fn sample(
     if !(1..=100).contains(&accounts.len()) {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(&actor, &h, "sample_costs", Some(group), &accounts)?;
+    let cmd = authenticated_write(&actor, &h, Some(group), &accounts)?;
     governance
         .sample_costs(cmd, group, &ids(&accounts)?)
         .await?;
@@ -238,10 +240,11 @@ async fn reconcile(
     if paid.atoms() < 0 {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(&actor, &h, "reconcile_cost", Some(account), &receipt)?;
+    let cmd = authenticated_write(&actor, &h, Some(account), &receipt)?;
     governance
         .reconcile_sample(
             cmd,
+            account,
             typed_id(&receipt.call_id)?,
             &receipt.invoice_line,
             &paid,
@@ -256,7 +259,7 @@ async fn copy(
     h: HeaderMap,
     Json(name): Json<String>,
 ) -> Result<Json<String>> {
-    let cmd = command(&actor, &h, "copy_group", None, &(group, &name))?;
+    let cmd = authenticated_write(&actor, &h, None, &(group, &name))?;
     Ok(Json(
         routing
             .copy_group(
@@ -282,7 +285,7 @@ async fn set_defaults(
     h: HeaderMap,
     Json(b): Json<Defaults>,
 ) -> Result<StatusCode> {
-    let cmd = command(&actor, &h, "routing_defaults", None, &b)?;
+    let cmd = authenticated_write(&actor, &h, None, &b)?;
     routing
         .set_defaults(
             cmd,
@@ -315,7 +318,7 @@ async fn authorizations(
         return Err(ErrorCode::InvalidInput);
     }
     super::factors::sensitive(&verification, actor.id, &h).await?;
-    let cmd = command(&actor, &h, "update_authorizations", None, &b)?;
+    let cmd = authenticated_write(&actor, &h, None, &b)?;
     let mut rows = Vec::with_capacity(b.len());
     let mut seen = BTreeSet::new();
     for r in b {

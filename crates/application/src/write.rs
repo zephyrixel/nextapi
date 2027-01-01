@@ -36,29 +36,19 @@ impl WriteMeta {
     }
 }
 
-/// Authenticated write input for operations whose action is selected by the caller.
-#[derive(Clone)]
-pub struct WriteIntent {
+/// Authenticated subject and idempotency metadata for a write operation.
+pub struct AuthenticatedWrite {
     pub actor: i64,
     pub revision: i64,
     pub meta: WriteMeta,
-    pub action: &'static str,
-    pub target: Option<i64>,
 }
 
-impl WriteIntent {
-    pub fn console(
-        actor: &access::Actor,
-        meta: WriteMeta,
-        action: &'static str,
-        target: Option<i64>,
-    ) -> Self {
+impl AuthenticatedWrite {
+    pub fn new(actor: &access::Actor, meta: WriteMeta) -> Self {
         Self {
             actor: actor.id,
             revision: actor.revision,
             meta,
-            action,
-            target,
         }
     }
 

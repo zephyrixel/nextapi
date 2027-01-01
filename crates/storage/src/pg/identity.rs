@@ -142,11 +142,11 @@ impl PgIdentity {
 
     pub async fn create_key(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         grant: NewGrant,
         digest: &[u8],
     ) -> Result<(i64, bool)> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "create_key", None);
         let mut w = command::begin(&self.ordinary, cmd).await?;
         if w.fresh {
             let r=sqlx::query("INSERT INTO grants(id,user_id,group_id,label,expires_at,digest,address_policy)
@@ -165,11 +165,20 @@ impl PgIdentity {
 
     pub async fn change_key(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
+        grant: i64,
         revision: i64,
         change: GrantChange,
     ) -> Result<i64> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(
+            write,
+            if change.revoke {
+                "revoke_key"
+            } else {
+                "update_key"
+            },
+            Some(grant),
+        );
         let mut w = command::begin(&self.ordinary, cmd).await?;
         if w.fresh {
             let (current, revoked): (i64, bool) = sqlx::query_as(
@@ -211,11 +220,12 @@ pub struct PgDelegations {
 impl PgDelegations {
     pub async fn delegate(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
+        user: i64,
         expected: i64,
         permissions: Permissions,
     ) -> Result<i64> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "delegate", Some(user));
         let Permissions {
             mut scopes,
             mut batch_groups,

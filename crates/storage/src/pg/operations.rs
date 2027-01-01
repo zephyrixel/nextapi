@@ -160,8 +160,8 @@ pub struct PgOperationCommands {
 }
 
 impl PgOperationCommands {
-    pub async fn request_backup(&self, intent: WriteIntent) -> Result<i64> {
-        let cmd = Command::from(intent);
+    pub async fn request_backup(&self, write: AuthenticatedWrite) -> Result<i64> {
+        let cmd = Command::authenticated(write, "backup", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE backup_status SET request_id=$1,requested_at=now(),phase='queued',finished_at=NULL
@@ -173,11 +173,11 @@ impl PgOperationCommands {
 
     pub async fn set_log(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         level: Option<&str>,
         seconds: i32,
     ) -> Result<bool> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, command::OPERATIONS, None);
         if level.is_some() && !(30..=3600).contains(&seconds) {
             return Err(Error::Invalid);
         }
@@ -193,15 +193,15 @@ impl PgOperationCommands {
 
     pub async fn save_template(
         &self,
-        intent: WriteIntent,
-        expected: Option<i64>,
+        write: AuthenticatedWrite,
+        existing: Option<(i64, i64)>,
         name: Option<String>,
         seconds: i32,
     ) -> Result<i64> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "probe_template", existing.map(|(id, _)| id));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
-            match (name, expected) {
+            match (name, existing) {
                 (Some(name), None) => {
                     sqlx::query("INSERT INTO probe_templates(id,name,seconds) VALUES($1,$2,$3)")
                         .bind(w.id)
@@ -210,11 +210,11 @@ impl PgOperationCommands {
                         .execute(&mut *w.tx)
                         .await?;
                 }
-                (Some(name), Some(v)) => {
+                (Some(name), Some((_, v))) => {
                     sqlx::query("UPDATE probe_templates SET name=$2,seconds=$3,revision=revision+1 WHERE id=$1 AND revision=$4 RETURNING id")
                     .bind(w.id).bind(name).bind(seconds).bind(v).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
                 }
-                (None, Some(v)) => {
+                (None, Some((_, v))) => {
                     sqlx::query(
                         "DELETE FROM probe_templates WHERE id=$1 AND revision=$2 AND NOT EXISTS
                     (SELECT FROM accounts WHERE probe_template=$1) RETURNING id",
@@ -233,13 +233,13 @@ impl PgOperationCommands {
 
     pub async fn apply_template(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         template: i64,
         expected: i64,
         accounts: &[i64],
         revisions: &[i64],
     ) -> Result<i64> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "apply_probe_template", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let seconds: i32 = sqlx::query_scalar(
@@ -266,10 +266,20 @@ impl PgOperationCommands {
 
     pub async fn change_report(
         &self,
-        intent: WriteIntent,
+        actor: &access::Actor,
+        meta: WriteMeta,
         preference: Option<Preference>,
     ) -> Result<i64> {
-        let cmd = Command::from(intent);
+        let cmd = Command::by(
+            meta,
+            actor,
+            if preference.is_some() && actor.require("operations").is_err() {
+                "moderation"
+            } else {
+                command::OPERATIONS
+            },
+            None,
+        );
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             if let Some(p) = preference {

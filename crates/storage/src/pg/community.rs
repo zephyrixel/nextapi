@@ -57,8 +57,13 @@ pub struct PgAnnouncements {
 }
 
 impl PgAnnouncements {
-    pub async fn publish(&self, intent: WriteIntent, p: Publication) -> Result<i64> {
-        let cmd = Command::from(intent);
+    pub async fn publish(
+        &self,
+        write: AuthenticatedWrite,
+        announcement: Option<i64>,
+        p: Publication,
+    ) -> Result<i64> {
+        let cmd = Command::authenticated(write, "publish_announcement", announcement);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             if let Some(rev) = p.revision {
@@ -74,8 +79,13 @@ impl PgAnnouncements {
         w.commit().await
     }
 
-    pub async fn withdraw(&self, intent: WriteIntent, rev: i64) -> Result<()> {
-        let cmd = Command::from(intent);
+    pub async fn withdraw(
+        &self,
+        write: AuthenticatedWrite,
+        announcement: i64,
+        rev: i64,
+    ) -> Result<()> {
+        let cmd = Command::authenticated(write, "withdraw_announcement", Some(announcement));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE announcements SET withdrawn_at=now() WHERE id=$1 AND revision=$2 AND withdrawn_at IS NULL RETURNING id")
@@ -116,10 +126,10 @@ pub struct PgVoucherAdmin {
 impl PgVoucherAdmin {
     pub async fn issue_voucher(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         offer: VoucherOffer<'_>,
     ) -> Result<(i64, bool)> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "issue_voucher", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query(
@@ -140,8 +150,8 @@ impl PgVoucherAdmin {
         Ok((w.commit().await?, fresh))
     }
 
-    pub async fn revoke_voucher(&self, intent: WriteIntent) -> Result<()> {
-        let cmd = Command::from(intent);
+    pub async fn revoke_voucher(&self, write: AuthenticatedWrite, voucher: i64) -> Result<()> {
+        let cmd = Command::authenticated(write, "revoke_voucher", Some(voucher));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query(
@@ -159,11 +169,11 @@ impl PgVoucherAdmin {
 
     pub async fn edit_vouchers(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         keys: Vec<i64>,
         expires: Option<Time>,
     ) -> Result<()> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "edit_vouchers", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let n=sqlx::query("WITH selected AS (
@@ -189,8 +199,8 @@ pub struct PgRedemptions {
 }
 
 impl PgRedemptions {
-    pub async fn redeem(&self, intent: WriteIntent, digest: &[u8]) -> Result<i64> {
-        let cmd = Command::from(intent);
+    pub async fn redeem(&self, write: AuthenticatedWrite, digest: &[u8]) -> Result<i64> {
+        let cmd = Command::authenticated(write, "redeem_voucher", None);
         let mut w = command::begin(&self.ordinary, cmd).await?;
         if w.fresh {
             let owner = w.command.actor;

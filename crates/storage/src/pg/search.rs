@@ -45,11 +45,11 @@ impl PgSearch {
     }
     pub async fn reset_search(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         provider: &str,
         group: i64,
     ) -> Result<i64> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "reset_search", Some(group));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE search_limits SET generation=generation+1 WHERE provider=$1 AND group_id=$2")

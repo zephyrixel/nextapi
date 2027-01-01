@@ -29,7 +29,7 @@ pub async fn rebuild(
     Path(owner): Path<i64>,
     headers: HeaderMap,
 ) -> Result<Json<Reference>> {
-    let cmd = command(&actor, &headers, "rebuild", None, &owner)?;
+    let cmd = authenticated_write(&actor, &headers, None, &owner)?;
     let result = repairs.rebuild(cmd, owner).await?;
     Ok(Json(Reference {
         id: result.to_string(),
@@ -46,7 +46,7 @@ pub async fn archive(
     Query(q): Query<Until>,
     headers: HeaderMap,
 ) -> Result<Json<Reference>> {
-    let cmd = command(&actor, &headers, "archive", None, &q.until)?;
+    let cmd = authenticated_write(&actor, &headers, None, &q.until)?;
     let result = repairs.archive(cmd, instant(&q.until)?).await?;
     Ok(Json(Reference {
         id: result.to_string(),
@@ -108,7 +108,7 @@ pub async fn rebuild_window(
     Path(window): Path<i64>,
     headers: HeaderMap,
 ) -> Result<Json<Reference>> {
-    let cmd = command(&actor, &headers, "rebuild_window", None, &window)?;
+    let cmd = authenticated_write(&actor, &headers, None, &window)?;
     let id = repairs.rebuild_window(cmd, window).await?;
     Ok(Json(Reference {
         id: id.to_string(),
@@ -125,13 +125,7 @@ pub async fn reset_account_limit(
     headers: HeaderMap,
     Path((account, previous)): Path<(i64, i64)>,
 ) -> Result<Json<Reference>> {
-    let cmd = command(
-        &actor,
-        &headers,
-        "reset_account_limit",
-        None,
-        &(account, previous),
-    )?;
+    let cmd = authenticated_write(&actor, &headers, None, &(account, previous))?;
     let next = limits
         .reset_account_limit(
             cmd,
@@ -154,7 +148,7 @@ pub async fn create_limit(
     headers: HeaderMap,
     Json(body): Json<HardLimit>,
 ) -> Result<(StatusCode, Json<Reference>)> {
-    let cmd = command(&actor, &headers, "create_limit", None, &body)?;
+    let cmd = authenticated_write(&actor, &headers, None, &body)?;
     let scope = match body.scope_kind.as_str() {
         "invocation" => LimitScope::Invocation(typed_id(&body.scope_id)?),
         "account" => LimitScope::Account(typed_id(&body.scope_id)?),

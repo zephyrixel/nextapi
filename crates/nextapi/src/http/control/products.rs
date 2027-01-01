@@ -26,7 +26,7 @@ pub async fn publish(
     h: HeaderMap,
     Json(body): Json<ProductChange>,
 ) -> Result<StatusCode> {
-    let cmd = command(&actor, &h, "publish_product", None, &body)?;
+    let cmd = authenticated_write(&actor, &h, None, &body)?;
     let rail = integrations
         .as_ref()
         .and_then(|c| {

@@ -156,7 +156,7 @@ pub async fn save(
     headers: HeaderMap,
     Json(body): Json<MailTemplate>,
 ) -> Result<StatusCode> {
-    let cmd = command(&actor, &headers, "save_template", None, &body)?;
+    let cmd = authenticated_write(&actor, &headers, None, &body)?;
     defaults(&body.event, &body.locale)?;
     body.render(&origin, "")?;
     templates
@@ -196,10 +196,9 @@ pub async fn restore(
         .ok()
         .filter(|revision| *revision >= 0)
         .ok_or(ErrorCode::InvalidInput)?;
-    let cmd = command(
+    let cmd = authenticated_write(
         &actor,
         &headers,
-        "restore_template",
         None,
         &(event.as_str(), locale.as_str(), expected),
     )?;

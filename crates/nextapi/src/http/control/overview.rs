@@ -45,8 +45,10 @@ pub(crate) async fn set_member_status(
     body: UserStatus,
 ) -> Result<()> {
     let expected = write.revision()?;
-    let cmd = write.command("user_status", Some(user), &body)?;
-    members.set_enabled(cmd, expected, body.enabled).await?;
+    let cmd = write.authenticated(Some(user), &body)?;
+    members
+        .set_enabled(cmd, user, expected, body.enabled)
+        .await?;
     Ok(())
 }
 
@@ -60,14 +62,19 @@ pub async fn set_rpm(
     headers: HeaderMap,
     Json(body): Json<RateChange>,
 ) -> Result<StatusCode> {
-    let cmd = command(&actor, &headers, "group_rpm", Some(user), &(group, &body))?;
+    let cmd = authenticated_write(&actor, &headers, Some(user), &(group, &body))?;
     let rpm = match body {
         RateChange::Set { rpm } if (0..=1_000_000).contains(&rpm) => Some(rpm),
         RateChange::Clear => None,
         _ => return Err(ErrorCode::InvalidInput),
     };
     members
-        .change_rpm(cmd, group.try_into().map_err(|_| ErrorCode::NotFound)?, rpm)
+        .change_rpm(
+            cmd,
+            user,
+            group.try_into().map_err(|_| ErrorCode::NotFound)?,
+            rpm,
+        )
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

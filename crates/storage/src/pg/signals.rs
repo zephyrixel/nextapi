@@ -225,11 +225,12 @@ pub struct PgSignals {
 }
 
 impl PgSignals {
-    pub async fn set_rule(&self, intent: WriteIntent, rule: Rule) -> Result<i64> {
-        let cmd = Command::from(intent);
+    pub async fn set_rule(&self, write: AuthenticatedWrite, rule: Rule) -> Result<i64> {
+        let target = Some(rule.id).filter(|id| *id != 0);
+        let cmd = Command::authenticated(write, "alert_rule", target);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
-            if w.command.target.is_some() {
+            if target.is_some() {
                 sqlx::query(
                     "UPDATE alert_rules SET threshold=$3,muted_until=$4,revision=revision+1
                     WHERE id=$1 AND group_id=$2 AND revision=$5 AND enabled RETURNING id",
@@ -250,25 +251,44 @@ impl PgSignals {
         w.commit().await
     }
 
-    pub async fn acknowledge(&self, intent: WriteIntent) -> Result<()> {
-        let cmd = Command::from(intent);
+    pub async fn acknowledge(
+        &self,
+        write: AuthenticatedWrite,
+        subject: i64,
+        action: AlertAction,
+    ) -> Result<()> {
+        let (action, sql) = action.command();
+        let cmd = Command::authenticated(write, action, Some(subject));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
-            let sql = match w.command.action {
-                "resolve_alert" => {
-                    "UPDATE alert_events SET resolved_at=coalesce(resolved_at,now()) WHERE id=$1 RETURNING id"
-                }
-                "resolve_error" => {
-                    "UPDATE gateway_errors SET resolved_at=coalesce(resolved_at,now()) WHERE call_id=$1 RETURNING call_id"
-                }
-                "delete_rule" => {
-                    "UPDATE alert_rules SET enabled=false,revision=revision+1 WHERE id=$1 RETURNING id"
-                }
-                _ => return Err(Error::Invalid),
-            };
             sqlx::query(sql).bind(w.id).fetch_one(&mut *w.tx).await?;
         }
         w.commit().await?;
         Ok(())
+    }
+}
+
+pub enum AlertAction {
+    ResolveAlert,
+    ResolveError,
+    DeleteRule,
+}
+
+impl AlertAction {
+    fn command(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::ResolveAlert => (
+                "resolve_alert",
+                "UPDATE alert_events SET resolved_at=coalesce(resolved_at,now()) WHERE id=$1 RETURNING id",
+            ),
+            Self::ResolveError => (
+                "resolve_error",
+                "UPDATE gateway_errors SET resolved_at=coalesce(resolved_at,now()) WHERE call_id=$1 RETURNING call_id",
+            ),
+            Self::DeleteRule => (
+                "delete_rule",
+                "UPDATE alert_rules SET enabled=false,revision=revision+1 WHERE id=$1 RETURNING id",
+            ),
+        }
     }
 }

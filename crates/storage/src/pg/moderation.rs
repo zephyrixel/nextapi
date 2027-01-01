@@ -132,13 +132,13 @@ impl PgModeration {
     }
     pub async fn publish_guard(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         group: i64,
         p: ModerationPolicy,
         excluded: Vec<i64>,
         words: Option<Vec<u8>>,
     ) -> Result<i64> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, command::MODERATION, None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT id FROM groups WHERE id=$1 FOR UPDATE")
@@ -225,8 +225,8 @@ impl PgModeration {
             AND (cardinality($5::bigint[])=0 OR id=ANY($5)) AND expires_at>now() ORDER BY e.id DESC LIMIT 100")
           .bind(q.group).bind(q.user).bind(q.outcome).bind(q.before).bind(q.ids).fetch_all(&self.ordinary).await?)
     }
-    pub async fn moderate_action(&self, intent: WriteIntent, review: Review) -> Result<i64> {
-        let cmd = Command::from(intent);
+    pub async fn moderate_action(&self, write: AuthenticatedWrite, review: Review) -> Result<i64> {
+        let cmd = Command::authenticated(write, command::MODERATION, None);
         let Review {
             group,
             events,

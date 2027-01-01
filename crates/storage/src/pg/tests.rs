@@ -53,6 +53,55 @@ fn operation(key: &str, value: u8) -> WriteMeta {
 
 #[tokio::test]
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
+async fn write_operations_bind_their_own_permission_and_replay_namespace() -> TestResult {
+    let storage = setup("operation_scope").await?;
+    let identity = storage.identity();
+    let member = identity.login("member").await?;
+    sqlx::query("UPDATE users SET scopes=ARRAY['moderation'] WHERE id=$1")
+        .bind(member.id)
+        .execute(&storage.admission().ordinary)
+        .await?;
+    let actor = identity
+        .issue(member.id, member.revision, b"operation-scope", None, None)
+        .await?;
+    let commands = storage.operation_commands();
+    let results = storage.operation_results();
+    let metadata = || operation("same-key", 1);
+    let preference = || operations::Preference {
+        enabled: false,
+        hour_utc: 0,
+    };
+
+    let saved = commands
+        .change_report(&actor, metadata(), Some(preference()))
+        .await?;
+    assert_eq!(
+        commands
+            .change_report(&actor, metadata(), Some(preference()))
+            .await?,
+        saved
+    );
+    assert_eq!(
+        results
+            .operation(member.id.try_into()?, "moderation", "same-key")
+            .await?,
+        saved
+    );
+    assert!(matches!(
+        commands
+            .request_backup(AuthenticatedWrite::new(&actor, metadata()))
+            .await,
+        Err(Error::Stale)
+    ));
+    assert!(matches!(
+        results.replay_test_report(&actor, metadata()).await,
+        Err(Error::Stale)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn session_and_adjustment_authority() -> TestResult {
     let storage = setup("authority").await?;
     let admission = storage.admission();
@@ -102,11 +151,8 @@ async fn session_and_adjustment_authority() -> TestResult {
         adjustments.adjust(operation("credit", 2), different).await,
         Err(Error::Conflict)
     ));
-    let command = WriteIntent::console(&actor, operation("credit", 1), "adjust", None);
-    assert_eq!(
-        operation_results.replay_admin(&command).await?,
-        Some(id.get())
-    );
+    let replay = || Command::by(operation("credit", 1), &actor, "adjust", None);
+    assert_eq!(operation_results.replay(replay()).await?, Some(id.get()));
     assert!(matches!(
         operation_results
             .operation(member.id.try_into()?, "adjust", "credit")
@@ -126,7 +172,7 @@ async fn session_and_adjustment_authority() -> TestResult {
     ));
     assert!(matches!(credit().await, Err(Error::Stale)));
     assert!(matches!(
-        operation_results.replay_admin(&command).await,
+        operation_results.replay(replay()).await,
         Err(Error::Stale)
     ));
     let grant = identity::NewGrant {
@@ -136,14 +182,14 @@ async fn session_and_adjustment_authority() -> TestResult {
         quota: None,
         address_policy: vec![],
     };
-    let cmd = |action| WriteIntent::console(&actor, operation("stale", 3), action, None);
+    let cmd = || AuthenticatedWrite::new(&actor, operation("stale", 3));
     assert!(matches!(
-        identity.create_key(cmd("create_key"), grant, b"old").await,
+        identity.create_key(cmd(), grant, b"old").await,
         Err(Error::Stale)
     ));
     assert!(matches!(
         payouts
-            .cash_out(cmd("cash_out"), usd("1")?, affiliates::Destination::Wallet)
+            .cash_out(cmd(), usd("1")?, affiliates::Destination::Wallet)
             .await,
         Err(Error::Stale)
     ));
@@ -199,12 +245,10 @@ async fn subscription_replay_keeps_the_original_plan() -> TestResult {
     .await?;
     let daily = usd("2")?;
     let grant = async |actor: &accounts::Login, key: &str, days: u8| {
-        let command = WriteIntent {
+        let command = AuthenticatedWrite {
             actor: actor.id,
             revision: actor.revision,
             meta: operation(key, days),
-            action: "subscribe",
-            target: None,
         };
         let plan = entitlements::SubscriptionGrant {
             user,

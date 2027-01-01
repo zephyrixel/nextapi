@@ -271,8 +271,12 @@ pub struct PgCatalogAdmin {
 }
 
 impl PgCatalogAdmin {
-    pub async fn create_group(&self, intent: WriteIntent, group: NewGroup) -> Result<GroupId> {
-        let cmd = Command::from(intent);
+    pub async fn create_group(
+        &self,
+        write: AuthenticatedWrite,
+        group: NewGroup,
+    ) -> Result<GroupId> {
+        let cmd = Command::authenticated(write, "create_group", None);
         let NewGroup {
             name,
             platform,
@@ -313,11 +317,14 @@ impl PgCatalogAdmin {
 
     pub async fn save_account(
         &self,
-        intent: WriteIntent,
-        revision: Option<i64>,
+        write: AuthenticatedWrite,
+        existing: Option<(i64, i64)>,
         change: Change,
     ) -> Result<AccountId> {
-        let cmd = Command::from(intent);
+        let cmd = match existing {
+            Some((account, _)) => Command::authenticated(write, "update_account", Some(account)),
+            None => Command::authenticated(write, "create_account", None),
+        };
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let id = w.id;
@@ -326,7 +333,7 @@ impl PgCatalogAdmin {
             let groups = change
                 .groups
                 .map(|ids| ids.into_iter().map(GroupId::get).collect::<Vec<_>>());
-            if let Some(rev) = revision {
+            if let Some((_, rev)) = existing {
                 // Serialize edits before enumerating both old and new groups.
                 let current: i64 = sqlx::query_scalar(
                     "SELECT revision FROM accounts WHERE id=$1 AND ($2 OR parent_id IS NULL) FOR NO KEY UPDATE",
@@ -342,7 +349,7 @@ impl PgCatalogAdmin {
                 ORDER BY id FOR NO KEY UPDATE").bind(id).bind(&groups).fetch_all(&mut *tx).await?;
             sqlx::query("UPDATE groups SET revision=revision+1 WHERE id IN(SELECT group_id FROM account_groups WHERE account_id=$1) OR id=ANY($2)")
                 .bind(id).bind(&groups).execute(&mut *tx).await?;
-            if revision.is_some() {
+            if existing.is_some() {
                 sqlx::query("UPDATE accounts SET name=coalesce($2,name),enabled=coalesce($3,enabled),cost_multiplier=coalesce($4,cost_multiplier),revision=revision+1 WHERE id=$1")
                     .bind(id).bind(change.name).bind(change.enabled).bind(cost).execute(&mut *tx).await?;
                 if let Some(limit) = change.capacity {
@@ -394,10 +401,10 @@ pub struct PgPricing {
 impl PgPricing {
     pub async fn add_price(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         price: Price,
     ) -> Result<core_types::PriceId> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "create_price", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let steps: Vec<PriceStepRow> = price

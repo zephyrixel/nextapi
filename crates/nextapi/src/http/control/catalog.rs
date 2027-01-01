@@ -177,7 +177,7 @@ pub(crate) async fn add_group(
     {
         return Err(ErrorCode::Unsatisfied);
     }
-    let cmd = write.command("create_group", None, &body)?;
+    let cmd = write.authenticated(None, &body)?;
     let id = admin
         .create_group(
             cmd,
@@ -270,7 +270,7 @@ pub async fn create_account(
     {
         return Err(ErrorCode::Unsatisfied);
     }
-    let cmd = command(&actor, &headers, "create_account", None, &body)?;
+    let cmd = authenticated_write(&actor, &headers, None, &body)?;
     let change = Change {
         direct: body.access_mode == "direct",
         platform: Some(body.platform),
@@ -331,7 +331,7 @@ pub(crate) async fn edit_account(
         return Err(ErrorCode::Unsatisfied);
     }
     let expected = write.revision()?;
-    let cmd = write.command("update_account", Some(id), &body)?;
+    let cmd = write.authenticated(Some(id), &body)?;
     let change = Change {
         direct: false,
         platform: None,
@@ -345,7 +345,9 @@ pub(crate) async fn edit_account(
             .map(multiplier)
             .transpose()?,
     };
-    let account = admin.save_account(cmd, Some(expected), change).await?;
+    let account = admin
+        .save_account(cmd, Some((id, expected)), change)
+        .await?;
     let view = account_view(catalog, account).await?;
     waiting.wake(account.get()).await;
     Ok(view)
@@ -425,7 +427,7 @@ pub async fn change_accounts(
     if actor.revision != rev {
         return Err(ErrorCode::RevisionMismatch);
     }
-    let cmd = command(&actor, &headers, "batch", None, &body)?;
+    let cmd = authenticated_write(&actor, &headers, None, &body)?;
     let batch = batches
         .schedule(cmd, id(&body.snapshot)?, scheduling(body.changes)?)
         .await?;

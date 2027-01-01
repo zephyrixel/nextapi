@@ -211,8 +211,8 @@ pub async fn disable(
     Path(key): Path<i64>,
     h: HeaderMap,
 ) -> Result<StatusCode> {
-    let cmd = command(&actor, &h, "remove_alert", Some(key), &())?;
-    policy.disable_rule(cmd, revision(&h)?).await?;
+    let cmd = authenticated_write(&actor, &h, Some(key), &())?;
+    policy.disable_rule(cmd, key, revision(&h)?).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[utoipa::path(put,path="/api/v2/admin/error-visibility",operation_id="showFailures",request_body=bool,
@@ -223,7 +223,7 @@ pub async fn visibility(
     h: HeaderMap,
     Json(show): Json<bool>,
 ) -> Result<StatusCode> {
-    let cmd = command(&actor, &h, "error_visibility", None, &show)?;
+    let cmd = authenticated_write(&actor, &h, None, &show)?;
     policy.show_failures(cmd, show).await?;
     Ok(StatusCode::NO_CONTENT)
 }

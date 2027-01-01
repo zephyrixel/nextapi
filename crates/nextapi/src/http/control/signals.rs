@@ -241,7 +241,7 @@ pub async fn set(
         return Err(ErrorCode::InvalidInput);
     }
     let target = rule.id.as_deref().map(id).transpose()?;
-    let cmd = command(&actor, &headers, "alert_rule", target, &rule)?;
+    let cmd = authenticated_write(&actor, &headers, target, &rule)?;
     signals
         .set_rule(
             cmd,
@@ -278,13 +278,14 @@ pub async fn acknowledge(
     headers: HeaderMap,
     Json(action): Json<AlertAction>,
 ) -> Result<StatusCode> {
-    let kind = match action {
-        AlertAction::ResolveAlert => "resolve_alert",
-        AlertAction::ResolveError => "resolve_error",
-        AlertAction::DeleteRule => "delete_rule",
+    let cmd = authenticated_write(&actor, &headers, Some(target), &action)?;
+    use storage::pg::signals::AlertAction as Change;
+    let change = match action {
+        AlertAction::ResolveAlert => Change::ResolveAlert,
+        AlertAction::ResolveError => Change::ResolveError,
+        AlertAction::DeleteRule => Change::DeleteRule,
     };
-    let cmd = command(&actor, &headers, kind, Some(target), &action)?;
-    signals.acknowledge(cmd).await?;
+    signals.acknowledge(cmd, target, change).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

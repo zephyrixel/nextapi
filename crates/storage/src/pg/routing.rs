@@ -69,12 +69,12 @@ pub struct PgRoutingAdmin {
 impl PgRoutingAdmin {
     pub async fn set_defaults(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         revision: i64,
         group: Option<GroupId>,
         fallback: Option<String>,
     ) -> Result<i64> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "routing_defaults", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT revision FROM routing_defaults WHERE revision=$1 FOR UPDATE")
@@ -146,12 +146,12 @@ impl PgRoutingAdmin {
 
     pub async fn copy_group(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         source: GroupId,
         revision: i64,
         name: &str,
     ) -> Result<GroupId> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "copy_group", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             // No memberships, grants, prices or upstream accounts follow a copy.

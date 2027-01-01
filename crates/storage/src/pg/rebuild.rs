@@ -54,8 +54,8 @@ pub struct PgRebuild {
 impl PgRebuild {
     /// A projection update never emits a new money entry. Take the source
     /// mutex before reading the view so that a concurrent C cannot be lost.
-    pub async fn rebuild(&self, intent: WriteIntent, user: i64) -> Result<i64> {
-        let cmd = Command::from(intent);
+    pub async fn rebuild(&self, write: AuthenticatedWrite, user: i64) -> Result<i64> {
+        let cmd = Command::authenticated(write, "rebuild", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT owner_id FROM wallets WHERE owner_id=$1 FOR UPDATE")
@@ -76,8 +76,8 @@ impl PgRebuild {
         w.commit().await
     }
 
-    pub async fn archive(&self, intent: WriteIntent, until: Time) -> Result<i64> {
-        let cmd = Command::from(intent);
+    pub async fn archive(&self, write: AuthenticatedWrite, until: Time) -> Result<i64> {
+        let cmd = Command::authenticated(write, "archive", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query(
@@ -91,8 +91,8 @@ impl PgRebuild {
         w.commit().await
     }
 
-    pub async fn rebuild_window(&self, intent: WriteIntent, window: i64) -> Result<i64> {
-        let cmd = Command::from(intent);
+    pub async fn rebuild_window(&self, write: AuthenticatedWrite, window: i64) -> Result<i64> {
+        let cmd = Command::authenticated(write, "rebuild_window", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT id FROM quota_windows WHERE id=$1 FOR UPDATE")

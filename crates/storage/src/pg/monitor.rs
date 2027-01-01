@@ -90,8 +90,8 @@ impl PgAccountReports {
 }
 
 impl PgGovernance {
-    pub async fn set_policy(&self, intent: WriteIntent, policy: Policy<'_>) -> Result<()> {
-        let cmd = Command::from(intent);
+    pub async fn set_policy(&self, write: AuthenticatedWrite, policy: Policy<'_>) -> Result<()> {
+        let cmd = Command::authenticated(write, command::ACCOUNT_POLICY, None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             if let Some(name) = policy.proxy.filter(|n| n.starts_with('@')) {
@@ -127,11 +127,12 @@ impl PgGovernance {
 
     pub async fn sync_models(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
+        account: i64,
         models: Vec<String>,
         sampled: Time,
     ) -> Result<()> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "sync_models", Some(account));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let (proposed, sampled_at, fresh, healthy, idle): (

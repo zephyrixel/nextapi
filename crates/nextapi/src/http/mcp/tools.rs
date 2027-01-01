@@ -176,15 +176,15 @@ pub(super) fn dispatcher(
                             .map(|v| text(input(v.clone())?))
                             .transpose()?;
                         let sort = args.get("sort_order").cloned().map(input).transpose()?;
-                        let cmd = write.command("edit_group", target, &args)?;
+                        let cmd = write.authenticated(target, &args)?;
                         management
-                            .edit_group(cmd, expected()?, name, sort)
+                            .edit_group(cmd, resource()?, expected()?, name, sort)
                             .await?;
                         Ok(json!({"id":resource()?.to_string()}))
                     }
                     AdminDeleteGroup => {
-                        let cmd = write.command("delete_group", target, &())?;
-                        management.delete_group(cmd, expected()?).await?;
+                        let cmd = write.authenticated(target, &())?;
+                        management.delete_group(cmd, resource()?, expected()?).await?;
                         Ok(json!({}))
                     }
                     AdminListAccounts => output(catalog::account_page(&catalog).await?),
@@ -203,8 +203,8 @@ pub(super) fn dispatcher(
                         .await?,
                     ),
                     AdminClearAccountError => {
-                        let cmd = write.command("clear_account_error", target, &())?;
-                        management.clear_transient(cmd, expected()?).await?;
+                        let cmd = write.authenticated(target, &())?;
+                        management.clear_transient(cmd, resource()?, expected()?).await?;
                         Ok(json!({}))
                     }
                     AdminListUsage => output(
@@ -235,16 +235,16 @@ pub(super) fn dispatcher(
                     ),
                     AdminExtendSubscription => {
                         let days = input(args["days"].clone())?;
-                        let cmd = write.command("extend_subscription", target, &days)?;
+                        let cmd = write.authenticated(target, &days)?;
                         subscriptions
-                            .extend_subscription(cmd, expected()?, days)
+                            .extend_subscription(cmd, resource()?, expected()?, days)
                             .await?;
                         Ok(json!({}))
                     }
                     AdminRevokeSubscription => {
-                        let cmd = write.command("revoke_subscription", target, &true)?;
+                        let cmd = write.authenticated(target, &true)?;
                         subscriptions
-                            .set_subscription(cmd, expected()?, true)
+                            .set_subscription(cmd, resource()?, expected()?, true)
                             .await?;
                         Ok(json!({}))
                     }

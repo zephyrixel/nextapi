@@ -108,8 +108,8 @@ pub async fn redeem(
     if !body.confirm || body.ticket.len() != 64 {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(&actor, &headers, "redeem_reset", None, &(account, &body))?;
-    if let Some(id) = operation_results.replay_admin(&cmd).await? {
+    let cmd = authenticated_write(&actor, &headers, None, &(account, &body))?;
+    if let Some(id) = operation_results.replay_reset(&cmd).await? {
         return Ok(Json(ResetResult {
             outcome: offers.resets.reset_outcome(id).await?,
         }));

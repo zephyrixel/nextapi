@@ -28,11 +28,11 @@ impl PgResets {
 
     pub async fn claim_reset(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
         auth: &oauth::Authorization,
         ticket: &str,
     ) -> Result<(i64, bool)> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, command::REDEEM_RESET, None);
         let mut write = command::begin_admin(&self.ordinary, cmd).await?;
         let fresh = write.fresh;
         if fresh {

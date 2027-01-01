@@ -145,7 +145,7 @@ pub async fn save(
 ) -> Result<StatusCode> {
     policy.configured()?;
     let key = input.id.as_deref().map(id).transpose()?;
-    let cmd = command(&actor, &h, "save_proxy", key, &input)?;
+    let cmd = authenticated_write(&actor, &h, key, &input)?;
     if key.is_some() != input.revision.is_some()
         || !input.name.starts_with('@')
         || !(2..=40).contains(&input.name.len())
@@ -181,8 +181,8 @@ pub async fn remove(
     h: HeaderMap,
     Path(key): Path<i64>,
 ) -> Result<StatusCode> {
-    let cmd = command(&actor, &h, "remove_proxy", Some(key), &())?;
-    proxies.delete_proxy(cmd, revision(&h)?).await?;
+    let cmd = authenticated_write(&actor, &h, Some(key), &())?;
+    proxies.delete_proxy(cmd, key, revision(&h)?).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[utoipa::path(post,path="/api/v2/admin/accounts/{id}/clear-limit",operation_id="clearModelLimit",request_body=String,
@@ -194,7 +194,7 @@ pub async fn clear(
     Path(key): Path<i64>,
     Json(model): Json<String>,
 ) -> Result<StatusCode> {
-    let cmd = command(&actor, &h, "clear_limit", Some(key), &model)?;
-    proxies.clear_limit(cmd, text(model)?).await?;
+    let cmd = authenticated_write(&actor, &h, Some(key), &model)?;
+    proxies.clear_limit(cmd, key, text(model)?).await?;
     Ok(StatusCode::NO_CONTENT)
 }

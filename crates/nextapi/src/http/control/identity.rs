@@ -240,7 +240,7 @@ pub(crate) async fn issue_key(
     body: KeyCreate,
 ) -> Result<KeyCreated> {
     let actor = write.actor;
-    let cmd = write.command("create_key", None, &body)?;
+    let cmd = write.authenticated(None, &body)?;
     let group = if body.group_ids.is_empty() {
         routing.default_group(actor.id).await?
     } else {
@@ -316,7 +316,7 @@ pub(crate) async fn edit_key(
 ) -> Result<KeyView> {
     let actor = write.actor;
     let expected = write.revision()?;
-    let cmd = write.command("update_key", Some(id), &body)?;
+    let cmd = write.authenticated(Some(id), &body)?;
     let group = body
         .group_ids
         .as_ref()
@@ -341,7 +341,7 @@ pub(crate) async fn edit_key(
         expiry,
         revoke: false,
     };
-    identity.change_key(cmd, expected, change).await?;
+    identity.change_key(cmd, id, expected, change).await?;
     let key = read(identity, actor.id, id).await?;
     Ok(key)
 }
@@ -373,7 +373,7 @@ pub(crate) async fn remove_key(
     id: i64,
 ) -> Result<()> {
     let expected = write.revision()?;
-    let cmd = write.command("revoke_key", Some(id), &())?;
+    let cmd = write.authenticated(Some(id), &())?;
     let change = GrantChange {
         address_policy: None,
         label: None,
@@ -383,7 +383,7 @@ pub(crate) async fn remove_key(
         quota: None,
         revoke: true,
     };
-    identity.change_key(cmd, expected, change).await?;
+    identity.change_key(cmd, id, expected, change).await?;
     Ok(())
 }
 
@@ -516,10 +516,11 @@ pub async fn set_permissions(
 ) -> Result<Json<Reference>> {
     let expected = revision(&headers)?;
     let next = expected.checked_add(1).ok_or(ErrorCode::InvalidInput)?;
-    let cmd = command(&actor, &headers, "delegate", Some(id), &(id, &body))?;
+    let cmd = authenticated_write(&actor, &headers, Some(id), &(id, &body))?;
     delegations
         .delegate(
             cmd,
+            id,
             expected,
             Permissions {
                 scopes: body.actions,

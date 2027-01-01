@@ -125,8 +125,8 @@ impl PgPayments {
             .fetch_all(&self.ordinary)
             .await?)
     }
-    pub async fn publish_product(&self, intent: WriteIntent, p: Publication) -> Result<()> {
-        let cmd = Command::from(intent);
+    pub async fn publish_product(&self, write: AuthenticatedWrite, p: Publication) -> Result<()> {
+        let cmd = Command::authenticated(write, "publish_product", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT 1 FROM simulated_instances WHERE method=$1 FOR UPDATE")

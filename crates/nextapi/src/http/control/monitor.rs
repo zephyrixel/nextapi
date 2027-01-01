@@ -144,7 +144,7 @@ pub async fn policy(
     {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(&actor, &headers, "set_account_policy", None, &body)?;
+    let cmd = authenticated_write(&actor, &headers, None, &body)?;
     let accounts = body
         .accounts
         .iter()
@@ -153,7 +153,7 @@ pub async fn policy(
     // '*' selects a concrete transport once. set_policy rechecks revisions
     // and the complete membership of every target before committing.
     let proxy_name = if body.proxy.as_deref() == Some("*") {
-        if results.replay_admin(&cmd).await?.is_some() {
+        if results.replay_account_policy(&cmd).await?.is_some() {
             return Ok(StatusCode::NO_CONTENT);
         }
         let groups = inventory.proxy_groups(&accounts).await?;
@@ -220,9 +220,9 @@ pub async fn sync(
     headers: HeaderMap,
     Json(body): Json<ModelSync>,
 ) -> Result<StatusCode> {
-    let cmd = command(&actor, &headers, "sync_models", Some(account), &body)?;
+    let cmd = authenticated_write(&actor, &headers, Some(account), &body)?;
     governance
-        .sync_models(cmd, body.models, instant(&body.sampled)?)
+        .sync_models(cmd, account, body.models, instant(&body.sampled)?)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

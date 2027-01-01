@@ -1,31 +1,32 @@
 use super::{Error, Result, Tx, identity::delegation};
-use application::write::{Source, WriteIntent, WriteMeta};
+use application::write::{AuthenticatedWrite, Source, WriteMeta};
 use core_types::UserId;
 use sqlx::PgPool;
+
+pub(super) const MODERATION: &str = "moderation";
+pub(super) const ACCOUNT_POLICY: &str = "set_account_policy";
+pub(super) const REDEEM_RESET: &str = "redeem_reset";
+pub(super) const OPERATIONS: &str = "operations";
 
 pub(super) struct Command {
     pub(super) actor: i64,
     pub(super) revision: i64,
     source: Source,
-    pub(super) action: &'static str,
+    action: &'static str,
     operation: String,
     pub(super) digest: Vec<u8>,
-    pub(super) target: Option<i64>,
-}
-
-impl From<WriteIntent> for Command {
-    fn from(intent: WriteIntent) -> Self {
-        Self::new(
-            intent.meta,
-            intent.actor,
-            intent.revision,
-            intent.action,
-            intent.target,
-        )
-    }
+    target: Option<i64>,
 }
 
 impl Command {
+    pub(super) fn authenticated(
+        write: AuthenticatedWrite,
+        action: &'static str,
+        target: Option<i64>,
+    ) -> Self {
+        Self::new(write.meta, write.actor, write.revision, action, target)
+    }
+
     pub(super) fn by(
         meta: WriteMeta,
         actor: &access::Actor,
@@ -147,8 +148,43 @@ impl PgOperationResults {
             .bind(actor.get()).bind(operation).bind(identifier).fetch_one(&self.ordinary).await?)
     }
 
-    pub async fn replay_admin(&self, intent: &WriteIntent) -> Result<Option<i64>> {
-        let command = Command::from(intent.clone());
+    pub async fn replay_moderation(&self, write: &AuthenticatedWrite) -> Result<Option<i64>> {
+        self.replay_admin(write, MODERATION).await
+    }
+
+    pub async fn replay_account_policy(&self, write: &AuthenticatedWrite) -> Result<Option<i64>> {
+        self.replay_admin(write, ACCOUNT_POLICY).await
+    }
+
+    pub async fn replay_reset(&self, write: &AuthenticatedWrite) -> Result<Option<i64>> {
+        self.replay_admin(write, REDEEM_RESET).await
+    }
+
+    pub async fn replay_test_report(
+        &self,
+        actor: &access::Actor,
+        meta: WriteMeta,
+    ) -> Result<Option<i64>> {
+        self.replay(Command::by(meta, actor, OPERATIONS, None))
+            .await
+    }
+
+    async fn replay_admin(
+        &self,
+        write: &AuthenticatedWrite,
+        action: &'static str,
+    ) -> Result<Option<i64>> {
+        self.replay(Command::new(
+            write.meta.clone(),
+            write.actor,
+            write.revision,
+            action,
+            None,
+        ))
+        .await
+    }
+
+    pub(super) async fn replay(&self, command: Command) -> Result<Option<i64>> {
         let mut tx = self.ordinary.begin().await?;
         command.check(&mut tx, true).await?;
         let result = command.result(&mut *tx).await?;

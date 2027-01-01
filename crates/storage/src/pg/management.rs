@@ -8,12 +8,13 @@ pub struct PgManagement {
 impl PgManagement {
     pub async fn edit_group(
         &self,
-        intent: WriteIntent,
+        write: AuthenticatedWrite,
+        group: i64,
         expected: i64,
         name: Option<String>,
         sort: Option<i32>,
     ) -> Result<()> {
-        let cmd = Command::from(intent);
+        let cmd = Command::authenticated(write, "edit_group", Some(group));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE groups SET name=coalesce($3,name),sort_order=coalesce($4,sort_order),revision=revision+1
@@ -24,8 +25,13 @@ impl PgManagement {
         Ok(())
     }
 
-    pub async fn delete_group(&self, intent: WriteIntent, expected: i64) -> Result<()> {
-        let cmd = Command::from(intent);
+    pub async fn delete_group(
+        &self,
+        write: AuthenticatedWrite,
+        group: i64,
+        expected: i64,
+    ) -> Result<()> {
+        let cmd = Command::authenticated(write, "delete_group", Some(group));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT 1 FROM groups WHERE id=$1 AND revision=$2 FOR UPDATE")
@@ -48,8 +54,13 @@ impl PgManagement {
         Ok(())
     }
 
-    pub async fn clear_transient(&self, intent: WriteIntent, expected: i64) -> Result<()> {
-        let cmd = Command::from(intent);
+    pub async fn clear_transient(
+        &self,
+        write: AuthenticatedWrite,
+        account: i64,
+        expected: i64,
+    ) -> Result<()> {
+        let cmd = Command::authenticated(write, "clear_account_error", Some(account));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query(

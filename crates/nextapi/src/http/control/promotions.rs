@@ -148,7 +148,7 @@ pub async fn create(
     h: HeaderMap,
     Json(input): Json<PromotionInput>,
 ) -> Result<(StatusCode, Json<super::community::Voucher>)> {
-    let cmd = command(&actor, &h, "create_promotion", None, &input)?;
+    let cmd = authenticated_write(&actor, &h, None, &input)?;
     let code = random_value();
     let (key, fresh) = promotions
         .save_promotion(cmd, input.validate()?, None, &digest(&code))
@@ -171,9 +171,9 @@ pub async fn edit(
     Path(key): Path<i64>,
     Json(input): Json<PromotionInput>,
 ) -> Result<StatusCode> {
-    let cmd = command(&actor, &h, "edit_promotion", Some(key), &input)?;
+    let cmd = authenticated_write(&actor, &h, Some(key), &input)?;
     promotions
-        .save_promotion(cmd, input.validate()?, Some(revision(&h)?), &[])
+        .save_promotion(cmd, input.validate()?, Some((key, revision(&h)?)), &[])
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -186,7 +186,7 @@ pub async fn retire(
     h: HeaderMap,
     Path(key): Path<i64>,
 ) -> Result<StatusCode> {
-    let cmd = command(&actor, &h, "retire_promotion", Some(key), &())?;
-    promotions.retire_promotion(cmd, revision(&h)?).await?;
+    let cmd = authenticated_write(&actor, &h, Some(key), &())?;
+    promotions.retire_promotion(cmd, key, revision(&h)?).await?;
     Ok(StatusCode::NO_CONTENT)
 }
