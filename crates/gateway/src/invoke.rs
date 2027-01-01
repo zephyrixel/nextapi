@@ -135,6 +135,31 @@ pub fn retry(proof: Proof, bound: bool, ordinal: i64, candidates: usize, cause: 
         && !matches!(cause, "content" | "media_rejected")
 }
 
+pub const PUBLIC_CAUSES: [&str; 8] = [
+    "no_candidate",
+    "model_permission",
+    "authorization",
+    "upstream_limit",
+    "deadline",
+    "unavailable",
+    "connect",
+    "open",
+];
+
+pub fn valid_public_rule(cause: &str, status: i32, retry: Option<i32>) -> bool {
+    PUBLIC_CAUSES.contains(&cause)
+        && [422, 429, 502, 503, 504].contains(&status)
+        && retry.is_none_or(|seconds| [429, 503].contains(&status) && (1..=3600).contains(&seconds))
+}
+
+pub fn relay_error_cause(cause: &str) -> &str {
+    if cause == "content" || PUBLIC_CAUSES[1..].contains(&cause) {
+        cause
+    } else {
+        "delivery"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,30 +185,5 @@ mod tests {
         }
         assert!(!retry(Proof::Rejected, true, 1, 2, "authorization"));
         assert!(!retry(Proof::Rejected, false, 2, 3, "authorization"));
-    }
-}
-
-pub const PUBLIC_CAUSES: [&str; 8] = [
-    "no_candidate",
-    "model_permission",
-    "authorization",
-    "upstream_limit",
-    "deadline",
-    "unavailable",
-    "connect",
-    "open",
-];
-
-pub fn valid_public_rule(cause: &str, status: i32, retry: Option<i32>) -> bool {
-    PUBLIC_CAUSES.contains(&cause)
-        && [422, 429, 502, 503, 504].contains(&status)
-        && retry.is_none_or(|seconds| [429, 503].contains(&status) && (1..=3600).contains(&seconds))
-}
-
-pub fn relay_error_cause(cause: &str) -> &str {
-    if cause == "content" || PUBLIC_CAUSES[1..].contains(&cause) {
-        cause
-    } else {
-        "delivery"
     }
 }

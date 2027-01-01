@@ -24,6 +24,47 @@ pub fn refund(
         .ok_or(crate::PaymentIssue::Invalid)
 }
 
+#[derive(Clone, Copy)]
+pub enum Withdrawal {
+    Wallet,
+    Offline,
+}
+
+pub enum WithdrawalError {
+    InvalidAmount,
+    Insufficient,
+}
+
+impl Withdrawal {
+    pub fn valid_amount(amount: &Amount) -> bool {
+        amount.atoms() > 0
+    }
+
+    pub fn wallet_credit(
+        self,
+        amount: &Amount,
+        has_balance: bool,
+    ) -> Result<Option<&Amount>, WithdrawalError> {
+        if !Self::valid_amount(amount) {
+            return Err(WithdrawalError::InvalidAmount);
+        }
+        if !has_balance {
+            return Err(WithdrawalError::Insufficient);
+        }
+        Ok(match self {
+            Self::Wallet => Some(amount),
+            Self::Offline => None,
+        })
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Wallet => "wallet",
+            Self::Offline => "offline",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

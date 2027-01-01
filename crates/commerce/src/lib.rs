@@ -15,3 +15,6 @@ pub use receipt::*;
 pub use refund::*;
 pub mod rebate;
 pub mod top_up;
+
+pub mod promotion;
+pub mod subscription;

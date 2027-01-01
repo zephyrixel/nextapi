@@ -22,19 +22,19 @@ impl PromotionInput {
         let domain = self.domain.map(|d| d.to_ascii_lowercase());
         let start = instant(&self.starts_at)?;
         let end = instant(&self.ends_at)?;
+        let reward = amount(self.reward)?;
         if domain
             .as_deref()
             .is_some_and(|d| !access::registration::domain_ok(d))
             || self.label.chars().any(char::is_control)
-            || self.use_limit < 1
-            || start >= end
+            || !commerce::promotion::valid_terms(start, end, self.use_limit, &reward)
         {
             return Err(ErrorCode::InvalidInput);
         }
         Ok(Offer {
             label: text(self.label.trim().into())?,
             domain,
-            reward: amount(self.reward)?,
+            reward,
             starts_at: start,
             ends_at: end,
             use_limit: self.use_limit,

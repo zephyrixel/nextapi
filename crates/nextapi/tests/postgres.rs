@@ -10,7 +10,14 @@ async fn migration_and_exact_values() -> Result<(), Box<dyn std::error::Error>> 
         .port(std::env::var("M0_PG_PORT")?.parse()?)
         .username("postgres")
         .database("postgres");
-    let mut db = PgConnection::connect_with(&options).await?;
+    // This test deliberately invalidates migration checksums. Give it its own
+    // database so the runtime fixture can still migrate the default database.
+    let mut admin = PgConnection::connect_with(&options).await?;
+    sqlx::query("CREATE DATABASE migration_exact_values TEMPLATE template0")
+        .execute(&mut admin)
+        .await?;
+    admin.close().await?;
+    let mut db = PgConnection::connect_with(&options.database("migration_exact_values")).await?;
     MIGRATIONS.run(&mut db).await?;
     MIGRATIONS.run(&mut db).await?;
     sqlx::query("CREATE TEMP TABLE probe(id positive_id PRIMARY KEY, code currency_code NOT NULL, amount ledger_amount NOT NULL, at timestamptz NOT NULL DEFAULT now())")

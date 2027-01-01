@@ -313,11 +313,22 @@ impl PgGovernance {
     ) -> Result<i64> {
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
+            let is_root: bool =
+                sqlx::query_scalar("SELECT parent_id IS NULL FROM accounts WHERE id=$1 FOR SHARE")
+                    .bind(parent)
+                    .fetch_optional(&mut *w.tx)
+                    .await?
+                    .ok_or(Error::Denied)?;
+            let allowed_groups: bool = sqlx::query_scalar(
+                "SELECT NOT EXISTS(SELECT FROM unnest($2::bigint[]) wanted
+                    WHERE NOT EXISTS(SELECT FROM account_groups WHERE account_id=$1 AND group_id=wanted))"
+            ).bind(parent).bind(groups).fetch_one(&mut *w.tx).await?;
+            if !pool::resources::can_shadow(is_root, allowed_groups) {
+                return Err(Error::Denied);
+            }
             sqlx::query("INSERT INTO accounts(id,name,platform,cost_multiplier,enabled,parent_id,quota_dimension,proxy_name,direct)
-             SELECT $1,$2,platform,cost_multiplier,false,id,$4,proxy_name,direct FROM accounts WHERE id=$3 AND parent_id IS NULL
-              AND NOT EXISTS(SELECT FROM unnest($5::bigint[]) g WHERE NOT EXISTS(SELECT FROM account_groups WHERE account_id=$3 AND group_id=g))
-             FOR SHARE RETURNING id").bind(w.id).bind(name).bind(parent).bind(dimension).bind(groups)
-             .fetch_optional(&mut *w.tx).await?.ok_or(Error::Denied)?;
+             SELECT $1,$2,platform,cost_multiplier,false,id,$4,proxy_name,direct FROM accounts WHERE id=$3")
+                .bind(w.id).bind(name).bind(parent).bind(dimension).execute(&mut *w.tx).await?;
             link(&mut w.tx, w.id, groups).await?;
         }
         w.commit().await

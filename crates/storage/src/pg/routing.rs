@@ -76,9 +76,23 @@ impl PgRoutingAdmin {
     ) -> Result<i64> {
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
-            sqlx::query("UPDATE routing_defaults SET group_id=$2,fallback_model=$3,revision=revision+1 WHERE revision=$1 AND ($3::text IS NULL OR ($3<>'default' AND NOT EXISTS(SELECT FROM routes WHERE group_id=$2 AND model='default') AND EXISTS(
-              SELECT FROM prices WHERE group_id=$2 AND model=$3 AND starts_at<=now() AND ends_at>now() AND dimension='total_tokens'))) RETURNING revision")
-            .bind(revision).bind(group.map(GroupId::get)).bind(fallback).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+            sqlx::query("SELECT revision FROM routing_defaults WHERE revision=$1 FOR UPDATE")
+                .bind(revision)
+                .fetch_optional(&mut *w.tx)
+                .await?
+                .ok_or(Error::Stale)?;
+            if let Some(model) = fallback.as_deref() {
+                let (has_default, priced): (bool, bool) = sqlx::query_as(
+                    "SELECT EXISTS(SELECT FROM routes WHERE group_id=$1 AND model='default'),
+                            EXISTS(SELECT FROM prices WHERE group_id=$1 AND model=$2
+                                   AND starts_at<=now() AND ends_at>now() AND dimension='total_tokens')",
+                ).bind(group.map(GroupId::get)).bind(model).fetch_one(&mut *w.tx).await?;
+                if !pool::resources::valid_fallback(model, has_default, priced) {
+                    return Err(Error::Stale);
+                }
+            }
+            sqlx::query("UPDATE routing_defaults SET group_id=$2,fallback_model=$3,revision=revision+1 WHERE revision=$1")
+                .bind(revision).bind(group.map(GroupId::get)).bind(fallback).execute(&mut *w.tx).await?;
         }
         w.commit().await
     }

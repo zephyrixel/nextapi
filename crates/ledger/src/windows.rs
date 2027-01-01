@@ -57,9 +57,45 @@ pub fn hard_window(dimension: &str, anchor: i64, at: i64) -> Option<(i64, i64)> 
     Some((start, start.checked_add(span)?))
 }
 
-/// Subscription allowances must cover a supported local-calendar duration.
-pub fn valid_subscription(days: i32, allowances: &[Option<&core_types::Amount>]) -> bool {
-    (1..=366).contains(&days) && allowances.iter().flatten().all(|amount| amount.atoms() > 0)
+pub struct SubscriptionWindow<'a> {
+    pub dimension: &'static str,
+    pub ceiling: &'a core_types::Amount,
+    pub step_days: Option<i32>,
+    pub local_midnight: bool,
+}
+
+pub fn subscription_windows<'a>(
+    days: i32,
+    daily: &'a core_types::Amount,
+    weekly: Option<&'a core_types::Amount>,
+    monthly: Option<&'a core_types::Amount>,
+) -> Option<Vec<SubscriptionWindow<'a>>> {
+    let terms = [
+        ("daily", Some(daily), 1),
+        ("weekly", weekly, 7),
+        ("monthly", monthly, 30),
+    ];
+    if !(1..=366).contains(&days)
+        || terms
+            .iter()
+            .filter_map(|(_, amount, _)| *amount)
+            .any(|amount| amount.atoms() <= 0)
+    {
+        return None;
+    }
+    Some(
+        terms
+            .into_iter()
+            .filter_map(|(dimension, amount, step)| {
+                Some(SubscriptionWindow {
+                    dimension,
+                    ceiling: amount?,
+                    step_days: (days > 1).then_some(step),
+                    local_midnight: step == 1,
+                })
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]

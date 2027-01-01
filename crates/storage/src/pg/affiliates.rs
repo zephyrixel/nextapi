@@ -1,5 +1,5 @@
 use super::*;
-use commerce::rebate::rebate;
+use commerce::rebate::{Withdrawal, WithdrawalError, rebate};
 use core_types::UserId;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -164,16 +164,22 @@ impl PgPayouts {
         value: core_types::Amount,
         destination: Destination,
     ) -> Result<i64> {
-        let (user, receipt, mut w) = match destination {
-            Destination::Wallet => (cmd.actor, None, command::begin(&self.ordinary, cmd).await?),
+        let (user, receipt, withdrawal, mut w) = match destination {
+            Destination::Wallet => (
+                cmd.actor,
+                None,
+                Withdrawal::Wallet,
+                command::begin(&self.ordinary, cmd).await?,
+            ),
             Destination::Offline { owner, receipt } => (
                 owner.get(),
                 Some(receipt),
+                Withdrawal::Offline,
                 command::begin_admin(&self.ordinary, cmd).await?,
             ),
         };
         if w.fresh {
-            if value.atoms() <= 0 {
+            if !Withdrawal::valid_amount(&value) {
                 return Err(Error::Invalid);
             }
             // Serialize both destinations with awards and refunds, then read a fresh snapshot.
@@ -190,22 +196,20 @@ impl PgPayouts {
             .bind(numeric(&value))
             .fetch_one(&mut *w.tx)
             .await?;
-            if !allowed {
-                return Err(Error::Denied);
-            }
-            let (kind, settlement) = if receipt.is_some() {
-                ("offline", None)
+            let credit =
+                withdrawal
+                    .wallet_credit(&value, allowed)
+                    .map_err(|error| match error {
+                        WithdrawalError::InvalidAmount => Error::Invalid,
+                        WithdrawalError::Insufficient => Error::Denied,
+                    })?;
+            let settlement = if let Some(amount) = credit {
+                Some(ledger::post(&mut w.tx, user, "affiliate", w.id, "transfer", amount).await?)
             } else {
-                (
-                    "wallet",
-                    Some(
-                        ledger::post(&mut w.tx, user, "affiliate", w.id, "transfer", &value)
-                            .await?,
-                    ),
-                )
+                None
             };
             sqlx::query("INSERT INTO affiliate_entries(owner_id,kind,source_id,amount,available_at,receipt,settlement_id)
-               VALUES($1,$2,$3,-$4::numeric,clock_timestamp(),$5,$6)").bind(user).bind(kind).bind(w.id)
+               VALUES($1,$2,$3,-$4::numeric,clock_timestamp(),$5,$6)").bind(user).bind(withdrawal.label()).bind(w.id)
                .bind(numeric(&value)).bind(receipt).bind(settlement).execute(&mut *w.tx).await?;
         }
         w.commit().await

@@ -763,3 +763,48 @@ async fn moderation_distinguishes_scope_evidence_and_mode() {
     assert_eq!(overload.decision, Observe);
     assert_eq!(overload.events[0].decision, Unknown(Unavailable::Overload));
 }
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
+async fn last_promotion_use_is_awarded_once() -> TestResult {
+    let store = setup("promotion_final_use").await?;
+    let admin = store.identity.login("admin").await?;
+    let member = store.identity.login("member").await?;
+    let db = &store.admission.ordinary;
+    sqlx::query(
+        "INSERT INTO promotions(id,label,digest,domain,reward,starts_at,ends_at,use_limit)
+        VALUES(nextval('entity_id'),'single use',$1,'example.org',1,now()-interval '1 minute',
+               now()+interval '1 minute',1)",
+    )
+    .bind(b"single-use".as_slice())
+    .execute(db)
+    .await?;
+    let award = async |user| {
+        let mut tx = db.begin().await?;
+        match promotions::PgPromotions::award_promotion(&mut tx, user, "example.org", b"single-use")
+            .await
+        {
+            Ok(()) => {
+                tx.commit().await?;
+                Ok(true)
+            }
+            Err(Error::Denied) => Ok(false),
+            Err(err) => Err(err),
+        }
+    };
+    let (left, right) = tokio::try_join!(award(admin.id), award(member.id))?;
+    assert_ne!(left, right);
+    let recorded: (i32, i64) =
+        sqlx::query_as("SELECT used,(SELECT count(*) FROM promotion_uses) FROM promotions")
+            .fetch_one(db)
+            .await?;
+    assert_eq!(recorded, (1, 1));
+    assert!(matches!(
+        store
+            .promotions
+            .promotion_reward("example.org", b"single-use")
+            .await,
+        Err(Error::Denied)
+    ));
+    Ok(())
+}

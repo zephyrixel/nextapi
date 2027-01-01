@@ -132,12 +132,37 @@ impl PgGovernance {
     ) -> Result<()> {
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
-            sqlx::query("UPDATE account_authorizations SET enabled_models=$2,generation=nextval('entity_id')
-                WHERE account_id=$1 AND proposed_models=$2 AND sampled_models_at=$3
-                AND sampled_models_at>now()-interval '10 minutes' AND health='healthy' AND leased_until IS NULL
-                AND (SELECT directory_status FROM probe_samples WHERE account_id=$1 ORDER BY id DESC LIMIT 1)='ok'
-                RETURNING account_id")
-                .bind(w.id).bind(models).bind(sampled).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+            let (proposed, sampled_at, fresh, healthy, idle): (
+                Option<Vec<String>>,
+                Option<Time>,
+                bool,
+                bool,
+                bool,
+            ) = sqlx::query_as(
+                "SELECT proposed_models,sampled_models_at,
+                            coalesce(sampled_models_at>now()-interval '10 minutes',false),
+                            health='healthy',leased_until IS NULL
+                     FROM account_authorizations WHERE account_id=$1 FOR UPDATE",
+            )
+            .bind(w.id)
+            .fetch_optional(&mut *w.tx)
+            .await?
+            .ok_or(Error::Stale)?;
+            let directory: Option<bool> = sqlx::query_scalar(
+                "SELECT directory_status='ok' FROM probe_samples WHERE account_id=$1 ORDER BY id DESC LIMIT 1",
+            ).bind(w.id).fetch_optional(&mut *w.tx).await?.flatten();
+            if !pool::resources::can_sync_models(
+                &models,
+                proposed.as_deref(),
+                sampled_at == Some(sampled),
+                fresh,
+                healthy && idle,
+                directory == Some(true),
+            ) {
+                return Err(Error::Stale);
+            }
+            sqlx::query("UPDATE account_authorizations SET enabled_models=$2,generation=nextval('entity_id') WHERE account_id=$1")
+                .bind(w.id).bind(models).execute(&mut *w.tx).await?;
         }
         w.commit().await?;
         Ok(())

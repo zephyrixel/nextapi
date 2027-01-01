@@ -1,4 +1,5 @@
 use super::*;
+use commerce::promotion::{self, State};
 
 pub struct Offer {
     pub label: String,
@@ -20,8 +21,27 @@ pub struct Campaign {
     pub ends_at: Time,
     pub use_limit: i32,
     pub used: i32,
+    #[sqlx(skip)]
     pub state: String,
+    retired: bool,
+    observed_at: Time,
 }
+
+impl Campaign {
+    fn status(&self, observed_at: Time) -> State {
+        State::at(
+            observed_at,
+            self.starts_at,
+            self.ends_at,
+            self.retired,
+            self.used,
+            self.use_limit,
+        )
+    }
+}
+
+const CAMPAIGN: &str = "id,revision,label,domain,reward::text,starts_at,ends_at,use_limit,used,
+    retired_at IS NOT NULL retired";
 
 #[derive(sqlx::FromRow)]
 pub struct Award {
@@ -48,6 +68,14 @@ impl PgPromotions {
     ) -> Result<(i64, bool)> {
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
+            if !promotion::valid_terms(
+                offer.starts_at,
+                offer.ends_at,
+                offer.use_limit,
+                &offer.reward,
+            ) {
+                return Err(Error::Invalid);
+            }
             let sql = if expected.is_some() {
                 "UPDATE promotions SET label=$2,domain=$3,reward=$4,starts_at=$5,ends_at=$6,use_limit=$7,revision=revision+1
                  WHERE id=$1 AND revision=$8 AND retired_at IS NULL AND used<=$7 AND $6>clock_timestamp() RETURNING id"
@@ -97,11 +125,19 @@ impl PgPromotions {
         target: Option<i64>,
         before: Option<i64>,
     ) -> Result<Vec<Campaign>> {
-        Ok(sqlx::query_as("SELECT id,revision,label,domain,reward::text,starts_at,ends_at,use_limit,used,
-            CASE WHEN retired_at IS NOT NULL THEN 'retired' WHEN now()>=ends_at THEN 'expired'
-             WHEN used>=use_limit THEN 'exhausted' WHEN now()<starts_at THEN 'scheduled' ELSE 'active' END state
-            FROM promotions WHERE ($1::bigint IS NULL OR id=$1) AND ($2::bigint IS NULL OR id<$2)
-            ORDER BY id DESC LIMIT 51").bind(target).bind(before).fetch_all(&self.ordinary).await?)
+        let mut campaigns: Vec<Campaign> = sqlx::query_as(&format!(
+            "SELECT {CAMPAIGN}, now() observed_at FROM promotions
+             WHERE ($1::bigint IS NULL OR id=$1) AND ($2::bigint IS NULL OR id<$2)
+             ORDER BY id DESC LIMIT 51"
+        ))
+        .bind(target)
+        .bind(before)
+        .fetch_all(&self.ordinary)
+        .await?;
+        for campaign in &mut campaigns {
+            campaign.state = campaign.status(campaign.observed_at).label().into();
+        }
+        Ok(campaigns)
     }
 
     pub async fn awards(&self, target: i64, before: Option<i64>) -> Result<Vec<Award>> {
@@ -117,8 +153,20 @@ impl PgPromotions {
     }
 
     pub async fn promotion_reward(&self, domain: &str, digest: &[u8]) -> Result<String> {
-        sqlx::query_scalar("SELECT reward::text FROM available_promotions WHERE digest=$1 AND (domain IS NULL OR domain=$2)")
-            .bind(digest).bind(domain).fetch_optional(&self.ordinary).await?.ok_or(Error::Denied)
+        let campaign: Campaign = sqlx::query_as(&format!(
+            "SELECT {CAMPAIGN}, clock_timestamp() observed_at FROM promotions WHERE digest=$1"
+        ))
+        .bind(digest)
+        .fetch_optional(&self.ordinary)
+        .await?
+        .ok_or(Error::Denied)?;
+        if !campaign
+            .status(campaign.observed_at)
+            .eligible(campaign.domain.as_deref(), domain)
+        {
+            return Err(Error::Denied);
+        }
+        Ok(campaign.reward)
     }
 
     pub async fn domain_users(&self, domain: &str) -> Result<i64> {
@@ -136,14 +184,33 @@ impl PgPromotions {
         domain: &str,
         digest: &[u8],
     ) -> Result<()> {
-        // PostgreSQL rechecks the predicate after a concurrent final redemption.
-        let (promotion,revision,award,value):(i64,i64,i64,String)=sqlx::query_as(
-           "UPDATE available_promotions SET used=used+1 WHERE digest=$1 AND (domain IS NULL OR domain=$2) RETURNING id,revision,nextval('entity_id'),reward::text")
-          .bind(digest).bind(domain).fetch_optional(&mut **tx).await?.ok_or(Error::Denied)?;
-        let amount = ::ledger::charge::usd(&value).map_err(|_| Error::Invalid)?;
+        let campaign: Campaign = sqlx::query_as(&format!(
+            "SELECT {CAMPAIGN}, now() observed_at FROM promotions WHERE digest=$1 FOR UPDATE"
+        ))
+        .bind(digest)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(Error::Denied)?;
+        // Check the closing time and remaining uses after waiting for the campaign lock.
+        let now: Time = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&mut **tx)
+            .await?;
+        if !campaign
+            .status(now)
+            .eligible(campaign.domain.as_deref(), domain)
+        {
+            return Err(Error::Denied);
+        }
+        let award: i64 = sqlx::query_scalar(
+            "UPDATE promotions SET used=used+1 WHERE id=$1 RETURNING nextval('entity_id')",
+        )
+        .bind(campaign.id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let amount = ::ledger::charge::usd(&campaign.reward).map_err(|_| Error::Invalid)?;
         let settlement = ledger::post(tx, user, "promotion", award, "credit", &amount).await?;
         sqlx::query("INSERT INTO promotion_uses(id,promotion_id,revision,user_id,settlement_id) VALUES($1,$2,$3,$4,$5)")
-          .bind(award).bind(promotion).bind(revision).bind(user).bind(settlement).execute(&mut **tx).await?;
+          .bind(award).bind(campaign.id).bind(campaign.revision).bind(user).bind(settlement).execute(&mut **tx).await?;
         Ok(())
     }
 }

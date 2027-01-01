@@ -1,4 +1,5 @@
 use super::*;
+use commerce::subscription;
 use core_types::{AccountId, Amount, GrantId, GroupId, PlatformId, SubscriptionId, UserId};
 
 /// Reading entitlements does not grant permission to change a subscription.
@@ -149,12 +150,26 @@ impl PgSubscriptions {
     pub async fn set_subscription(&self, cmd: Command, expected: i64, revoked: bool) -> Result<()> {
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
-            sqlx::query("UPDATE subscriptions SET revision=revision+1,
-                revoked_at=CASE WHEN $3 THEN clock_timestamp() END
-                WHERE id=$1 AND revision=$2 AND (revoked_at IS NULL)=$3 AND valid_until>clock_timestamp()
-                RETURNING id")
-                .bind(w.id).bind(expected).bind(revoked)
-                .fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+            let (until, current): (Time, bool) = sqlx::query_as(
+                "SELECT valid_until, revoked_at IS NOT NULL FROM subscriptions
+                 WHERE id=$1 AND revision=$2 FOR UPDATE",
+            )
+            .bind(w.id)
+            .bind(expected)
+            .fetch_optional(&mut *w.tx)
+            .await?
+            .ok_or(Error::Stale)?;
+            let now: Time = sqlx::query_scalar("SELECT clock_timestamp()")
+                .fetch_one(&mut *w.tx)
+                .await?;
+            if !subscription::can_set_revoked(now, until, current, revoked) {
+                return Err(Error::Stale);
+            }
+            sqlx::query("UPDATE subscriptions SET revision=revision+1,revoked_at=$2 WHERE id=$1")
+                .bind(w.id)
+                .bind(revoked.then_some(now))
+                .execute(&mut *w.tx)
+                .await?;
         }
         w.commit().await?;
         Ok(())
@@ -186,10 +201,13 @@ impl PgSubscriptions {
             // Follow grant_subscription's wallet-before-plan lock order.
             sqlx::query("SELECT owner_id FROM wallets WHERE owner_id=(SELECT user_id FROM subscriptions WHERE id=$1) FOR UPDATE")
                 .bind(w.id).fetch_one(&mut *w.tx).await?;
-            let (user,group,timezone,generation):(i64,i64,String,i64)=sqlx::query_as(
-                "SELECT user_id,group_id,timezone,generation FROM subscriptions
-                 WHERE id=$1 AND revision=$2 AND revoked_at IS NULL AND valid_until>now() FOR UPDATE")
+            let (user,group,timezone,generation,now,until,revoked):(i64,i64,String,i64,Time,Time,bool)=sqlx::query_as(
+                "SELECT user_id,group_id,timezone,generation,now(),valid_until,revoked_at IS NOT NULL FROM subscriptions
+                 WHERE id=$1 AND revision=$2 FOR UPDATE")
                 .bind(w.id).bind(expected).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+            if !subscription::can_extend(now, until, revoked) {
+                return Err(Error::Stale);
+            }
             let (daily,weekly,monthly):(String,Option<String>,Option<String>)=sqlx::query_as(
                 "SELECT (max(ceiling) FILTER(WHERE dimension='daily'))::text,
                     (max(ceiling) FILTER(WHERE dimension='weekly'))::text,(max(ceiling) FILTER(WHERE dimension='monthly'))::text
@@ -217,33 +235,46 @@ pub(super) async fn grant_subscription(
     id: i64,
     grant: SubscriptionGrant,
 ) -> Result<i64> {
-    if !::ledger::windows::valid_subscription(
+    let windows = ::ledger::windows::subscription_windows(
         grant.days,
-        &[
-            Some(&grant.daily),
-            grant.weekly.as_ref(),
-            grant.monthly.as_ref(),
-        ],
-    ) {
-        return Err(Error::Invalid);
-    }
+        &grant.daily,
+        grant.weekly.as_ref(),
+        grant.monthly.as_ref(),
+    )
+    .ok_or(Error::Invalid)?;
     sqlx::query("SELECT owner_id FROM wallets WHERE owner_id=$1 FOR UPDATE")
         .bind(grant.user.get())
         .fetch_one(&mut **tx)
         .await?;
-    // Resolve each local midnight using the database time zone catalog.
-    // Adjacent short days and long days need not last 24 hours.
-    let (root,generation,starts,ends):(i64,i64,Time,Time)=sqlx::query_as(
-            "INSERT INTO subscriptions(id,user_id,group_id,timezone,anchor,valid_until)
-            SELECT $1,$2,$3,$4,now(),((now() AT TIME ZONE $4)+make_interval(days=>$5)) AT TIME ZONE $4
-            FROM pg_timezone_names WHERE name=$4
-            ON CONFLICT(user_id,group_id) DO UPDATE SET
-                anchor=CASE WHEN subscriptions.valid_until>now() THEN subscriptions.valid_until ELSE now() END,
-                valid_until=(((greatest(subscriptions.valid_until,now()) AT TIME ZONE $4)+make_interval(days=>$5)) AT TIME ZONE $4),
-                generation=subscriptions.generation+1,revision=subscriptions.revision+1,revoked_at=NULL
-            WHERE subscriptions.timezone=$4 AND (subscriptions.revoked_at IS NULL OR subscriptions.valid_until<=now()) RETURNING id,generation,anchor,valid_until")
-            .bind(id).bind(grant.user.get()).bind(grant.group.get()).bind(&grant.timezone).bind(grant.days)
-            .fetch_optional(&mut **tx).await?.ok_or(Error::Invalid)?;
+    let now: Time = sqlx::query_scalar("SELECT now()")
+        .fetch_one(&mut **tx)
+        .await?;
+    let current: Option<(String, Time, bool)> = sqlx::query_as(
+        "SELECT timezone,valid_until,revoked_at IS NOT NULL FROM subscriptions
+         WHERE user_id=$1 AND group_id=$2 FOR UPDATE",
+    )
+    .bind(grant.user.get())
+    .bind(grant.group.get())
+    .fetch_optional(&mut **tx)
+    .await?;
+    let starts = subscription::grant_start(
+        now,
+        &grant.timezone,
+        current
+            .as_ref()
+            .map(|(zone, until, revoked)| (zone.as_str(), *until, *revoked)),
+    )
+    .ok_or(Error::Invalid)?;
+    // PostgreSQL adds local calendar days and resolves the resulting instant through its time zone catalog.
+    let (root,generation,ends):(i64,i64,Time)=sqlx::query_as(
+        "INSERT INTO subscriptions(id,user_id,group_id,timezone,anchor,valid_until)
+         SELECT $1,$2,$3,$4,$6,((($6::timestamptz AT TIME ZONE $4)+make_interval(days=>$5)) AT TIME ZONE $4)
+         FROM pg_timezone_names WHERE name=$4
+         ON CONFLICT(user_id,group_id) DO UPDATE SET anchor=excluded.anchor,valid_until=excluded.valid_until,
+            generation=subscriptions.generation+1,revision=subscriptions.revision+1,revoked_at=NULL
+         RETURNING id,generation,valid_until",
+    ).bind(id).bind(grant.user.get()).bind(grant.group.get()).bind(&grant.timezone).bind(grant.days)
+    .bind(starts).fetch_optional(&mut **tx).await?.ok_or(Error::Invalid)?;
     sqlx::query("INSERT INTO subscription_periods VALUES($1,$2,$3,$4)")
         .bind(root)
         .bind(generation)
@@ -254,25 +285,29 @@ pub(super) async fn grant_subscription(
     // A one-day entitlement has a single allowance. Longer daily
     // periods turn at midnight. Week and month are anchored at the
     // original local time, including across a DST change.
-    sqlx::query("WITH limits(dimension,days,amount) AS (
-            VALUES ('daily',1,$7::numeric), ('weekly',7,$8), ('monthly',30,$9)
+    sqlx::query("WITH limits AS (
+            SELECT * FROM unnest($6::text[],$7::numeric[],$8::integer[],$9::boolean[])
+              AS limits(dimension,amount,days,midnight)
         ), bounds AS (
             SELECT dimension,amount,$3::timestamptz t FROM limits WHERE amount IS NOT NULL
             UNION SELECT dimension,amount,$4 FROM limits WHERE amount IS NOT NULL
             UNION SELECT dimension,amount,local_time AT TIME ZONE $5 FROM limits
             CROSS JOIN LATERAL generate_series(
-                (CASE days WHEN 1 THEN date_trunc('day',$3 AT TIME ZONE $5)
+                (CASE WHEN midnight THEN date_trunc('day',$3 AT TIME ZONE $5)
                     ELSE $3 AT TIME ZONE $5 END)+make_interval(days=>days),
                 $4 AT TIME ZONE $5,make_interval(days=>days)
-            ) local_time WHERE amount IS NOT NULL AND $6>1
+            ) local_time WHERE days IS NOT NULL
         ), periods AS (
             SELECT dimension,amount,t,lead(t) OVER(PARTITION BY dimension ORDER BY t) until FROM bounds
         ) INSERT INTO quota_windows(scope_kind,scope_id,dimension,generation,starts_at,ends_at,timezone,anchor,ceiling)
         SELECT 'subscription',$1,dimension,$2,t,until,$5,$3,amount FROM periods
         WHERE until IS NOT NULL AND t>=$3 AND until<=$4")
-            .bind(root).bind(generation).bind(starts).bind(ends).bind(grant.timezone).bind(grant.days)
-            .bind(numeric(&grant.daily)).bind(grant.weekly.as_ref().map(numeric))
-            .bind(grant.monthly.as_ref().map(numeric)).execute(&mut **tx).await?;
+            .bind(root).bind(generation).bind(starts).bind(ends).bind(grant.timezone)
+            .bind(windows.iter().map(|window| window.dimension).collect::<Vec<_>>())
+            .bind(windows.iter().map(|window| numeric(window.ceiling)).collect::<Vec<_>>())
+            .bind(windows.iter().map(|window| window.step_days).collect::<Vec<_>>())
+            .bind(windows.iter().map(|window| window.local_midnight).collect::<Vec<_>>())
+            .execute(&mut **tx).await?;
     Ok(root)
 }
 

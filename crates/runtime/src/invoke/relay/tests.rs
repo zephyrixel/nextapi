@@ -9,7 +9,13 @@ use storage::{PgStorage, RedisWaitRoom};
 async fn invoke_without_http() -> Result<(), Box<dyn std::error::Error>> {
     let port = std::env::var("M0_PG_PORT")?;
     let redis = std::env::var("M0_REDIS_PORT")?;
-    let endpoint = format!("postgresql://127.0.0.1:{port}/postgres?user=postgres");
+    let admin =
+        PgPool::connect(&format!("postgresql://postgres@127.0.0.1:{port}/postgres")).await?;
+    sqlx::query("CREATE DATABASE runtime_invoke TEMPLATE template0")
+        .execute(&admin)
+        .await?;
+    admin.close().await;
+    let endpoint = format!("postgresql://postgres@127.0.0.1:{port}/runtime_invoke");
     let db = PgPool::connect(&endpoint).await?;
     let storage = PgStorage::connect(&endpoint).await?;
     let waiting = RedisWaitRoom::connect(&format!("redis://127.0.0.1:{redis}")).await?;
