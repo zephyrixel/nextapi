@@ -124,28 +124,17 @@ impl PgStorage {
     }
 
     fn from_options(options: PgConnectOptions) -> Self {
-        let pool = |limit| {
-            PgPoolOptions::new()
-                .max_connections(limit)
-                // SQLx checks the connection on return. Avoid a second
-                // round trip on immediate reuse, but probe idle sockets.
-                .test_before_acquire(false)
-                .before_acquire(|conn, meta| {
-                    Box::pin(async move {
-                        if meta.idle_for >= Duration::from_secs(1) {
-                            conn.ping().await?;
-                        }
-                        Ok(true)
-                    })
-                })
-                .acquire_timeout(Duration::from_secs(8))
-                .connect_lazy_with(options.clone())
-        };
-        let ordinary = pool(24);
-        let renewal = pool(4);
-        let settlement = pool(8);
-        let callback = pool(2);
-        let recovery = pool(2);
+        Self::from_pools(Pools::new(options))
+    }
+
+    fn from_pools(pools: Pools) -> Self {
+        let Pools {
+            ordinary,
+            renewal,
+            settlement,
+            callback,
+            recovery,
+        } = pools;
         Self {
             health: PgHealth {
                 ordinary: ordinary.clone(),
@@ -391,6 +380,43 @@ impl PgStorage {
                 ordinary: ordinary.clone(),
             },
             work: PgWork { ordinary },
+        }
+    }
+}
+
+struct Pools {
+    ordinary: PgPool,
+    renewal: PgPool,
+    settlement: PgPool,
+    callback: PgPool,
+    recovery: PgPool,
+}
+
+impl Pools {
+    fn new(options: PgConnectOptions) -> Self {
+        let pool = |limit| {
+            PgPoolOptions::new()
+                .max_connections(limit)
+                // SQLx checks the connection on return. Avoid a second
+                // round trip on immediate reuse, but probe idle sockets.
+                .test_before_acquire(false)
+                .before_acquire(|conn, meta| {
+                    Box::pin(async move {
+                        if meta.idle_for >= Duration::from_secs(1) {
+                            conn.ping().await?;
+                        }
+                        Ok(true)
+                    })
+                })
+                .acquire_timeout(Duration::from_secs(8))
+                .connect_lazy_with(options.clone())
+        };
+        Self {
+            ordinary: pool(24),
+            renewal: pool(4),
+            settlement: pool(8),
+            callback: pool(2),
+            recovery: pool(2),
         }
     }
 }

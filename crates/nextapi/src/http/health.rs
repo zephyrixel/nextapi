@@ -31,40 +31,6 @@ impl Readiness {
 }
 use super::{common::Admin, dto::ErrorEnvelope};
 use axum::Json;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-
-// Per-process HTTP rejections, separate from supervised calls. No request
-// bodies, grant fingerprints, client addresses or model labels are retained.
-#[derive(Default)]
-pub(crate) struct Rejections {
-    unauthorized: AtomicU64,
-    forbidden: AtomicU64,
-    throttled: AtomicU64,
-    other: AtomicU64,
-}
-
-impl Rejections {
-    pub(crate) fn snapshot(&self) -> [u64; 4] {
-        [
-            &self.unauthorized,
-            &self.forbidden,
-            &self.throttled,
-            &self.other,
-        ]
-        .map(|n| n.load(Relaxed))
-    }
-
-    pub(super) fn record(&self, status: StatusCode) {
-        let count = match status {
-            StatusCode::UNAUTHORIZED => &self.unauthorized,
-            StatusCode::FORBIDDEN => &self.forbidden,
-            StatusCode::TOO_MANY_REQUESTS => &self.throttled,
-            _ => &self.other,
-        };
-        count.fetch_add(1, Relaxed);
-    }
-}
-
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct Ingress {
     unauthorized: u64,
@@ -81,12 +47,12 @@ pub async fn ingress(
     State(rejections): State<std::sync::Arc<crate::http::Rejections>>,
     Admin(_): Admin,
 ) -> Json<Ingress> {
-    let r = &rejections;
+    let [unauthorized, forbidden, throttled, other] = rejections.snapshot();
     Json(Ingress {
-        unauthorized: r.unauthorized.load(Relaxed),
-        forbidden: r.forbidden.load(Relaxed),
-        throttled: r.throttled.load(Relaxed),
-        other: r.other.load(Relaxed),
+        unauthorized,
+        forbidden,
+        throttled,
+        other,
         ready: readiness.check().await == StatusCode::OK,
     })
 }

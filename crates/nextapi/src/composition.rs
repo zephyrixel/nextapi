@@ -128,6 +128,7 @@ application! {
     moderation_store: storage::PgModeration,
     overview: storage::PgOverview,
     identity: storage::PgIdentity,
+    session: api::http::session::Session,
     adjustments: storage::PgAdjustments,
     orders: storage::PgOrders,
     payments: storage::PgPayments,
@@ -234,7 +235,30 @@ pub(super) async fn run(command: &str) -> Result<(), &'static str> {
     let listener = TcpListener::bind(config.listen)
         .await
         .map_err(|_| "listen failed")?;
-    server.serve(listener, http::routes(services)).await
+    let routing = group_policy(&services);
+    server
+        .serve(listener, http::routes(services, routing))
+        .await
+}
+
+fn group_policy(services: &Services) -> axum::Router<Services> {
+    let routes = services.0.model_routes.clone();
+    let platform_routes = routes.clone();
+    let store = services.0.routing_admin.clone();
+    api::http::control::routing::routes(
+        services.0.session.clone(),
+        move |name| platform_routes.supports_platform(name),
+        move |platform, alias| routes.model(platform, alias).is_some(),
+        move |actor, write, group, revision, policy| {
+            let store = store.clone();
+            async move {
+                store
+                    .publish_routes(&actor, write, group, revision, policy)
+                    .await?;
+                Ok(())
+            }
+        },
+    )
 }
 
 pub(super) async fn maintenance()
@@ -277,6 +301,36 @@ pub(crate) fn application(
         Deployment::Integration(_) => None,
         Deployment::Fixtures { rail, .. } => Some(rail.clone()),
     };
+    let policy = access::session::ConsolePolicy {
+        admin_only: integrations
+            .as_ref()
+            .is_some_and(|cfg| cfg.publication.admin_only),
+        exempt_admin_control: integrations
+            .as_ref()
+            .is_some_and(|cfg| cfg.exempt_admin_control),
+    };
+    let session = api::http::session::Session::new(
+        {
+            let identity = storage.identity.clone();
+            move |digest| {
+                let identity = identity.clone();
+                async move { identity.load(&digest).await.map_err(Into::into) }
+            }
+        },
+        {
+            let waiting = waiting.clone();
+            move |category, subject, limit| {
+                let waiting = waiting.clone();
+                async move {
+                    waiting
+                        .throttle_subject(category, subject, limit)
+                        .await
+                        .map_err(Into::into)
+                }
+            }
+        },
+        policy,
+    );
     let moderation = moderation::queue();
     let inspection = moderation::Inspection {
         detectors: moderation::Detectors {
@@ -380,6 +434,7 @@ pub(crate) fn application(
         moderation_store: storage.moderation,
         overview: storage.overview,
         identity: storage.identity,
+        session,
         adjustments: storage.adjustments,
         orders: storage.orders,
         payments: storage.payments,

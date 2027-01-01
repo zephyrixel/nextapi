@@ -5,7 +5,7 @@ pub mod control;
 pub mod dto;
 pub mod federation;
 mod health;
-pub(crate) use health::Rejections;
+pub(crate) use api::http::boundary::Rejections;
 mod av;
 mod images;
 mod inference;
@@ -15,7 +15,7 @@ pub(crate) mod payment;
 use crate::{Services, moderation};
 use axum::{
     Router,
-    extract::DefaultBodyLimit,
+    extract::{DefaultBodyLimit, FromRef},
     middleware,
     routing::{delete, get, post},
 };
@@ -45,7 +45,7 @@ pub fn contract() -> openapi::OpenApi {
     api
 }
 
-pub fn routes(app: Services) -> Router {
+pub fn routes(app: Services, group_policy: Router<Services>) -> Router {
     use axum::routing::put;
     use control::{community, overview, promotions};
     let control = Router::new()
@@ -360,7 +360,13 @@ pub fn routes(app: Services) -> Router {
         .route("/admin/reviews/{id}/resolve", post(usage::resolve_review));
     #[cfg(feature = "fixtures")]
     let control = control.route("/orders/{id}/notice", post(commerce::simulate_notice));
-    let control = control.route_layer(middleware::from_fn_with_state(app.clone(), common::origin));
+    let control = control
+        .with_state::<Services>(app.clone())
+        .merge(group_policy)
+        .route_layer(middleware::from_fn_with_state(
+            String::from_ref(&app),
+            api::http::boundary::origin,
+        ));
     let routes = Router::new()
         .merge(av::routes())
         .route(
@@ -464,6 +470,12 @@ pub fn routes(app: Services) -> Router {
             app.clone(),
             boundary::enforce,
         ))
-        .layer(middleware::from_fn_with_state(app.clone(), common::context))
+        .layer(middleware::from_fn_with_state(
+            api::http::boundary::Context {
+                rejections: FromRef::from_ref(&app),
+                record: crate::operations::record,
+            },
+            api::http::boundary::context,
+        ))
         .with_state(app)
 }

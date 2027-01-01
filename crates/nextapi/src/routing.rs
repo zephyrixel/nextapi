@@ -61,6 +61,19 @@ impl ModelRoutes {
         }
     }
 
+    pub(crate) fn supports_platform(&self, name: &str) -> bool {
+        Self::supports_in(self.providers(), name)
+    }
+
+    pub(crate) fn supports_in(providers: Option<&Providers>, name: &str) -> bool {
+        match providers {
+            Some(providers) => providers
+                .values()
+                .any(|client| client.upstream() == Some(name)),
+            None => matches!(name, "simulated" | "compatible"),
+        }
+    }
+
     pub(crate) fn model(&self, platform: &str, alias: &str) -> Option<&Model> {
         self.providers()?
             .values()
@@ -195,7 +208,7 @@ impl<'a> Route<'a> {
     }
 }
 
-use storage::pg::routing::{Rule, matching};
+use pool::routes::{Rule, matching};
 
 impl ModelRoutes {
     fn choices<'a>(

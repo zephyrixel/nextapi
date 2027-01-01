@@ -19,8 +19,7 @@ crate::substate! {
         waiting: std::sync::Arc<storage::RedisWaitRoom>,
     }
 }
-#[derive(Clone, Copy)]
-pub(super) struct Heavy;
+use api::http::boundary::Heavy;
 pub(super) const BODY_LIMIT: usize = 256 * 1024;
 
 fn inflate(bytes: &[u8]) -> Result<Body, StatusCode> {

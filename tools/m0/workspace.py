@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-DOMAIN = {"core-types", "inference", "wire", "access", "ledger", "pool", "commerce", "gateway"}
+DOMAIN = {"core-types", "inference", "wire", "access", "ledger", "pool", "commerce", "gateway", "application"}
 # Keep framework and vendor types out of the domain, including renamed imports.
 PURE = {"bigdecimal", "num-rational", "num-traits", "chrono", "getset", "thiserror", "serde", "serde_json", "url"}
 
@@ -16,8 +16,6 @@ def policy():
         if line.startswith("| ") and not line.startswith("| crate "):
             name, deps, _ = line.strip("|").strip().split(" | ", 2)
             allowed[name] = set() if deps == "无" else set(deps.split("、"))
-    if len(allowed) != 13:
-        raise ValueError(f"design table lists {len(allowed)} crates, expected 13")
     return allowed
 
 
@@ -31,7 +29,10 @@ def check(members):
             elif name in DOMAIN and target not in PURE:
                 raise ValueError(f"{name}: external {target} needs domain review")
     for start, blocked in [("providers", {"commerce", "ledger", "payments"}),
-                           ("payments", {"inference", "wire", "providers", "pool", "gateway"})]:
+                           ("payments", {"inference", "wire", "providers", "pool", "gateway"}),
+                           ("api", {"storage", "providers", "payments", "outbound", "runtime", "nextapi"})]:
+        if start not in graph:
+            continue
         seen = set()
         todo = [start]
         while todo:

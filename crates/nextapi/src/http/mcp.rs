@@ -3,13 +3,14 @@
 mod oauth;
 mod tools;
 use super::{common::*, dto::ErrorCode};
+use access::delegation::Binding;
 use axum::{
     Router,
     routing::{delete, get, post},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use storage::pg::mcp::{Access, Binding};
+use storage::pg::mcp::Access;
 
 crate::substate! {
     Connection {

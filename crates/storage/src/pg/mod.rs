@@ -134,6 +134,23 @@ pub enum StorageError {
     CommitUnknown,
 }
 
+impl From<StorageError> for application::write::Failure {
+    fn from(error: StorageError) -> Self {
+        match error {
+            StorageError::Invalid => Self::Invalid,
+            StorageError::Authentication => Self::Authentication,
+            StorageError::Forbidden => Self::Forbidden,
+            StorageError::Missing => Self::Missing,
+            StorageError::Conflict => Self::Conflict,
+            StorageError::Stale => Self::Stale,
+            StorageError::Denied => Self::Denied,
+            StorageError::Rate => Self::Rate,
+            StorageError::CommitUnknown => Self::CommitUnknown,
+            StorageError::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
 impl From<sqlx::Error> for Error {
     fn from(error: sqlx::Error) -> Self {
         match error {

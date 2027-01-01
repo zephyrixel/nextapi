@@ -1,49 +1,10 @@
 use super::*;
+use application::write::WriteMeta;
 use core_types::GroupId;
+use pool::routes::{CheckedPublication, Compatibility};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
-pub struct Rule {
-    pub endpoint: String,
-    pub pattern: String,
-    pub prefix: bool,
-    pub priority: u32,
-    pub platforms: Vec<String>,
-    pub rewrite: Option<String>,
-}
-pub fn matching<'a>(rules: &'a [Rule], model: &str, operation: &str) -> Option<&'a Rule> {
-    rules
-        .iter()
-        .filter(|r| {
-            (r.endpoint == "*" || r.endpoint == operation)
-                && if r.prefix {
-                    model.starts_with(&r.pattern)
-                } else {
-                    model == r.pattern
-                }
-        })
-        .min_by_key(|r| {
-            (
-                r.prefix,
-                r.endpoint == "*",
-                std::cmp::Reverse(r.pattern.len()),
-                r.priority,
-            )
-        })
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Publication {
-    pub mixed: bool,
-    pub sort_order: i32,
-    pub rules: Vec<Rule>,
-    /// Omission keeps the current presentation policy. An empty list restores public names.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub display_upstream: Option<Vec<String>>,
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -124,27 +85,40 @@ impl PgRoutingAdmin {
 
     pub async fn publish_routes(
         &self,
-        cmd: Command,
+        actor: &access::Actor,
+        write: WriteMeta,
+        group: i64,
         revision: i64,
-        policy: Publication,
+        policy: CheckedPublication,
     ) -> Result<i64> {
+        let cmd = Operation::from(write).by(actor, "publish_routes", Some(group));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
-            sqlx::query(
+            // The domain chooses the compatibility rule. PostgreSQL checks it
+            // against the same snapshot as the versioned update.
+            let compatible = match policy.compatibility() {
+                Compatibility::NoExplicitAdapters => {
+                    "NOT EXISTS(SELECT FROM routes WHERE group_id=$1 AND adapter IS NOT NULL)"
+                }
+                Compatibility::AllAccountsSupported => {
+                    "NOT EXISTS(SELECT FROM account_groups ag JOIN accounts a ON a.id=ag.account_id
+                      WHERE ag.group_id=$1 AND NOT channel_accepts($1,a.platform))"
+                }
+            };
+            let policy = policy.into_policy();
+            let update = format!(
                 "UPDATE groups SET route_rules=$3,composite=$4,sort_order=$5,revision=revision+1
-            WHERE id=$1 AND revision=$2 AND CASE WHEN $4 THEN
-              NOT EXISTS(SELECT FROM routes WHERE group_id=$1 AND adapter IS NOT NULL)
-            ELSE NOT EXISTS(SELECT FROM account_groups ag JOIN accounts a ON a.id=ag.account_id
-              WHERE ag.group_id=$1 AND NOT channel_accepts($1,a.platform)) END RETURNING id",
-            )
-            .bind(w.id)
-            .bind(revision)
-            .bind(sqlx::types::Json(policy.rules))
-            .bind(policy.mixed)
-            .bind(policy.sort_order)
-            .fetch_optional(&mut *w.tx)
-            .await?
-            .ok_or(Error::Stale)?;
+                 WHERE id=$1 AND revision=$2 AND {compatible} RETURNING id"
+            );
+            sqlx::query(&update)
+                .bind(w.id)
+                .bind(revision)
+                .bind(sqlx::types::Json(policy.rules))
+                .bind(policy.mixed)
+                .bind(policy.sort_order)
+                .fetch_optional(&mut *w.tx)
+                .await?
+                .ok_or(Error::Stale)?;
             if let Some(names) = policy.display_upstream {
                 sqlx::query("UPDATE routes SET display_upstream=(model=ANY($2))
                     WHERE group_id=$1 AND $2::text[] <@ ARRAY(SELECT model FROM routes WHERE group_id=$1)
@@ -182,33 +156,5 @@ impl PgRoutingAdmin {
             .await?;
         }
         Ok(w.commit().await?.try_into()?)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn explicit_endpoint_breaks_ties_after_exact_match() {
-        let make = |pat: &str, prefix, endpoint: &str, priority| Rule {
-            pattern: pat.into(),
-            prefix,
-            endpoint: endpoint.into(),
-            priority,
-            platforms: vec![],
-            rewrite: None,
-        };
-        let rules = [
-            make("a", true, "chat", 1),
-            make("ab", false, "*", 2),
-            make("ab", false, "chat", 4),
-            make("ab", false, "chat", 3),
-        ];
-        assert_eq!(matching(&rules, "ab", "chat").map(|v| v.priority), Some(3));
-        assert_eq!(
-            matching(&rules, "ab", "messages").map(|v| v.priority),
-            Some(2)
-        );
-        assert!(matching(&rules, "abc", "messages").is_none());
     }
 }

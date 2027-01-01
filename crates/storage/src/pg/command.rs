@@ -1,41 +1,25 @@
-use super::{Error, Result, Tx, mcp};
+use super::{Error, Result, Tx, identity::delegation};
+use application::write::{Source, WriteMeta};
 use core_types::UserId;
 use sqlx::PgPool;
 
 /// Caller-supplied idempotency key and fingerprint. The use case fixes the
 /// action and the database allocates the result id.
-pub struct Operation {
-    key: String,
-    digest: Vec<u8>,
-    source: Source,
-}
+pub struct Operation(WriteMeta);
 
-enum Source {
-    Console,
-    Delegated(Box<mcp::Binding>),
-    Invocation {
-        grant: i64,
-        group: i64,
-        dedicated: bool,
-    },
+impl From<WriteMeta> for Operation {
+    fn from(meta: WriteMeta) -> Self {
+        Self(meta)
+    }
 }
 
 impl Operation {
     pub fn new(key: String, digest: Vec<u8>) -> Self {
-        Self {
-            key,
-            digest,
-            source: Source::Console,
-        }
+        Self(WriteMeta::console(key, digest))
     }
 
-    pub fn delegated(self, binding: mcp::Binding) -> Self {
-        // Keep the persisted operation namespace, including historical replays.
-        Self {
-            key: format!("mcp/{}/{}/{}", binding.delegation, binding.tool, self.key),
-            source: Source::Delegated(Box::new(binding)),
-            ..self
-        }
+    pub fn delegated(self, binding: access::delegation::Binding) -> Self {
+        Self(self.0.delegated(binding))
     }
 
     pub fn by(
@@ -53,7 +37,7 @@ impl Operation {
         action: &'static str,
         target: Option<i64>,
     ) -> Command {
-        self.source = Source::Invocation {
+        self.0.source = Source::Invocation {
             grant: i.grant.get(),
             group: i.group.get(),
             dedicated: i.dedicated,
@@ -71,10 +55,10 @@ impl Operation {
         Command {
             actor,
             revision,
-            source: self.source,
+            source: self.0.source,
             action,
-            operation: self.key,
-            digest: self.digest,
+            operation: self.0.key,
+            digest: self.0.digest,
             target,
         }
     }
@@ -114,7 +98,7 @@ impl Command {
                     .fetch_optional(&mut **tx).await?.ok_or(Error::Stale)?;
                 return Ok(());
             }
-            Source::Delegated(binding) => mcp::guard(tx, self.actor, binding).await?,
+            Source::Delegated(binding) => delegation::guard(tx, self.actor, binding).await?,
             Source::Console => {}
         }
         sqlx::query(

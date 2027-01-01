@@ -1,3 +1,5 @@
+pub(super) mod delegation;
+
 use super::*;
 use access::Actor;
 use sqlx::{Row, postgres::PgRow};

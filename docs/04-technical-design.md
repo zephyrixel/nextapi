@@ -79,8 +79,10 @@ Redis 必需，负责登录及公共接口短时防滥用、跨副本等待登�
 | outbound | 无 | 共享 HTTP 直连和 DNS 地址约束，不持有业务凭据 |
 | providers | core-types、inference、wire、outbound | 模型适配器维护平台目录及推理协议，负责授权刷新、代理和探测，不自行换号或计费 |
 | payments | core-types、commerce、outbound | 渠道适配器实现 `PaymentRail`，负责下单、验签、查单和退款的渠道交互。返回核实的渠道事实，不决定订单状态或发放权益 |
-| storage | core-types、access、ledger、pool、commerce、gateway | `pg`、`redis`、`objects`、`migration`。实现各消费方定义的存储端口与只读投影。接收 gateway 持久化摘要，不保存推理报文或依赖编解码 |
-| nextapi | core-types、inference、wire、access、ledger、pool、commerce、gateway、providers、payments、storage、outbound | 唯一二进制。邮件投递、站点验证与受控代理共用出站策略。配置、组合根、Axum 入口、DTO、静态文件、受控初始化、运维、CLI、后台执行器和关停。路由不计算价格与权重 |
+| application | access | 共享写入材料和操作失败语义 |
+| api | access、application、pool | HTTP 入口与共享协议处理。组策略发布使用组合根绑定的能力 |
+| storage | core-types、access、ledger、pool、commerce、gateway、application | `pg`、`redis`、`objects`、`migration`。实现各消费方定义的存储端口与只读投影。接收 gateway 持久化摘要，不保存推理报文或依赖编解码 |
+| nextapi | core-types、inference、wire、access、ledger、pool、commerce、gateway、providers、payments、storage、outbound、api、application | 唯一二进制。邮件投递、站点验证与受控代理共用出站策略。配置、组合根、Axum 入口、DTO、静态文件、受控初始化、运维、CLI、后台执行器和关停。路由不计算价格与权重 |
 
 ~~~rust
 // 仅列决定切换和计费的判别值。业务字段见第 3 节。

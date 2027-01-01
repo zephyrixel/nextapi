@@ -64,6 +64,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "api"
+version = "0.1.0"
+dependencies = [
+ "access",
+ "application",
+ "axum",
+ "pool",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "application"
+version = "0.1.0"
+dependencies = [
+ "access",
+]
+
+[[package]]
 name = "arcstr"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1874,6 +1897,8 @@ version = "0.1.0"
 dependencies = [
  "access",
  "aliyun-captcha-rust-sdk",
+ "api",
+ "application",
  "argon2",
  "axum",
  "base64 0.22.1",
@@ -2232,6 +2257,7 @@ name = "pool"
 version = "0.1.0"
 dependencies = [
  "core-types",
+ "serde",
 ]
 
 [[package]]
@@ -3259,6 +3285,7 @@ name = "storage"
 version = "0.1.0"
 dependencies = [
  "access",
+ "application",
  "chrono",
  "commerce",
  "core-types",

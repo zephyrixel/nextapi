@@ -7,17 +7,26 @@ async fn route_publication_is_versioned_and_preserves_selection() -> TestResult 
     let admin = s.identity.login("admin").await?;
     let group = 10.try_into()?;
     let version = s.routing.dispatch_policy(group).await?.revision;
-    let publish = |key, order| {
-        let cmd = operation(key, 1).command(admin.id, admin.revision, "publish_routes", Some(10));
+    let actor = s
+        .identity
+        .issue(admin.id, admin.revision, b"publication", None, None)
+        .await?;
+    let publish = |key: &str, order| {
+        let policy = pool::routes::Publication {
+            mixed: false,
+            sort_order: order,
+            rules: vec![],
+            display_upstream: Some(vec!["media".into()]),
+        }
+        .check(|_| true, |_| true, |_, _| true)
+        .ok()
+        .expect("empty rule list is valid");
         s.routing_admin.publish_routes(
-            cmd,
+            &actor,
+            application::write::WriteMeta::console(key.into(), b"policy".to_vec()),
+            10,
             version,
-            routing::Publication {
-                mixed: false,
-                sort_order: order,
-                rules: vec![],
-                display_upstream: Some(vec!["media".into()]),
-            },
+            policy,
         )
     };
     let published = publish("publish", 3).await?;

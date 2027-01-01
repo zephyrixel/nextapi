@@ -658,7 +658,7 @@ async fn delegated_replay_keeps_its_scope_across_tasks() -> TestResult {
     };
     let (a, b) = tokio::try_join!(grant(1), grant(2))?;
     let post = |delegation, n| {
-        let op = operation("same", 1).delegated(mcp::Binding {
+        let op = operation("same", 1).delegated(access::delegation::Binding {
             delegation,
             tool: TOOL,
             session: vec![n],

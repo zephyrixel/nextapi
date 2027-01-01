@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use storage::pg::{
     governance::{Policy, Preview, Transfer},
-    routing::{Defaults, Publication},
+    routing::Defaults,
 };
 
 pub fn routes() -> Router<Services> {
@@ -24,7 +24,7 @@ pub fn routes() -> Router<Services> {
         )
         .route("/admin/accounts/{id}/costs", post(reconcile))
         .route("/admin/groups/{id}/costs", get(costs).post(sample))
-        .route("/admin/groups/{id}/policy", get(group_policy).put(publish))
+        .route("/admin/groups/{id}/policy", get(group_policy))
         .route("/admin/groups/{id}/copy", post(copy))
         .route("/admin/routing/defaults", get(defaults).put(set_defaults))
         .route("/public/protocol", get(protocol))
@@ -252,50 +252,6 @@ async fn group_policy(
             .group_policy(group.try_into().map_err(|_| ErrorCode::NotFound)?)
             .await?,
     ))
-}
-async fn publish(
-    State(routing): State<storage::PgRoutingAdmin>,
-    State(model_routes): State<crate::routing::ModelRoutes>,
-    State(policy): State<ProxyPolicy>,
-    Admin(actor): Admin,
-    Path(group): Path<i64>,
-    h: HeaderMap,
-    Json(b): Json<Publication>,
-) -> Result<StatusCode> {
-    let cmd = command(&actor, &h, "publish_routes", Some(group), &b)?;
-    let mut keys = BTreeSet::new();
-    if b.rules.len() > 128 || (!b.mixed && !b.rules.is_empty()) {
-        return Err(ErrorCode::InvalidInput);
-    }
-    for r in &b.rules {
-        if r.endpoint != "*" {
-            super::catalog::profiles(&r.endpoint)?;
-        }
-        if r.endpoint == "images"
-            || !keys.insert((&r.endpoint, &r.pattern, r.prefix, r.priority))
-            || r.platforms.is_empty()
-            || !r.platforms.iter().all(|p| policy.supports(p))
-            || r.platforms.iter().collect::<BTreeSet<_>>().len() != r.platforms.len()
-        {
-            return Err(ErrorCode::InvalidInput);
-        }
-        text(r.pattern.clone())?;
-        if let Some(alias) = &r.rewrite {
-            text(alias.clone())?;
-            if b.rules
-                .iter()
-                .any(|other| other.rewrite.is_some() && other.pattern == *alias)
-                || !r
-                    .platforms
-                    .iter()
-                    .all(|p| model_routes.model(p, alias).is_some())
-            {
-                return Err(ErrorCode::Unsatisfied);
-            }
-        }
-    }
-    routing.publish_routes(cmd, revision(&h)?, b).await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 async fn copy(
     State(routing): State<storage::PgRoutingAdmin>,

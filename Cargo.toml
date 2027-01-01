@@ -6,6 +6,8 @@ members = [
     "crates/inference",
     "crates/wire",
     "crates/access",
+    "crates/application",
+    "crates/api",
     "crates/ledger",
     "crates/pool",
     "crates/commerce",
@@ -27,6 +29,8 @@ core-types = { path = "crates/core-types" }
 inference = { path = "crates/inference" }
 wire = { path = "crates/wire" }
 access = { path = "crates/access" }
+application = { path = "crates/application" }
+api = { path = "crates/api" }
 ledger = { path = "crates/ledger" }
 pool = { path = "crates/pool" }
 commerce = { path = "crates/commerce" }

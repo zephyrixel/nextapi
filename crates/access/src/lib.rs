@@ -1,5 +1,6 @@
 //! Identity, authorization, and audit contracts. No balance or pricing decisions.
 pub mod audit;
+pub mod delegation;
 pub mod identity;
 pub mod policy;
 pub mod session;

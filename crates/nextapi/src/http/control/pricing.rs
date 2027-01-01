@@ -231,16 +231,15 @@ async fn preview(
     let at = body.at.as_deref().map(instant).transpose()?;
     let mut c = catalog.catalog_for(group, &body.model, at, meter).await?;
     let routes = model_routes.resolve(&mut c, &body.operation, false)?;
-    let matched =
-        storage::pg::routing::matching(&c.rules, &c.route.model, &body.operation).map(|r| {
-            format!(
-                "{} {} {} ({})",
-                r.endpoint,
-                if r.prefix { "prefix" } else { "exact" },
-                r.pattern,
-                r.priority
-            )
-        });
+    let matched = pool::routes::matching(&c.rules, &c.route.model, &body.operation).map(|r| {
+        format!(
+            "{} {} {} ({})",
+            r.endpoint,
+            if r.prefix { "prefix" } else { "exact" },
+            r.pattern,
+            r.priority
+        )
+    });
     let (time_factor, usage_only) = tariffs.time_price(group, at).await?;
     c.apply_margin(&time_factor)?;
     let cost_factor = c

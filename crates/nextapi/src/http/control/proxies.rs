@@ -16,13 +16,7 @@ crate::substate! {
 
 impl ProxyPolicy {
     pub(super) fn supports(&self, name: &str) -> bool {
-        match self.config() {
-            Some(c) => c
-                .oauth
-                .values()
-                .any(|client| client.upstream() == Some(name)),
-            None => matches!(name, "simulated" | "compatible"),
-        }
+        crate::routing::ModelRoutes::supports_in(self.config().map(|c| c.oauth.as_ref()), name)
     }
 
     pub(super) fn config(&self) -> Option<&Integrations> {

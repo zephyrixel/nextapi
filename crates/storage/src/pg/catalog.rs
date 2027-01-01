@@ -109,7 +109,7 @@ pub struct Model {
     pub group_id: i64,
     pub is_fallback: bool,
     pub composite: bool,
-    pub rules: sqlx::types::Json<Vec<routing::Rule>>,
+    pub rules: sqlx::types::Json<Vec<pool::routes::Rule>>,
     pub platforms: Vec<String>,
     pub revision: i64,
     pub model: String,
@@ -125,7 +125,7 @@ pub struct Model {
 pub struct Catalog {
     pub display_upstream: bool,
     pub composite: bool,
-    pub rules: Vec<routing::Rule>,
+    pub rules: Vec<pool::routes::Rule>,
     pub platforms: Vec<String>,
     pub group: GroupId,
     pub basis_name: Option<String>,
@@ -456,7 +456,7 @@ pub(super) async fn catalog_for<'a>(
     #[derive(sqlx::FromRow)]
     struct Row {
         composite: bool,
-        rules: sqlx::types::Json<Vec<routing::Rule>>,
+        rules: sqlx::types::Json<Vec<pool::routes::Rule>>,
         claim: String,
         public_model: String,
         platform: String,
