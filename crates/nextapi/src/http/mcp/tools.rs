@@ -88,10 +88,10 @@ fn money_schema() -> Value {
 }
 impl Tool {
     pub fn admin(&self) -> bool {
-        self.name.starts_with("admin_")
+        access::delegation::admin_tool(self.name)
     }
     pub fn allowed(&self, admin: bool, scopes: &[String]) -> bool {
-        (admin || !self.admin()) && scopes.iter().any(|s| s == self.name)
+        access::delegation::allows(self.name, admin, scopes)
     }
     fn requires_edit(&self) -> bool {
         matches!(
@@ -137,10 +137,9 @@ impl Tool {
         json!({"name":self.name,"description":self.description,"inputSchema":{"type":"object","additionalProperties":false,"properties":properties,"required":required,"minProperties":minimum},
        "annotations":{"readOnlyHint":!self.write,"destructiveHint":self.write&&!matches!(self.name,"user_create_api_key"|"admin_create_group"),"idempotentHint":true,"openWorldHint":false}})
     }
-    fn parse(&self, mut args: Value) -> Result<(HeaderMap, Option<i64>, Value)> {
+    fn parse(&self, mut args: Value) -> Result<Arguments> {
         let fields = args.as_object_mut().ok_or(ErrorCode::InvalidInput)?;
-        let mut h = HeaderMap::new();
-        if self.write {
+        let key = if self.write {
             let key = fields
                 .remove("idempotency_key")
                 .ok_or(ErrorCode::InvalidInput)?;
@@ -148,11 +147,12 @@ impl Tool {
                 .as_str()
                 .filter(|s| s.trim() == *s && (1..=128).contains(&s.len()))
                 .ok_or(ErrorCode::InvalidInput)?;
-            h.insert(
-                "idempotency-key",
-                key.parse().map_err(|_| ErrorCode::InvalidInput)?,
-            );
-        }
+            // Preserve the original transport's accepted byte range.
+            axum::http::HeaderValue::from_str(key).map_err(|_| ErrorCode::InvalidInput)?;
+            Some(key.to_owned())
+        } else {
+            None
+        };
         if self.required.iter().any(|k| !fields.contains_key(*k))
             || fields.iter().any(|(k, v)| {
                 v.is_null()
@@ -165,21 +165,28 @@ impl Tool {
             .remove("id")
             .map(|v| id(v.as_str().ok_or(ErrorCode::InvalidInput)?))
             .transpose()?;
-        if let Some(v) = fields.remove("revision") {
-            let rev = id(v.as_str().ok_or(ErrorCode::InvalidInput)?)?;
-            h.insert(
-                "if-match",
-                format!("\"{rev}\"")
-                    .parse()
-                    .map_err(|_| ErrorCode::InvalidInput)?,
-            );
-        }
+        let revision = fields
+            .remove("revision")
+            .map(|v| id(v.as_str().ok_or(ErrorCode::InvalidInput)?))
+            .transpose()?;
         if self.requires_edit() && fields.is_empty() {
             return Err(ErrorCode::InvalidInput);
         }
-        Ok((h, target, args))
+        Ok(Arguments {
+            key,
+            revision,
+            target,
+            body: args,
+        })
     }
 }
+struct Arguments {
+    key: Option<String>,
+    revision: Option<i64>,
+    target: Option<i64>,
+    body: Value,
+}
+
 pub(super) fn list(admin: bool, scopes: &[String]) -> Vec<Value> {
     CATALOG
         .iter()
@@ -213,8 +220,14 @@ pub(super) async fn invoke(
 ) -> Result<Value> {
     let actor = access.actor;
     let user = actor.id;
-    let (h, target, args) = tool.parse(args)?;
-    let write = WriteRequest::delegated(&actor, &h, binding);
+    let Arguments {
+        key,
+        revision,
+        target,
+        body: args,
+    } = tool.parse(args)?;
+    let expected = || revision.ok_or(ErrorCode::PreconditionRequired);
+    let write = WriteRequest::delegated(&actor, key, revision, binding);
     let resource = || target.ok_or(ErrorCode::InvalidInput);
     use Operation::*;
     match tool.op {
@@ -292,7 +305,7 @@ pub(super) async fn invoke(
             } else {
                 let mut batch = args;
                 batch["members"] =
-                    json!([{"id":member.to_string(),"revision":revision(&h)?.to_string()}]);
+                    json!([{"id":member.to_string(),"revision":expected()?.to_string()}]);
                 members::edit_members(&tools.member_admin, write, input(batch)?).await?;
             }
             Ok(json!({}))
@@ -323,13 +336,13 @@ pub(super) async fn invoke(
             let cmd = write.command("edit_group", target, &args)?;
             tools
                 .management
-                .edit_group(cmd, revision(&h)?, name, sort)
+                .edit_group(cmd, expected()?, name, sort)
                 .await?;
             Ok(json!({"id":resource()?.to_string()}))
         }
         AdminDeleteGroup => {
             let cmd = write.command("delete_group", target, &())?;
-            tools.management.delete_group(cmd, revision(&h)?).await?;
+            tools.management.delete_group(cmd, expected()?).await?;
             Ok(json!({}))
         }
         AdminListAccounts => output(catalog::account_page(&tools.catalog).await?),
@@ -349,7 +362,7 @@ pub(super) async fn invoke(
         ),
         AdminClearAccountError => {
             let cmd = write.command("clear_account_error", target, &())?;
-            tools.management.clear_transient(cmd, revision(&h)?).await?;
+            tools.management.clear_transient(cmd, expected()?).await?;
             Ok(json!({}))
         }
         AdminListUsage => output(
@@ -373,7 +386,7 @@ pub(super) async fn invoke(
             let cmd = write.command("extend_subscription", target, &days)?;
             tools
                 .subscriptions
-                .extend_subscription(cmd, revision(&h)?, days)
+                .extend_subscription(cmd, expected()?, days)
                 .await?;
             Ok(json!({}))
         }
@@ -381,7 +394,7 @@ pub(super) async fn invoke(
             let cmd = write.command("revoke_subscription", target, &true)?;
             tools
                 .subscriptions
-                .set_subscription(cmd, revision(&h)?, true)
+                .set_subscription(cmd, expected()?, true)
                 .await?;
             Ok(json!({}))
         }

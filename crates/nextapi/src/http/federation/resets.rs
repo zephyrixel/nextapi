@@ -49,11 +49,13 @@ impl Offer {
         let authorization = offers.resets.reset_authorization(id).await?;
         let auth = &authorization.auth;
         let source = config
+            .upstream
             .oauth
             .get(&auth.provider)
             .ok_or(ErrorCode::Unsatisfied)?;
-        let tokens = config.tokens(id, source, auth.sealed.clone())?;
+        let tokens = config.upstream.tokens(id, source, auth.sealed.clone())?;
         let (provider, _) = config
+            .upstream
             .routed(
                 &offers.proxy_routes,
                 source,

@@ -3,6 +3,7 @@ pub mod audit;
 pub mod delegation;
 pub mod identity;
 pub mod policy;
+pub mod registration;
 pub mod session;
 pub use audit::*;
 pub use identity::*;

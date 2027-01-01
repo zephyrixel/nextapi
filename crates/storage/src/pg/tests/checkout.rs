@@ -157,10 +157,10 @@ async fn payment_and_refund_replay() -> TestResult {
             OrderState::Late
         );
     }
-    let apply = |name| {
-        ProcessRefund::request(
-            &refunds,
-            operation(name, 2).by(&buyer, "refund_request", None),
+    let apply = |name: &str| {
+        refunds.request(
+            &buyer,
+            application::write::WriteMeta::console(name.into(), vec![2]),
             RefundApplication {
                 order,
                 minor: 200,
@@ -174,7 +174,7 @@ async fn payment_and_refund_replay() -> TestResult {
     };
     let approve = || {
         (
-            operation("approve", 3).by(&admin, "approve_refund", None),
+            application::write::WriteMeta::console("approve".into(), vec![3]),
             Approval {
                 order,
                 request,
@@ -183,12 +183,10 @@ async fn payment_and_refund_replay() -> TestResult {
         )
     };
     let (cmd, input) = approve();
-    let action = ProcessRefund::approve(&refunds, cmd, input, |_| {}).await?;
+    let (action, fresh) = refunds.approve(&admin, cmd, input).await?;
+    assert!(fresh);
     let (cmd, input) = approve();
-    assert_eq!(
-        ProcessRefund::approve(&refunds, cmd, input, |_| panic!("replay scheduled")).await?,
-        action
-    );
+    assert_eq!(refunds.approve(&admin, cmd, input).await?, (action, false));
 
     // Stop after the first dispatch commit, before the network send.
     assert!(refunds.claim(action).await?.unwrap().send);

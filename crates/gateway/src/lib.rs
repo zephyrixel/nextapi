@@ -1,10 +1,10 @@
 //! Call orchestration contracts. A call can own more than one attempt, but one output source.
+pub mod call;
 pub mod meter;
-pub mod plan;
+pub use call::{CallState, FinishAction, FinishSource, TransitionError};
 pub use meter::*;
-pub use plan::*;
 
-pub mod chat;
+pub use call as chat;
 pub mod invoke;
 pub use invoke::Invoke;
 

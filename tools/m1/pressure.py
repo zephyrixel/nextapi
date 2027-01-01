@@ -16,7 +16,7 @@ from lab import HOST, port
 
 
 def unrestricted(directory):
-    path = directory/"crates/nextapi/src/invoke/wait.rs"
+    path = directory/"crates/runtime/src/invoke/wait.rs"
     text = path.read_text()
     assert text.count("Semaphore::new(2)") == 1
     path.write_text(text.replace("Semaphore::new(2)", "Semaphore::new(2048)"))

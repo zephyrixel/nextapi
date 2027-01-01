@@ -75,7 +75,7 @@ pub async fn create_session(
     }
     if input.name.trim().is_empty()
         || input.name.len() > 96
-        || !(12..=256).contains(&input.password.len())
+        || !access::session::valid_presented_password(&input.password)
     {
         return Err(ErrorCode::Unauthenticated);
     }
@@ -97,15 +97,7 @@ pub async fn create_session(
         result => result?,
     };
     waiting.throttle_subject("login", login.id, 20).await?;
-    if !tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        crate::bootstrap::verify(&input.password, &login.verifier)
-    })
-    .await
-    .map_err(|_| ErrorCode::Unavailable)?
-    {
-        return Err(ErrorCode::Unauthenticated);
-    }
+    runtime::credentials::verify_with_permit(permit, input.password, login.verifier).await?;
     if let Some(revision) = input.terms_revision.as_deref() {
         issuer.members.login_consent(login.id, revision).await?;
     }

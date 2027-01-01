@@ -61,7 +61,7 @@ pub async fn monitor(
     let mut proxies = Vec::new();
     if let Some(config) = policy.config() {
         for r in inventory.proxy_routes().await? {
-            if let Ok((active, _)) = config.resolve_route(&r, &plan.groups) {
+            if let Ok((active, _)) = config.upstream.resolve_route(&r, &plan.groups) {
                 proxies.push(ProxyOption {
                     name: r.name.clone(),
                     active: active.into(),
@@ -69,8 +69,8 @@ pub async fn monitor(
                 });
             }
         }
-        for (name, proxy) in &config.proxies {
-            if let Ok((active, _)) = config.proxy(name, &plan.groups) {
+        for (name, proxy) in &config.upstream.proxies {
+            if let Ok((active, _)) = config.upstream.proxy(name, &plan.groups) {
                 proxies.push(ProxyOption {
                     name: name.clone(),
                     active: active.into(),
@@ -154,10 +154,12 @@ pub async fn policy(
         }
         let groups = inventory.proxy_groups(&accounts).await?;
         let names: Vec<_> = config
+            .upstream
             .proxies
             .keys()
             .filter(|name| {
                 config
+                    .upstream
                     .proxy(name, &groups)
                     .is_ok_and(|(active, _)| active == *name)
             })

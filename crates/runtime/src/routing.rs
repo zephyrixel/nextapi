@@ -1,8 +1,5 @@
 //! Pool-backed route policy shared by discovery, preview and invocation.
-use crate::{
-    Deployment,
-    http::{adaptation_error, dto::ErrorCode},
-};
+use crate::Error;
 use gateway::invoke::Route as _;
 use providers::adaptation::{Intent, Purpose};
 use providers::connector::{Model, Protocol, Request};
@@ -11,9 +8,9 @@ use storage::pg::catalog::Catalog;
 #[cfg(feature = "fixtures")]
 use wire::chat::Format;
 use wire::native::Input;
-type Result<T> = std::result::Result<T, ErrorCode>;
+type Result<T> = std::result::Result<T, Error>;
 
-pub(crate) enum Route<'a> {
+pub enum Route<'a> {
     Remote {
         provider: &'a str,
         platform: &'static str,
@@ -24,7 +21,7 @@ pub(crate) enum Route<'a> {
     Fixture,
 }
 
-pub(super) enum Target {
+pub enum Target {
     Remote {
         provider: String,
         request: Request,
@@ -36,24 +33,14 @@ pub(super) enum Target {
 type Providers = BTreeMap<String, providers::oauth::Provider>;
 
 #[derive(Clone)]
-pub(crate) enum ModelRoutes {
+pub enum ModelRoutes {
     Integration(Arc<Providers>),
     #[cfg(feature = "fixtures")]
     Fixtures,
 }
 
-impl From<&Deployment> for ModelRoutes {
-    fn from(deployment: &Deployment) -> Self {
-        match deployment {
-            Deployment::Integration(config) => Self::Integration(config.oauth.clone()),
-            #[cfg(feature = "fixtures")]
-            Deployment::Fixtures { .. } => Self::Fixtures,
-        }
-    }
-}
-
 impl ModelRoutes {
-    pub(crate) fn providers(&self) -> Option<&Providers> {
+    pub fn providers(&self) -> Option<&Providers> {
         match self {
             Self::Integration(providers) => Some(providers),
             #[cfg(feature = "fixtures")]
@@ -61,11 +48,11 @@ impl ModelRoutes {
         }
     }
 
-    pub(crate) fn supports_platform(&self, name: &str) -> bool {
+    pub fn supports_platform(&self, name: &str) -> bool {
         Self::supports_in(self.providers(), name)
     }
 
-    pub(crate) fn supports_in(providers: Option<&Providers>, name: &str) -> bool {
+    pub fn supports_in(providers: Option<&Providers>, name: &str) -> bool {
         match providers {
             Some(providers) => providers
                 .values()
@@ -74,14 +61,14 @@ impl ModelRoutes {
         }
     }
 
-    pub(crate) fn model(&self, platform: &str, alias: &str) -> Option<&Model> {
+    pub fn model(&self, platform: &str, alias: &str) -> Option<&Model> {
         self.providers()?
             .values()
             .filter(|p| p.upstream() == Some(platform))
             .find_map(|p| p.models().get(alias))
     }
 
-    pub(crate) fn route(
+    pub fn route(
         &self,
         group: i64,
         platform: &str,
@@ -175,16 +162,16 @@ impl<'a> Route<'a> {
                         intent,
                         Purpose::Generate,
                     )
-                    .map_err(adaptation_error)?;
+                    .map_err(Error::from)?;
                 Ok((
                     Target::Remote {
                         provider: (*provider).to_owned(),
                         request,
                     },
                     match input {
-                        Input::Action(a) => a
-                            .bound(model.context_tokens)
-                            .ok_or(ErrorCode::InvalidInput)?,
+                        Input::Action(a) => {
+                            a.bound(model.context_tokens).ok_or(Error::InvalidInput)?
+                        }
                         _ => model.context_tokens,
                     },
                 ))
@@ -192,12 +179,12 @@ impl<'a> Route<'a> {
             #[cfg(feature = "fixtures")]
             Self::Fixture => {
                 let Input::Conversation(input, format) = input else {
-                    return Err(ErrorCode::Unsatisfied);
+                    return Err(Error::Unsatisfied);
                 };
                 if !providers::simulated::SimulatedConnector::supports_history(
                     _platform, *format, input,
                 ) {
-                    return Err(ErrorCode::Unsatisfied);
+                    return Err(Error::Unsatisfied);
                 }
                 Ok((
                     Target::Fixture(*format),
@@ -227,7 +214,7 @@ impl ModelRoutes {
                 .iter()
                 .map(|p| {
                     self.route(group, p, alias, operation)
-                        .ok_or(ErrorCode::Unsatisfied)
+                        .ok_or(Error::Unsatisfied)
                 })
                 .collect();
         }
@@ -235,19 +222,19 @@ impl ModelRoutes {
             let mut owners = platforms
                 .iter()
                 .filter_map(|p| self.route(group, p, model, operation));
-            let owner = owners.next().ok_or(ErrorCode::Unsatisfied)?;
+            let owner = owners.next().ok_or(Error::Unsatisfied)?;
             if owners.next().is_some() {
-                return Err(ErrorCode::Conflict);
+                return Err(Error::Conflict);
             }
             Ok(vec![owner])
         } else {
             Ok(vec![
                 self.route(group, platform, model, operation)
-                    .ok_or(ErrorCode::Unsatisfied)?,
+                    .ok_or(Error::Unsatisfied)?,
             ])
         }
     }
-    pub(crate) fn discover(
+    pub fn discover(
         &self,
         row: &storage::pg::catalog::Model,
         operation: &str,
@@ -264,7 +251,7 @@ impl ModelRoutes {
         .into_iter()
         .find(|r| r.allowed(dedicated) && r.available(row))
     }
-    pub(crate) fn resolve(
+    pub fn resolve(
         &self,
         c: &mut Catalog,
         operation: &str,
@@ -284,7 +271,7 @@ impl ModelRoutes {
                     .is_none_or(|name| name == r.model(&c.route.model))
         });
         if routes.is_empty() {
-            return Err(ErrorCode::Unsatisfied);
+            return Err(Error::Unsatisfied);
         }
         let ranks = c
             .selection

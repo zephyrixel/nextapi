@@ -1,8 +1,6 @@
 //! The consumer of execution rights. A retry is only legal before binding
 //! output, on explicit proof of non-execution and with the original budget.
-pub mod execution;
 use core_types::{AccountId, CallId, CapacityId, GrantId, GroupId, PriceId, RouteId, UserId};
-pub use execution::Runtime;
 pub use inference::chat::{Proof, ServiceTier, Usage};
 
 pub use inference::Platform;
@@ -164,37 +162,5 @@ pub struct Finish {
     pub cause: &'static str,
 }
 
-pub fn retry(proof: Proof, bound: bool, ordinal: i64, candidates: usize, cause: &str) -> bool {
-    proof == Proof::Rejected
-        && !bound
-        && ordinal == 1
-        && candidates > 1
-        && !matches!(cause, "content" | "media_rejected")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn never_replay_ambiguous_or_visible_output() {
-        for proof in [
-            Proof::Unknown,
-            Proof::Complete(Usage {
-                cache_written: None,
-                cached_input: None,
-                tier: None,
-                total: 1,
-                input: None,
-            }),
-            Proof::NotSent,
-        ] {
-            assert!(!retry(proof, false, 1, 2, "authorization"));
-        }
-        assert!(retry(Proof::Rejected, false, 1, 2, "authorization"));
-        for cause in ["content", "media_rejected"] {
-            assert!(!retry(Proof::Rejected, false, 1, 2, cause));
-        }
-        assert!(!retry(Proof::Rejected, true, 1, 2, "authorization"));
-        assert!(!retry(Proof::Rejected, false, 2, 3, "authorization"));
-    }
-}
+mod state;
+pub use state::*;

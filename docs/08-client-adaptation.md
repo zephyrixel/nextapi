@@ -221,13 +221,13 @@ C 的 `upstream.claude.session-date-pin-days` 在纯内存模式缺省 7 天，�
 
 | 落点 | 保证 |
 |---|---|
-| [HTTP 边界](../crates/nextapi/src/http/boundary.rs) 与 [Intent](../crates/providers/src/adaptation/intent.rs) | 单值拒绝重复，能力列表按特性解析，忽略 Connection 点名的扩展头。只接收版本、有限能力集合、会话摘要和传输信息。UA、来源声明、代理与认证不由此决定 |
-| [路由](../crates/nextapi/src/routing.rs)、[连接器](../crates/providers/src/connector.rs) | 先恢复有归属的历史，再按目标协议与冻结的模型策略规划。组合池的每个候选都须能表达原输入。预算与模型在认领前确定 |
+| [HTTP 边界](../crates/nextapi/src/http/boundary.rs) 与 [Intent](../crates/api/src/http/inference.rs) | 单值拒绝重复，能力列表按特性解析，忽略 Connection 点名的扩展头。只接收版本、有限能力集合、会话摘要和传输信息。UA、来源声明、代理与认证不由此决定 |
+| [路由](../crates/runtime/src/routing.rs)、[连接器](../crates/providers/src/connector.rs) | 先恢复有归属的历史，再按目标协议与冻结的模型策略规划。组合池的每个候选都须能表达原输入。预算与模型在认领前确定 |
 | [规划与绑定](../crates/providers/src/adaptation/mod.rs) | `ClientAdaptation` 由 `Protocol` 静态实现。`plan` 从 RequestFacts 和 EffectivePolicy 得出 AdaptationPlan，`bind` 以本次 AttemptFacts 和冻结的正文生成 AttemptProfile。纯决策不接收授权材料或目的地址 |
-| [凭据检查](../crates/nextapi/src/integrations.rs) 与 [中继](../crates/nextapi/src/invoke/relay.rs) | 认领后重验授权，以用户、授权及修订、组、路由及修订、选中账号、授权根账号、代次和提供方派生隔离域。构造一次性出站请求，检查取消和期限后标记已发。绑定失败为未发送 |
+| [凭据检查](../crates/nextapi/src/integrations.rs) 与 [中继](../crates/runtime/src/invoke/relay.rs) | 认领后重验授权，以用户、授权及修订、组、路由及修订、选中账号、授权根账号、代次和提供方派生隔离域。构造一次性出站请求，检查取消和期限后标记已发。绑定失败为未发送 |
 | [计数](../crates/nextapi/src/http/inference/models.rs) | 与生成共用策略、历史与字段转换。远端计数从自己的已验证上下文绑定。本地估算使用准备后的计数正文并标记 estimated。计数不创建生成预扣 |
 | [线协议](../crates/wire/src/adaptation.rs) 和 [响应](../crates/providers/src/transport.rs) | 工具声明与历史调用同步编码。按尝试交给 JSON、SSE 解码器做结构化逆映射。继续校验名称、编号、参数、顺序、用量与 EOF。丢弃尝试即释放状态 |
-| [执行器](../crates/gateway/src/chat/execution.rs) | 只有首次明确拒绝、尚未输出且另有候选时按既有规则换号。重绑从原计划开始，不追加提示、不删历史。未知受理、断流、取消和本地失败不重放 |
+| [执行器](../crates/gateway/src/invoke/admission.rs) | 只有首次明确拒绝、尚未输出且另有候选时按既有规则换号。重绑从原计划开始，不追加提示、不删历史。未知受理、断流、取消和本地失败不重放 |
 
 ### 6.2 配置与优先级
 
@@ -316,7 +316,7 @@ C 的 `upstream.claude.session-date-pin-days` 在纯内存模式缺省 7 天，�
 
 1. A01、A04、A05、A09 由 [旧配置回归](../tools/m1/inference.py) 与 wire 测试核对四类文本协议、计数、并行结果及流终态。
 2. A02、A03、A07、A08 由 [策略测试](../crates/providers/src/adaptation/tests.rs)、[字段转换](../crates/wire/src/adaptation.rs) 和 [生产二进制回归](../tools/m1/adaptation.py) 核对配置、声明、日期、签名与不支持的组合。
-3. A06、A10–A12 结合上述回环脚本、[历史归属与过期](../tools/m1/continuity.py)、[TLS 代理握手](../crates/providers/src/transport/tests.rs) 与 [重放条件](../crates/gateway/src/chat.rs) 核对归属、换号、撤销、流中断、连接和释放。配置为启动快照，滚动替换时各进程沿用各自快照。
+3. A06、A10–A12 结合上述回环脚本、[历史归属与过期](../tools/m1/continuity.py)、[TLS 代理握手](../crates/providers/src/transport/tests.rs) 与 [重放条件](../crates/gateway/src/call.rs) 核对归属、换号、撤销、流中断、连接和释放。配置为启动快照，滚动替换时各进程沿用各自快照。
 4. [功能取舍](03-feature-matrix.md)与[协议承诺](04-technical-design.md#compat)同步记录 N19、R15 和 Q26。以上测试不使用生产凭据或参考仓库的运行实例。
 
 按[集成复验步骤](07-integrations.md)安装依赖，设置 PG_BIN 和 REDIS_BIN 后在仓库根目录运行。P2 检查内嵌页面，最后一次构建须启用 embed-web。回环样本创建临时数据库与服务，签名和授权材料在运行时生成。

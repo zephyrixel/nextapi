@@ -1,7 +1,5 @@
 //! Exercise the real runtime with an in-process supplier and no HTTP listener.
 use super::*;
-use crate::Deployment;
-use axum::extract::FromRef;
 use sqlx::PgPool;
 use std::net::Ipv4Addr;
 use storage::{PgStorage, RedisWaitRoom};
@@ -16,17 +14,19 @@ async fn invoke_without_http() -> Result<(), Box<dyn std::error::Error>> {
     let storage = PgStorage::connect(&endpoint).await?;
     let waiting = RedisWaitRoom::connect(&format!("redis://127.0.0.1:{redis}")).await?;
     let material = rand::random::<[u8; 32]>();
-    storage.identity.migrate().await?;
+    storage.installation.migrate().await?;
     storage
-        .identity
+        .installation
         .initialize(
             &[("owner".into(), hex::encode(rand::random::<[u8; 32]>()))],
             &material,
         )
         .await?;
-    sqlx::raw_sql(include_str!("../../../tests/accounting/seed.sql"))
-        .execute(&db)
-        .await?;
+    sqlx::raw_sql(include_str!(
+        "../../../../storage/tests/fixtures/accounting.sql"
+    ))
+    .execute(&db)
+    .await?;
     sqlx::raw_sql(
         "INSERT INTO accounts(id,name,enabled,cost_multiplier) VALUES(17,'secondary',true,0.5);
         INSERT INTO account_groups VALUES(17,10);
@@ -37,14 +37,38 @@ async fn invoke_without_http() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     sqlx::query("INSERT INTO grants(id,user_id,group_id,digest,label) SELECT 14,id,10,$1,'local' FROM users")
         .bind(material.as_slice()).execute(&db).await?;
-    let deployment = Deployment::Fixtures {
-        models: providers::simulated::SimulatedConnector::local((Ipv4Addr::LOCALHOST, 0).into())?,
-        rail: std::sync::Arc::new(payments::simulated::Simulated::new(&material)),
-    };
-    let (services, _) =
-        crate::composition::application(storage, waiting, deployment, String::new());
-    let admission = storage::PgAdmission::from_ref(&services);
-    let inference = Inference::from_ref(&services);
+    let admission = storage.admission.clone();
+    let inference = Driver::new(DriverConfig {
+        deployment: Backend::Fixture(providers::simulated::SimulatedConnector::local(
+            (Ipv4Addr::LOCALHOST, 0).into(),
+        )?),
+        admission: admission.clone(),
+        catalog: storage.catalog,
+        dispatch: storage.dispatch,
+        account_checks: storage.account_checks,
+        inference_access: storage.inference_access,
+        proxy_routes: storage.proxy_routes,
+        provider_objects: storage.provider_objects,
+        search: storage.search,
+        leases: storage.leases,
+        output_binding: storage.output_binding,
+        settlement: storage.settlement,
+        model_routes: crate::routing::ModelRoutes::Fixtures,
+        waiting: std::sync::Arc::new(waiting),
+        tasks: tokio_util::task::TaskTracker::new(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        hold_changes: storage.hold_changes,
+        lanes: AdmissionLanes::default(),
+        admission_budget: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        inspection: crate::moderation::Inspection {
+            detectors: crate::moderation::Detectors {
+                integrations: None,
+                moderation_store: storage.moderation,
+                moderation: crate::moderation::queue(),
+            },
+            tasks: tokio_util::task::TaskTracker::new(),
+        },
+    });
     for interrupt in [false, true] {
         let invocation = admission
             .authenticate(&material, Ipv4Addr::LOCALHOST.into(), false)
@@ -62,7 +86,7 @@ async fn invoke_without_http() -> Result<(), Box<dyn std::error::Error>> {
         let request = inference.request(Input::Conversation(chat, Format::Chat), Intent::default());
         assert!(
             command
-                .fallback(&request, async { panic!("declared model") })
+                .fallback::<_, Error>(&request, async { panic!("declared model") })
                 .await
                 .is_ok()
         );
@@ -86,7 +110,7 @@ async fn invoke_without_http() -> Result<(), Box<dyn std::error::Error>> {
                             proof: Proof::Rejected,
                             cause: "open",
                             bound: false,
-                            error: ErrorCode::Upstream.into(),
+                            error: Error::Upstream.into(),
                         };
                     }
                     let part = if interrupt {

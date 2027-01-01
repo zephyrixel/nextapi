@@ -1,12 +1,9 @@
 //! Process configuration. Secrets never enter control DTOs or database settings.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use providers::{
-    adaptation::{AttemptFacts, Clients, Limits},
+    adaptation::Limits,
     oauth::{self, Provider},
 };
-use rand::{Rng, rngs::OsRng};
-use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
-use ring::hmac;
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs, sync::Arc};
 
@@ -15,7 +12,7 @@ use std::{collections::BTreeMap, fs, sync::Arc};
 struct File {
     #[serde(default)]
     client_adaptation: Limits,
-    openai_bridge: Option<Bridge>,
+    openai_bridge: Option<runtime::upstream::Bridge>,
     protocol: Option<ProtocolPolicy>,
     #[serde(default)]
     detectors: BTreeMap<String, crate::moderation::DetectorConfig>,
@@ -38,35 +35,11 @@ struct File {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Bridge {
-    transport: String,
-    percent: u8,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ProxyConfig {
     url: String,
     groups: Vec<i64>,
     expires_at: Option<chrono::DateTime<chrono::Utc>>,
     fallback: Option<String>,
-}
-
-pub struct Proxy {
-    profiles: Clients,
-    client: reqwest::Client,
-    pub groups: Vec<i64>,
-    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub fallback: Option<String>,
-}
-
-impl Proxy {
-    fn allows(&self, groups: &[i64]) -> bool {
-        !groups.is_empty() && groups.iter().all(|g| self.groups.contains(g))
-    }
-    fn active(&self) -> bool {
-        self.expires_at.is_none_or(|t| t > chrono::Utc::now())
-    }
 }
 
 #[derive(Deserialize, serde::Serialize)]
@@ -82,20 +55,16 @@ pub struct ProtocolPolicy {
 pub(crate) type Configured = Option<std::sync::Arc<Integrations>>;
 
 pub struct Integrations {
-    openai_bridge: Option<Bridge>,
+    pub upstream: Arc<runtime::upstream::Upstream>,
     pub protocol: Option<ProtocolPolicy>,
-    pub detectors: BTreeMap<String, crate::moderation::Detector>,
+    pub screening: Arc<runtime::moderation::Settings>,
     pub publication: crate::http::control::publication::Publication,
-    pub proxies: BTreeMap<String, Proxy>,
     pub origin: String,
     pub compliance_notice: Option<String>,
     pub trusted_proxy: Option<std::net::IpAddr>,
     pub exempt_admin_control: bool,
-    pub oauth: Arc<BTreeMap<String, Provider>>,
     pub email: Option<crate::mail::Mailer>,
     pub rails: std::sync::Arc<[payments::Rail]>,
-    seal: LessSafeKey,
-    namespaces: hmac::Key,
 }
 
 impl Integrations {
@@ -123,14 +92,6 @@ impl Integrations {
         let key = STANDARD
             .decode(file.sealing_key)
             .map_err(|_| "invalid sealing key")?;
-        let seal = LessSafeKey::new(
-            UnboundKey::new(&aead::AES_256_GCM, &key).map_err(|_| "invalid sealing key")?,
-        );
-        let derived = hmac::sign(
-            &hmac::Key::new(hmac::HMAC_SHA256, &key),
-            b"nextapi/client-adaptation",
-        );
-        let namespaces = hmac::Key::new(hmac::HMAC_SHA256, derived.as_ref());
         let profiles = file
             .client_adaptation
             .clients(None)
@@ -157,13 +118,13 @@ impl Integrations {
                 .map_err(|_| "invalid proxy")?;
             proxies.insert(
                 name,
-                Proxy {
+                runtime::upstream::Proxy::new(
                     profiles,
                     client,
-                    groups: spec.groups,
-                    expires_at: spec.expires_at,
-                    fallback: spec.fallback,
-                },
+                    spec.groups,
+                    spec.expires_at,
+                    spec.fallback,
+                ),
             );
         }
         if file
@@ -236,15 +197,25 @@ impl Integrations {
             }
             rails.push(rail);
         }
-        Ok(Self {
-            openai_bridge: file.openai_bridge,
-            protocol: file.protocol,
-            publication: file.publication,
+        let upstream = Arc::new(runtime::upstream::Upstream::new(
+            &key,
+            file.openai_bridge,
+            proxies,
+            Arc::new(oauth),
+        )?);
+        let screening = Arc::new(runtime::moderation::Settings {
+            upstream: upstream.clone(),
             detectors: file
                 .detectors
                 .into_iter()
-                .map(|(name, c)| Ok((name, crate::moderation::Detector::new(c, local)?)))
+                .map(|(name, config)| Ok((name, crate::moderation::Detector::new(config, local)?)))
                 .collect::<Result<_, &str>>()?,
+        });
+        Ok(Self {
+            upstream,
+            screening,
+            protocol: file.protocol,
+            publication: file.publication,
             email: file
                 .email
                 .map(|c| crate::mail::Mailer::new(c, local))
@@ -253,170 +224,7 @@ impl Integrations {
             compliance_notice: file.compliance_notice,
             trusted_proxy: file.trusted_proxy.map(|ip| ip.to_canonical()),
             exempt_admin_control: file.exempt_admin_control,
-            oauth: Arc::new(oauth),
-            proxies,
-            seal,
-            namespaces,
             rails: rails.into(),
         })
-    }
-    pub fn proxy<'a>(
-        &'a self,
-        name: &'a str,
-        groups: &[i64],
-    ) -> Result<(&'a str, &'a Proxy), oauth::Error> {
-        let proxy = self
-            .proxies
-            .get(name)
-            .filter(|p| p.allows(groups))
-            .ok_or(oauth::Error::Denied)?;
-        if proxy.active() {
-            return Ok((name, proxy));
-        }
-        let fallback = proxy.fallback.as_deref().ok_or(oauth::Error::Unavailable)?;
-        let backup = self
-            .proxies
-            .get(fallback)
-            .filter(|p| p.active() && p.allows(groups))
-            .ok_or(oauth::Error::Unavailable)?;
-        Ok((fallback, backup))
-    }
-    pub fn resolve_route<'a>(
-        &'a self,
-        r: &'a storage::pg::proxies::Route,
-        groups: &[i64],
-    ) -> Result<(&'a str, &'a Proxy), oauth::Error> {
-        let primary = self
-            .proxies
-            .get(&r.transport)
-            .filter(|p| p.allows(groups))
-            .ok_or(oauth::Error::Denied)?;
-        if primary.active() && r.expires_at.is_none_or(|v| v > chrono::Utc::now()) {
-            return Ok((&r.transport, primary));
-        }
-        let other = r.fallback.as_deref().ok_or(oauth::Error::Unavailable)?;
-        let proxy = self
-            .proxies
-            .get(other)
-            .filter(|p| p.active() && p.allows(groups))
-            .ok_or(oauth::Error::Unavailable)?;
-        Ok((other, proxy))
-    }
-    pub async fn routed(
-        &self,
-        routes: &storage::ProxyRoutes,
-        provider: &Provider,
-        egress: &storage::pg::monitor::Egress,
-    ) -> Result<(Provider, Option<String>), oauth::Error> {
-        let Some(name) = egress.proxy.as_deref() else {
-            return Ok((provider.clone(), None));
-        };
-        let route;
-        let (active, proxy) = if name.starts_with('@') {
-            route = routes
-                .proxy_route(name)
-                .await
-                .map_err(|_| oauth::Error::Unavailable)?;
-            self.resolve_route(&route, &egress.groups)?
-        } else {
-            self.proxy(name, &egress.groups)?
-        };
-        Ok((
-            provider.with_egress(proxy.client.clone(), &proxy.profiles)?,
-            Some(active.into()),
-        ))
-    }
-    pub async fn credentials(
-        &self,
-        access: &storage::PgInferenceAccess,
-        routes: &storage::ProxyRoutes,
-        plan: &gateway::chat::Plan,
-        account: core_types::AccountId,
-        provider: &str,
-    ) -> Result<(Provider, oauth::Tokens, AttemptFacts), oauth::Error> {
-        let client = self.oauth.get(provider).ok_or(oauth::Error::Unavailable)?;
-        let generation = plan.authorization(account).ok_or(oauth::Error::Denied)?;
-        let (root, sealed, mut egress, headers) = access
-            .inference_material(account, plan, generation, provider)
-            .await
-            .map_err(|_| oauth::Error::Unavailable)?;
-        // Explicit account routes take precedence. All shadows of a physical
-        // OAuth account stay in the same cohort, including after a refresh.
-        if egress.proxy.is_none()
-            && client.upstream() == Some("openai")
-            && !client.direct()
-            && let Some(bridge) = &self.openai_bridge
-            && root.rem_euclid(100) < i64::from(bridge.percent)
-        {
-            egress.proxy = Some(bridge.transport.clone());
-        }
-        let tokens = self.tokens(root, client, sealed)?;
-        if tokens.expires_at.is_none_or(|at| at <= chrono::Utc::now()) {
-            return Err(oauth::Error::Denied);
-        }
-        // Fixed-width components prevent ambiguous concatenations. The physical
-        // authorization owner and the selected local account are both bound.
-        let i = plan.invocation();
-        let route = plan.route();
-        let mut scope = hmac::Context::with_key(&self.namespaces);
-        for component in [
-            i.user.get(),
-            i.grant.get(),
-            i.revision,
-            i.group.get(),
-            route.route_id.get(),
-            route.revision,
-            account.get(),
-            root,
-            generation,
-        ] {
-            scope.update(&component.to_be_bytes());
-        }
-        scope.update(provider.as_bytes());
-        let scope = scope
-            .sign()
-            .as_ref()
-            .try_into()
-            .map_err(|_| oauth::Error::Invalid)?;
-        Ok((
-            self.routed(routes, client, &egress)
-                .await?
-                .0
-                .with_overrides(&headers, account.get(), plan.invocation().id.get())?,
-            tokens,
-            AttemptFacts { call: i.id, scope },
-        ))
-    }
-
-    pub fn tokens(
-        &self,
-        account: i64,
-        provider: &Provider,
-        mut sealed: Vec<u8>,
-    ) -> Result<oauth::Tokens, oauth::Error> {
-        let context = format!("{account}/{}", provider.namespace());
-        serde_json::from_slice(self.open(context.as_bytes(), &mut sealed)?)
-            .map_err(|_| oauth::Error::Invalid)
-    }
-    pub fn seal(&self, context: &[u8], mut data: Vec<u8>) -> Result<Vec<u8>, oauth::Error> {
-        let nonce = OsRng.r#gen::<[u8; 12]>();
-        self.seal
-            .seal_in_place_append_tag(
-                Nonce::assume_unique_for_key(nonce),
-                Aad::from(context),
-                &mut data,
-            )
-            .map_err(|_| oauth::Error::Unavailable)?;
-        data.extend_from_slice(&nonce);
-        Ok(data)
-    }
-    pub fn open<'a>(&self, context: &[u8], data: &'a mut [u8]) -> Result<&'a [u8], oauth::Error> {
-        let (body, nonce) =
-            data.split_at_mut(data.len().checked_sub(12).ok_or(oauth::Error::Invalid)?);
-        let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| oauth::Error::Invalid)?;
-        self.seal
-            .open_in_place(nonce, Aad::from(context), body)
-            .map(|plain| &*plain)
-            .map_err(|_| oauth::Error::Invalid)
     }
 }

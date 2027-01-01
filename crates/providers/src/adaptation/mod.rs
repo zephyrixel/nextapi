@@ -1,24 +1,22 @@
 //! A frozen protocol decision and a disposable, account-bound attempt.
 //! Neither phase has access to an HTTP client, credentials or a destination.
 mod identity;
-mod intent;
 mod policy;
 mod signing;
 
-pub use intent::Intent;
+pub use inference::intent::Intent;
 pub use policy::{Clients, Limits, Settings};
 pub(crate) use policy::{EffectivePolicy, Restriction, compile};
 
 use crate::connector::Protocol;
 use bytes::Bytes;
 use core_types::CallId;
-use policy::Version;
+pub(crate) use inference::intent::MESSAGES_VERSION;
+use inference::intent::Version;
 use reqwest::header::HeaderMap;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use wire::{adaptation::ToolNames, chat::Format, native::Input};
-
-pub(crate) const MESSAGES_VERSION: &str = "2023-06-01";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdaptationError {

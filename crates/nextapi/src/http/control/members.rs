@@ -31,7 +31,7 @@ pub async fn create(
         return Err(ErrorCode::InvalidInput);
     }
     let cmd = command(&actor, &h, "create_member", None, &name)?;
-    let verifier = super::accounts::password_hash(budget, input.password, None).await?;
+    let verifier = runtime::credentials::password_hash(budget, input.password, None).await?;
     let key = members.create_member(cmd, name, verifier).await?;
     Ok((
         StatusCode::CREATED,
@@ -68,33 +68,23 @@ pub(crate) async fn edit_members(
     write: WriteRequest<'_>,
     input: MemberBatch,
 ) -> Result<()> {
-    let cmd = write.command("change_members", None, &input)?;
-    if !(1..=100).contains(&input.members.len())
-        || input.groups.as_ref().is_some_and(|g| g.len() > 100)
-        || input.capacity.is_some_and(|v| !(0..=10000).contains(&v))
-        || input.rpm.is_some_and(|v| v <= 0)
-        || (input.capacity.is_none() && input.rpm.is_none() && input.groups.is_none())
-    {
-        return Err(ErrorCode::InvalidInput);
-    }
-    members
-        .change_members(
-            cmd,
-            storage::pg::members::MemberChange {
-                members: input
-                    .members
-                    .iter()
-                    .map(|v| Ok((typed_id(&v.id)?, id(&v.revision)?)))
-                    .collect::<Result<_>>()?,
-                groups: input
-                    .groups
-                    .map(|groups| groups.iter().map(|g| typed_id(g)).collect::<Result<_>>())
-                    .transpose()?,
-                rpm: input.rpm,
-                capacity: input.capacity,
-            },
-        )
-        .await?;
+    let actor = write.actor;
+    let meta = write.metadata(None, &input)?;
+    let change = application::members::Change::checked(
+        input
+            .members
+            .iter()
+            .map(|v| Ok((typed_id(&v.id)?, id(&v.revision)?)))
+            .collect::<Result<_>>()?,
+        input
+            .groups
+            .map(|groups| groups.iter().map(|g| typed_id(g)).collect::<Result<_>>())
+            .transpose()?,
+        input.capacity,
+        input.rpm,
+    )
+    .map_err(api::http::error::Error::from)?;
+    members.change_members(actor, meta, change).await?;
     Ok(())
 }
 

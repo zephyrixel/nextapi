@@ -160,6 +160,22 @@ fn dates(text: &str) -> String {
     out
 }
 
+/// Decode one list without giving duplicate tokens a fresh share of the limit.
+pub fn decode_beta_tokens(
+    line: &str,
+    count: &mut usize,
+    tokens: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    for value in line.split(',').map(str::trim) {
+        *count += 1;
+        if *count > 16 || !inference::intent::beta_token(value) {
+            return false;
+        }
+        tokens.insert(value.to_owned());
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

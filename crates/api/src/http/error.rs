@@ -8,7 +8,7 @@ use serde::Serialize;
 
 tokio::task_local! { pub(super) static REQUEST_ID: String; }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Error {
     InvalidInput,

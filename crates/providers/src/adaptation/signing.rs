@@ -1,8 +1,9 @@
 //! RFC 9421 HTTP message signatures for operator-managed receivers. No access
 //! token or OAuth secret is used as a signing key.
-use super::{AdaptationError, policy::token};
+use super::AdaptationError;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hmac::{Hmac, Mac};
+use inference::intent::beta_token as token;
 use reqwest::Request;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};

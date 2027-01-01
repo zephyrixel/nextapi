@@ -36,9 +36,9 @@ async fn setup(name: &str) -> TestResult<PgStorage> {
         .execute(&admin)
         .await?;
     let storage = PgStorage::connect(&format!("{endpoint}/{name}")).await?;
-    storage.identity.migrate().await?;
+    storage.installation.migrate().await?;
     storage
-        .identity
+        .installation
         .initialize(
             &[("admin".into(), "a".into()), ("member".into(), "b".into())],
             &[1; 32],

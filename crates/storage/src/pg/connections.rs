@@ -3,15 +3,15 @@ use super::{
     PgAccounts, PgAdjustments, PgAdmission, PgAffiliateRules, PgAffiliates, PgAnnouncements,
     PgAudit, PgCandidates, PgCatalog, PgCatalogAdmin, PgCommunity, PgControl, PgDelegations,
     PgDispatch, PgEntitlements, PgFactors, PgGovernance, PgGrok, PgHardLimits, PgHoldChanges,
-    PgIdentity, PgImageStores, PgImport, PgInferenceAccess, PgLeases, PgLedger, PgMailTemplates,
-    PgManagement, PgManagementReports, PgMcp, PgMediaJobs, PgMemberAdmin, PgMembers, PgMetrics,
-    PgModeration, PgMonitoring, PgOAuth, PgOperationCommands, PgOperationResults, PgOperations,
-    PgOrders, PgOutputBinding, PgOverview, PgPayments, PgPayouts, PgPersonalProfile, PgPresence,
-    PgPricing, PgProfileFields, PgPromotions, PgProviderObjects, PgProxies, PgRebuild,
-    PgReconciliation, PgRecovery, PgRedemptions, PgRefunds, PgResets, PgResourceInventory,
-    PgReview, PgRouting, PgRoutingAdmin, PgSearch, PgSettlement, PgSignals, PgSubscriptions,
-    PgTariffs, PgTelemetry, PgTrafficReports, PgUsage, PgUserSignals, PgVoices, PgVoucherAdmin,
-    PgWork, ProxyRoutes, Result,
+    PgIdentity, PgImageStores, PgImport, PgInferenceAccess, PgInstallation, PgLeases, PgLedger,
+    PgMailTemplates, PgManagement, PgManagementReports, PgMcp, PgMediaJobs, PgMemberAdmin,
+    PgMembers, PgMetrics, PgModeration, PgMonitoring, PgOAuth, PgOperationCommands,
+    PgOperationResults, PgOperations, PgOrders, PgOutputBinding, PgOverview, PgPayments, PgPayouts,
+    PgPersonalProfile, PgPresence, PgPricing, PgProfileFields, PgPromotions, PgProviderObjects,
+    PgProxies, PgRebuild, PgReconciliation, PgRecovery, PgRedemptions, PgRefunds, PgResets,
+    PgResourceInventory, PgReview, PgRouting, PgRoutingAdmin, PgSearch, PgSettlement, PgSignals,
+    PgSubscriptions, PgTariffs, PgTelemetry, PgTrafficReports, PgUsage, PgUserSignals, PgVoices,
+    PgVoucherAdmin, PgWork, ProxyRoutes, Result,
 };
 use sqlx::{
     Connection, PgPool,
@@ -95,6 +95,7 @@ pub struct PgStorage {
     pub moderation: PgModeration,
     pub overview: PgOverview,
     pub identity: PgIdentity,
+    pub installation: PgInstallation,
     pub adjustments: PgAdjustments,
     pub orders: PgOrders,
     pub payments: PgPayments,
@@ -309,6 +310,9 @@ impl PgStorage {
             overview: PgOverview {
                 ordinary: ordinary.clone(),
             },
+            installation: PgInstallation {
+                ordinary: ordinary.clone(),
+            },
             identity: PgIdentity {
                 ordinary: ordinary.clone(),
             },
@@ -452,6 +456,7 @@ mod tests {
         storage.health.ordinary.close().await;
         let ordinary = [
             &storage.accounts.ordinary,
+            &storage.installation.ordinary,
             &storage.control.ordinary,
             &storage.dispatch.ordinary,
             &storage.factors.ordinary,

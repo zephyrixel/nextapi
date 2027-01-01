@@ -5,16 +5,14 @@ mod relay;
 mod wait;
 
 use crate::{
-    http::dto::ErrorCode,
+    Error,
     routing::{Route, Target},
 };
 use core_types::{AccountId, CallId, GroupId};
 use gateway::{
     Invoke,
-    chat::{
-        self, Admit, Finish, Invocation, Lease, Permit, Plan, Proof, Runtime, Start,
-        execution::{CommitError, Outcome},
-    },
+    call::{self as chat, Admit, Finish, Invocation, Lease, Permit, Plan, Proof, Start},
+    invoke::admission::{CommitError, Outcome, Runtime},
     invoke::{self, Binding, Failure, Planner, Rejection, Targets},
 };
 use pool::{WaitError, WaitRoom};
@@ -27,8 +25,8 @@ use tokio::{
 };
 use wire::{chat::Format, native::Input};
 
-pub(crate) use wait::AdmissionLanes;
-type Result<T, E = ErrorCode> = std::result::Result<T, E>;
+pub use wait::AdmissionLanes;
+type Result<T, E = Error> = std::result::Result<T, E>;
 
 // The first occurrence of each event is measured on a single monotonic clock.
 // Only an explicitly instrumented stream formats a timing comment.
@@ -81,13 +79,13 @@ impl Timing {
     }
 }
 
-pub(crate) struct DeliveryError {
-    pub code: ErrorCode,
+pub struct DeliveryError {
+    pub code: Error,
     pub retry_after: Option<u32>,
 }
 
-impl From<ErrorCode> for DeliveryError {
-    fn from(code: ErrorCode) -> Self {
+impl From<Error> for DeliveryError {
+    fn from(code: Error) -> Self {
         Self {
             code,
             retry_after: None,
@@ -97,11 +95,11 @@ impl From<ErrorCode> for DeliveryError {
 
 impl From<storage::StorageError> for DeliveryError {
     fn from(error: storage::StorageError) -> Self {
-        ErrorCode::from(error).into()
+        Error::from(error).into()
     }
 }
 
-impl From<Rejection> for ErrorCode {
+impl From<Rejection> for Error {
     fn from(reason: Rejection) -> Self {
         match reason {
             Rejection::InvalidInput => Self::InvalidInput,
@@ -113,16 +111,16 @@ impl From<Rejection> for ErrorCode {
 
 impl From<Rejection> for DeliveryError {
     fn from(reason: Rejection) -> Self {
-        ErrorCode::from(reason).into()
+        Error::from(reason).into()
     }
 }
 
 impl From<WaitError> for DeliveryError {
     fn from(error: WaitError) -> Self {
         match error {
-            WaitError::Full => ErrorCode::RateLimited,
-            WaitError::Expired => ErrorCode::Capacity,
-            WaitError::Unavailable => ErrorCode::Unavailable,
+            WaitError::Full => Error::RateLimited,
+            WaitError::Expired => Error::Capacity,
+            WaitError::Unavailable => Error::Unavailable,
         }
         .into()
     }
@@ -131,14 +129,14 @@ impl From<WaitError> for DeliveryError {
 type Delivery = Result<Vec<u8>, DeliveryError>;
 
 #[derive(Clone)]
-pub(crate) struct Inference(std::sync::Arc<Dependencies>);
+pub struct Driver(std::sync::Arc<DriverConfig>);
 
-impl Inference {
-    pub(crate) fn new(dependencies: Dependencies) -> Self {
+impl Driver {
+    pub fn new(dependencies: DriverConfig) -> Self {
         Self(std::sync::Arc::new(dependencies))
     }
 
-    pub(crate) fn request(&self, input: Input, intent: Intent) -> Request<'_> {
+    pub fn request(&self, input: Input, intent: Intent) -> Request<'_> {
         Request {
             app: &self.0,
             input,
@@ -147,8 +145,14 @@ impl Inference {
     }
 }
 
-pub(crate) struct Dependencies {
-    pub deployment: crate::Deployment,
+pub enum Backend {
+    Configured(std::sync::Arc<crate::upstream::Upstream>),
+    #[cfg(feature = "fixtures")]
+    Fixture(providers::simulated::SimulatedConnector),
+}
+
+pub struct DriverConfig {
+    pub deployment: Backend,
     pub admission: storage::PgAdmission,
     pub catalog: storage::PgCatalog,
     pub dispatch: storage::PgDispatch,
@@ -171,12 +175,12 @@ pub(crate) struct Dependencies {
     pub inspection: crate::moderation::Inspection,
 }
 
-impl Dependencies {
-    fn integrations(&self) -> Option<&std::sync::Arc<crate::integrations::Integrations>> {
+impl DriverConfig {
+    fn integrations(&self) -> Option<&std::sync::Arc<crate::upstream::Upstream>> {
         match &self.deployment {
-            crate::Deployment::Integration(config) => Some(config),
+            Backend::Configured(config) => Some(config),
             #[cfg(feature = "fixtures")]
-            crate::Deployment::Fixtures { .. } => None,
+            Backend::Fixture(_) => None,
         }
     }
 }
@@ -185,7 +189,7 @@ struct Call {
     object: OnceLock<storage::pg::provider_objects::Change>,
     audio: Option<tokio::sync::Mutex<mpsc::Receiver<String>>>,
     history: OnceLock<Vec<u8>>,
-    app: std::sync::Arc<Dependencies>,
+    app: std::sync::Arc<DriverConfig>,
     plan: Plan,
     input: Input,
     target: Targets<Target>,
@@ -194,8 +198,8 @@ struct Call {
     timing: Option<Timing>,
 }
 
-pub(crate) struct Request<'a> {
-    app: &'a std::sync::Arc<Dependencies>,
+pub struct Request<'a> {
+    app: &'a std::sync::Arc<DriverConfig>,
     pub input: Input,
     pub intent: Intent,
 }
@@ -204,7 +208,7 @@ impl<'a> Planner for Request<'a> {
     type Catalog = Catalog;
     type Route = Route<'a>;
     type Target = Target;
-    type Error = ErrorCode;
+    type Error = Error;
 
     fn input(&self) -> invoke::Input<'_> {
         invoke::Input {
@@ -271,7 +275,7 @@ impl<'a> Planner for Request<'a> {
     ) -> Result<&inference::chat::Chat> {
         let operation = self.input.operation();
         let Input::Conversation(chat, _) = &mut self.input else {
-            return Err(ErrorCode::InvalidInput);
+            return Err(Error::InvalidInput);
         };
         let call = call.get();
         let mut sealed = self
@@ -282,10 +286,10 @@ impl<'a> Planner for Request<'a> {
         let raw = self
             .app
             .integrations()
-            .ok_or(ErrorCode::Unsatisfied)?
+            .ok_or(Error::Unsatisfied)?
             .open(&history::context(call, operation, upstream), &mut sealed)
-            .map_err(|_| ErrorCode::Unsatisfied)?;
-        chat.native.prefix = serde_json::from_slice(raw).map_err(|_| ErrorCode::Unavailable)?;
+            .map_err(|_| Error::Unsatisfied)?;
+        chat.native.prefix = serde_json::from_slice(raw).map_err(|_| Error::Unavailable)?;
         Ok(chat)
     }
 
@@ -305,8 +309,8 @@ impl Request<'_> {
         let _permit = app
             .admission_budget
             .try_acquire()
-            .map_err(|_| ErrorCode::Capacity)?;
-        let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
+            .map_err(|_| Error::Capacity)?;
+        let config = app.integrations().ok_or(Error::Unsatisfied)?;
         let (plan, route) = command.count_plan(&mut self).await?;
         use providers::connector::Protocol;
         let (provider, platform, protocol, model) = match route {
@@ -318,7 +322,7 @@ impl Request<'_> {
             } if local || matches!(platform, "claude" | "openai" | "gemini" | "antigravity") => {
                 (provider, platform, protocol, model)
             }
-            _ => return Err(ErrorCode::Unsatisfied),
+            _ => return Err(Error::Unsatisfied),
         };
         let request = protocol
             .prepare(
@@ -329,12 +333,10 @@ impl Request<'_> {
                 &self.intent,
                 Purpose::Count,
             )
-            .map_err(crate::http::adaptation_error)?;
-        let account = plan.candidate(None).ok_or(ErrorCode::Unsatisfied)?;
+            .map_err(Error::from)?;
+        let account = plan.candidate(None).ok_or(Error::Unsatisfied)?;
         if local {
-            return request
-                .estimated_input_tokens()
-                .ok_or(ErrorCode::InvalidInput);
+            return request.estimated_input_tokens().ok_or(Error::InvalidInput);
         }
         let (client, tokens, facts) = config
             .credentials(
@@ -349,8 +351,8 @@ impl Request<'_> {
             .count_tokens(&tokens, &request, &facts, model)
             .await
             .map_err(|error| match error {
-                providers::oauth::Error::Limited => ErrorCode::RateLimited,
-                _ => ErrorCode::Upstream,
+                providers::oauth::Error::Limited => Error::RateLimited,
+                _ => Error::Upstream,
             })
     }
 
@@ -389,13 +391,13 @@ impl Request<'_> {
         let Self { app, input, intent } = self;
         let started = Instant::now();
         if !input.valid() {
-            return Err(ErrorCode::InvalidInput);
+            return Err(Error::InvalidInput);
         }
         let capacity = app
             .admission_budget
             .clone()
             .try_acquire_owned()
-            .map_err(|_| ErrorCode::Capacity)?;
+            .map_err(|_| Error::Capacity)?;
         let id = command.invocation.id.get();
         let timing = (input.stream() && diagnostics).then(Timing::default);
         if let Some(t) = &timing {
@@ -422,7 +424,7 @@ impl Request<'_> {
                 .await;
             if let Err(failure) = result {
                 let (cause, mut error) = match failure {
-                    Failure::Selection(error) if matches!(error.code, ErrorCode::Unsatisfied) => {
+                    Failure::Selection(error) if matches!(error.code, Error::Unsatisfied) => {
                         ("no_candidate", error)
                     }
                     Failure::Selection(error) | Failure::Admission(error) => ("admission", error),
@@ -440,11 +442,11 @@ impl Request<'_> {
                 match services.dispatch.report_error(&audit, cause, ms).await {
                     Ok(Some(rule)) => {
                         error.code = match rule.public_status {
-                            422 => ErrorCode::Unsatisfied,
-                            429 => ErrorCode::RateLimited,
-                            502 => ErrorCode::Upstream,
-                            504 => ErrorCode::Timeout,
-                            _ => ErrorCode::Unavailable,
+                            422 => Error::Unsatisfied,
+                            429 => Error::RateLimited,
+                            502 => Error::Upstream,
+                            504 => Error::Timeout,
+                            _ => Error::Unavailable,
                         };
                         error.retry_after = rule.retry_seconds.map(|n| n as u32);
                     }

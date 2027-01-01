@@ -67,6 +67,7 @@ fn output(
     data: Vec<u8>,
 ) -> Result<ResultData<'static>, Failure> {
     let sealed = config
+        .upstream
         .seal(format!("media/{}", job.id).as_bytes(), data)
         .map_err(|_| Failure::Unknown)?;
     Ok(ResultData::Output {

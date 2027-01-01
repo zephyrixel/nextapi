@@ -2,7 +2,7 @@ use super::ListQuery;
 use crate::http::common::*;
 use crate::http::dto::*;
 use crate::http::payment;
-use commerce::{ConfirmPayment, PlaceOrder, ProcessRefund};
+use commerce::{ConfirmPayment, PlaceOrder};
 use storage::PgAdjustments;
 
 crate::substate! {
@@ -141,18 +141,19 @@ pub async fn request_refund(
     if body.amount.scale != 2 || body.amount.currency != "USD" {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = command(&actor, &headers, "refund_request", None, &(order, &body))?;
-    let row = ProcessRefund::request(
-        &refunds,
-        cmd,
-        commerce::RefundApplication {
-            order: order.try_into()?,
-            minor: id(&body.amount.minor_units)?,
-            reason: text(body.reason)?,
-        },
-    )
-    .await?
-    .get();
+    let write = WriteRequest::console(&actor, &headers).metadata(None, &(order, &body))?;
+    let row = refunds
+        .request(
+            &actor,
+            write,
+            commerce::RefundApplication {
+                order: order.try_into()?,
+                minor: id(&body.amount.minor_units)?,
+                reason: text(body.reason)?,
+            },
+        )
+        .await?
+        .get();
     Ok((
         StatusCode::CREATED,
         Json(Reference {
@@ -173,31 +174,19 @@ pub async fn request_refund(
     )
 )]
 pub async fn approve_refund(
-    State(integrations): State<crate::integrations::Configured>,
-    State(refunds): State<storage::PgRefunds>,
-    State(tasks): State<tokio_util::task::TaskTracker>,
+    State(refunds): State<runtime::refunds::Refunds>,
     User(actor): User,
     headers: HeaderMap,
     Json(body): Json<RefundApproval>,
 ) -> Result<(StatusCode, Json<Reference>)> {
     actor.require("approve_refund")?;
-    let cmd = command(&actor, &headers, "approve_refund", None, &body)?;
+    let write = WriteRequest::console(&actor, &headers).metadata(None, &body)?;
     let approval = commerce::Approval {
         order: id(&body.order_id)?.try_into()?,
         request: id(&body.request_id)?.try_into()?,
         reason: text(body.reason)?,
     };
-    let row = ProcessRefund::approve(&refunds, cmd, approval, |action| {
-        if let Some(c) = integrations.as_ref() {
-            let rails = c.rails.clone();
-            let refunds = refunds.clone();
-            tasks.spawn(async move {
-                let _ = ProcessRefund::execute(&refunds, &rails, action).await;
-            });
-        }
-    })
-    .await?
-    .get();
+    let row = refunds.approve(&actor, write, approval).await?.get();
     Ok((
         StatusCode::ACCEPTED,
         Json(Reference {
@@ -307,7 +296,7 @@ async fn read_order(checkout: &Checkout, owner: i64, id: i64) -> Result<OrderVie
         if let Some(mut sealed) = checkout.sealed_action {
             let context = format!("checkout/{id}");
             view.next_action = Some(
-                serde_json::from_slice(c.open(context.as_bytes(), &mut sealed)?)
+                serde_json::from_slice(c.upstream.open(context.as_bytes(), &mut sealed)?)
                     .map_err(|_| ErrorCode::Unavailable)?,
             );
         } else if checkout.quote.instance_id == 5 && checkout.prepay_dispatched_at.is_none() {

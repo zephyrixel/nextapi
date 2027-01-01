@@ -9,7 +9,6 @@ pub(crate) use api::http::boundary::Rejections;
 mod av;
 mod images;
 mod inference;
-pub(crate) use inference::adaptation_error;
 pub mod mcp;
 pub(crate) mod payment;
 use crate::{Services, moderation};

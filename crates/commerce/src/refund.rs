@@ -30,18 +30,7 @@ pub enum Resolution {
 }
 
 pub trait RefundWriter: Sync {
-    type Command;
     type Error: From<PaymentIssue>;
-    fn request(
-        &self,
-        cmd: Self::Command,
-        request: RefundApplication,
-    ) -> impl Future<Output = Result<RefundId, Self::Error>> + Send;
-    fn approve(
-        &self,
-        cmd: Self::Command,
-        approval: Approval,
-    ) -> impl Future<Output = Result<(RefundId, bool), Self::Error>> + Send;
     fn claim(
         &self,
         action: RefundId,
@@ -57,27 +46,6 @@ pub trait RefundWriter: Sync {
 pub struct ProcessRefund;
 
 impl ProcessRefund {
-    pub async fn request<S: RefundWriter>(
-        store: &S,
-        cmd: S::Command,
-        request: RefundApplication,
-    ) -> Result<RefundId, S::Error> {
-        store.request(cmd, request).await
-    }
-
-    pub async fn approve<S: RefundWriter>(
-        store: &S,
-        cmd: S::Command,
-        approval: Approval,
-        schedule: impl FnOnce(RefundId),
-    ) -> Result<RefundId, S::Error> {
-        let (action, fresh) = store.approve(cmd, approval).await?;
-        if fresh {
-            schedule(action);
-        }
-        Ok(action)
-    }
-
     /// Requested credit includes the bonus. Only an exact conversion can be returned.
     pub fn amount(
         total: i64,
@@ -143,5 +111,35 @@ impl ProcessRefund {
             Some(false) => Ok(Resolution::Release),
             None => Ok(Resolution::Review),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_refund_requires_an_exact_conversion() {
+        assert_eq!(ProcessRefund::amount(300, 100, 100, Some(240)).unwrap(), 80);
+        assert!(matches!(
+            ProcessRefund::amount(300, 250, 100, Some(240)),
+            Err(PaymentIssue::Conflict)
+        ));
+        assert!(matches!(
+            ProcessRefund::amount(300, 0, 101, Some(240)),
+            Err(PaymentIssue::Invalid)
+        ));
+        assert!(matches!(
+            ProcessRefund::resolve(100, None).unwrap(),
+            Resolution::Review
+        ));
+        assert!(matches!(
+            ProcessRefund::resolve(100, Some(false)).unwrap(),
+            Resolution::Release
+        ));
+        let Resolution::Reverse(change) = ProcessRefund::resolve(100, Some(true)).unwrap() else {
+            panic!("confirmed refund must reverse principal");
+        };
+        assert_eq!(change.atoms(), -100_000_000);
     }
 }

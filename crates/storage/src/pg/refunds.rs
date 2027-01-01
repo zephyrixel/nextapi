@@ -30,13 +30,14 @@ impl PgRefunds {
         .fetch_all(&self.ordinary)
         .await?)
     }
-}
 
-impl RefundWriter for PgRefunds {
-    type Command = Command;
-    type Error = Error;
-
-    async fn request(&self, cmd: Command, request: RefundApplication) -> Result<RefundId> {
+    pub async fn request(
+        &self,
+        actor: &access::Actor,
+        meta: application::write::WriteMeta,
+        request: RefundApplication,
+    ) -> Result<RefundId> {
+        let cmd = Operation::from(meta).by(actor, "refund_request", None);
         let RefundApplication {
             order,
             minor,
@@ -78,7 +79,13 @@ impl RefundWriter for PgRefunds {
 
     /// Reserve the principal before handing the action to the isolated rail.
     /// Replaying the approval returns its action id, even after resolution.
-    async fn approve(&self, cmd: Command, approval: Approval) -> Result<(RefundId, bool)> {
+    pub async fn approve(
+        &self,
+        actor: &access::Actor,
+        meta: application::write::WriteMeta,
+        approval: Approval,
+    ) -> Result<(RefundId, bool)> {
+        let cmd = Operation::from(meta).by(actor, "approve_refund", None);
         let order = approval.order.get();
         let request = approval.request.get();
         let reason = approval.reason;
@@ -109,12 +116,13 @@ impl RefundWriter for PgRefunds {
             .ok_or(Error::Conflict)?;
             // Already consumed funds require a manual adjustment. An
             // approval cannot seize a live call's reservation.
+            let hold = ::ledger::charge::usd_minor(minor).map_err(|_| Error::Invalid)?;
             sqlx::query(
-                "UPDATE wallets SET held=held+$2::bigint/100::numeric
-                WHERE owner_id=$1 AND booked-held>=$2::bigint/100::numeric RETURNING owner_id",
+                "UPDATE wallets SET held=held+$2::numeric
+                 WHERE owner_id=$1 AND booked-held>=$2::numeric RETURNING owner_id",
             )
             .bind(user)
-            .bind(minor)
+            .bind(numeric(&hold))
             .fetch_optional(&mut *w.tx)
             .await?
             .ok_or(Error::Conflict)?;
@@ -137,6 +145,10 @@ impl RefundWriter for PgRefunds {
         let (id, fresh) = w.commit_intent(&self.ordinary).await?;
         Ok((id.try_into()?, fresh))
     }
+}
+
+impl RefundWriter for PgRefunds {
+    type Error = Error;
 
     // Persist the first dispatch before sending. All later workers may only query.
     async fn claim(&self, action: RefundId) -> Result<Option<RefundDispatch>> {
@@ -256,9 +268,10 @@ pub(super) async fn recover_refund(pool: &PgPool, action: i64) -> Result<()> {
         .await?;
         return tx.commit().await.map_err(|_| Error::CommitUnknown);
     }
-    sqlx::query("UPDATE wallets SET held=held-$2::bigint/100::numeric WHERE owner_id=$1")
+    let hold = ::ledger::charge::usd_minor(minor).map_err(|_| Error::Invalid)?;
+    sqlx::query("UPDATE wallets SET held=held-$2::numeric WHERE owner_id=$1")
         .bind(user)
-        .bind(minor)
+        .bind(numeric(&hold))
         .execute(&mut *tx)
         .await?;
     let kind = if let Resolution::Reverse(change) = plan {

@@ -105,3 +105,13 @@ impl ConsolePolicy {
         }
     }
 }
+
+const PASSWORD_LENGTH: std::ops::RangeInclusive<usize> = 12..=256;
+
+pub fn valid_new_password(password: &str) -> bool {
+    PASSWORD_LENGTH.contains(&password.len())
+}
+
+pub fn valid_presented_password(password: &str) -> bool {
+    PASSWORD_LENGTH.contains(&password.len())
+}

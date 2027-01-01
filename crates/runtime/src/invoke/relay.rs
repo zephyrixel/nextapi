@@ -19,7 +19,7 @@ struct Interrupted {
 }
 
 impl Interrupted {
-    fn new(proof: Proof, cause: &'static str, code: ErrorCode) -> Self {
+    fn new(proof: Proof, cause: &'static str, code: Error) -> Self {
         Self {
             proof,
             cause,
@@ -28,33 +28,31 @@ impl Interrupted {
     }
 
     fn unknown(cause: &'static str) -> Self {
-        Self::new(Proof::Unknown, cause, ErrorCode::Upstream)
+        Self::new(Proof::Unknown, cause, Error::Upstream)
     }
 }
 
 impl From<Failure> for Interrupted {
     fn from(error: Failure) -> Self {
         match error {
-            Failure::Content => Self::new(Proof::Rejected, "content", ErrorCode::Forbidden),
-            Failure::NotSent => Self::new(Proof::NotSent, "connect", ErrorCode::Unavailable),
-            Failure::Forbidden => {
-                Self::new(Proof::Rejected, "model_permission", ErrorCode::Upstream)
-            }
-            Failure::Rejected => Self::new(Proof::Rejected, "authorization", ErrorCode::Upstream),
+            Failure::Content => Self::new(Proof::Rejected, "content", Error::Forbidden),
+            Failure::NotSent => Self::new(Proof::NotSent, "connect", Error::Unavailable),
+            Failure::Forbidden => Self::new(Proof::Rejected, "model_permission", Error::Upstream),
+            Failure::Rejected => Self::new(Proof::Rejected, "authorization", Error::Upstream),
             Failure::RateLimited(retry_after) => Self {
                 proof: Proof::Rejected,
                 cause: "upstream_limit",
                 error: DeliveryError {
-                    code: ErrorCode::RateLimited,
+                    code: Error::RateLimited,
                     retry_after,
                 },
             },
-            Failure::Timeout => Self::new(Proof::Unknown, "deadline", ErrorCode::Timeout),
+            Failure::Timeout => Self::new(Proof::Unknown, "deadline", Error::Timeout),
             Failure::Unavailable(retry_after) => Self {
                 proof: Proof::Unknown,
                 cause: "unavailable",
                 error: DeliveryError {
-                    code: ErrorCode::Unavailable,
+                    code: Error::Unavailable,
                     retry_after,
                 },
             },
@@ -79,7 +77,7 @@ impl Call {
             return Outcome::Interrupted {
                 proof: Proof::NotSent,
                 bound,
-                error: ErrorCode::Unavailable.into(),
+                error: Error::Unavailable.into(),
                 cause: "cancel_before_send",
             };
         }
@@ -135,18 +133,13 @@ impl Call {
         let checked = permit.checked();
         let lease = permit.lease();
         let account = permit.consume();
-        let stale = || {
-            Interrupted::new(
-                Proof::NotSent,
-                "authorization_changed",
-                ErrorCode::Unsatisfied,
-            )
-        };
+        let stale =
+            || Interrupted::new(Proof::NotSent, "authorization_changed", Error::Unsatisfied);
         match (
             &self.app.deployment,
             self.target.for_account(account).map_err(|_| stale())?,
         ) {
-            (crate::Deployment::Integration(config), Target::Remote { provider, request }) => {
+            (Backend::Configured(config), Target::Remote { provider, request }) => {
                 let (client, tokens, facts) = config
                     .credentials(
                         &self.app.inference_access,
@@ -158,7 +151,7 @@ impl Call {
                     .await
                     .map_err(|_| stale())?;
                 let bound = client.bind(&tokens, request, &facts).map_err(|_| {
-                    Interrupted::new(Proof::NotSent, "adaptation", ErrorCode::Unsatisfied)
+                    Interrupted::new(Proof::NotSent, "adaptation", Error::Unsatisfied)
                 })?;
                 if self.output.is_closed()
                     || self.app.shutdown.is_cancelled()
@@ -167,7 +160,7 @@ impl Call {
                     return Err(Interrupted::new(
                         Proof::NotSent,
                         "cancel_before_send",
-                        ErrorCode::Unavailable,
+                        Error::Unavailable,
                     ));
                 }
                 if let Input::Action(a) = &self.input
@@ -271,7 +264,7 @@ impl Call {
                 result.map_err(Into::into)
             }
             #[cfg(feature = "fixtures")]
-            (crate::Deployment::Fixtures { models, .. }, Target::Fixture(format)) => {
+            (Backend::Fixture(models), Target::Fixture(format)) => {
                 let Input::Conversation(input, _) = &self.input else {
                     return Err(stale());
                 };
@@ -286,7 +279,7 @@ impl Call {
                     )
                     .await
                     .map(|s| Source::Exchange(Box::new(s)))
-                    .map_err(|p| Interrupted::new(p, "open", ErrorCode::Upstream))
+                    .map_err(|p| Interrupted::new(p, "open", Error::Upstream))
             }
             #[cfg(feature = "fixtures")]
             _ => Err(stale()),
@@ -369,7 +362,7 @@ impl relay::Stream for Stream<'_> {
                                     Proof::Rejected
                                 },
                                 "content",
-                                ErrorCode::Forbidden,
+                                Error::Forbidden,
                             )
                         } else {
                             Interrupted::unknown("incomplete")
@@ -464,7 +457,7 @@ impl relay::Stream for Stream<'_> {
 
     async fn resume(&mut self, next: u32) -> Result<(), Interrupted> {
         #[cfg(feature = "fixtures")]
-        if let crate::Deployment::Fixtures { models, .. } = &self.call.app.deployment
+        if let Backend::Fixture(models) = &self.call.app.deployment
             && let Source::Exchange(exchange) = &mut self.source
         {
             return models

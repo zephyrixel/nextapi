@@ -179,7 +179,10 @@ async fn probe(
     force: bool,
 ) -> Result<providers::oauth::Tokens, Error> {
     let context = format!("{}/{}", auth.account_id, provider.namespace());
-    let mut tokens = config.tokens(auth.account_id, provider, std::mem::take(&mut auth.sealed))?;
+    let mut tokens =
+        config
+            .upstream
+            .tokens(auth.account_id, provider, std::mem::take(&mut auth.sealed))?;
     if provider.direct() {
         if auth.expires_at <= Utc::now() + Duration::seconds(30) {
             return Err(Error::Revoked);
@@ -194,7 +197,7 @@ async fn probe(
         }
     }
     tokens = provider.refresh(&tokens).await?;
-    auth.sealed = config.seal(
+    auth.sealed = config.upstream.seal(
         context.as_bytes(),
         serde_json::to_vec(&tokens).map_err(|_| Error::Invalid)?,
     )?;
@@ -236,7 +239,11 @@ impl Checks {
         let mut directory = "disabled";
         let mut quota_source = None;
         let result = async {
-            let client = config.oauth.get(&auth.provider).ok_or(Error::Unavailable)?;
+            let client = config
+                .upstream
+                .oauth
+                .get(&auth.provider)
+                .ok_or(Error::Unavailable)?;
             if client.has_directory() {
                 directory = "unknown"
             }
@@ -248,6 +255,7 @@ impl Checks {
                 .await
                 .map_err(|_| Error::Denied)?;
             let (client, active) = config
+                .upstream
                 .routed(&self.outbound.routes, client, &policy)
                 .await?;
             proxy = active;
@@ -354,6 +362,7 @@ pub async fn bind_direct(
 ) -> Result<StatusCode> {
     let config = outbound.config.as_deref().ok_or(ErrorCode::NotFound)?;
     let provider = config
+        .upstream
         .oauth
         .get(&binding.provider)
         .ok_or(ErrorCode::NotFound)?;
@@ -371,12 +380,13 @@ pub async fn bind_direct(
     let tokens = provider.material(binding.material)?;
     let policy = outbound.egress.egress(account).await?;
     config
+        .upstream
         .routed(&outbound.routes, provider, &policy)
         .await?
         .0
         .check(&tokens)
         .await?;
-    let sealed = config.seal(
+    let sealed = config.upstream.seal(
         format!("{id}/{}", provider.namespace()).as_bytes(),
         serde_json::to_vec(&tokens).map_err(|_| ErrorCode::InvalidInput)?,
     )?;

@@ -95,11 +95,9 @@ pub async fn enforce(
     let intent = if inference {
         let socket = request.method() == axum::http::Method::GET
             && (path.ends_with("/responses") || path.starts_with("/ws/"));
-        let intent = providers::adaptation::Intent::read(headers, path, socket)
-            .map_err(super::inference::adaptation_error)?;
-        if intent.requires_beta() && boundary.integrations.as_ref().is_none() {
-            return Err(ErrorCode::Unsatisfied);
-        }
+        let intent = api::http::inference::read_intent(headers, path, socket)?;
+        gateway::invoke::require_provider_policy(&intent, boundary.integrations.is_some())
+            .map_err(runtime::Error::from)?;
         Some(intent)
     } else {
         None

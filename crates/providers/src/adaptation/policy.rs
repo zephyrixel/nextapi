@@ -2,6 +2,7 @@
 //! token refresh never acquire an inference identity.
 use super::signing::Signing;
 use crate::oauth::{Config, Error, Platform};
+use inference::intent::{Version, beta_token};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -9,24 +10,12 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
-pub enum Version {
-    #[serde(rename = "v1")]
-    OpenAi,
-    #[serde(rename = "2023-06-01")]
-    Messages,
-    #[serde(rename = "v1beta")]
-    Gemini,
-}
-
-impl Version {
-    fn for_platform(platform: Platform) -> Option<Self> {
-        match platform {
-            Platform::Openai => Some(Self::OpenAi),
-            Platform::Claude => Some(Self::Messages),
-            Platform::Gemini => Some(Self::Gemini),
-            _ => None,
-        }
+fn version_for_platform(platform: Platform) -> Option<Version> {
+    match platform {
+        Platform::Openai => Some(Version::OpenAi),
+        Platform::Claude => Some(Version::Messages),
+        Platform::Gemini => Some(Version::Gemini),
+        _ => None,
     }
 }
 
@@ -52,7 +41,7 @@ impl Limits {
         self.tls_profiles
             .iter()
             .map(|(name, profile)| {
-                if !token(name) {
+                if !beta_token(name) {
                     return Err(Error::Invalid);
                 }
                 let client = profile
@@ -159,19 +148,12 @@ pub(crate) struct EffectivePolicy {
     pub(super) normalize_dates: bool,
 }
 
-pub(super) fn token(value: &str) -> bool {
-    (1..=64).contains(&value.len())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
-
 fn valid_betas(values: &BTreeSet<String>) -> bool {
-    values.len() <= 16 && values.iter().all(|v| token(v))
+    values.len() <= 16 && values.iter().all(|v| beta_token(v))
 }
 
 pub(crate) fn compile(config: &mut Config, limits: &Limits) -> Result<(), Error> {
-    let version = Version::for_platform(config.platform);
+    let version = version_for_platform(config.platform);
     let provider = config.adaptation.as_ref();
     let defaults = Settings::default();
     let p = provider.unwrap_or(&defaults);
@@ -204,7 +186,7 @@ pub(crate) fn compile(config: &mut Config, limits: &Limits) -> Result<(), Error>
             .identities
             .as_ref()
             .is_some_and(|set| !set.contains(&identity))
-            || !token(client)
+            || !beta_token(client)
             || !client.starts_with(|c: char| c.is_ascii_digit())
         {
             return Err(Error::Invalid);

@@ -14,6 +14,8 @@ mod finish;
 pub mod governance;
 pub mod grok;
 pub mod identity;
+pub mod installation;
+pub use installation::PgInstallation;
 pub mod image_stores;
 pub mod import;
 pub mod jobs;
@@ -68,13 +70,14 @@ pub use finish::PgHoldChanges;
 pub use finish::{PgRecovery, PgReview, PgSettlement};
 pub use governance::{PgAccountReports, PgGovernance};
 pub use grok::PgGrok;
+pub use identity::members::PgMemberAdmin;
 pub use identity::{PgDelegations, PgIdentity};
 pub use image_stores::PgImageStores;
 pub use import::PgImport;
 pub use ledger::{PgAdjustments, PgLedger, PgReconciliation};
 pub use management::{PgManagement, PgManagementReports};
 pub use mcp::PgMcp;
-pub use members::{PgMemberAdmin, PgMembers};
+pub use members::PgMembers;
 pub use metrics::{PgMetrics, PgMonitoring};
 pub use moderation::PgModeration;
 pub use monitor::PgAccountEgress;
@@ -147,6 +150,24 @@ impl From<StorageError> for application::write::Failure {
             StorageError::Rate => Self::Rate,
             StorageError::CommitUnknown => Self::CommitUnknown,
             StorageError::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+impl From<application::write::Failure> for StorageError {
+    fn from(error: application::write::Failure) -> Self {
+        use application::write::Failure;
+        match error {
+            Failure::Invalid => Self::Invalid,
+            Failure::Authentication => Self::Authentication,
+            Failure::Forbidden => Self::Forbidden,
+            Failure::Missing => Self::Missing,
+            Failure::Conflict => Self::Conflict,
+            Failure::Stale => Self::Stale,
+            Failure::Denied => Self::Denied,
+            Failure::Rate => Self::Rate,
+            Failure::CommitUnknown => Self::CommitUnknown,
+            Failure::Unavailable => Self::Unavailable,
         }
     }
 }

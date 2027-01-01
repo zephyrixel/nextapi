@@ -7,6 +7,13 @@ pub fn usd(decimal: &str) -> Result<Amount, AmountError> {
     Amount::parse_exact(Currency::parse("USD").expect("ISO code"), decimal)
 }
 
+pub fn usd_minor(minor: i64) -> Result<Amount, RangeError> {
+    Amount::from_atoms(
+        Currency::parse("USD").expect("ISO code"),
+        i128::from(minor) * 1_000_000,
+    )
+}
+
 pub fn charge(price: &Amount, units: u32) -> Result<Amount, RangeError> {
     let atoms = price
         .atoms()

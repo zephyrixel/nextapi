@@ -15,6 +15,7 @@ members = [
     "crates/providers",
     "crates/payments",
     "crates/storage",
+    "crates/runtime",
     "crates/nextapi",
 ]
 
@@ -38,6 +39,7 @@ gateway = { path = "crates/gateway" }
 providers = { path = "crates/providers" }
 payments = { path = "crates/payments" }
 storage = { path = "crates/storage" }
+runtime = { path = "crates/runtime" }
 
 bigdecimal = "0.4"
 num-rational = "0.4"

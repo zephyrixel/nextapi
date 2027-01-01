@@ -1,6 +1,7 @@
 //! Resend's transactional email API. Store only the sealed envelope until
 //! acknowledged. Reuse the challenge id for provider-side deduplication.
 pub mod challenge;
+use access::registration::domain_ok;
 
 use crate::integrations::Integrations;
 use serde::Deserialize;
@@ -46,18 +47,6 @@ pub struct Mailer {
     pub config: Config,
     pub captcha: Option<challenge::Verifier>,
     client: reqwest::Client,
-}
-
-pub(crate) fn domain_ok(s: &str) -> bool {
-    s.len() <= 253
-        && s.contains('.')
-        && s.split('.').all(|p| {
-            (1..=63).contains(&p.len())
-                && !p.starts_with('-')
-                && !p.ends_with('-')
-                && p.bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-        })
 }
 
 impl Mailer {
@@ -166,47 +155,23 @@ impl Mailer {
     }
 
     pub fn address(&self, raw: &str) -> Option<String> {
-        if raw.len() > 96 {
-            return None;
-        }
-        let folded = raw.to_ascii_lowercase();
-        let (mut local, domain) = folded.split_once('@')?;
-        if !domain_ok(domain)
-            || local.len() > 64
-            || !local
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b".+-_".contains(&c))
-        {
-            return None;
-        }
-        if self.config.plus_domains.contains(domain)
-            && let Some((base, _)) = local.split_once('+')
-        {
-            local = base;
-        }
-        if local.is_empty()
-            || local.starts_with('.')
-            || local.ends_with('.')
-            || local.contains("..")
-        {
-            return None;
-        }
-        Some(format!("{local}@{domain}"))
+        access::registration::address(raw, &self.config.plus_domains)
     }
 
     pub fn allowed(&self, address: &str) -> bool {
         self.config.registration_open && self.accepts_domain(address)
     }
+
     pub fn accepts_domain(&self, address: &str) -> bool {
-        address.split_once('@').is_some_and(|(_, d)| {
-            !self.config.blocked_domains.contains(d)
-                && (self.config.allowed_domains.is_empty()
-                    || self.config.allowed_domains.contains(d))
-        })
+        access::registration::accepts_domain(
+            address,
+            &self.config.allowed_domains,
+            &self.config.blocked_domains,
+        )
     }
 
     async fn send(&self, config: &Integrations, accounts: &storage::PgAccounts, mut mail: Mail) {
-        let Ok(body) = config.open(&mail.digest, &mut mail.sealed) else {
+        let Ok(body) = config.upstream.open(&mail.digest, &mut mail.sealed) else {
             return;
         };
         let sent = self
@@ -239,7 +204,7 @@ impl Mailer {
         let Ok(proof) = serde_json::to_vec(&(n.destination, n.verified)) else {
             return;
         };
-        let Ok(bytes) = cfg.seal(b"unsubscribe", proof) else {
+        let Ok(bytes) = cfg.upstream.seal(b"unsubscribe", proof) else {
             return;
         };
         let url = format!(

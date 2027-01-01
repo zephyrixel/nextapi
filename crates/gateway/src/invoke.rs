@@ -2,13 +2,21 @@
 mod planning;
 pub mod relay;
 
-use crate::chat::{
-    Finish, Invocation, Permit, Plan, Proof, Runtime,
-    execution::{CommitError, Outcome, start},
-    retry,
-};
+pub mod admission;
+use crate::call::{Finish, Invocation, Permit, Plan, Proof};
+use admission::{CommitError, Outcome, Runtime, start};
 use core_types::CallId;
 pub use planning::{Binding, Catalog, Input, Planner, Route, Targets};
+
+pub fn require_provider_policy(
+    intent: &inference::intent::Intent,
+    configured: bool,
+) -> Result<(), Rejection> {
+    if intent.requires_beta() && !configured {
+        return Err(Rejection::Unsatisfied);
+    }
+    Ok(())
+}
 
 pub struct Invoke {
     pub invocation: Invocation,
@@ -116,5 +124,41 @@ impl Invoke {
             call.after_commit(lease, terminal).await;
             return result;
         }
+    }
+}
+
+pub fn retry(proof: Proof, bound: bool, ordinal: i64, candidates: usize, cause: &str) -> bool {
+    proof == Proof::Rejected
+        && !bound
+        && ordinal == 1
+        && candidates > 1
+        && !matches!(cause, "content" | "media_rejected")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::call::Usage;
+    #[test]
+    fn never_replay_ambiguous_or_visible_output() {
+        for proof in [
+            Proof::Unknown,
+            Proof::Complete(Usage {
+                cache_written: None,
+                cached_input: None,
+                tier: None,
+                total: 1,
+                input: None,
+            }),
+            Proof::NotSent,
+        ] {
+            assert!(!retry(proof, false, 1, 2, "authorization"));
+        }
+        assert!(retry(Proof::Rejected, false, 1, 2, "authorization"));
+        for cause in ["content", "media_rejected"] {
+            assert!(!retry(Proof::Rejected, false, 1, 2, cause));
+        }
+        assert!(!retry(Proof::Rejected, true, 1, 2, "authorization"));
+        assert!(!retry(Proof::Rejected, false, 2, 3, "authorization"));
     }
 }

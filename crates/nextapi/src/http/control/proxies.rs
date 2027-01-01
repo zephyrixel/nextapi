@@ -16,7 +16,10 @@ crate::substate! {
 
 impl ProxyPolicy {
     pub(super) fn supports(&self, name: &str) -> bool {
-        crate::routing::ModelRoutes::supports_in(self.config().map(|c| c.oauth.as_ref()), name)
+        crate::routing::ModelRoutes::supports_in(
+            self.config().map(|c| c.upstream.oauth.as_ref()),
+            name,
+        )
     }
 
     pub(super) fn config(&self) -> Option<&Integrations> {
@@ -28,7 +31,7 @@ impl ProxyPolicy {
     }
 
     pub(super) fn groups(&self, transport: &str, fallback: Option<&str>) -> Result<&[i64]> {
-        let proxies = &self.configured()?.proxies;
+        let proxies = &self.configured()?.upstream.proxies;
         let primary = proxies.get(transport).ok_or(ErrorCode::InvalidInput)?;
         if fallback.is_some_and(|f| {
             f == transport
@@ -46,11 +49,11 @@ impl ProxyPolicy {
         if name.starts_with('@') {
             let route = self.routes.proxy_route(name).await?;
             let groups = self.groups(&route.transport, None)?;
-            config.resolve_route(&route, groups)?;
+            config.upstream.resolve_route(&route, groups)?;
             Ok(groups)
         } else {
             let groups = self.groups(name, None)?;
-            config.proxy(name, groups)?;
+            config.upstream.proxy(name, groups)?;
             Ok(groups)
         }
     }
@@ -58,9 +61,11 @@ impl ProxyPolicy {
     pub(super) async fn check(&self, name: &str, groups: &[i64]) -> Result<()> {
         let config = self.configured()?;
         if name.starts_with('@') {
-            config.resolve_route(&self.routes.proxy_route(name).await?, groups)?;
+            config
+                .upstream
+                .resolve_route(&self.routes.proxy_route(name).await?, groups)?;
         } else {
-            config.proxy(name, groups)?;
+            config.upstream.proxy(name, groups)?;
         }
         Ok(())
     }
@@ -100,6 +105,7 @@ pub async fn list(
     let config = policy.configured()?;
     let routes = inventory.proxy_routes().await?;
     let names: Vec<_> = config
+        .upstream
         .proxies
         .keys()
         .cloned()

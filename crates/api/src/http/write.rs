@@ -16,6 +16,16 @@ pub fn metadata(
         .ok_or(Error::InvalidInput)?
         .to_owned();
     let precondition = headers.get("if-match").map(|h| h.as_bytes());
+    fingerprint(key, precondition, target, body)
+}
+
+/// Fingerprint the original precondition bytes. MCP uses the canonical quoted revision.
+pub fn fingerprint(
+    key: String,
+    precondition: Option<&[u8]>,
+    target: Option<i64>,
+    body: &impl Serialize,
+) -> Result<WriteMeta, Error> {
     let digest =
         digest(serde_json::to_vec(&(target, precondition, body)).map_err(|_| Error::InvalidInput)?);
     Ok(WriteMeta::console(key, digest))

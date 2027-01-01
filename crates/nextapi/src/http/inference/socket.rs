@@ -91,7 +91,7 @@ async fn send(socket: &mut WebSocket, text: String) -> Result<()> {
 async fn serve(
     mut socket: WebSocket,
     mut mode: Session,
-    engine: crate::invoke::Inference,
+    engine: crate::invoke::Driver,
     gate: InvocationAccess,
     shutdown: tokio_util::sync::CancellationToken,
     material: Credential,
@@ -129,7 +129,7 @@ async fn serve(
 async fn exchange(
     socket: &mut WebSocket,
     mode: &mut Session,
-    engine: &crate::invoke::Inference,
+    engine: &crate::invoke::Driver,
     gate: &InvocationAccess,
     material: &Credential,
     raw: &str,
@@ -152,7 +152,7 @@ async fn exchange(
         .request(engine, Input::Conversation(chat, format))
         .start(command, false, None)?;
     while let Some(frame) = rx.recv().await {
-        let bytes = frame.map_err(|failure| failure.code)?;
+        let bytes = frame.map_err(|failure| ErrorCode::from(failure.code))?;
         let text = std::str::from_utf8(&bytes).map_err(|_| ErrorCode::Upstream)?;
         // The renderer owns event boundaries. A single upstream chunk may
         // produce several events, each sent as its own WebSocket message.

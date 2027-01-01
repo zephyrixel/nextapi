@@ -6,22 +6,20 @@ pub(super) mod search;
 pub(super) mod socket;
 
 use super::{common::*, dto::ErrorCode};
-use crate::invoke::{DeliveryError, Request};
+use crate::invoke::Request;
 use ::inference::chat::Chat;
-use axum::body::Body;
 use gateway::{Invoke, chat};
-use providers::adaptation::{AdaptationError, Intent};
+use inference::intent::Intent;
 use tokio::{
     sync::mpsc,
     time::{Duration, timeout},
 };
-use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use wire::chat::{Format, MessagesRequest, ResponsesRequest};
 use wire::native::Input;
 
 crate::substate! {
     LiveCalls {
-        engine: crate::invoke::Inference,
+        engine: crate::invoke::Driver,
         gate: InvocationAccess,
         tasks: tokio_util::task::TaskTracker,
         shutdown: tokio_util::sync::CancellationToken,
@@ -34,20 +32,6 @@ crate::substate! {
         waiting: std::sync::Arc<storage::RedisWaitRoom>,
     }
 }
-pub(crate) fn adaptation_error(error: AdaptationError) -> ErrorCode {
-    match error {
-        AdaptationError::Invalid | AdaptationError::ToolCollision => ErrorCode::InvalidInput,
-        AdaptationError::Capability => ErrorCode::Unsatisfied,
-        AdaptationError::Binding => ErrorCode::Unavailable,
-    }
-}
-
-impl IntoResponse for DeliveryError {
-    fn into_response(self) -> Response {
-        self.code.response(self.retry_after)
-    }
-}
-
 /// Carries the verified transport source across upgrades. A socket stores
 /// neither a grant id nor a decision that could outlive a policy change.
 pub(super) struct Credential {
@@ -117,7 +101,7 @@ impl Credential {
         }
     }
 
-    fn request<'a>(&self, engine: &'a crate::invoke::Inference, input: Input) -> Request<'a> {
+    fn request<'a>(&self, engine: &'a crate::invoke::Driver, input: Input) -> Request<'a> {
         engine.request(input, self.intent.clone())
     }
 
@@ -139,7 +123,7 @@ impl Credential {
 }
 
 pub async fn system_one(
-    State(engine): State<crate::invoke::Inference>,
+    State(engine): State<crate::invoke::Driver>,
     State(gate): State<InvocationAccess>,
     material: Credential,
     headers: HeaderMap,
@@ -150,7 +134,7 @@ pub async fn system_one(
 }
 
 pub async fn infer(
-    State(engine): State<crate::invoke::Inference>,
+    State(engine): State<crate::invoke::Driver>,
     State(gate): State<InvocationAccess>,
     headers: HeaderMap,
     material: Credential,
@@ -176,7 +160,7 @@ pub enum ResponseInput {
 }
 
 pub async fn responses(
-    State(engine): State<crate::invoke::Inference>,
+    State(engine): State<crate::invoke::Driver>,
     State(streaming): State<super::av::MediaStream>,
     State(generation): State<super::images::api::GenerationRequest>,
     headers: HeaderMap,
@@ -216,7 +200,7 @@ pub async fn responses(
 }
 
 pub async fn messages(
-    State(engine): State<crate::invoke::Inference>,
+    State(engine): State<crate::invoke::Driver>,
     State(gate): State<InvocationAccess>,
     headers: HeaderMap,
     material: Credential,
@@ -236,7 +220,7 @@ pub async fn messages(
 }
 
 async fn run(
-    engine: crate::invoke::Inference,
+    engine: crate::invoke::Driver,
     gate: InvocationAccess,
     headers: HeaderMap,
     material: Credential,
@@ -263,7 +247,7 @@ async fn run(
 }
 
 async fn run_authenticated(
-    engine: crate::invoke::Inference,
+    engine: crate::invoke::Driver,
     headers: HeaderMap,
     material: Credential,
     invocation: chat::Invocation,
@@ -281,32 +265,13 @@ async fn respond(request: Request<'_>, command: Invoke, diagnostics: bool) -> Re
     let stream = request.input.stream();
     let speech =
         matches!(&request.input, Input::Action(a) if a.kind == wire::native::action::Kind::Tts);
-    let (id, mut rx) = request.start(command, diagnostics, None)?;
-    let response = async {
-        let first = rx.recv().await.ok_or(ErrorCode::Unavailable)??;
-        let (media, body) = if stream {
-            let chunks = tokio_stream::once(Ok(first))
-                .chain(ReceiverStream::new(rx))
-                .map(|item| item.map_err(|_| std::io::Error::other("incomplete response")));
-            ("text/event-stream", Body::from_stream(chunks))
-        } else {
-            (
-                if speech {
-                    "audio/mpeg"
-                } else {
-                    "application/json"
-                },
-                Body::from(first),
-            )
-        };
-        Ok::<_, DeliveryError>(
-            ([("content-type", media), ("x-accel-buffering", "no")], body).into_response(),
-        )
-    }
-    .await;
-    let mut response = response.unwrap_or_else(IntoResponse::into_response);
-    response.headers_mut().insert("x-call-id", id.into());
-    Ok(response)
+    let (id, rx) = request.start(command, diagnostics, None)?;
+    Ok(
+        api::http::inference::deliver(id, rx, stream, speech, |failure| {
+            ErrorCode::from(failure.code).response(failure.retry_after)
+        })
+        .await,
+    )
 }
 
 pub(super) fn grant_digest(headers: &HeaderMap) -> Result<Vec<u8>> {

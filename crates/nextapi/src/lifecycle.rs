@@ -13,7 +13,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 pub(crate) struct External {
     pub media: media::Runtime,
     pub checks: Checks,
-    pub refunds: storage::PgRefunds,
+    pub refunds: runtime::refunds::Refunds,
     pub accounts: storage::PgAccounts,
     pub presence: storage::PgPresence,
     pub config: Arc<Integrations>,
@@ -58,11 +58,7 @@ impl Server {
         if let Some(external) = self.external {
             external.media.start(&tasks);
             tasks.spawn(external.checks.maintain());
-            tasks.spawn(workers::refunds(
-                external.refunds,
-                external.config.rails.clone(),
-                cancel.clone(),
-            ));
+            tasks.spawn(external.refunds.maintain(cancel.clone()));
             tasks.spawn(mail::deliver(
                 external.config,
                 external.accounts,

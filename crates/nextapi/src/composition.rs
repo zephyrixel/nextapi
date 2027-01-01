@@ -5,7 +5,7 @@ use crate::{
 };
 use axum::extract::FromRef;
 use std::sync::Arc;
-use storage::{PgStorage, RedisWaitRoom, pg::identity::Installation};
+use storage::{PgStorage, RedisWaitRoom, pg::installation::Installation};
 use tokio::{net::TcpListener, sync::Semaphore};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -133,6 +133,7 @@ application! {
     orders: storage::PgOrders,
     payments: storage::PgPayments,
     refunds: storage::PgRefunds,
+    refund_driver: runtime::refunds::Refunds,
     media_jobs: storage::PgMediaJobs,
     image_stores: storage::PgImageStores,
     admission: storage::PgAdmission,
@@ -142,7 +143,7 @@ application! {
     usage: storage::PgUsage,
     provider_objects: storage::PgProviderObjects,
     voices: storage::PgVoices,
-    inference: invoke::Inference,
+    inference: invoke::Driver,
     integrations: integrations::Configured,
     waiting: Arc<storage::RedisWaitRoom>,
     model_routes: routing::ModelRoutes,
@@ -153,6 +154,8 @@ application! {
     inflating: InflationLimit,
     downloads: Downloads,
     moderation: DetectorLimit,
+    inspection: moderation::Inspection,
+    detector_probe: moderation::DetectorProbe,
     admission_budget: AdmissionBudget,
     login_budget: LoginBudget,
     #[cfg(feature = "fixtures")]
@@ -164,7 +167,7 @@ pub(super) async fn run(command: &str) -> Result<(), &'static str> {
     let storage = PgStorage::connect(&config.database)
         .await
         .map_err(|_| "database unavailable")?;
-    let identity = &storage.identity;
+    let installation = &storage.installation;
     let waiting = RedisWaitRoom::connect(&config.redis)
         .await
         .map_err(|_| "wait service unavailable")?;
@@ -175,9 +178,12 @@ pub(super) async fn run(command: &str) -> Result<(), &'static str> {
             .map_err(|_| "wait service unavailable")?;
     }
     if command == "init" {
-        identity.migrate().await.map_err(|_| "migration failed")?;
+        installation
+            .migrate()
+            .await
+            .map_err(|_| "migration failed")?;
     }
-    let state = identity
+    let state = installation
         .preflight()
         .await
         .map_err(|_| "unrecognized installation")?;
@@ -200,7 +206,7 @@ pub(super) async fn run(command: &str) -> Result<(), &'static str> {
             println!("already initialized");
             return Ok(());
         }
-        return crate::bootstrap::initialize(identity).await;
+        return crate::bootstrap::initialize(installation).await;
     }
     if !installed {
         return Err("run init before serving");
@@ -216,7 +222,7 @@ pub(super) async fn run(command: &str) -> Result<(), &'static str> {
             Deployment::Fixtures {
                 models: providers::simulated::SimulatedConnector::local(address)?,
                 rail: Arc::new(payments::simulated::Simulated::new(
-                    &identity
+                    &installation
                         .rail_material()
                         .await
                         .map_err(|_| "run init before serving")?,
@@ -266,13 +272,13 @@ pub(super) async fn maintenance()
     let database = std::env::var("NEXTAPI_DATABASE").map_err(|_| "missing database")?;
     let PgStorage {
         telemetry,
-        identity,
+        installation,
         account_reports,
         ..
     } = PgStorage::connect(&database)
         .await
         .map_err(|_| "database unavailable")?;
-    if !matches!(identity.preflight().await, Ok(Installation::Ready)) {
+    if !matches!(installation.preflight().await, Ok(Installation::Ready)) {
         return Err("incompatible installation");
     }
     Ok((account_reports, telemetry))
@@ -290,7 +296,17 @@ pub(crate) fn application(
     let downloads = Arc::new(Semaphore::new(4));
     let admission_budget = Arc::new(Semaphore::new(2048));
     let waiting = Arc::new(waiting);
-    let model_routes = routing::ModelRoutes::from(&deployment);
+    let (model_routes, backend) = match &deployment {
+        Deployment::Integration(config) => (
+            routing::ModelRoutes::Integration(config.upstream.oauth.clone()),
+            invoke::Backend::Configured(config.upstream.clone()),
+        ),
+        #[cfg(feature = "fixtures")]
+        Deployment::Fixtures { models, .. } => (
+            routing::ModelRoutes::Fixtures,
+            invoke::Backend::Fixture(models.clone()),
+        ),
+    };
     let integrations = match &deployment {
         Deployment::Integration(config) => Some(config.clone()),
         #[cfg(feature = "fixtures")]
@@ -334,14 +350,14 @@ pub(crate) fn application(
     let moderation = moderation::queue();
     let inspection = moderation::Inspection {
         detectors: moderation::Detectors {
-            integrations: integrations.clone(),
+            integrations: integrations.as_ref().map(|cfg| cfg.screening.clone()),
             moderation_store: storage.moderation.clone(),
-            moderation: DetectorLimit(moderation.clone()),
+            moderation: moderation.clone(),
         },
         tasks: tasks.clone(),
     };
-    let inference = invoke::Inference::new(invoke::Dependencies {
-        deployment,
+    let inference = invoke::Driver::new(invoke::DriverConfig {
+        deployment: backend,
         admission: storage.admission.clone(),
         catalog: storage.catalog.clone(),
         dispatch: storage.dispatch.clone(),
@@ -361,7 +377,7 @@ pub(crate) fn application(
         shutdown: shutdown.clone(),
         admission_budget: admission_budget.clone(),
         lanes: Default::default(),
-        inspection,
+        inspection: inspection.clone(),
     });
     let maintenance = operations::Maintenance {
         operations: storage.operations.clone(),
@@ -373,6 +389,11 @@ pub(crate) fn application(
         integrations: integrations.clone(),
         shutdown: shutdown.clone(),
     };
+    let refund_driver = runtime::refunds::Refunds::new(
+        storage.refunds.clone(),
+        integrations.as_ref().map(|config| config.rails.clone()),
+        tasks.clone(),
+    );
     let services = Services(Arc::new(Application {
         presence: storage.presence,
         resets: storage.resets,
@@ -439,6 +460,7 @@ pub(crate) fn application(
         orders: storage.orders,
         payments: storage.payments,
         refunds: storage.refunds,
+        refund_driver,
         media_jobs: storage.media_jobs,
         image_stores: storage.image_stores,
         admission: storage.admission,
@@ -449,7 +471,7 @@ pub(crate) fn application(
         provider_objects: storage.provider_objects,
         voices: storage.voices,
         inference,
-        waiting,
+        waiting: waiting.clone(),
         model_routes,
         integrations: integrations.clone(),
         origin,
@@ -460,6 +482,11 @@ pub(crate) fn application(
         downloads: Downloads(downloads.clone()),
         login_budget: LoginBudget(Arc::new(Semaphore::new(4))),
         moderation: DetectorLimit(moderation),
+        detector_probe: moderation::DetectorProbe {
+            detectors: inspection.detectors.clone(),
+            waiting: waiting.clone(),
+        },
+        inspection,
         admission_budget: AdmissionBudget(admission_budget),
         #[cfg(feature = "fixtures")]
         simulator,

@@ -7,6 +7,7 @@ use wire::{
     messages,
 };
 
+#[derive(Clone)]
 pub struct SimulatedConnector {
     network: reqwest::Client,
     endpoint: String,

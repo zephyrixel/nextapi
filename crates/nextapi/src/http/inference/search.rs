@@ -15,7 +15,7 @@ pub struct QueryBody {
 }
 
 pub async fn search(
-    State(engine): State<crate::invoke::Inference>,
+    State(engine): State<crate::invoke::Driver>,
     State(gate): State<InvocationAccess>,
     headers: HeaderMap,
     material: Credential,
@@ -46,7 +46,7 @@ pub async fn search(
 }
 
 pub async fn alpha(
-    State(engine): State<crate::invoke::Inference>,
+    State(engine): State<crate::invoke::Driver>,
     State(gate): State<InvocationAccess>,
     headers: HeaderMap,
     material: Credential,
@@ -138,7 +138,11 @@ pub async fn connector(
     headers: HeaderMap,
 ) -> Result<Json<Value>> {
     let config = integrations.as_ref().ok_or(ErrorCode::NotFound)?;
-    let client = config.oauth.get(&provider).ok_or(ErrorCode::NotFound)?;
+    let client = config
+        .upstream
+        .oauth
+        .get(&provider)
+        .ok_or(ErrorCode::NotFound)?;
     let quota = client.search_quota(group).ok_or(ErrorCode::Forbidden)?;
     if method == axum::http::Method::POST {
         waiting.throttle_subject("discovery", actor.id, 10).await?;

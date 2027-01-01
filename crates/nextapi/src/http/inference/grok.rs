@@ -50,7 +50,7 @@ use axum::extract::{
 use wire::native::action::{Action, Kind};
 
 pub async fn speech(
-    engine: crate::invoke::Inference,
+    engine: crate::invoke::Driver,
     material: Credential,
     headers: HeaderMap,
     invocation: chat::Invocation,
@@ -75,7 +75,7 @@ pub async fn speech(
 }
 
 pub async fn transcription(
-    engine: crate::invoke::Inference,
+    engine: crate::invoke::Driver,
     material: Credential,
     invocation: chat::Invocation,
     headers: HeaderMap,
@@ -114,7 +114,7 @@ pub async fn transcription(
 }
 
 pub async fn voice(
-    engine: crate::invoke::Inference,
+    engine: crate::invoke::Driver,
     tasks: tokio_util::task::TaskTracker,
     material: Credential,
     invocation: chat::Invocation,

@@ -1,4 +1,5 @@
 pub(super) mod delegation;
+pub(super) mod members;
 
 use super::*;
 use access::Actor;
@@ -83,107 +84,7 @@ pub struct GrantChange {
     pub revoke: bool,
 }
 
-pub enum Installation {
-    Empty,
-    NeedsInit,
-    Ready,
-    Incompatible,
-}
-
 impl PgIdentity {
-    pub async fn migrate(&self) -> Result<()> {
-        MIGRATIONS
-            .run(&self.ordinary)
-            .await
-            .map_err(|_| Error::Unavailable)
-    }
-
-    pub async fn initialize(&self, users: &[(String, String)], material: &[u8]) -> Result<bool> {
-        let mut tx = self.ordinary.begin().await?;
-        sqlx::query("LOCK TABLE installation IN EXCLUSIVE MODE")
-            .execute(&mut *tx)
-            .await?;
-        if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM installation)")
-            .fetch_one(&mut *tx)
-            .await?
-        {
-            return Ok(false);
-        }
-        if users.is_empty() {
-            return Err(Error::Invalid);
-        }
-        for (index, (name, verifier)) in users.iter().enumerate() {
-            let id: i64 = sqlx::query_scalar(
-                "INSERT INTO users(name,verifier,admin) VALUES($1,$2,$3) RETURNING id",
-            )
-            .bind(name)
-            .bind(verifier)
-            .bind(index == 0)
-            .fetch_one(&mut *tx)
-            .await?;
-            accounts::provision_user(&mut tx, id).await?;
-            if index == 0 {
-                sqlx::query("INSERT INTO installation(administrator,rail_material) VALUES($1,$2)")
-                    .bind(id)
-                    .bind(material)
-                    .execute(&mut *tx)
-                    .await?;
-                sqlx::query("INSERT INTO audit(actor,action,subject) VALUES($1,'install',$1)")
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-        }
-        tx.commit().await?;
-        Ok(true)
-    }
-
-    /// Inspect only. A completely fresh database has no migration ledger.
-    pub async fn preflight(&self) -> Result<Installation> {
-        let empty: bool = sqlx::query_scalar(
-            "SELECT NOT EXISTS (
-            SELECT FROM pg_class WHERE relnamespace=current_schema()::regnamespace
-              AND relkind IN ('r','p','v','m','S','f'))",
-        )
-        .fetch_one(&self.ordinary)
-        .await?;
-        if empty {
-            return Ok(Installation::Empty);
-        }
-        // A rollback is safe only for an exact prefix of this binary's migrations.
-        // Checking the last checksum alone misses gaps and earlier divergent changes.
-        let applied: Vec<(i64, bool, Vec<u8>)> = sqlx::query_as(
-            "SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version",
-        )
-        .fetch_all(&self.ordinary)
-        .await?;
-        let mut expected = MIGRATIONS.iter();
-        let compatible = applied.iter().all(|(version, success, checksum)| {
-            *success
-                && expected
-                    .next()
-                    .is_some_and(|m| m.version == *version && m.checksum.as_ref() == checksum)
-        });
-        let installed = compatible
-            && expected.next().is_none()
-            && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM installation)")
-                .fetch_one(&self.ordinary)
-                .await?;
-        Ok(if !compatible {
-            Installation::Incompatible
-        } else if installed {
-            Installation::Ready
-        } else {
-            Installation::NeedsInit
-        })
-    }
-
-    pub async fn rail_material(&self) -> Result<Vec<u8>> {
-        Ok(sqlx::query_scalar("SELECT rail_material FROM installation")
-            .fetch_one(&self.ordinary)
-            .await?)
-    }
-
     pub async fn login(&self, name: &str) -> Result<accounts::Login> {
         sqlx::query_as("SELECT id,revision,verifier,password_generation,verified_email FROM users WHERE name=$1 AND enabled")
             .bind(name)
@@ -381,3 +282,20 @@ pub(super) const ACTOR_COLUMNS:&str="SELECT u.id,u.name,u.avatar,u.display_name,
             ARRAY(SELECT owner_id FROM reconciliation_owners WHERE subject=u.id AND revision=u.revision ORDER BY owner_id) AS reconciliation_owners,
             ARRAY(SELECT group_id FROM memberships WHERE user_id=u.id ORDER BY group_id) AS groups
 ";
+
+pub(super) async fn provision_user(tx: &mut Tx<'_>, user: i64) -> Result<()> {
+    let opening = ::ledger::charge::usd_minor(0).map_err(|_| Error::Invalid)?;
+    sqlx::query("INSERT INTO wallets(owner_id,currency,booked,held) VALUES($1,$2,$3,$3)")
+        .bind(user)
+        .bind(opening.currency().code())
+        .bind(numeric(&opening))
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("INSERT INTO capacity VALUES('user',$1,$2,$3)")
+        .bind(user)
+        .bind(pool::capacity::INITIAL_USER_CAPACITY)
+        .bind(pool::capacity::INITIAL_USER_RPM)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}

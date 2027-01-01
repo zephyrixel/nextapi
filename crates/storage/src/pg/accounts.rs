@@ -135,7 +135,7 @@ impl PgAccounts {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(Error::Authentication)?;
-        provision_user(&mut tx, user).await?;
+        identity::provision_user(&mut tx, user).await?;
         if let Some(code) = referral {
             sqlx::query("INSERT INTO referrals(member_id,owner_id) SELECT $1,a.owner_id FROM affiliates a JOIN users u ON u.id=a.owner_id WHERE code=$2 AND u.enabled FOR SHARE OF a,u RETURNING member_id")
             .bind(user).bind(code.trim().to_ascii_uppercase()).fetch_optional(&mut *tx).await?.ok_or(Error::Denied)?;
@@ -395,16 +395,4 @@ impl PgAccounts {
         tx.commit().await?;
         Ok(())
     }
-}
-
-pub(super) async fn provision_user(tx: &mut Tx<'_>, user: i64) -> Result<()> {
-    sqlx::query("INSERT INTO wallets(owner_id) VALUES($1)")
-        .bind(user)
-        .execute(&mut **tx)
-        .await?;
-    sqlx::query("INSERT INTO capacity VALUES('user',$1,4,120)")
-        .bind(user)
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
 }

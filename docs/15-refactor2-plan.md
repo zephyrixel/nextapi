@@ -225,7 +225,7 @@ installation → identity → commerce → billing
 ### 第 3 批　R1 组策略发布
 
 1. 拆 [publish](../crates/nextapi/src/http/control/governance.rs)。`api::http::control::routing` 依次取身份、组 ID 和原请求体，先算指纹。`display_upstream` 省略表示保留，空列表恢复公开名。
-2. 把 [ProxyPolicy](../crates/nextapi/src/http/control/proxies.rs) 和 [ModelRoutes](../crates/nextapi/src/routing.rs) 的平台支持、别名映射作为只读事实交给 `pool::routes`。非混合模式规则为空，混合模式最多 128 条。按 `(endpoint, pattern, prefix, priority)` 判重。允许 `*`，禁止显式 `images`。保留平台集合、模式和改写链限制。历史解码不得直接生成受检发布值。
+2. 把 [ProxyPolicy](../crates/nextapi/src/http/control/proxies.rs) 和 [ModelRoutes](../crates/runtime/src/routing.rs) 的平台支持、别名映射作为只读事实交给 `pool::routes`。非混合模式规则为空，混合模式最多 128 条。按 `(endpoint, pattern, prefix, priority)` 判重。允许 `*`，禁止显式 `images`。保留平台集合、模式和改写链限制。历史解码不得直接生成受检发布值。
 3. 规则通过后再解析版本。绑定的 [publish_routes](../crates/storage/src/pg/routing.rs) 接收主体、写入材料、组 ID、版本与受检值。混合组不能有指定适配器的路由，非混合组须接纳组内所有账号平台。`pool` 定义兼容条件。SQL 保留版本和 `channel_accepts` 保护，沿用原 JSON 和 `Stale / Invalid` 区分。展示名更新失败一并回滚。
 4. 旧 `get(group_policy).put(publish)` 只留 GET。新组注册 PUT，成功仍回 `204`。删除原处理器和无约束的发布入口。
 
@@ -233,7 +233,7 @@ installation → identity → commerce → billing
 
 ### 第 4A 批　R4 成员与 R6 委派写入
 
-**改组。** [edit_members](../crates/nextapi/src/http/control/members.rs)、批量 PUT 和 [admin_update_user](../crates/nextapi/src/http/mcp/tools.rs) 的改组分支共用 [change_members](../crates/storage/src/pg/members.rs) 的单笔命令事务。
+**改组。** [edit_members](../crates/nextapi/src/http/control/members.rs)、批量 PUT 和 [admin_update_user](../crates/nextapi/src/http/mcp/tools.rs) 的改组分支共用 [change_members](../crates/storage/src/pg/identity/members.rs) 的单笔命令事务。
 
 1. `application::members` 处理 1–100 人、最多 100 组、至少一项变更。区分省略与空列表。`pool` 约束容量 `0..=10000` 和正 RPM。
 2. 按 ID 有序锁定目标，复核启用状态、管理员身份、版本、数量、目标组与关系。`access` 决定关系和授权失效范围，`commerce` 决定失去资格后的订阅撤销。
@@ -264,11 +264,11 @@ installation → identity → commerce → billing
 
 ### 第 5A 批　R8 推理与流式交付
 
-1. 将 [chat](../crates/gateway/src/chat.rs) 的 `Invocation / Plan / Permit / Lease / Finish` 与 `CallState` 归入 `gateway::call`。[execution](../crates/gateway/src/chat/execution.rs) 的 `Admission / Runtime / start / acquire` 归入 `invoke::admission`。由 [Invoke::run](../crates/gateway/src/invoke.rs) 统一尝试与重试，消除 `chat ↔ invoke` 互引。
-2. 拆 [Intent::read](../crates/providers/src/adaptation/intent.rs)。`api` 读路径、连接与头，`wire` 解码，`inference` 表达版本、Beta 和会话意图，`gateway` 判兼容性，`providers` 只准备上游请求。
-3. 将 [Request::start](../crates/nextapi/src/invoke.rs)、历史、对象、`ModelRoutes` 适配、`Integrations::credentials` 与检测器迁到对应驱动。去掉 `Deployment / ErrorCode` 回指。旧发现、预览和混合入口先消费迁出的能力，6A 收敛匹配规则，6F 再移交混合入口。
-4. [wait](../crates/nextapi/src/invoke/wait.rs) 从读取快照前计时，保留登记后复查、续租和离队。驱动每次只执行一次准入或等待，`gateway` 决定继续等、换号或终止。
-5. [exchange](../crates/nextapi/src/invoke/relay.rs) 复用 [forward](../crates/gateway/src/invoke/relay.rs) 的首帧前绑定、检查点追加预留与续传。区分发送、绑定和提交。只允许符合原条件的未绑定尝试换号，断开或超时本身不给重试权。
+1. 将 [chat](../crates/gateway/src/call.rs) 的 `Invocation / Plan / Permit / Lease / Finish` 与 `CallState` 归入 `gateway::call`。[execution](../crates/gateway/src/invoke/admission.rs) 的 `Admission / Runtime / start / acquire` 归入 `invoke::admission`。由 [Invoke::run](../crates/gateway/src/invoke.rs) 统一尝试与重试，消除 `chat ↔ invoke` 互引。
+2. 拆 [Intent::read](../crates/api/src/http/inference.rs)。`api` 读路径、连接与头，`wire` 解码，`inference` 表达版本、Beta 和会话意图，`gateway` 判兼容性，`providers` 只准备上游请求。
+3. 将 [Request::start](../crates/runtime/src/invoke.rs)、历史、对象、`ModelRoutes` 适配、`Integrations::credentials` 与检测器迁到对应驱动。去掉 `Deployment / ErrorCode` 回指。旧发现、预览和混合入口先消费迁出的能力，6A 收敛匹配规则，6F 再移交混合入口。
+4. [wait](../crates/runtime/src/invoke/wait.rs) 从读取快照前计时，保留登记后复查、续租和离队。驱动每次只执行一次准入或等待，`gateway` 决定继续等、换号或终止。
+5. [exchange](../crates/runtime/src/invoke/relay.rs) 复用 [forward](../crates/gateway/src/invoke/relay.rs) 的首帧前绑定、检查点追加预留与续传。区分发送、绑定和提交。只允许符合原条件的未绑定尝试换号，断开或超时本身不给重试权。
 6. `runtime` 持有任务和发送端，`api` 接收调用 ID 与有界通道，交付字节或错误。实时音频另留输入。提交未知沿用相同证据，结算确认后才交付终止帧。接收端关闭后驱动负责收尾。删除旧 `Inference / Dependencies`。
 
 <a id="b5b"></a>
@@ -284,7 +284,7 @@ installation → identity → commerce → billing
 ### 第 6A 批　R2 发现、预览与实际选路
 
 1. [catalog_for](../crates/storage/src/pg/catalog.rs) 提供按用户、组、计量维度和时点读取的模型、授权代次、成本与容量。该步骤只向 `providers` 查询平台对别名和操作的支持。
-2. 合并 [matching](../crates/storage/src/pg/routing.rs) 与 [ModelRoutes::choices](../crates/nextapi/src/routing.rs)。`pool::routes` 按精确、显式端点、长前缀、优先值升序、原顺序择优。指定别名优先。混合组未命中时区分无候选和多平台冲突。
+2. 合并 [matching](../crates/storage/src/pg/routing.rs) 与 [ModelRoutes::choices](../crates/runtime/src/routing.rs)。`pool::routes` 按精确、显式端点、长前缀、优先值升序、原顺序择优。指定别名优先。混合组未命中时区分无候选和多平台冲突。
 3. `pool::selection` 按路由、利用率、成本、稳定 ID 排序，结果直接关联账号和路由。删掉 [route_index](../crates/gateway/src/invoke/planning.rs) 二次查找和 [av::begin](../crates/nextapi/src/http/av/mod.rs) 的 `candidates.retain`。候选只读，偏好只能重排，硬绑定失效不得回退。
 4. [预览](../crates/nextapi/src/http/control/pricing.rs) 直接呈现决定依据，保留原公开标签。发现只取公开模型。调用仅在模型未声明且符合原会话限制时跨组回退一次并重新授权，保留多目标准入前冻结与最大上限。
 

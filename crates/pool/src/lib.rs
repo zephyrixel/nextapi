@@ -1,4 +1,5 @@
 //! Deterministic ordering, profit threshold and advisory waiting.
+pub mod capacity;
 pub mod routes;
 pub mod selection;
 pub mod wait;

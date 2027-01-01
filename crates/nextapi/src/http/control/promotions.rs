@@ -24,7 +24,7 @@ impl PromotionInput {
         let end = instant(&self.ends_at)?;
         if domain
             .as_deref()
-            .is_some_and(|d| !crate::mail::domain_ok(d))
+            .is_some_and(|d| !access::registration::domain_ok(d))
             || self.label.chars().any(char::is_control)
             || self.use_limit < 1
             || start >= end

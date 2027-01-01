@@ -6,16 +6,13 @@ mod composition;
 mod config;
 mod http;
 mod integrations;
-mod invoke;
 mod lifecycle;
 mod mail;
 mod media;
-mod moderation;
 mod operations;
-mod routing;
 mod workers;
 
-use composition::{Deployment, Services, substate};
+use composition::{Services, substate};
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
@@ -25,3 +22,5 @@ async fn main() -> std::process::ExitCode {
     }
     std::process::ExitCode::SUCCESS
 }
+
+pub(crate) use runtime::{invoke, moderation, routing};

@@ -56,6 +56,7 @@ pub fn seal(
     let context = format!("checkout/{}", id.get());
     integrations
         .as_ref()?
+        .upstream
         .seal(context.as_bytes(), serde_json::to_vec(&action).ok()?)
         .ok()
 }

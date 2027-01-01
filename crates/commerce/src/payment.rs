@@ -1,5 +1,5 @@
 use crate::*;
-use core_types::{Amount, Currency, InstantUtc, OrderId, UserId};
+use core_types::{Amount, InstantUtc, OrderId, UserId};
 
 #[derive(Debug)]
 pub enum PaymentIssue {
@@ -11,8 +11,7 @@ pub enum PaymentIssue {
 }
 
 pub(crate) fn principal(minor: i64) -> Result<Amount, PaymentIssue> {
-    let usd = Currency::parse("USD").map_err(|_| PaymentIssue::Invalid)?;
-    Amount::from_atoms(usd, i128::from(minor) * 1_000_000).map_err(|_| PaymentIssue::Invalid)
+    ledger::charge::usd_minor(minor).map_err(|_| PaymentIssue::Invalid)
 }
 
 /// Only the publication's title and bonus can supersede the rail's base offer.

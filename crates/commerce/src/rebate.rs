@@ -10,6 +10,20 @@ pub fn rebate(minor_units: i64, basis_points: i32) -> Option<Amount> {
     Amount::from_atoms(Currency::parse("USD").ok()?, atoms).ok()
 }
 
+/// Reverse only the outstanding portion of the original reward.
+pub fn refund(
+    minor: i64,
+    remaining: i64,
+    rate: i32,
+) -> Result<Option<Amount>, crate::PaymentIssue> {
+    if remaining <= 0 {
+        return Ok(None);
+    }
+    rebate(-minor.min(remaining), rate)
+        .map(Some)
+        .ok_or(crate::PaymentIssue::Invalid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

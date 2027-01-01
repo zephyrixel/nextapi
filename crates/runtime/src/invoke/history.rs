@@ -15,13 +15,13 @@ impl Call {
         }
         let (mut items, upstream) = match self.target.for_account(account)? {
             Target::Remote { request, .. } => (
-                request.history().ok_or(ErrorCode::Upstream)?,
+                request.history().ok_or(Error::Upstream)?,
                 request.upstream(),
             ),
             #[cfg(feature = "fixtures")]
-            Target::Fixture(_) => return Err(ErrorCode::Unsatisfied),
+            Target::Fixture(_) => return Err(Error::Unsatisfied),
         };
-        let mut result: Value = serde_json::from_slice(body).map_err(|_| ErrorCode::Upstream)?;
+        let mut result: Value = serde_json::from_slice(body).map_err(|_| Error::Upstream)?;
         match format {
             Format::Messages => {
                 items.push(json!({"role":"assistant","content":result["content"].take()}))
@@ -30,19 +30,19 @@ impl Call {
                 if chat.native.compact {
                     items.clear();
                 }
-                let output = result["output"].as_array_mut().ok_or(ErrorCode::Upstream)?;
+                let output = result["output"].as_array_mut().ok_or(Error::Upstream)?;
                 for mut item in output.drain(..) {
-                    let object = item.as_object_mut().ok_or(ErrorCode::Upstream)?;
+                    let object = item.as_object_mut().ok_or(Error::Upstream)?;
                     object.remove("id");
                     object.remove("status");
                     items.push(item);
                 }
             }
-            _ => return Err(ErrorCode::Unsatisfied),
+            _ => return Err(Error::Unsatisfied),
         }
-        let raw = serde_json::to_vec(&items).map_err(|_| ErrorCode::Unavailable)?;
+        let raw = serde_json::to_vec(&items).map_err(|_| Error::Unavailable)?;
         if raw.len() > 1048576 - 28 {
-            return Err(ErrorCode::Capacity);
+            return Err(Error::Capacity);
         }
         let aad = context(
             self.plan.invocation().id.get(),
@@ -52,8 +52,8 @@ impl Call {
         let sealed = self
             .app
             .integrations()
-            .ok_or(ErrorCode::Unsatisfied)?
+            .ok_or(Error::Unsatisfied)?
             .seal(&aad, raw)?;
-        self.history.set(sealed).map_err(|_| ErrorCode::Conflict)
+        self.history.set(sealed).map_err(|_| Error::Conflict)
     }
 }

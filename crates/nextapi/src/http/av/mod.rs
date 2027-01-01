@@ -184,7 +184,7 @@ async fn begin(
         .integrations
         .as_ref()
         .and_then(|c| {
-            c.oauth.iter().find_map(|(name, p)| {
+            c.upstream.oauth.iter().find_map(|(name, p)| {
                 p.route(r.model, op)
                     .filter(|(protocol, _)| {
                         if grok_video {
@@ -282,6 +282,7 @@ async fn publish(
     let sealed = integrations
         .as_ref()
         .ok_or(ErrorCode::Unavailable)?
+        .upstream
         .seal(format!("media/{}", job.id).as_bytes(), data)?;
     jobs.finish_media(
         job.poll_claim()?,
@@ -315,6 +316,7 @@ async fn download(
     let data = integrations
         .as_ref()
         .ok_or(ErrorCode::Unavailable)?
+        .upstream
         .open(format!("media/{id}").as_bytes(), &mut sealed)?;
     Ok((
         [

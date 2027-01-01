@@ -18,7 +18,7 @@ enum Funding {
 }
 
 async fn seed(db: &PgPool, funding: Funding, material: &[u8]) -> Result<()> {
-    sqlx::raw_sql(include_str!("accounting/seed.sql"))
+    sqlx::raw_sql(include_str!("../../storage/tests/fixtures/accounting.sql"))
         .execute(db)
         .await?;
     sqlx::query("INSERT INTO grants(id,user_id,group_id,digest,label) SELECT 14,id,10,$1,'local' FROM users")
@@ -147,17 +147,18 @@ async fn admit(
     let PgStorage {
         admission,
         identity,
+        installation,
         catalog: directory,
         settlement,
         review,
         recovery,
         ..
     } = PgStorage::connect(options.to_url_lossy().as_str()).await?;
-    identity.migrate().await?;
+    installation.migrate().await?;
     let db = PgPool::connect_with(options).await?;
     let material = rand::random::<[u8; 32]>();
     assert!(
-        identity
+        installation
             .initialize(
                 &[("owner".into(), hex::encode(rand::random::<[u8; 32]>()))],
                 &material

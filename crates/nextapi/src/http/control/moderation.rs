@@ -51,7 +51,7 @@ pub async fn status(
     let scanners = integrations
         .as_ref()
         .into_iter()
-        .flat_map(|c| c.detectors.iter())
+        .flat_map(|c| c.screening.detectors.iter())
         .map(|(key, d)| Scanner {
             name: key.clone(),
             engine: d.engine().into(),
@@ -138,7 +138,7 @@ pub async fn preview(
     Ok(Json(
         moderation::preview(
             &moderation_store,
-            &integrations,
+            &integrations.as_ref().map(|cfg| cfg.screening.clone()),
             actor.id,
             group,
             &body.sample,

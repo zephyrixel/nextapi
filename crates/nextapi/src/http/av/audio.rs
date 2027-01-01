@@ -12,7 +12,7 @@ pub(in crate::http) struct Speech {
 }
 pub(super) async fn tts(
     State(gate): State<super::super::inference::InvocationAccess>,
-    State(engine): State<crate::invoke::Inference>,
+    State(engine): State<crate::invoke::Driver>,
     State(voices): State<storage::PgVoices>,
     State(MediaStream { launch, downloads }): State<MediaStream>,
     headers: HeaderMap,
@@ -198,7 +198,7 @@ impl Sample {
 }
 pub(super) async fn stt(
     State(gate): State<super::super::inference::InvocationAccess>,
-    State(engine): State<crate::invoke::Inference>,
+    State(engine): State<crate::invoke::Driver>,
     State(MediaStream { launch, downloads }): State<MediaStream>,
     headers: HeaderMap,
     auth: Credential,

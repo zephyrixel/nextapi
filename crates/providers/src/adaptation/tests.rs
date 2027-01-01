@@ -54,25 +54,6 @@ fn limits_are_intersections_and_never_expand_a_model() {
 }
 
 #[test]
-fn bounded_end_to_end_headers_only() {
-    let mut headers = HeaderMap::new();
-    let read = |h: &HeaderMap| Intent::read(h, "/v1/messages", false);
-    headers.append("Anthropic-Beta", "tools, history".parse().unwrap());
-    headers.append("anthropic-beta", "tools".parse().unwrap());
-    assert_eq!(read(&headers).unwrap().betas.len(), 2);
-    headers.insert("Connection", "keep-alive, ANTHROPIC-beta".parse().unwrap());
-    assert!(!read(&headers).unwrap().requires_beta());
-    headers.remove("connection");
-    headers.append("anthropic-beta", "tools,,history".parse().unwrap());
-    assert!(matches!(read(&headers), Err(AdaptationError::Invalid)));
-    headers.clear();
-    headers.append("Anthropic-Version", MESSAGES_VERSION.parse().unwrap());
-    assert!(Intent::read(&headers, "/v1/chat/completions", false).is_err());
-    headers.append("anthropic-version", MESSAGES_VERSION.parse().unwrap());
-    assert!(read(&headers).is_err());
-}
-
-#[test]
 fn profiles_are_disposable_and_never_mutate_the_frozen_body() {
     let mut cfg:Config=serde_json::from_value(json!({"platform":"openai","direct":true,
         "resource_url":"http://127.0.0.1","adaptation":{"identity":"codex","client_version":"1","fingerprint":"off"},

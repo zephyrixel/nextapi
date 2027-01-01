@@ -121,7 +121,8 @@ pub(super) async fn create(
         .integrations
         .as_ref()
         .and_then(|c| {
-            c.oauth
+            c.upstream
+                .oauth
                 .iter()
                 .find(|(_, p)| p.route(&audio.model, "voices").is_some())
         })

@@ -27,6 +27,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     let PgStorage {
         admission,
         identity,
+        installation,
         catalog,
         leases,
         output_binding,
@@ -38,9 +39,9 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         ..
     } = PgStorage::connect(&endpoint).await?;
     let store = Arc::new(admission.clone());
-    identity.migrate().await?;
+    installation.migrate().await?;
     let material = rand::random::<[u8; 32]>();
-    identity
+    installation
         .initialize(
             &[("owner".into(), hex::encode(rand::random::<[u8; 32]>()))],
             &material,

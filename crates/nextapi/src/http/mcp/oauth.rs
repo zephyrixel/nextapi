@@ -257,7 +257,7 @@ pub(super) async fn connections(
     User(actor): User,
 ) -> Result<Json<Value>> {
     Ok(Json(
-        json!({"endpoint":format!("{}/api/v2/mcp",site_origin),"connections":mcp.connections(actor.id).await?,"scopes":tools::names().into_iter().filter(|s|actor.admin||!s.starts_with("admin_")).collect::<Vec<_>>()}),
+        json!({"endpoint":format!("{}/api/v2/mcp",site_origin),"connections":mcp.connections(actor.id).await?,"scopes":tools::names().into_iter().filter(|s|actor.admin||!access::delegation::admin_tool(s)).collect::<Vec<_>>()}),
     ))
 }
 pub(super) async fn purge(

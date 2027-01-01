@@ -88,6 +88,7 @@ async fn submit(
         return Err(ErrorCode::Unsatisfied);
     }
     let (provider, protocol, model) = config
+        .upstream
         .oauth
         .iter()
         .filter(|(_, p)| p.upstream() == Some(platform.as_str()))
@@ -99,15 +100,17 @@ async fn submit(
         .ok_or(ErrorCode::Unsatisfied)?;
     let batch = inv.id.get();
     cmd.target = Some(batch);
-    let sealed = config.seal(format!("image/{batch}/{provider}").as_bytes(), {
-        // The prompt cannot contain NUL. Retain the existing text-only encoding.
-        let mut input = body.prompt.into_bytes();
-        if let Some(image) = body.source {
-            input.push(0);
-            input.extend(image);
-        }
-        input
-    })?;
+    let sealed = config
+        .upstream
+        .seal(format!("image/{batch}/{provider}").as_bytes(), {
+            // The prompt cannot contain NUL. Retain the existing text-only encoding.
+            let mut input = body.prompt.into_bytes();
+            if let Some(image) = body.source {
+                input.push(0);
+                input.extend(image);
+            }
+            input
+        })?;
     Ok(MediaJobs::enqueue(
         &submission.media_jobs,
         cmd,

@@ -1,4 +1,4 @@
-use crate::chat::{Finish, Lease, Proof, Usage};
+use super::{Finish, Lease, Proof, Usage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallState {
@@ -102,4 +102,5 @@ impl CallState {
 }
 
 #[cfg(test)]
+#[path = "state_tests.rs"]
 mod tests;

@@ -146,7 +146,7 @@ async fn discovery(
 
 /// An explicit local estimate never falls back silently from an upstream failure.
 pub async fn count(
-    State(engine): State<crate::invoke::Inference>,
+    State(engine): State<crate::invoke::Driver>,
     State(gate): State<InvocationAccess>,
     material: Credential,
     headers: HeaderMap,
@@ -173,7 +173,7 @@ pub async fn count(
 }
 
 pub async fn response_tokens(
-    State(engine): State<crate::invoke::Inference>,
+    State(engine): State<crate::invoke::Driver>,
     State(gate): State<InvocationAccess>,
     material: Credential,
     Json(request): Json<ResponsesRequest>,
@@ -193,7 +193,7 @@ pub async fn response_tokens(
 }
 
 pub async fn embed(
-    State(engine): State<crate::invoke::Inference>,
+    State(engine): State<crate::invoke::Driver>,
     State(gate): State<InvocationAccess>,
     material: Credential,
     headers: HeaderMap,
@@ -203,7 +203,7 @@ pub async fn embed(
 }
 
 pub async fn generate(
-    State(engine): State<crate::invoke::Inference>,
+    State(engine): State<crate::invoke::Driver>,
     State(gate): State<InvocationAccess>,
     material: Credential,
     headers: HeaderMap,
@@ -233,7 +233,7 @@ pub async fn generate(
 }
 
 async fn count_input(
-    engine: crate::invoke::Inference,
+    engine: crate::invoke::Driver,
     gate: InvocationAccess,
     material: Credential,
     input: Input,
@@ -261,4 +261,5 @@ async fn count_input(
         .request(&engine, input)
         .count(material.command(invocation), local)
         .await
+        .map_err(Into::into)
 }

@@ -19,7 +19,7 @@ pub struct Interaction {
 }
 
 pub async fn interact(
-    State(engine): State<crate::invoke::Inference>,
+    State(engine): State<crate::invoke::Driver>,
     State(gate): State<InvocationAccess>,
     material: Credential,
     headers: HeaderMap,
@@ -67,7 +67,7 @@ fn seconds(ttl: &str) -> Result<u32> {
 }
 
 pub async fn create(
-    State(engine): State<crate::invoke::Inference>,
+    State(engine): State<crate::invoke::Driver>,
     State(gate): State<InvocationAccess>,
     material: Credential,
     headers: HeaderMap,
@@ -135,7 +135,7 @@ pub async fn list(
 }
 
 pub async fn read(
-    State(engine): State<crate::invoke::Inference>,
+    State(engine): State<crate::invoke::Driver>,
     State(gate): State<InvocationAccess>,
     material: Credential,
     Path(name): Path<String>,
@@ -164,7 +164,7 @@ pub struct Mask {
     update_mask: Option<String>,
 }
 pub async fn update(
-    State(engine): State<crate::invoke::Inference>,
+    State(engine): State<crate::invoke::Driver>,
     State(gate): State<InvocationAccess>,
     material: Credential,
     Path(name): Path<String>,

@@ -65,6 +65,7 @@ pub async fn configure(
                 .integrations
                 .as_ref()
                 .ok_or(ErrorCode::Unsatisfied)?
+                .upstream
                 .seal(
                     format!("totp/{}", actor.id).as_bytes(),
                     seed.to_bytes().map_err(|_| ErrorCode::Unavailable)?,
@@ -108,6 +109,7 @@ async fn consume(
         .integrations
         .as_ref()
         .ok_or(ErrorCode::Unsatisfied)?
+        .upstream
         .open(aad.as_bytes(), &mut factor.sealed)?;
     let totp = TOTP::new(Algorithm::SHA1, 6, 0, 30, secret.to_vec())
         .map_err(|_| ErrorCode::Unavailable)?;
@@ -201,7 +203,7 @@ pub(crate) async fn reauthenticate(
         .throttle_subject("reauth", actor.id, 5)
         .await?;
     let current = confirmation.identity.login(&actor.name).await?;
-    if !(12..=256).contains(&password.len()) {
+    if !access::session::valid_presented_password(&password) {
         return Err(ErrorCode::InvalidInput);
     }
     let permit = confirmation
@@ -210,14 +212,6 @@ pub(crate) async fn reauthenticate(
         .clone()
         .try_acquire_owned()
         .map_err(|_| ErrorCode::Capacity)?;
-    if !tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        crate::bootstrap::verify(&password, &current.verifier)
-    })
-    .await
-    .map_err(|_| ErrorCode::Unavailable)?
-    {
-        return Err(ErrorCode::Unauthenticated);
-    }
+    runtime::credentials::verify_with_permit(permit, password, current.verifier).await?;
     Ok(())
 }

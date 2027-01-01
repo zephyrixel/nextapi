@@ -3,6 +3,7 @@ pub mod capability;
 pub mod content;
 pub mod event;
 pub mod input;
+pub mod intent;
 pub mod operation;
 pub mod target;
 

@@ -59,6 +59,7 @@ pub(super) async fn upload(
     let sealed = integrations
         .as_ref()
         .ok_or(ErrorCode::Unsatisfied)?
+        .upstream
         .seal(format!("video/{}", i.id.get()).as_bytes(), data.to_vec())?;
     let task = jobs.stage_video(cmd, &i, sealed).await?;
     Ok(Json(
@@ -87,6 +88,7 @@ async fn staged(
     Ok(integrations
         .as_ref()
         .ok_or(ErrorCode::Unsatisfied)?
+        .upstream
         .open(format!("video/{key}").as_bytes(), &mut data)?
         .to_vec())
 }
@@ -591,6 +593,7 @@ pub(in crate::http) async fn read(
                     .integrations
                     .as_ref()
                     .ok_or(ErrorCode::Unavailable)?
+                    .upstream
                     .seal(format!("media/{}", job.id).as_bytes(), data)?;
                 streaming
                     .launch

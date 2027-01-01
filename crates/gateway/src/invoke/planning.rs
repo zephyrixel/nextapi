@@ -128,22 +128,25 @@ fn route_index(
 
 impl Invoke {
     /// A fallback is one hop, only for an undeclared model and a fresh conversation.
-    pub async fn fallback<P: Planner>(
+    pub async fn fallback<P: Planner, E>(
         &mut self,
         request: &P,
-        authenticate: impl Future<Output = Result<Invocation, P::Error>>,
-    ) -> Result<(), P::Error> {
+        authenticate: impl Future<Output = Result<Invocation, E>>,
+    ) -> Result<(), E>
+    where
+        E: From<P::Error>,
+    {
         let input = request.input();
         if input.chat.is_none_or(|chat| chat.native.previous.is_some())
             || self.previous.is_some()
             || self.affinity.is_some()
         {
-            return Err(Rejection::InvalidInput.into());
+            return Err(P::Error::from(Rejection::InvalidInput).into());
         }
         if !request.declared(self.invocation.group, input.model).await? {
             let alternate = authenticate.await?;
             if alternate.user != self.invocation.user || alternate.group == self.invocation.group {
-                return Err(Rejection::Forbidden.into());
+                return Err(P::Error::from(Rejection::Forbidden).into());
             }
             self.invocation = alternate;
         }

@@ -6,7 +6,7 @@ use tokio::time::sleep_until;
 // Local backpressure only. One writer and one revalidation can be in
 // progress per account and replica. PostgreSQL still grants every slot.
 #[derive(Default)]
-pub(crate) struct AdmissionLanes(tokio::sync::Mutex<HashMap<AccountId, Arc<Semaphore>>>);
+pub struct AdmissionLanes(tokio::sync::Mutex<HashMap<AccountId, Arc<Semaphore>>>);
 
 impl AdmissionLanes {
     async fn for_account(&self, id: AccountId) -> Arc<Semaphore> {
@@ -19,7 +19,7 @@ impl AdmissionLanes {
     }
 }
 
-impl chat::execution::Admission for Call {
+impl gateway::invoke::admission::Admission for Call {
     type Error = DeliveryError;
     type Room = storage::RedisWaitRoom;
 
@@ -51,15 +51,15 @@ impl chat::execution::Admission for Call {
         let deadline = self.deadline().into();
         if self.output.is_closed() || self.app.shutdown.is_cancelled() || Instant::now() >= deadline
         {
-            return Err(ErrorCode::Timeout.into());
+            return Err(Error::Timeout.into());
         }
         let lane = self.app.lanes.for_account(account).await;
         let _queued = tokio::select! {
             biased;
-            _=self.output.closed()=>return Err(ErrorCode::Timeout.into()),
-            _=self.app.shutdown.cancelled()=>return Err(ErrorCode::Unavailable.into()),
-            _=sleep_until(deadline)=>return Err(ErrorCode::Capacity.into()),
-            permit=lane.acquire()=>permit.map_err(|_|ErrorCode::Unavailable)?,
+            _=self.output.closed()=>return Err(Error::Timeout.into()),
+            _=self.app.shutdown.cancelled()=>return Err(Error::Unavailable.into()),
+            _=sleep_until(deadline)=>return Err(Error::Capacity.into()),
+            permit=lane.acquire()=>permit.map_err(|_|Error::Unavailable)?,
         };
         let mut timing =
             (self.timing.is_some() && cmd.previous.is_none()).then(AdmissionTiming::default);
@@ -86,9 +86,9 @@ impl chat::execution::Admission for Call {
         loop {
             tokio::select! {
                 biased;
-                _=self.output.closed()=>return Err(ErrorCode::Timeout.into()),
-                _=self.app.shutdown.cancelled()=>return Err(ErrorCode::Unavailable.into()),
-                _=sleep_until(deadline)=>return Err(ErrorCode::Capacity.into()),
+                _=self.output.closed()=>return Err(Error::Timeout.into()),
+                _=self.app.shutdown.cancelled()=>return Err(Error::Unavailable.into()),
+                _=sleep_until(deadline)=>return Err(Error::Capacity.into()),
                 _=sleep_until((*next_renew).into()),if previous.is_some()=>{
                     if let Some(lease)=previous{
                         self.app.leases.renew(lease).await?;

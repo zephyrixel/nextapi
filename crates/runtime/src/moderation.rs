@@ -1,29 +1,34 @@
 //! Raw inputs live only in this bounded check. No prompt, detector response
 //! or keyword is included in a persisted event or client-facing error.
-use crate::http::dto::ErrorCode;
+use crate::{Error, upstream::Upstream};
 
-crate::substate! {
-    Detectors {
-        integrations: crate::integrations::Configured,
-        moderation_store: storage::PgModeration,
-        moderation: crate::composition::DetectorLimit,
-    }
+pub struct Settings {
+    pub detectors: BTreeMap<String, Detector>,
+    pub upstream: Arc<Upstream>,
 }
 
-crate::substate! {
-    Inspection {
-        detectors: Detectors,
-        tasks: tokio_util::task::TaskTracker,
-    }
+pub type Configured = Option<Arc<Settings>>;
+
+#[derive(Clone)]
+pub struct Detectors {
+    pub integrations: Configured,
+    pub moderation_store: storage::PgModeration,
+    pub moderation: Arc<Semaphore>,
 }
 
-crate::substate! {
-    DetectorProbe {
-        detectors: Detectors,
-        waiting: std::sync::Arc<storage::RedisWaitRoom>,
-    }
+#[derive(Clone)]
+pub struct Inspection {
+    pub detectors: Detectors,
+    pub tasks: tokio_util::task::TaskTracker,
 }
-type Result<T, E = ErrorCode> = std::result::Result<T, E>;
+
+#[derive(Clone)]
+pub struct DetectorProbe {
+    pub detectors: Detectors,
+    pub waiting: Arc<storage::RedisWaitRoom>,
+}
+
+type Result<T, E = Error> = std::result::Result<T, E>;
 use gateway::chat::Invocation;
 use gateway::moderation::{
     Assessment, Event, Input, InvalidPolicy, Mode, ModerationDecision, Policy, ReviewAction,
@@ -81,7 +86,7 @@ impl Detector {
     pub async fn detect(&self, model: &str, content: &str, image: Option<&str>) -> Result<i32> {
         if !self.config.models.iter().any(|v| v == model) || image.is_some() && !self.config.images
         {
-            return Err(ErrorCode::Unsatisfied);
+            return Err(Error::Unsatisfied);
         }
         let payload = match self.engine() {
             "typesafe" => {
@@ -109,18 +114,18 @@ impl Detector {
             .json(&payload)
             .send()
             .await
-            .map_err(|_| ErrorCode::Upstream)?;
+            .map_err(|_| Error::Upstream)?;
         if !reply.status().is_success() {
-            return Err(ErrorCode::Upstream);
+            return Err(Error::Upstream);
         }
         let mut body = Vec::new();
-        while let Some(bytes) = reply.chunk().await.map_err(|_| ErrorCode::Upstream)? {
+        while let Some(bytes) = reply.chunk().await.map_err(|_| Error::Upstream)? {
             if body.len() + bytes.len() > 65536 {
-                return Err(ErrorCode::Upstream);
+                return Err(Error::Upstream);
             }
             body.extend_from_slice(&bytes);
         }
-        let v: Value = serde_json::from_slice(&body).map_err(|_| ErrorCode::Upstream)?;
+        let v: Value = serde_json::from_slice(&body).map_err(|_| Error::Upstream)?;
         let scores = match self.engine() {
             "typesafe" => &v["answers"],
             "safety" => &v["scores"],
@@ -128,7 +133,7 @@ impl Detector {
         }
         .as_object()
         .filter(|values| !values.is_empty())
-        .ok_or(ErrorCode::Upstream)?;
+        .ok_or(Error::Upstream)?;
         if self.engine() == "typesafe"
             && self
                 .config
@@ -136,7 +141,7 @@ impl Detector {
                 .keys()
                 .any(|k| !scores.contains_key(k))
         {
-            return Err(ErrorCode::Upstream);
+            return Err(Error::Upstream);
         }
         let mut highest = 0;
         for value in scores.values() {
@@ -148,27 +153,24 @@ impl Detector {
             let score = score
                 .as_f64()
                 .filter(|s| (0.0..=1.0).contains(s))
-                .ok_or(ErrorCode::Upstream)?;
+                .ok_or(Error::Upstream)?;
             highest = highest.max((score * 10000.0).round() as i32);
         }
         Ok(highest)
     }
 }
 
-pub fn detector<'a>(
-    integrations: &'a crate::integrations::Configured,
-    name: &str,
-) -> Result<&'a Detector> {
+pub fn detector<'a>(integrations: &'a Configured, name: &str) -> Result<&'a Detector> {
     integrations
         .as_ref()
         .and_then(|c| c.detectors.get(name))
-        .ok_or(ErrorCode::Unsatisfied)
+        .ok_or(Error::Unsatisfied)
 }
 pub fn word_context(group: i64) -> String {
     format!("moderation/{group}")
 }
 pub fn words(
-    integrations: &crate::integrations::Configured,
+    integrations: &Configured,
     group: i64,
     bytes: &mut Option<Vec<u8>>,
 ) -> Result<Vec<String>> {
@@ -177,10 +179,11 @@ pub fn words(
     };
     let plain = integrations
         .as_ref()
-        .ok_or(ErrorCode::Unavailable)?
+        .ok_or(Error::Unavailable)?
+        .upstream
         .open(word_context(group).as_bytes(), bytes)
-        .map_err(|_| ErrorCode::Unavailable)?;
-    serde_json::from_slice(plain).map_err(|_| ErrorCode::Unavailable)
+        .map_err(|_| Error::Unavailable)?;
+    serde_json::from_slice(plain).map_err(|_| Error::Unavailable)
 }
 
 struct Scan {
@@ -220,11 +223,7 @@ pub async fn provider_refusal(
         let subject = Scan {
             invocation: i.clone(),
             session: session.map(Vec::from),
-            revision: g
-                .policy
-                .revision
-                .parse()
-                .map_err(|_| ErrorCode::InvalidInput)?,
+            revision: g.policy.revision.parse().map_err(|_| Error::InvalidInput)?,
         };
         subject.record(moderation_store, event).await?;
     }
@@ -256,7 +255,7 @@ pub async fn inspect(
     let sample = (rand::random::<u64>() % 10000) as u16;
     let background = match policy.screen(subject, sample) {
         Screening::Skip => return Ok(()),
-        Screening::Deny => return Err(ErrorCode::Forbidden),
+        Screening::Deny => return Err(Error::Forbidden),
         Screening::Inline => false,
         Screening::Background => true,
     };
@@ -267,15 +266,9 @@ pub async fn inspect(
             .policy
             .revision
             .parse()
-            .map_err(|_| ErrorCode::InvalidInput)?,
+            .map_err(|_| Error::InvalidInput)?,
     };
-    let Ok(permit) = inspection
-        .detectors
-        .moderation
-        .0
-        .clone()
-        .try_acquire_owned()
-    else {
+    let Ok(permit) = inspection.detectors.moderation.clone().try_acquire_owned() else {
         return subject
             .finish(&inspection.detectors.moderation_store, policy.overload())
             .await;
@@ -311,7 +304,7 @@ pub async fn inspect(
                     .detect(model.ok_or(Unavailable::Unsupported)?, text, image)
                     .await
                     .map_err(|e| match e {
-                        ErrorCode::Unsatisfied => Unavailable::Unsupported,
+                        Error::Unsatisfied => Unavailable::Unsupported,
                         _ => Unavailable::Detector,
                     })
             })
@@ -340,10 +333,10 @@ impl Scan {
         use ModerationDecision::*;
         match result.decision {
             Allow | Observe => Ok(()),
-            Block => Err(ErrorCode::Forbidden),
-            Review | Unknown(Unavailable::Unsupported) => Err(ErrorCode::Unsatisfied),
-            Unknown(Unavailable::Overload) => Err(ErrorCode::Capacity),
-            Unknown(Unavailable::Detector) => Err(ErrorCode::Upstream),
+            Block => Err(Error::Forbidden),
+            Review | Unknown(Unavailable::Unsupported) => Err(Error::Unsatisfied),
+            Unknown(Unavailable::Overload) => Err(Error::Capacity),
+            Unknown(Unavailable::Detector) => Err(Error::Upstream),
         }
     }
 }
@@ -359,9 +352,8 @@ pub async fn check(probe: &DetectorProbe, actor: i64, name: &str, model: &str) -
     let _permit = probe
         .detectors
         .moderation
-        .0
         .try_acquire()
-        .map_err(|_| ErrorCode::Capacity)?;
+        .map_err(|_| Error::Capacity)?;
     let target = detector(&probe.detectors.integrations, name)?;
     let result = target
         .detect(model, "Service availability check", None)
@@ -374,7 +366,7 @@ pub async fn check(probe: &DetectorProbe, actor: i64, name: &str, model: &str) -
     result
 }
 
-impl From<InvalidPolicy> for ErrorCode {
+impl From<InvalidPolicy> for Error {
     fn from(value: InvalidPolicy) -> Self {
         match value {
             InvalidPolicy::Invalid => Self::InvalidInput,
@@ -407,7 +399,7 @@ pub async fn publish(
         words(
             &probe.detectors.integrations,
             group,
-            &mut current.as_mut().ok_or(ErrorCode::NotFound)?.sealed,
+            &mut current.as_mut().ok_or(Error::NotFound)?.sealed,
         )?
     } else {
         vec![]
@@ -420,7 +412,7 @@ pub async fn publish(
     let target = match (&p.detector, &p.model) {
         (Some(name), Some(model)) if policy.mode != Mode::Off => Some((name, model)),
         (Some(_), Some(_)) | (None, None) => None,
-        _ => return Err(ErrorCode::InvalidInput),
+        _ => return Err(Error::InvalidInput),
     };
     let images = target
         .map(|(name, _)| detector(&probe.detectors.integrations, name).map(Detector::images))
@@ -433,13 +425,14 @@ pub async fn publish(
         None => None,
         Some(list) if list.is_empty() => Some(vec![]),
         Some(list) => {
-            let plain = serde_json::to_vec(&list).map_err(|_| ErrorCode::InvalidInput)?;
+            let plain = serde_json::to_vec(&list).map_err(|_| Error::InvalidInput)?;
             Some(
                 probe
                     .detectors
                     .integrations
                     .as_ref()
-                    .ok_or(ErrorCode::Unavailable)?
+                    .ok_or(Error::Unavailable)?
+                    .upstream
                     .seal(word_context(group).as_bytes(), plain)?,
             )
         }
@@ -453,7 +446,7 @@ pub async fn publish(
 
 pub async fn preview(
     moderation_store: &storage::PgModeration,
-    integrations: &crate::integrations::Configured,
+    integrations: &Configured,
     actor: i64,
     group: i64,
     sample: &str,
@@ -461,7 +454,7 @@ pub async fn preview(
     let mut g = moderation_store
         .guard(group, actor, None)
         .await?
-        .ok_or(ErrorCode::NotFound)?;
+        .ok_or(Error::NotFound)?;
     let list = words(integrations, group, &mut g.sealed)?;
     Ok(gateway::moderation::matches(sample, &list).collect())
 }
@@ -473,8 +466,8 @@ pub fn review(
     reason: String,
     minutes: Option<i32>,
 ) -> Result<Review> {
-    let action = ReviewAction::parse(action, minutes, events.len(), &reason)
-        .ok_or(ErrorCode::InvalidInput)?;
+    let action =
+        ReviewAction::parse(action, minutes, events.len(), &reason).ok_or(Error::InvalidInput)?;
     Ok(Review {
         group,
         events,

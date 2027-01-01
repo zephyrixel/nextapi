@@ -93,7 +93,7 @@ pub(super) async fn queue(
         "from":mailer.config.sender,"to":[address],"subject":title,
         "text":message
     });
-    let sealed = config.seal(
+    let sealed = config.upstream.seal(
         &digest,
         serde_json::to_vec(&body).map_err(|_| ErrorCode::Unavailable)?,
     )?;
@@ -182,31 +182,6 @@ pub async fn request_email(
     Ok(StatusCode::ACCEPTED)
 }
 
-pub(super) async fn password_hash(
-    budget: std::sync::Arc<tokio::sync::Semaphore>,
-    password: String,
-    previous: Option<(String, String)>,
-) -> Result<String> {
-    if !(12..=256).contains(&password.len()) {
-        return Err(ErrorCode::InvalidInput);
-    }
-    let permit = budget
-        .try_acquire_owned()
-        .map_err(|_| ErrorCode::RateLimited)?;
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        if let Some((current, stored)) = previous
-            && (!(12..=256).contains(&current.len())
-                || !crate::bootstrap::verify(&current, &stored))
-        {
-            return Err(ErrorCode::Unauthenticated);
-        }
-        crate::bootstrap::hash(&password).ok_or(ErrorCode::Unavailable)
-    })
-    .await
-    .map_err(|_| ErrorCode::Unavailable)?
-}
-
 #[utoipa::path(post,path="/api/v2/email/confirm",operation_id="confirmEmail",request_body=EmailConfirmation,
     responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn confirm_email(
@@ -220,7 +195,8 @@ pub async fn confirm_email(
         return Err(ErrorCode::InvalidInput);
     }
     let digest = digest(format!("/{}", body.code));
-    let verifier = password_hash(login_budget.0.clone(), body.password, None).await?;
+    let verifier =
+        runtime::credentials::password_hash(login_budget.0.clone(), body.password, None).await?;
     match body.purpose {
         Purpose::Register => {
             let terms = mailer.terms_revision();
@@ -297,7 +273,7 @@ pub async fn change_password(
         .waiting
         .throttle_subject("login", actor.id, 20)
         .await?;
-    let verifier = password_hash(
+    let verifier = runtime::credentials::password_hash(
         login_budget.0.clone(),
         body.new_password,
         Some((body.current_password, login.verifier)),
@@ -357,6 +333,7 @@ pub async fn unlink(
         .as_ref()
         .ok_or(ErrorCode::NotFound)?;
     let client = config
+        .upstream
         .oauth
         .get(&provider)
         .filter(|p| p.upstream().is_none())
@@ -365,6 +342,7 @@ pub async fn unlink(
     let issuer = client.namespace();
     let cmd = command(&actor, &headers, "unlink", Some(actor.id), &issuer)?;
     let available: Vec<_> = config
+        .upstream
         .oauth
         .values()
         .filter(|p| p.upstream().is_none())
@@ -461,7 +439,7 @@ pub async fn domain(
         .and_then(|i| i.email.as_ref())
         .ok_or(ErrorCode::Unsatisfied)?;
     let domain = raw.to_ascii_lowercase();
-    if !crate::mail::domain_ok(&domain) {
+    if !access::registration::domain_ok(&domain) {
         return Err(ErrorCode::InvalidInput);
     }
     Ok(Json(DomainStatus {

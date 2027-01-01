@@ -332,7 +332,11 @@ async fn authorizations(
         if !seen.insert(account) {
             return Err(ErrorCode::InvalidInput);
         }
-        let provider = cfg.oauth.get(&r.provider).ok_or(ErrorCode::InvalidInput)?;
+        let provider = cfg
+            .upstream
+            .oauth
+            .get(&r.provider)
+            .ok_or(ErrorCode::InvalidInput)?;
         let platform = provider.upstream().ok_or(ErrorCode::InvalidInput)?;
         if r.material.access_token.trim().is_empty() {
             return Err(ErrorCode::InvalidInput);
@@ -342,7 +346,7 @@ async fn authorizations(
             .expires_at
             .filter(|t| *t > chrono::Utc::now())
             .ok_or(ErrorCode::InvalidInput)?;
-        let sealed = cfg.seal(
+        let sealed = cfg.upstream.seal(
             format!("{account}/{}", provider.namespace()).as_bytes(),
             serde_json::to_vec(&r.material).map_err(|_| ErrorCode::InvalidInput)?,
         )?;

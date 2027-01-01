@@ -68,10 +68,9 @@ pub(super) async fn reverse(tx: &mut Tx<'_>, refund: i64, minor: i64) -> Result<
         JOIN affiliates a USING(owner_id) JOIN refunds r USING(order_id)
         WHERE r.id=$1 AND e.kind='reward' AND e.source_id=r.order_id FOR UPDATE OF a")
         .bind(refund).fetch_optional(&mut **tx).await? else {return Ok(())};
-    if remaining <= 0 {
+    let Some(change) = commerce::rebate::refund(minor, remaining, rate)? else {
         return Ok(());
-    }
-    let change = rebate(-minor.min(remaining), rate).ok_or(Error::Invalid)?;
+    };
     sqlx::query("INSERT INTO affiliate_entries(owner_id,kind,source_id,amount,order_id,basis_points,available_at)
         VALUES($1,'refund',$2,$3,$4,$5,$6)").bind(owner).bind(refund).bind(numeric(&change))
         .bind(order).bind(rate).bind(at).execute(&mut **tx).await?;

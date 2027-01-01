@@ -29,6 +29,12 @@ impl From<core_types::IdError> for ErrorCode {
     }
 }
 
+impl From<application::write::Failure> for ErrorCode {
+    fn from(failure: application::write::Failure) -> Self {
+        api::http::error::Error::from(failure).into()
+    }
+}
+
 impl From<StorageError> for ErrorCode {
     fn from(err: StorageError) -> Self {
         api::http::error::Error::from(application::write::Failure::from(err)).into()
@@ -112,44 +118,87 @@ pub fn invocation_command(
     Ok(operation(headers, target, body)?.invocation(i, action, target))
 }
 
-/// The panel and MCP share input validation and the resulting write, including its fingerprint.
+/// The panel and MCP share material construction and command fingerprints.
 pub(crate) struct WriteRequest<'a> {
     pub actor: &'a Actor,
-    headers: &'a HeaderMap,
-    delegation: Option<access::delegation::Binding>,
+    source: WriteSource<'a>,
+}
+
+enum WriteSource<'a> {
+    Console(&'a HeaderMap),
+    Delegated {
+        key: Option<String>,
+        revision: Option<i64>,
+        binding: access::delegation::Binding,
+    },
 }
 
 impl<'a> WriteRequest<'a> {
     pub fn console(actor: &'a Actor, headers: &'a HeaderMap) -> Self {
         Self {
             actor,
-            headers,
-            delegation: None,
+            source: WriteSource::Console(headers),
         }
     }
 
     pub fn delegated(
         actor: &'a Actor,
-        headers: &'a HeaderMap,
-        delegation: access::delegation::Binding,
+        key: Option<String>,
+        revision: Option<i64>,
+        binding: access::delegation::Binding,
     ) -> Self {
         Self {
             actor,
-            headers,
-            delegation: Some(delegation),
+            source: WriteSource::Delegated {
+                key,
+                revision,
+                binding,
+            },
         }
     }
 
     pub fn revision(&self) -> Result<i64> {
-        revision(self.headers)
+        match &self.source {
+            WriteSource::Console(headers) => revision(headers),
+            WriteSource::Delegated { revision, .. } => {
+                revision.ok_or(ErrorCode::PreconditionRequired)
+            }
+        }
+    }
+
+    pub fn metadata(
+        self,
+        target: Option<i64>,
+        body: &impl Serialize,
+    ) -> Result<application::write::WriteMeta> {
+        match self.source {
+            WriteSource::Console(headers) => Ok(api::http::write::metadata(headers, target, body)?),
+            WriteSource::Delegated {
+                key,
+                revision,
+                binding,
+            } => {
+                let key = key
+                    .filter(|value| {
+                        value
+                            .bytes()
+                            .all(|byte| (32..=126).contains(&byte) || byte == b'\t')
+                    })
+                    .ok_or(ErrorCode::InvalidInput)?;
+                let tag = revision.map(|n| format!("\"{n}\""));
+                Ok(api::http::write::fingerprint(
+                    key,
+                    tag.as_deref().map(str::as_bytes),
+                    target,
+                    body,
+                )?
+                .delegated(binding))
+            }
+        }
     }
 
     pub fn operation(self, target: Option<i64>, body: &impl Serialize) -> Result<Operation> {
-        let op = operation(self.headers, target, body)?;
-        Ok(match self.delegation {
-            Some(binding) => op.delegated(binding),
-            None => op,
-        })
+        Ok(self.metadata(target, body)?.into())
     }
 
     pub fn command(
@@ -254,6 +303,26 @@ impl From<api::http::error::Error> for ErrorCode {
             Error::PreconditionRequired => Self::PreconditionRequired,
             Error::RateLimited => Self::RateLimited,
             Error::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+impl From<runtime::Error> for ErrorCode {
+    fn from(error: runtime::Error) -> Self {
+        use runtime::Error;
+        match error {
+            Error::InvalidInput => Self::InvalidInput,
+            Error::Unauthenticated => Self::Unauthenticated,
+            Error::Forbidden => Self::Forbidden,
+            Error::NotFound => Self::NotFound,
+            Error::Conflict => Self::Conflict,
+            Error::RevisionMismatch => Self::RevisionMismatch,
+            Error::Unsatisfied => Self::Unsatisfied,
+            Error::RateLimited => Self::RateLimited,
+            Error::Capacity => Self::Capacity,
+            Error::Upstream => Self::Upstream,
+            Error::Unavailable => Self::Unavailable,
+            Error::Timeout => Self::Timeout,
         }
     }
 }
