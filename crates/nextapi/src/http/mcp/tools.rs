@@ -23,6 +23,39 @@ fn id_field<T: TryFrom<i64, Error = core_types::IdError>>(
         .transpose()
 }
 
+async fn update_member(
+    members: &storage::PgMemberAdmin,
+    write: WriteRequest<'_>,
+    target: Option<i64>,
+    args: Value,
+) -> Result<()> {
+    use crate::http::member_write::{self, GroupEdit, UserStatus};
+
+    let fields = args.as_object().ok_or(ErrorCode::InvalidInput)?;
+    let name = fields.get("name");
+    let status = fields.contains_key("enabled");
+    if (name.is_some() || status) && fields.len() != 1 {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let member = target.ok_or(ErrorCode::InvalidInput)?;
+    if let Some(name) = name {
+        let (write, revision, name) = member_write::rename(write, member, input(name.clone())?)?;
+        members
+            .maintain_member(write, member, revision, Some(name))
+            .await?;
+    } else if status {
+        let (write, revision, enabled) = input::<UserStatus>(args)?.prepare(write, member)?;
+        members
+            .set_enabled(write, member, revision, enabled)
+            .await?;
+    } else {
+        let revision = write.revision()?;
+        let (write, change) = input::<GroupEdit>(args)?.prepare(write, member, revision)?;
+        members.change_members(write, change).await?;
+    }
+    Ok(())
+}
+
 pub(super) fn dispatcher(
     db: &storage::PgPools,
     model_routes: crate::routing::ModelRoutes,
@@ -70,16 +103,25 @@ pub(super) fn dispatcher(
                 use Operation::*;
                 match operation {
                     UserGetProfile => output(identity::me(actor)),
-                    UserGetPlatformQuotas => output(overview.platform_quotas(user.try_into()?).await?),
+                    UserGetPlatformQuotas => {
+                        output(overview.platform_quotas(user.try_into()?).await?)
+                    }
                     UserListGroups => {
                         let groups = overview.user_groups(user).await?;
-                        output(groups.into_iter().map(|group| json!({
-                            "id": group.id.to_string(),
-                            "name": group.name,
-                            "platform": group.platform,
-                            "rpm": group.rpm,
-                            "price_factor": group.price_factor,
-                        })).collect::<Vec<_>>())
+                        output(
+                            groups
+                                .into_iter()
+                                .map(|group| {
+                                    json!({
+                                        "id": group.id.to_string(),
+                                        "name": group.name,
+                                        "platform": group.platform,
+                                        "rpm": group.rpm,
+                                        "price_factor": group.price_factor,
+                                    })
+                                })
+                                .collect::<Vec<_>>(),
+                        )
                     }
                     UserListChannels => output(members.member_channels(user.try_into()?).await?),
                     UserListApiKeys => output(identity::key_page(&identity, user).await?),
@@ -87,9 +129,9 @@ pub(super) fn dispatcher(
                     UserCreateApiKey => {
                         output(identity::issue_key(&identity, &routing, write, input(args)?).await?)
                     }
-                    UserUpdateApiKey => {
-                        output(identity::edit_key(&identity, write, resource()?, input(args)?).await?)
-                    }
+                    UserUpdateApiKey => output(
+                        identity::edit_key(&identity, write, resource()?, input(args)?).await?,
+                    ),
                     UserDeleteApiKey => {
                         identity::remove_key(&identity, write, resource()?).await?;
                         Ok(json!({}))
@@ -122,35 +164,16 @@ pub(super) fn dispatcher(
                         )
                         .await?,
                     ),
-                    UserGetSubscriptionSummary => output(
-                        entitlements
-                            .subscription_summary(user.try_into()?)
-                            .await?,
-                    ),
+                    UserGetSubscriptionSummary => {
+                        output(entitlements.subscription_summary(user.try_into()?).await?)
+                    }
                     AdminGetDashboard => output(overview::operations_view(&overview).await?),
                     AdminListUsers => output(overview::user_page(&overview, input(args)?).await?),
-                    AdminGetUser => output(overview::UserRow::from(overview
-                        .member_details(resource()?.try_into()?).await?)),
+                    AdminGetUser => output(overview::UserRow::from(
+                        overview.member_details(resource()?.try_into()?).await?,
+                    )),
                     AdminUpdateUser => {
-                        let fields = args.as_object().ok_or(ErrorCode::InvalidInput)?;
-                        if (fields.contains_key("name") || fields.contains_key("enabled")) && fields.len() != 1
-                        {
-                            return Err(ErrorCode::InvalidInput);
-                        }
-                        let member = resource()?;
-                        use crate::http::control::members;
-                        if let Some(name) = args.get("name") {
-                            members::rename_member(&member_admin, write, member, input(name.clone())?)
-                                .await?;
-                        } else if fields.contains_key("enabled") {
-                            crate::http::control::overview::set_member_status(&member_admin, write, member, input(args)?)
-                                .await?;
-                        } else {
-                            let mut batch = args;
-                            batch["members"] =
-                                json!([{"id":member.to_string(),"revision":expected()?.to_string()}]);
-                            members::edit_members(&member_admin, write, input(batch)?).await?;
-                        }
+                        update_member(&member_admin, write, target, args).await?;
                         Ok(json!({}))
                     }
                     AdminUpdateUserBalance => {
@@ -184,7 +207,9 @@ pub(super) fn dispatcher(
                     }
                     AdminDeleteGroup => {
                         let cmd = write.authenticated(target, &())?;
-                        management.delete_group(cmd, resource()?, expected()?).await?;
+                        management
+                            .delete_group(cmd, resource()?, expected()?)
+                            .await?;
                         Ok(json!({}))
                     }
                     AdminListAccounts => output(catalog::account_page(&catalog).await?),
@@ -204,24 +229,31 @@ pub(super) fn dispatcher(
                     ),
                     AdminClearAccountError => {
                         let cmd = write.authenticated(target, &())?;
-                        management.clear_transient(cmd, resource()?, expected()?).await?;
+                        management
+                            .clear_transient(cmd, resource()?, expected()?)
+                            .await?;
                         Ok(json!({}))
                     }
                     AdminListUsage => output(
                         overview
-                            .management_usage(id_field(&args, "user_id")?, id_field(&args, "before")?)
+                            .management_usage(
+                                id_field(&args, "user_id")?,
+                                id_field(&args, "before")?,
+                            )
                             .await?
                             .into_iter()
-                            .map(|row| json!({
-                                "id": row.id.to_string(),
-                                "user_id": row.user_id.to_string(),
-                                "model": row.model,
-                                "state": row.state,
-                                "amount": row.amount,
-                                "dimension": row.dimension,
-                                "units": row.units,
-                                "created_at": row.created_at.to_rfc3339(),
-                            }))
+                            .map(|row| {
+                                json!({
+                                    "id": row.id.to_string(),
+                                    "user_id": row.user_id.to_string(),
+                                    "model": row.model,
+                                    "state": row.state,
+                                    "amount": row.amount,
+                                    "dimension": row.dimension,
+                                    "units": row.units,
+                                    "created_at": row.created_at.to_rfc3339(),
+                                })
+                            })
                             .collect::<Vec<_>>(),
                     ),
                     AdminListSubscriptions => {
@@ -231,7 +263,8 @@ pub(super) fn dispatcher(
                         .subscription_detail(resource()?.try_into()?)
                         .await?),
                     AdminAssignSubscription => output(
-                        subscriptions::assign_subscription(&subscriptions, write, input(args)?).await?,
+                        subscriptions::assign_subscription(&subscriptions, write, input(args)?)
+                            .await?,
                     ),
                     AdminExtendSubscription => {
                         let days = input(args["days"].clone())?;
@@ -250,18 +283,26 @@ pub(super) fn dispatcher(
                     }
                     AdminGetOpsOverview => {
                         let activity = overview.activity(chrono::Utc::now(), &[]).await?;
-                        output(activity.into_iter().map(|account| json!({
-                            "id": account.id.to_string(),
-                            "health": account.health,
-                            "active": account.active,
-                            "capacity": account.capacity,
-                            "attempts": account.attempts,
-                            "rejected": account.rejected,
-                            "p95_ms": account.p95_ms,
-                        })).collect::<Vec<_>>())
+                        output(
+                            activity
+                                .into_iter()
+                                .map(|account| {
+                                    json!({
+                                        "id": account.id.to_string(),
+                                        "health": account.health,
+                                        "active": account.active,
+                                        "capacity": account.capacity,
+                                        "attempts": account.attempts,
+                                        "rejected": account.rejected,
+                                        "p95_ms": account.p95_ms,
+                                    })
+                                })
+                                .collect::<Vec<_>>(),
+                        )
                     }
                 }
-            }.await;
+            }
+            .await;
             result.map_err(|error| json!(error))
         })
     })

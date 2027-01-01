@@ -26,3 +26,14 @@ impl Actor {
         }
     }
 }
+
+pub enum GrantInvalidation {
+    Deactivate,
+    Revoke,
+}
+
+impl GrantInvalidation {
+    pub fn for_status(enabled: bool) -> Option<Self> {
+        (!enabled).then_some(Self::Deactivate)
+    }
+}

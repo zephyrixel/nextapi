@@ -923,3 +923,98 @@ async fn tariff_projection_preserves_the_distinct_discovery_and_grant_amounts() 
     assert!(models[0].factor.is_none());
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
+async fn member_changes_preserve_distinct_grant_and_subscription_effects() -> TestResult {
+    let storage = setup("member_effects").await?;
+    let identity = storage.identity();
+    let admin = identity.login("admin").await?;
+    let actor = identity
+        .issue(admin.id, admin.revision, b"admin", None, None)
+        .await?;
+    let member = identity.login("member").await?;
+    let db = &storage.admission().ordinary;
+    sqlx::raw_sql(
+        "INSERT INTO groups(id,name) VALUES (10,'kept'),(11,'removed');
+         INSERT INTO memberships(user_id,group_id,rpm_override)
+         SELECT id,g,17 FROM users CROSS JOIN (VALUES (10),(11)) selected(g) WHERE name='member';
+         INSERT INTO grants(id,user_id,group_id,digest,label,active)
+         SELECT 100+group_id,user_id,group_id,group_id::text::bytea,'test',group_id=10 FROM memberships;
+         INSERT INTO subscriptions(id,user_id,group_id,timezone,anchor,valid_until)
+         SELECT 200+group_id,user_id,group_id,'UTC',now()-interval '2 days',
+             CASE WHEN group_id=11 THEN now()-interval '1 day' ELSE now()+interval '1 day' END
+         FROM memberships;",
+    ).execute(db).await?;
+    let member_admin = storage.member_admin();
+    let write = |key| AuthenticatedWrite::new(&actor, operation(key, 1));
+    let change = |revision, groups, capacity| {
+        application::members::Change::checked(
+            vec![(member.id.try_into().unwrap(), revision)],
+            groups,
+            capacity,
+            None,
+        )
+        .ok()
+        .unwrap()
+    };
+    let grant_state = |id| {
+        sqlx::query_as::<_, (bool, bool, i64)>(
+            "SELECT active,revoked,revision FROM grants WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(db)
+    };
+    let revoked = |id| {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT revoked_at IS NOT NULL FROM subscriptions WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(db)
+    };
+
+    let revision = member.revision;
+    member_admin
+        .change_members(write("capacity"), change(revision, None, Some(1)))
+        .await?;
+    assert_eq!(grant_state(111_i64).await?, (false, false, 1));
+    assert!(!revoked(211_i64).await?);
+    let replace = || change(revision + 1, Some(vec![10.try_into().unwrap()]), None);
+    member_admin
+        .change_members(write("replace"), replace())
+        .await?;
+    member_admin
+        .change_members(write("replace"), replace())
+        .await?;
+    let retained: Vec<(i64, Option<i32>)> =
+        sqlx::query_as("SELECT group_id,rpm_override FROM memberships WHERE user_id=$1")
+            .bind(member.id)
+            .fetch_all(db)
+            .await?;
+    assert_eq!(retained, [(10, Some(17))]);
+    assert_eq!(grant_state(111).await?, (false, true, 2));
+    assert!(revoked(211).await?);
+
+    identity
+        .issue(member.id, revision + 2, b"member", None, None)
+        .await?;
+    member_admin
+        .set_enabled(write("disable"), member.id, revision + 2, false)
+        .await?;
+    assert!(matches!(
+        identity.load(b"member").await,
+        Err(Error::Authentication | Error::Missing)
+    ));
+    assert_eq!(grant_state(110).await?, (false, false, 2));
+    assert!(!revoked(210).await?);
+    member_admin
+        .set_enabled(write("enable"), member.id, revision + 3, true)
+        .await?;
+    assert_eq!(grant_state(110).await?, (false, false, 2));
+    member_admin
+        .maintain_member(write("delete"), member.id, revision + 4, None)
+        .await?;
+    assert_eq!(grant_state(110).await?, (false, true, 3));
+    assert!(!revoked(210).await?);
+    Ok(())
+}

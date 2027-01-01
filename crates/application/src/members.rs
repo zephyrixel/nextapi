@@ -60,6 +60,7 @@ impl Change {
 }
 
 pub struct Edit<'a> {
+    /// Keep these groups and invalidate grants and subscriptions outside them.
     pub replace_groups: Option<&'a [GroupId]>,
     pub capacity: Option<i32>,
     pub rpm: Option<i32>,

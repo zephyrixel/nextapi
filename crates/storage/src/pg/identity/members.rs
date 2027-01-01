@@ -1,4 +1,5 @@
 use crate::pg::*;
+use access::identity::GrantInvalidation;
 use core_types::GroupId;
 
 #[derive(Clone)]
@@ -29,11 +30,10 @@ impl PgMemberAdmin {
 
     pub async fn change_members(
         &self,
-        actor: &access::Actor,
-        meta: application::write::WriteMeta,
+        write: AuthenticatedWrite,
         change: application::members::Change,
     ) -> Result<()> {
-        let cmd = Command::by(meta, actor, "change_members", None);
+        let cmd = Command::authenticated(write, "change_members", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let (users, revisions): (Vec<_>, Vec<_>) = change
@@ -74,14 +74,7 @@ impl PgMemberAdmin {
                 .bind(&users)
                 .execute(&mut *w.tx)
                 .await?;
-                sqlx::query(
-                    "UPDATE grants SET active=false,revoked=true,revision=revision+1
-                    WHERE user_id=ANY($1) AND group_id<>ALL($2) AND NOT revoked",
-                )
-                .bind(&users)
-                .bind(&groups)
-                .execute(&mut *w.tx)
-                .await?;
+                invalidate_grants(&mut w.tx, &users, GrantInvalidation::Revoke, &groups).await?;
                 sqlx::query(
                     "UPDATE subscriptions SET revoked_at=now(),revision=revision+1
                     WHERE user_id=ANY($1) AND group_id<>ALL($2) AND revoked_at IS NULL",
@@ -139,11 +132,7 @@ impl PgMemberAdmin {
             .await?
             .ok_or(Error::Stale)?;
             if delete {
-                sqlx::query("DELETE FROM sessions WHERE user_id=$1")
-                    .bind(w.id)
-                    .execute(&mut *w.tx)
-                    .await?;
-                sqlx::query("UPDATE grants SET active=false,revoked=true,revision=revision+1 WHERE user_id=$1 AND NOT revoked").bind(w.id).execute(&mut *w.tx).await?;
+                end_member_access(&mut w.tx, w.id, GrantInvalidation::Revoke).await?;
             }
         }
         w.commit().await?;
@@ -180,16 +169,43 @@ impl PgMemberAdmin {
             sqlx::query("UPDATE users SET enabled=$3,revision=revision+1,password_generation=password_generation+1
                 WHERE id=$1 AND revision=$2 AND NOT admin AND deleted_at IS NULL AND enabled<>$3 RETURNING id")
                 .bind(w.id).bind(revision).bind(enabled).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
-            if !enabled {
-                sqlx::query("DELETE FROM sessions WHERE user_id=$1")
-                    .bind(w.id)
-                    .execute(&mut *w.tx)
-                    .await?;
-                sqlx::query("UPDATE grants SET active=false,revision=revision+1 WHERE user_id=$1 AND active")
-                    .bind(w.id).execute(&mut *w.tx).await?;
+            if let Some(invalidation) = GrantInvalidation::for_status(enabled) {
+                end_member_access(&mut w.tx, w.id, invalidation).await?;
             }
         }
         w.commit().await?;
         Ok(())
     }
+}
+
+async fn end_member_access(
+    tx: &mut Tx<'_>,
+    member: i64,
+    invalidation: GrantInvalidation,
+) -> Result<()> {
+    sqlx::query("DELETE FROM sessions WHERE user_id=$1")
+        .bind(member)
+        .execute(&mut **tx)
+        .await?;
+    invalidate_grants(tx, &[member], invalidation, &[]).await
+}
+
+async fn invalidate_grants(
+    tx: &mut Tx<'_>,
+    members: &[i64],
+    invalidation: GrantInvalidation,
+    retained_groups: &[i64],
+) -> Result<()> {
+    let revoke = matches!(invalidation, GrantInvalidation::Revoke);
+    sqlx::query(
+        "UPDATE grants SET active=false,revoked=revoked OR $3,revision=revision+1
+        WHERE user_id=ANY($1) AND group_id<>ALL($2)
+          AND CASE WHEN $3 THEN NOT revoked ELSE active END",
+    )
+    .bind(members)
+    .bind(retained_groups)
+    .bind(revoke)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }

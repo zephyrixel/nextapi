@@ -1,15 +1,10 @@
+use crate::http::member_write::UserStatus;
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-
-#[derive(Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct UserStatus {
-    enabled: bool,
-}
 
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
@@ -28,28 +23,9 @@ pub async fn set_status(
     headers: HeaderMap,
     Json(body): Json<UserStatus>,
 ) -> Result<StatusCode> {
-    set_member_status(
-        &members,
-        WriteRequest::console(&actor, &headers),
-        user,
-        body,
-    )
-    .await?;
+    let (write, expected, enabled) = body.prepare(WriteRequest::console(&actor, &headers), user)?;
+    members.set_enabled(write, user, expected, enabled).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-pub(crate) async fn set_member_status(
-    members: &storage::PgMemberAdmin,
-    write: WriteRequest<'_>,
-    user: i64,
-    body: UserStatus,
-) -> Result<()> {
-    let expected = write.revision()?;
-    let cmd = write.authenticated(Some(user), &body)?;
-    members
-        .set_enabled(cmd, user, expected, body.enabled)
-        .await?;
-    Ok(())
 }
 
 #[utoipa::path(put,path="/api/v2/admin/users/{id}/groups/{group}/rpm",operation_id="setGroupRpm",request_body=RateChange,

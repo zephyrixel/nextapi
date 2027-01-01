@@ -1,3 +1,4 @@
+use access::policy::Permissions;
 pub(super) mod delegation;
 pub(super) mod members;
 
@@ -203,15 +204,6 @@ impl PgIdentity {
     }
 }
 
-pub struct Permissions {
-    pub scopes: Vec<String>,
-    pub batch_groups: Vec<i64>,
-    pub review_groups: Vec<i64>,
-    pub order_instances: Vec<i64>,
-    pub reconciliation_owners: Vec<i64>,
-    pub setting_sections: Vec<String>,
-}
-
 #[derive(Clone)]
 pub struct PgDelegations {
     pub(super) ordinary: PgPool,
@@ -227,38 +219,13 @@ impl PgDelegations {
     ) -> Result<i64> {
         let cmd = Command::authenticated(write, "delegate", Some(user));
         let Permissions {
-            mut scopes,
-            mut batch_groups,
-            mut review_groups,
-            mut order_instances,
-            mut reconciliation_owners,
-            mut setting_sections,
-        } = permissions;
-        let reads_settings = scopes.iter().any(|s| s == "read_settings");
-        let reads_orders = scopes.iter().any(|s| s == "read_orders");
-        if scopes.iter().any(|s| s == "reconcile") == reconciliation_owners.is_empty()
-            || reads_settings == setting_sections.is_empty()
-            || (!reads_settings && scopes.iter().any(|s| s == "settings"))
-            || reads_orders == order_instances.is_empty()
-            || (!reads_orders && scopes.iter().any(|s| s == "approve_refund"))
-            || scopes.iter().any(|s| s == "batch") == batch_groups.is_empty()
-            || scopes.iter().any(|s| s == "read_reviews") == review_groups.is_empty()
-        {
-            return Err(Error::Invalid);
-        }
-        for ids in [
-            &mut batch_groups,
-            &mut review_groups,
-            &mut order_instances,
-            &mut reconciliation_owners,
-        ] {
-            ids.sort_unstable();
-            ids.dedup();
-        }
-        setting_sections.sort_unstable();
-        setting_sections.dedup();
-        scopes.sort();
-        scopes.dedup();
+            scopes,
+            batch_groups,
+            review_groups,
+            order_instances,
+            reconciliation_owners,
+            setting_sections,
+        } = permissions.checked().ok_or(Error::Invalid)?;
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("WITH previous AS MATERIALIZED (

@@ -2,7 +2,8 @@ use super::ListQuery;
 use crate::http::common::*;
 use crate::http::dto::*;
 use access::Actor;
-use storage::pg::identity::{Grant, GrantChange, NewGrant, Permissions};
+use access::policy::Permissions;
+use storage::pg::identity::{Grant, GrantChange, NewGrant};
 
 #[derive(Clone)]
 pub(crate) struct Issuer {

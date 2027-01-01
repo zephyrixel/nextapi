@@ -2,6 +2,7 @@ mod common;
 pub mod control;
 pub mod dto;
 pub mod federation;
+mod member_write;
 pub(crate) use api::http::boundary::Rejections;
 mod av;
 mod images;

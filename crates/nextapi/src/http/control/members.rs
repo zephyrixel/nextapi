@@ -1,8 +1,9 @@
+use crate::http::member_write::{self, MemberBatch};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope, Reference},
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use utoipa::ToSchema;
 
 #[derive(Deserialize, ToSchema)]
@@ -44,15 +45,6 @@ pub async fn create(
     ))
 }
 
-#[derive(Deserialize, Serialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MemberBatch {
-    members: Vec<Reference>,
-    groups: Option<Vec<String>>,
-    capacity: Option<i32>,
-    rpm: Option<i32>,
-}
-
 #[utoipa::path(put,path="/api/v2/admin/users/batch",operation_id="changeMembers",request_body=MemberBatch,
  params(("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn change(
@@ -61,33 +53,9 @@ pub async fn change(
     h: HeaderMap,
     Json(input): Json<MemberBatch>,
 ) -> Result<StatusCode> {
-    edit_members(&members, WriteRequest::console(&actor, &h), input).await?;
+    let (write, change) = input.prepare(WriteRequest::console(&actor, &h))?;
+    members.change_members(write, change).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-pub(crate) async fn edit_members(
-    members: &storage::PgMemberAdmin,
-    write: WriteRequest<'_>,
-    input: MemberBatch,
-) -> Result<()> {
-    let actor = write.actor;
-    let meta = write.metadata(None, &input)?;
-    let change = application::members::Change::checked(
-        input
-            .members
-            .iter()
-            .map(|v| Ok((typed_id(&v.id)?, id(&v.revision)?)))
-            .collect::<Result<_>>()?,
-        input
-            .groups
-            .map(|groups| groups.iter().map(|g| typed_id(g)).collect::<Result<_>>())
-            .transpose()?,
-        input.capacity,
-        input.rpm,
-    )
-    .map_err(api::http::error::Error::from)?;
-    members.change_members(actor, meta, change).await?;
-    Ok(())
 }
 
 #[utoipa::path(patch,path="/api/v2/admin/users/{id}",operation_id="renameMember",request_body=String,
@@ -99,25 +67,12 @@ pub async fn rename(
     Path(key): Path<i64>,
     Json(name): Json<String>,
 ) -> Result<StatusCode> {
-    rename_member(&members, WriteRequest::console(&actor, &h), key, name).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-pub(crate) async fn rename_member(
-    members: &storage::PgMemberAdmin,
-    write: WriteRequest<'_>,
-    key: i64,
-    name: String,
-) -> Result<()> {
-    if name.chars().any(char::is_control) {
-        return Err(ErrorCode::InvalidInput);
-    }
-    let expected = write.revision()?;
-    let cmd = write.authenticated(Some(key), &name)?;
+    let (write, expected, name) =
+        member_write::rename(WriteRequest::console(&actor, &h), key, name)?;
     members
-        .maintain_member(cmd, key, expected, Some(text(name)?))
+        .maintain_member(write, key, expected, Some(name))
         .await?;
-    Ok(())
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(delete,path="/api/v2/admin/users/{id}",operation_id="deleteMember",
