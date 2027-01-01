@@ -215,12 +215,13 @@ pub(super) async fn redeem_credit(
     let amount = ::ledger::charge::usd(&value).map_err(|_| Error::Invalid)?;
     let mut settlement = None;
     let mut subscription = None;
-    match (concurrency, group, days) {
-        (Some(delta), None, None) => {
+    use commerce::fulfillment::Voucher;
+    match Voucher::from_terms(concurrency, group, days).ok_or(Error::Invalid)? {
+        Voucher::Capacity(delta) => {
             sqlx::query("UPDATE capacity SET ceiling=ceiling+$2 WHERE kind='user' AND resource_id=$1 AND ceiling+$2<=10000 RETURNING resource_id")
                 .bind(owner).bind(delta).fetch_optional(&mut **tx).await?.ok_or(Error::Denied)?;
         }
-        (None, Some(group), Some(days)) => {
+        Voucher::Subscription { group, days } => {
             sqlx::query("SELECT 1 FROM memberships WHERE user_id=$1 AND group_id=$2 FOR SHARE")
                 .bind(owner)
                 .bind(group)
@@ -244,10 +245,9 @@ pub(super) async fn redeem_credit(
                 .await?,
             );
         }
-        (None, None, None) => {
+        Voucher::Wallet => {
             settlement = Some(ledger::post(tx, owner, "voucher", id, "credit", &amount).await?)
         }
-        _ => return Err(Error::Invalid),
     }
     sqlx::query("UPDATE credit_vouchers SET redeemed_by=$2,settlement_id=$3,subscription_id=$4,redeemed_at=clock_timestamp()
             WHERE id=$1 AND expires_at>clock_timestamp() RETURNING id")

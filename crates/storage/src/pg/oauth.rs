@@ -58,8 +58,8 @@ impl PgInferenceAccess {
         provider: &str,
     ) -> Result<(i64, Vec<u8>, super::monitor::Egress, serde_json::Value)> {
         let invocation = plan.invocation();
-        let (root,sealed,proxy,groups,headers)=sqlx::query_as(
-            "SELECT auth.account_id,auth.sealed,owner.proxy_name,ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id),owner.header_overrides
+        let (root, sealed, proxy, groups, headers, cost, factor, margin): (_, _, _, _, _, String, Option<String>, i32)=sqlx::query_as(
+            "SELECT auth.account_id,auth.sealed,owner.proxy_name,ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id),owner.header_overrides,owner.cost_multiplier::text,coalesce((SELECT price_factor FROM quotes WHERE id=$9),m.price_factor,1)::text,g.min_margin_bps+g.buffer_bps
             FROM inference_routes a JOIN accounts owner ON owner.id=a.id
             JOIN account_authorizations auth ON auth.account_id=coalesce(owner.parent_id,owner.id)
             JOIN grants k ON k.group_id=a.group_id
@@ -68,7 +68,7 @@ impl PgInferenceAccess {
             JOIN groups g ON g.id=m.group_id
             JOIN operator_settings cfg ON cfg.section='gateway' AND cfg.enabled
             WHERE a.id=$1 AND a.group_id=$2 AND a.generation=$3 AND a.provider=$4 AND a.model=$8
-              AND owner.cost_multiplier*10000<=coalesce((SELECT price_factor FROM quotes WHERE id=$9),m.price_factor,1)*(10000-g.min_margin_bps-g.buffer_bps)
+
               AND k.id=$5 AND k.revision=$6 AND k.active AND k.user_id=$7
               AND (k.expires_at IS NULL OR k.expires_at>now())",
         )
@@ -83,6 +83,9 @@ impl PgInferenceAccess {
         .fetch_optional(&self.ordinary)
         .await?
         .ok_or(Error::Stale)?;
+        if !catalog::supports_margin(&cost, factor.as_deref(), margin)? {
+            return Err(Error::Stale);
+        }
         Ok((root, sealed, monitor::Egress { proxy, groups }, headers))
     }
 }

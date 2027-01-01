@@ -1,5 +1,5 @@
 //! Provider adapters for durable jobs. The scheduler owns no request state.
-use crate::{http::dto::ErrorCode, integrations::Integrations};
+use crate::{Error, upstream::Upstream};
 use gateway::{
     MediaJobs,
     media::{BatchReader, BatchStatus, Failure, ImageSubmission},
@@ -17,7 +17,7 @@ pub mod video;
 
 pub struct Runtime {
     pub jobs: PgMediaJobs,
-    pub config: Arc<Integrations>,
+    pub config: Arc<Upstream>,
     pub routes: ProxyRoutes,
     pub downloads: Arc<tokio::sync::Semaphore>,
     pub shutdown: CancellationToken,
@@ -27,7 +27,7 @@ impl Runtime {
     pub fn start(self, tasks: &TaskTracker) {
         let runtime = Arc::new(self);
         let i = &runtime.config;
-        if i.upstream.oauth.values().any(|p| {
+        if i.oauth.values().any(|p| {
             p.models().keys().any(|alias| {
                 ["images", "gemini_batch", "vertex_batch"]
                     .iter()
@@ -91,41 +91,35 @@ pub fn failure(error: providers::media::Failure) -> Failure {
     }
 }
 
-pub(crate) async fn client(
-    config: &Integrations,
+pub async fn client(
+    config: &Upstream,
     routes: &ProxyRoutes,
     access: &mut Access,
     alias: &str,
     operation: &str,
     upstream: Option<&str>,
-) -> Result<Client, ErrorCode> {
+) -> Result<Client, Error> {
     let provider = config
-        .upstream
         .oauth
         .get(&access.provider)
-        .ok_or(ErrorCode::Unsatisfied)?;
-    let (_, model) = provider
-        .route(alias, operation)
-        .ok_or(ErrorCode::Unsatisfied)?;
+        .ok_or(Error::Unsatisfied)?;
+    let (_, model) = provider.route(alias, operation).ok_or(Error::Unsatisfied)?;
     if upstream.is_some_and(|u| u != model.upstream) {
-        return Err(ErrorCode::Unsatisfied);
+        return Err(Error::Unsatisfied);
     }
-    let tokens = config.upstream.tokens(
+    let tokens = config.tokens(
         access.owner_id,
         provider,
         std::mem::take(&mut access.sealed),
     )?;
     if tokens.expires_at.is_none_or(|at| at <= chrono::Utc::now()) {
-        return Err(ErrorCode::Forbidden);
+        return Err(Error::Forbidden);
     }
-    let (provider, _) = config
-        .upstream
-        .routed(routes, provider, &access.egress)
-        .await?;
+    let (provider, _) = config.routed(routes, provider, &access.egress).await?;
     Ok(Client::new(provider, tokens))
 }
 
-pub(crate) fn capability(operation: &str) -> &str {
+pub fn capability(operation: &str) -> &str {
     match operation {
         "generations" | "extensions" | "edits" => "videos",
         other => other,
@@ -135,11 +129,7 @@ pub(crate) fn capability(operation: &str) -> &str {
 async fn produce(app: &Runtime, mut job: Pending) -> Result<ImageSubmission, Failure> {
     use providers::images::ImageFailure;
     let config = &app.config;
-    let provider = config
-        .upstream
-        .oauth
-        .get(&job.provider)
-        .ok_or(Failure::NotSent)?;
+    let provider = config.oauth.get(&job.provider).ok_or(Failure::NotSent)?;
     let (_, model) = provider
         .route(&job.alias, &job.protocol)
         .filter(|(_, m)| m.upstream == job.upstream)
@@ -151,7 +141,6 @@ async fn produce(app: &Runtime, mut job: Pending) -> Result<ImageSubmission, Fai
         .await
         .map_err(|_| Failure::NotSent)?;
     let prompt = config
-        .upstream
         .open(context.as_bytes(), &mut job.sealed)
         .map_err(|_| Failure::NotSent)?;
     let (prompt, source) = match prompt.iter().position(|&b| b == 0) {
@@ -160,12 +149,10 @@ async fn produce(app: &Runtime, mut job: Pending) -> Result<ImageSubmission, Fai
     };
     let prompt = std::str::from_utf8(prompt).map_err(|_| Failure::NotSent)?;
     let (client, _) = config
-        .upstream
         .routed(&app.routes, provider, &policy)
         .await
         .map_err(|_| Failure::NotSent)?;
     let tokens = config
-        .upstream
         .tokens(root, &client, sealed)
         .map_err(|_| Failure::NotSent)?;
     let client = client
@@ -212,14 +199,12 @@ struct Reader {
 async fn open(app: &Runtime, remote: storage::pg::batch::Remote) -> Result<Reader, ()> {
     let config = &app.config;
     let access = remote.access;
-    let provider = config.upstream.oauth.get(&access.provider).ok_or(())?;
+    let provider = config.oauth.get(&access.provider).ok_or(())?;
     provider.route(&remote.model, &remote.protocol).ok_or(())?;
     let tokens = config
-        .upstream
         .tokens(access.owner_id, provider, access.sealed)
         .map_err(|_| ())?;
     let (origin, _) = config
-        .upstream
         .routed(&app.routes, provider, &access.egress)
         .await
         .map_err(|_| ())?;

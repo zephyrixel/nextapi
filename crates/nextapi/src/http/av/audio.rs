@@ -30,7 +30,7 @@ pub(super) async fn tts(
         return Err(ErrorCode::InvalidInput);
     }
     if uses_grok(&launch.catalog, &i).await? {
-        return crate::http::inference::grok::speech(engine, auth, headers, i, body).await;
+        return super::grok::speech(engine, auth, headers, i, body).await;
     }
     let voice = match body.voice_id.as_str() {
         "ara" | "rex" | "sal" | "eve" | "leo" => None,
@@ -206,7 +206,7 @@ pub(super) async fn stt(
 ) -> Result<Response> {
     let i = auth.authenticate(&gate, "stt", 30).await?;
     if uses_grok(&launch.catalog, &i).await? {
-        return crate::http::inference::grok::transcription(engine, auth, i, headers, form).await;
+        return super::grok::transcription(engine, auth, i, headers, form).await;
     }
     let _slot = downloads.0.try_acquire().map_err(|_| ErrorCode::Capacity)?;
     let audio = Sample::parse(form).await?;

@@ -12,15 +12,66 @@ pub struct OptionState {
 }
 
 pub struct Selection {
-    pub candidates: Vec<AccountId>,
-    pub excluded: Vec<AccountId>,
+    candidates: Vec<AccountId>,
+    excluded: Vec<AccountId>,
 }
 
 pub fn profitable(cost: &Amount, factor: &Amount, margin_bps: i32) -> bool {
     cost.atoms() * 10000 <= factor.atoms() * i128::from(10000 - margin_bps)
 }
 
+pub struct RankedRoutes<R> {
+    routes: Vec<R>,
+    ranks: BTreeMap<AccountId, usize>,
+}
+
+impl<R> RankedRoutes<R> {
+    pub fn for_account(&self, account: AccountId) -> Option<&R> {
+        self.ranks.get(&account).map(|&rank| &self.routes[rank])
+    }
+
+    pub fn first_route(&self) -> Option<&R> {
+        self.routes.first()
+    }
+
+    pub fn has_single_route(&self) -> bool {
+        self.routes.len() == 1
+    }
+
+    pub fn take_for_account(mut self, account: AccountId) -> Option<R> {
+        self.ranks
+            .get(&account)
+            .map(|&rank| self.routes.swap_remove(rank))
+    }
+}
+
 impl Selection {
+    pub fn candidates(&self) -> &[AccountId] {
+        &self.candidates
+    }
+    pub fn excluded(&self) -> &[AccountId] {
+        &self.excluded
+    }
+
+    pub fn rank_routes<R>(
+        &mut self,
+        routes: Vec<R>,
+        accepts: impl Fn(AccountId, &R) -> bool,
+    ) -> RankedRoutes<R> {
+        let ranks = self
+            .candidates
+            .iter()
+            .filter_map(|&account| {
+                routes
+                    .iter()
+                    .position(|route| accepts(account, route))
+                    .map(|rank| (account, rank))
+            })
+            .collect();
+        self.route_order(&ranks);
+        RankedRoutes { routes, ranks }
+    }
+
     /// Keep only candidates accepted by the current dispatch facts. Every
     /// rejected account is retained for diagnostics and never reinserted by a
     /// later adapter.

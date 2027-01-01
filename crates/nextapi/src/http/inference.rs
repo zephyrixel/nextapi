@@ -10,10 +10,7 @@ use crate::invoke::Request;
 use ::inference::chat::Chat;
 use gateway::{Invoke, chat};
 use inference::intent::Intent;
-use tokio::{
-    sync::mpsc,
-    time::{Duration, timeout},
-};
+use tokio::time::{Duration, timeout};
 use wire::chat::{Format, MessagesRequest, ResponsesRequest};
 use wire::native::Input;
 
@@ -92,7 +89,7 @@ impl axum::extract::FromRequestParts<Services> for Credential {
 }
 
 impl Credential {
-    fn command(&self, invocation: chat::Invocation) -> Invoke {
+    pub(super) fn command(&self, invocation: chat::Invocation) -> Invoke {
         Invoke {
             invocation,
             previous: self.previous,
@@ -101,7 +98,11 @@ impl Credential {
         }
     }
 
-    fn request<'a>(&self, engine: &'a crate::invoke::Driver, input: Input) -> Request<'a> {
+    pub(super) fn request<'a>(
+        &self,
+        engine: &'a crate::invoke::Driver,
+        input: Input,
+    ) -> Request<'a> {
         engine.request(input, self.intent.clone())
     }
 
@@ -246,7 +247,7 @@ async fn run(
     respond(request, command, headers.contains_key("x-nextapi-timing")).await
 }
 
-async fn run_authenticated(
+pub(super) async fn run_authenticated(
     engine: crate::invoke::Driver,
     headers: HeaderMap,
     material: Credential,

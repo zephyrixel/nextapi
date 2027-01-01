@@ -70,6 +70,7 @@ dependencies = [
  "access",
  "application",
  "axum",
+ "commerce",
  "inference",
  "pool",
  "rand 0.8.8",

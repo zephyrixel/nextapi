@@ -248,8 +248,11 @@ impl<'a> Planner for Request<'a> {
         catalog: &mut Catalog,
         operation: &str,
         dedicated: bool,
-    ) -> Result<Vec<Route<'a>>> {
-        self.app.model_routes.resolve(catalog, operation, dedicated)
+    ) -> Result<pool::selection::RankedRoutes<Route<'a>>> {
+        self.app
+            .model_routes
+            .resolve(catalog, operation, dedicated)
+            .map(|(routes, _)| routes)
     }
 
     async fn personalize(
@@ -429,14 +432,9 @@ impl Request<'_> {
                     }
                     Failure::Selection(error) | Failure::Admission(error) => ("admission", error),
                     Failure::Content(error) => ("content", error),
-                    Failure::Relay(cause, error) => (
-                        match cause {
-                            "model_permission" | "authorization" | "upstream_limit"
-                            | "deadline" | "unavailable" | "connect" | "open" | "content" => cause,
-                            _ => "delivery",
-                        },
-                        error,
-                    ),
+                    Failure::Relay(cause, error) => {
+                        (gateway::invoke::relay_error_cause(cause), error)
+                    }
                 };
                 let ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
                 match services.dispatch.report_error(&audit, cause, ms).await {

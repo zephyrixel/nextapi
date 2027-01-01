@@ -119,3 +119,38 @@ mod tests {
         assert_eq!(replace.replacement, Some(account));
     }
 }
+
+/// The caller obtains these facts while holding the wallet and subscription locks.
+pub struct FundingFacts {
+    pub wallet: Option<core_types::UserId>,
+    pub has_expired_review_hold: bool,
+    pub subscription: Option<(core_types::SubscriptionId, bool)>,
+}
+
+pub fn choose_funding(
+    mode: FundingMode,
+    group: core_types::GroupId,
+    facts: FundingFacts,
+) -> Option<Funding> {
+    if mode == FundingMode::MeterOnly {
+        return Some(Funding::MeterOnly);
+    }
+    let user = facts.wallet?;
+    if facts.has_expired_review_hold {
+        return None;
+    }
+    match facts.subscription {
+        None => Some(Funding::Wallet(user)),
+        Some((root, true)) => Some(Funding::Subscription { user, group, root }),
+        Some((_, false)) => None,
+    }
+}
+
+impl HoldAdjustment {
+    pub fn additional(&self, current: &Amount) -> Result<Option<Amount>, core_types::AmountError> {
+        if self.target.atoms() <= current.atoms() {
+            return Ok(None);
+        }
+        self.target.checked_sub(current).map(Some)
+    }
+}

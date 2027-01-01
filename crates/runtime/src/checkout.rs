@@ -1,0 +1,53 @@
+use crate::{Error, upstream::Upstream};
+use core_types::OrderId;
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StoredAction {
+    QrCode {
+        value: String,
+    },
+    Redirect {
+        url: String,
+    },
+    Component {
+        reference: String,
+    },
+    WechatAuthorization,
+    WechatBridge {
+        app_id: String,
+        timestamp: String,
+        nonce: String,
+        package: String,
+        signature: String,
+    },
+    Pending,
+}
+
+pub fn seal(upstream: &Upstream, id: OrderId, action: commerce::CheckoutAction) -> Option<Vec<u8>> {
+    let action = match action {
+        commerce::CheckoutAction::QrCode(value) => StoredAction::QrCode { value },
+        commerce::CheckoutAction::Redirect(url) => StoredAction::Redirect { url },
+        commerce::CheckoutAction::Component { reference } => StoredAction::Component { reference },
+        commerce::CheckoutAction::Pending => StoredAction::Pending,
+        commerce::CheckoutAction::WechatBridge(bridge) => StoredAction::WechatBridge {
+            app_id: bridge.app_id,
+            timestamp: bridge.timestamp,
+            nonce: bridge.nonce,
+            package: bridge.package,
+            signature: bridge.signature,
+        },
+    };
+    upstream
+        .seal(
+            format!("checkout/{}", id.get()).as_bytes(),
+            serde_json::to_vec(&action).ok()?,
+        )
+        .ok()
+}
+
+pub fn open(upstream: &Upstream, id: i64, sealed: &mut [u8]) -> Result<StoredAction, Error> {
+    let bytes = upstream.open(format!("checkout/{id}").as_bytes(), sealed)?;
+    serde_json::from_slice(bytes).map_err(|_| Error::Unavailable)
+}

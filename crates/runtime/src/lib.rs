@@ -7,5 +7,7 @@ pub mod moderation;
 pub mod routing;
 pub mod upstream;
 pub use error::Error;
+pub mod checkout;
 pub mod checks;
 pub mod identity;
+pub mod media;

@@ -163,7 +163,7 @@ impl RefundWriter for PgRefunds {
         let Some((order, minor, total, send)) = pending else {
             return Ok(None);
         };
-        let checkout: payments::Checkout =
+        let checkout: checkout::Checkout =
             sqlx::query_as("SELECT * FROM external_checkouts WHERE order_id=$1")
                 .bind(order)
                 .fetch_one(&mut *tx)

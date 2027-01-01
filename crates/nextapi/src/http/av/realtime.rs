@@ -40,8 +40,7 @@ pub(super) async fn connect(
         if options.seconds.is_some() {
             return Err(ErrorCode::InvalidInput);
         }
-        return crate::http::inference::grok::voice(engine, tasks, auth, i, options.model, ws)
-            .await;
+        return super::grok::voice(engine, tasks, auth, i, options.model, ws).await;
     }
     let seconds = options.seconds.unwrap_or(300);
     if !(1..=1800).contains(&seconds) {

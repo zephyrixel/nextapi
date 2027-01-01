@@ -39,12 +39,8 @@ pub async fn publish(
     let bonus_minor = body
         .bonus_minor
         .parse::<i64>()
-        .ok()
-        .filter(|v| (0..=rail.product.principal_minor).contains(v))
-        .ok_or(ErrorCode::InvalidInput)?;
-    if body.title.trim().is_empty()
-        || body.title.chars().any(char::is_control)
-        || body.title.len() > 96
+        .map_err(|_| ErrorCode::InvalidInput)?;
+    if !commerce::order::valid_product_edit(&body.title, rail.product.principal_minor, bonus_minor)
     {
         return Err(ErrorCode::InvalidInput);
     }

@@ -44,6 +44,32 @@ pub enum CheckoutAction {
     Pending,
 }
 
+impl From<runtime::checkout::StoredAction> for CheckoutAction {
+    fn from(action: runtime::checkout::StoredAction) -> Self {
+        use runtime::checkout::StoredAction as Stored;
+        match action {
+            Stored::QrCode { value } => Self::QrCode { value },
+            Stored::Redirect { url } => Self::Redirect { url },
+            Stored::Component { reference } => Self::Component { reference },
+            Stored::WechatAuthorization => Self::WechatAuthorization,
+            Stored::WechatBridge {
+                app_id,
+                timestamp,
+                nonce,
+                package,
+                signature,
+            } => Self::WechatBridge {
+                app_id,
+                timestamp,
+                nonce,
+                package,
+                signature,
+            },
+            Stored::Pending => Self::Pending,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OrderStatus {

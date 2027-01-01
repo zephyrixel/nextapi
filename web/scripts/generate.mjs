@@ -39,7 +39,11 @@ for (const [name, entries] of Object.entries(operations)) {
   }
 }
 const profiles = '// Generated from the server input profiles.\nexport const profiles = ' + JSON.stringify(operations, null, 2) + ' as const\n'
-for (const [name, source] of Object.entries({ schema, endpoints, profiles })) {
+const metadata = spec['x-operation-meters']
+if (!metadata?.chat || Object.values(metadata).some(({ dimension, unit, transports }) =>
+  !dimension || !unit || !transports?.length)) throw new Error('Missing operation meter metadata')
+const meters = '// Generated from the server operation meters.\nexport const meters = ' + JSON.stringify(metadata, null, 2) + ' as const\n'
+for (const [name, source] of Object.entries({ schema, endpoints, profiles, meters })) {
   const file = Bun.file(`src/api/generated/${name}.ts`)
   if (process.argv.includes('--check')) {
     if (await file.text() !== source) throw new Error(`Outdated ${name}.ts`)

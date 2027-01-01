@@ -56,10 +56,10 @@ impl Plan {
         authorizations: BTreeMap<AccountId, i64>,
     ) -> Option<Self> {
         if bound == 0
-            || selection.candidates.is_empty()
+            || selection.candidates().is_empty()
             || (!matches!(route.platform, Platform::Compatible | Platform::Simulated)
                 && selection
-                    .candidates
+                    .candidates()
                     .iter()
                     .any(|a| !authorizations.contains_key(a)))
         {
@@ -102,17 +102,17 @@ impl Plan {
 
     pub fn candidate(&self, previous: Option<Lease>) -> Option<AccountId> {
         self.selection
-            .candidates
+            .candidates()
             .get(usize::from(previous.is_some()))
             .copied()
     }
 
     pub fn candidate_count(&self) -> usize {
-        self.selection.candidates.len()
+        self.selection.candidates().len()
     }
 
     pub fn excluded(&self) -> &[AccountId] {
-        &self.selection.excluded
+        self.selection.excluded()
     }
 
     pub fn authorization(&self, account: AccountId) -> Option<i64> {

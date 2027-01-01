@@ -4,3 +4,19 @@ pub const INITIAL_USER_RPM: i32 = 120;
 pub fn valid_member_limits(capacity: Option<i32>, rpm: Option<i32>) -> bool {
     capacity.is_none_or(|value| (0..=10_000).contains(&value)) && rpm.is_none_or(|value| value > 0)
 }
+
+#[derive(Clone, Copy)]
+pub enum Admission {
+    First,
+    Switch,
+}
+
+impl Admission {
+    pub fn needs_user_capacity(self) -> bool {
+        matches!(self, Self::First)
+    }
+
+    pub fn charges_membership(self) -> bool {
+        matches!(self, Self::First)
+    }
+}

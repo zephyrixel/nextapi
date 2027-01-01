@@ -97,18 +97,33 @@ pub struct AdmissionTiming {
 }
 
 #[derive(sqlx::FromRow)]
-struct Checked {
+struct CheckedRow {
     platform: String,
-    usage_only: bool,
-    enforce_grant_window: bool,
-    tariff_revision: Option<i64>,
+    #[sqlx(flatten)]
+    tariff: tariffs::Snapshot,
     membership: i64,
-    price_factor: String,
+    membership_factor: String,
+    frozen_factor: Option<String>,
+    cost_multiplier: String,
+    margin: i32,
     window_id: Option<i64>,
     group_rpm: i32,
     #[sqlx(flatten)]
     rate: catalog::RateRow,
     valid_until: Option<Time>,
+}
+
+struct Checked {
+    facts: CheckedRow,
+    price_factor: String,
+}
+
+impl std::ops::Deref for Checked {
+    type Target = CheckedRow;
+
+    fn deref(&self) -> &Self::Target {
+        &self.facts
+    }
 }
 
 impl Checked {
@@ -128,7 +143,7 @@ async fn revalidate(
     // against current rows, even if the original price period has ended.
     // Lock the authorization roots as one small relation. Keeping pricing
     // outside this join bounds the planner's search on cold connections.
-    let checked:Checked=sqlx::query_as("WITH authorized AS MATERIALIZED (
+    let facts:CheckedRow=sqlx::query_as(concat!("WITH authorized AS MATERIALIZED (
         SELECT k.window_id,m.id membership,coalesce(m.price_factor,1) price_factor,g.min_margin_bps+g.buffer_bps margin,coalesce(m.rpm_override,m.rpm) group_rpm,k.expires_at
         FROM grants k JOIN users u ON u.id=k.user_id
           JOIN operator_settings cfg ON cfg.section='gateway' AND cfg.enabled
@@ -138,26 +153,37 @@ async fn revalidate(
           AND u.enabled AND g.revision=$5 AND ($13 OR NOT g.antigravity_only)
         FOR SHARE OF k,u,m,g,cfg
     )
-    SELECT a.platform,tar.usage_only,tar.enforce_grant_window,tar.revision tariff_revision,CASE WHEN tar.enforce_grant_window THEN auth.window_id END window_id,auth.membership,auth.group_rpm,frozen.factor::text price_factor,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,
+    SELECT a.platform,tar.*,CASE WHEN tar.enforce_grant_window THEN auth.window_id END window_id,auth.membership,auth.group_rpm,auth.price_factor::text membership_factor,(SELECT price_factor::text FROM quotes WHERE id=$12) frozen_factor,owner.cost_multiplier::text cost_multiplier,auth.margin,p.unit_price::text unit,p.output_unit_price::text output_unit,p.cached_input_unit_price::text cached_unit,p.flex_multiplier::text flex_multiplier,p.denominator,p.factors,p.steps,
         least(auth.expires_at,CASE WHEN NOT $9 THEN least(p.ends_at,
           (SELECT min(starts_at) FROM prices future WHERE future.group_id=$3
             AND future.model=p.model AND future.dimension=p.dimension
             AND (future.priority,-future.id)<(p.priority,-p.id) AND starts_at>now())) END) valid_until
-    FROM authorized auth CROSS JOIN prices p CROSS JOIN tariff_at($3,now()) tar
-    CROSS JOIN LATERAL (SELECT CASE WHEN $9 THEN (SELECT price_factor FROM quotes WHERE id=$12) ELSE (auth.price_factor*tar.factor)::ledger_amount END factor) frozen
+    FROM authorized auth CROSS JOIN prices p
+    CROSS JOIN (SELECT $3::bigint AS group_id,now() AS at) tariff_input
+    CROSS JOIN LATERAL (", include_str!("tariff_snapshot.sql"), ") tar
     JOIN inference_routes a ON a.model=$8 AND a.id=$6 AND a.group_id=$3
     JOIN accounts owner ON owner.id=a.id
     WHERE p.id=$7 AND p.group_id=$3 AND p.model=$8 AND p.dimension=$10
-      AND owner.cost_multiplier*10000<=frozen.factor*(10000-auth.margin)
       AND a.generation IS NOT DISTINCT FROM $11
       AND ($9 OR (p.starts_at<=now() AND NOT EXISTS(
         SELECT FROM prices newer WHERE newer.group_id=$3 AND newer.model=p.model AND newer.dimension=p.dimension
-        AND (newer.priority,-newer.id)<(p.priority,-p.id) AND starts_at<=now() AND ends_at>now())))")
+        AND (newer.priority,-newer.id)<(p.priority,-p.id) AND starts_at<=now() AND ends_at>now())))"))
         .bind(i.grant.get()).bind(i.user.get()).bind(i.group.get()).bind(i.revision)
         .bind(plan.route().revision).bind(account.get()).bind(plan.route().price_id.get()).bind(&plan.route().model).bind(retry).bind(plan.route().meter.name()).bind(plan.authorization(account)).bind(i.id.get())
         .bind(i.dedicated)
         .fetch_optional(&mut **tx).await?.ok_or(Error::Stale)?;
-    Ok(checked)
+    let price_factor = if retry {
+        facts.frozen_factor.clone().ok_or(Error::Stale)?
+    } else {
+        facts.tariff.factor(&facts.membership_factor)?
+    };
+    if !catalog::supports_margin(&facts.cost_multiplier, Some(&price_factor), facts.margin)? {
+        return Err(Error::Stale);
+    }
+    Ok(Checked {
+        facts,
+        price_factor,
+    })
 }
 
 async fn reserve(
@@ -170,8 +196,19 @@ async fn reserve(
 ) -> Result<()> {
     let i = plan.invocation();
     let held = numeric(&hold.target);
-    // A denied reservation returns no row, so no quote or hold can be
-    // created. Returning Denied rolls back all partial debits and RPM.
+    let reserved = billing::reserve(
+        tx,
+        i,
+        account,
+        checked.window_id,
+        checked.tariff.enforce_grant_window,
+        &hold,
+    )
+    .await?;
+    let subscription = match reserved.funding {
+        ::ledger::Funding::Subscription { root, .. } => Some(root.get()),
+        _ => None,
+    };
     let lines = sqlx::query(include_str!("reserve.sql"))
         .bind(i.id.get())
         .bind(plan.route().price_id.get())
@@ -190,15 +227,15 @@ async fn reserve(
         .bind(&plan.route().model)
         .bind(plan.stream())
         .bind(until)
-        .bind(checked.window_id)
         .bind(plan.route().meter.name())
-        .bind(account.get())
+        .bind(subscription)
+        .bind(reserved.windows)
         .bind(&checked.price_factor)
         .bind(i.revision)
         .bind(plan.affinity())
         .bind(hold.funding == FundingMode::MeterOnly)
-        .bind(checked.tariff_revision)
-        .bind(checked.enforce_grant_window)
+        .bind(checked.tariff.revision)
+        .bind(checked.tariff.enforce_grant_window)
         .fetch_optional(&mut **tx)
         .await?;
     if lines.is_none() {
@@ -217,16 +254,7 @@ pub(super) async fn adjust_hold(
     change: HoldChange,
 ) -> Result<()> {
     let plan = ::ledger::change_hold(rate, bound, change).map_err(|_| Error::Invalid)?;
-    let applied: bool = sqlx::query_scalar("SELECT adjust_hold($1,$2,$3)")
-        .bind(id.get())
-        .bind(numeric(&plan.target))
-        .bind(plan.replacement.map(AccountId::get))
-        .fetch_one(&mut **tx)
-        .await?;
-    if !applied {
-        return Err(Error::Denied);
-    }
-    Ok(())
+    billing::adjust(tx, id.get(), plan).await
 }
 
 impl PgAdmission {
@@ -317,7 +345,11 @@ pub(super) async fn stage(
         account.get(),
         checked.membership,
         checked.group_rpm,
-        previous.is_some(),
+        if previous.is_some() {
+            pool::capacity::Admission::Switch
+        } else {
+            pool::capacity::Admission::First
+        },
     )
     .await?;
     if let Some(t) = timing.as_deref_mut() {
@@ -360,7 +392,7 @@ pub(super) async fn stage(
     };
     let rate = checked.frozen_rate();
     if previous.is_none() {
-        let funding = if checked.usage_only {
+        let funding = if checked.tariff.usage_only {
             FundingMode::MeterOnly
         } else {
             FundingMode::Billable

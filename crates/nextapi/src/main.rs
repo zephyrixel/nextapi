@@ -8,7 +8,6 @@ mod http;
 mod integrations;
 mod lifecycle;
 mod mail;
-mod media;
 mod operations;
 mod workers;
 

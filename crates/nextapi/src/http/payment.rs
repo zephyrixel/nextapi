@@ -1,6 +1,6 @@
-use super::dto::CheckoutAction;
-use axum::{body::Bytes, extract::RawQuery, http::Method};
-use commerce::{BoundedNotice, ConfirmPayment, NoticeMethod, PayerRail, PlaceOrder};
+#[cfg(feature = "fixtures")]
+use commerce::ConfirmPayment;
+use commerce::{PayerRail, PlaceOrder};
 use payments::Rail;
 
 use super::{common::*, dto::ErrorCode};
@@ -38,73 +38,7 @@ pub fn seal(
     id: core_types::OrderId,
     action: commerce::CheckoutAction,
 ) -> Option<Vec<u8>> {
-    let action = match action {
-        commerce::CheckoutAction::QrCode(value) => CheckoutAction::QrCode { value },
-        commerce::CheckoutAction::Redirect(url) => CheckoutAction::Redirect { url },
-        commerce::CheckoutAction::Component { reference } => {
-            CheckoutAction::Component { reference }
-        }
-        commerce::CheckoutAction::Pending => CheckoutAction::Pending,
-        commerce::CheckoutAction::WechatBridge(bridge) => CheckoutAction::WechatBridge {
-            app_id: bridge.app_id,
-            timestamp: bridge.timestamp,
-            nonce: bridge.nonce,
-            package: bridge.package,
-            signature: bridge.signature,
-        },
-    };
-    let context = format!("checkout/{}", id.get());
-    integrations
-        .as_ref()?
-        .upstream
-        .seal(context.as_bytes(), serde_json::to_vec(&action).ok()?)
-        .ok()
-}
-
-#[derive(serde::Deserialize)]
-pub struct Callback {
-    method: String,
-    revision: Option<u64>,
-}
-
-pub async fn notify(
-    State(integrations): State<crate::integrations::Configured>,
-    State(payments): State<storage::PgPayments>,
-    Path(callback): Path<Callback>,
-    http: Method,
-    RawQuery(raw): RawQuery,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response> {
-    let config = integrations.as_ref().ok_or(ErrorCode::NotFound)?;
-    let method = match http {
-        Method::GET => NoticeMethod::Get,
-        Method::POST => NoticeMethod::Post,
-        _ => return Err(ErrorCode::InvalidInput),
-    };
-    let n = BoundedNotice {
-        method,
-        raw_query: raw.unwrap_or_default().into_bytes().into_boxed_slice(),
-        headers: headers
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.as_bytes().into()))
-            .collect(),
-        body: body.as_ref().into(),
-    };
-    let reply = ConfirmPayment::notify(
-        &payments,
-        &config.rails,
-        &callback.method,
-        callback.revision,
-        n,
-    )
-    .await?;
-    Ok((
-        StatusCode::from_u16(reply.status).map_err(|_| ErrorCode::Unavailable)?,
-        [("content-type", reply.content_type)],
-        reply.body.into_vec(),
-    )
-        .into_response())
+    runtime::checkout::seal(&integrations.as_ref()?.upstream, id, action)
 }
 
 use super::{dto::ErrorEnvelope, federation::AuthorizationLink};

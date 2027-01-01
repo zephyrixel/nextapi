@@ -13,6 +13,12 @@ impl From<WriteMeta> for Operation {
     }
 }
 
+impl From<Operation> for WriteMeta {
+    fn from(operation: Operation) -> Self {
+        operation.0
+    }
+}
+
 impl Operation {
     pub fn new(key: String, digest: Vec<u8>) -> Self {
         Self(WriteMeta::console(key, digest))

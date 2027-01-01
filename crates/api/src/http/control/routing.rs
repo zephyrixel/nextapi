@@ -4,7 +4,7 @@ use axum::{
     Json, Router,
     extract::{FromRef, FromRequestParts, Path, State},
     http::{HeaderMap, StatusCode, request::Parts},
-    routing::put,
+    routing::get,
 };
 use pool::routes::{CheckedPublication, Publication, Rejection};
 use std::{future::Future, sync::Arc};
@@ -15,37 +15,45 @@ type PlatformAvailable = dyn Fn(&str) -> bool + Send + Sync;
 type AliasAvailable = dyn Fn(&str, &str) -> bool + Send + Sync;
 
 #[derive(Clone)]
-struct Routing<P> {
+struct Routing<P, R> {
     session: Session,
     supports_platform: Arc<PlatformAvailable>,
     has_alias: Arc<AliasAvailable>,
     publish: P,
+    read: R,
 }
 
-impl<P> FromRef<Routing<P>> for Session {
-    fn from_ref(state: &Routing<P>) -> Self {
+impl<P, R> FromRef<Routing<P, R>> for Session {
+    fn from_ref(state: &Routing<P, R>) -> Self {
         state.session.clone()
     }
 }
 
-pub fn routes<S, P, F>(
+pub fn routes<S, P, F, R, G>(
     session: Session,
     supports_platform: impl Fn(&str) -> bool + Send + Sync + 'static,
     has_alias: impl Fn(&str, &str) -> bool + Send + Sync + 'static,
     publish: P,
+    read: R,
 ) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
     P: Fn(Actor, WriteMeta, i64, i64, CheckedPublication) -> F + Clone + Send + Sync + 'static,
     F: Future<Output = Result<(), Failure>> + Send + 'static,
+    R: Fn(i64) -> G + Clone + Send + Sync + 'static,
+    G: Future<Output = Result<serde_json::Value, Failure>> + Send + 'static,
 {
     Router::new()
-        .route("/admin/groups/{id}/policy", put(put_policy::<P, F>))
+        .route(
+            "/admin/groups/{id}/policy",
+            get(get_policy::<P, R, G>).put(put_policy::<P, F, R>),
+        )
         .with_state(Routing {
             session,
             supports_platform: Arc::new(supports_platform),
             has_alias: Arc::new(has_alias),
             publish,
+            read,
         })
 }
 
@@ -62,8 +70,21 @@ where
     }
 }
 
-async fn put_policy<P, F>(
-    State(routing): State<Routing<P>>,
+async fn get_policy<P, R, G>(
+    State(routing): State<Routing<P, R>>,
+    Admin(_): Admin,
+    Path(group): Path<i64>,
+) -> Result<Json<serde_json::Value>, Error>
+where
+    P: Clone + Send + Sync + 'static,
+    R: Fn(i64) -> G + Clone + Send + Sync + 'static,
+    G: Future<Output = Result<serde_json::Value, Failure>> + Send + 'static,
+{
+    Ok(Json((routing.read)(group).await?))
+}
+
+async fn put_policy<P, F, R>(
+    State(routing): State<Routing<P, R>>,
     Admin(actor): Admin,
     Path(group): Path<i64>,
     headers: HeaderMap,
@@ -72,6 +93,7 @@ async fn put_policy<P, F>(
 where
     P: Fn(Actor, WriteMeta, i64, i64, CheckedPublication) -> F + Clone + Send + Sync + 'static,
     F: Future<Output = Result<(), Failure>> + Send + 'static,
+    R: Clone + Send + Sync + 'static,
 {
     let meta = write::metadata(&headers, Some(group), &policy)?;
     let checked = policy
@@ -94,7 +116,7 @@ mod tests {
     use super::*;
     use crate::http::boundary;
     use access::session::ConsolePolicy;
-    use axum::{body::Body, http::Request, middleware, routing::get};
+    use axum::{body::Body, http::Request, middleware};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tower::ServiceExt;
 
@@ -128,9 +150,7 @@ mod tests {
         );
         let writes = Arc::new(AtomicUsize::new(0));
         let count = writes.clone();
-        let path = "/admin/groups/{id}/policy";
-        let legacy = Router::new().route(path, get(|| async { "existing policy" }));
-        let controls = legacy.merge(routes(
+        let controls = routes::<(), _, _, _, _>(
             session,
             |platform| platform == "gemini",
             |_, _| false,
@@ -145,7 +165,8 @@ mod tests {
                     Ok(())
                 }
             },
-        ));
+            |group| async move { Ok(serde_json::json!({"id":group})) },
+        );
         let origin = "https://nextapi.example";
         let router = Router::new().nest(
             "/api/v2",
@@ -155,7 +176,10 @@ mod tests {
             )),
         );
         let uri = "/api/v2/admin/groups/42/policy";
-        let get = Request::get(uri).body(Body::empty()).unwrap();
+        let get = Request::get(uri)
+            .header("cookie", "session=operator")
+            .body(Body::empty())
+            .unwrap();
         assert_eq!(router.clone().oneshot(get).await.unwrap().status(), 200);
         let valid = r#"{"mixed":false,"sort_order":3,"rules":[],"display_upstream":[]}"#;
         let invalid = r#"{"mixed":false,"sort_order":3,"rules":[{"endpoint":"chat","pattern":"a","prefix":false,"priority":1,"platforms":["gemini"]}]}"#;

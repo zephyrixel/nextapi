@@ -1,5 +1,5 @@
 use crate::{
-    http::federation::checks::Checks, integrations::Integrations, mail, media, operations, workers,
+    http::federation::checks::Checks, integrations::Integrations, mail, operations, workers,
 };
 use std::sync::Arc;
 use tokio::{
@@ -11,7 +11,7 @@ use tokio::{
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub(crate) struct External {
-    pub media: media::Runtime,
+    pub media: runtime::media::Runtime,
     pub checks: Checks,
     pub refunds: runtime::refunds::Refunds,
     pub accounts: storage::PgAccounts,

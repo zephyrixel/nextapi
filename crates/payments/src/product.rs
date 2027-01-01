@@ -22,22 +22,19 @@ impl Product {
     pub(super) fn validate(&self, currency: &str, price: i64) -> Result<(), Failure> {
         if !super::valid_id(&self.id)
             || self.id.len() > 64
-            || self.title.trim().is_empty()
-            || self.title.len() > 96
-            || self.title.chars().any(char::is_control)
-            || !(1..=999_999_999_999).contains(&self.principal_minor)
-            || !(0..=self.principal_minor).contains(&self.bonus_minor)
-            || !(1..=1_000_000_000).contains(&self.rate_ppm)
-            || (currency == "USD" && self.rate_ppm != 1_000_000)
-            || !(0..=10000).contains(&self.fee_bps)
-            || !(1..=1440).contains(&self.timeout_minutes)
+            || !commerce::order::valid_product_edit(
+                &self.title,
+                self.principal_minor,
+                self.bonus_minor,
+            )
+            || commerce::order::tier_tender(
+                self.principal_minor,
+                currency,
+                self.rate_ppm,
+                self.fee_bps,
+                self.timeout_minutes,
+            ) != Some(price)
         {
-            return Err(Failure::Rejected);
-        }
-        let numerator = i128::from(self.principal_minor)
-            * i128::from(self.rate_ppm)
-            * i128::from(10000 + self.fee_bps);
-        if (numerator + 9_999_999_999) / 10_000_000_000 != i128::from(price) {
             return Err(Failure::Rejected);
         }
         Ok(())

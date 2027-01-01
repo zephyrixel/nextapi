@@ -112,13 +112,6 @@ impl ImageBatch<'_> {
 }
 
 pub trait ImageQueue: Sync {
-    type Command;
-    fn enqueue(
-        &self,
-        cmd: Self::Command,
-        invocation: crate::chat::Invocation,
-        batch: ImageBatch<'_>,
-    ) -> impl Future<Output = Result<i64, Self::Error>> + Send;
     type Error;
     type Image;
     fn claim_image(
@@ -187,21 +180,12 @@ pub trait BatchQueue: ImageQueue {
 impl MediaJobs {
     pub const MAX_IMAGES: u8 = 4;
 
-    pub async fn enqueue<Q: ImageQueue>(
-        queue: &Q,
-        cmd: Q::Command,
-        invocation: crate::chat::Invocation,
-        batch: ImageBatch<'_>,
-    ) -> Result<i64, Q::Error>
-    where
-        Q::Error: From<InvalidBatch>,
-    {
+    pub fn validate_batch(batch: &ImageBatch<'_>) -> Result<(), InvalidBatch> {
         match batch.count {
-            1 => {}
-            2..=Self::MAX_IMAGES if batch.external() => {}
-            _ => return Err(InvalidBatch.into()),
+            1 => Ok(()),
+            2..=Self::MAX_IMAGES if batch.external() => Ok(()),
+            _ => Err(InvalidBatch),
         }
-        queue.enqueue(cmd, invocation, batch).await
     }
 
     pub fn change(state: ImageState, action: ImageAction, batch: bool) -> Option<ImageChange> {

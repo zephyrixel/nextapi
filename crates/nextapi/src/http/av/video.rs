@@ -1,7 +1,7 @@
 use super::*;
-use crate::media::video::{ARK, resolution};
 use ::inference::MediaMeasurement;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use runtime::media::video::{ARK, resolution};
 use tokio::time::{Duration, sleep, timeout};
 
 pub(super) async fn upload(
@@ -373,7 +373,7 @@ async fn submit(
     input: Value,
 ) -> Result<()> {
     let config = integrations.as_ref().ok_or(ErrorCode::Unavailable)?;
-    let send = crate::media::video::submit(config, job, client, input);
+    let send = runtime::media::video::submit(&config.upstream, job, client, input);
     if gateway::MediaJobs::submit_video(jobs, job.id.try_into()?, send).await? {
         Ok(())
     } else {
@@ -594,7 +594,7 @@ pub(in crate::http) async fn read(
                     .as_ref()
                     .ok_or(ErrorCode::Unavailable)?
                     .upstream
-                    .seal(format!("media/{}", job.id).as_bytes(), data)?;
+                    .seal_artifact(job.id, data)?;
                 streaming
                     .launch
                     .media_jobs

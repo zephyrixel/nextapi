@@ -5,6 +5,9 @@ import { Input } from '@/shared/ui/primitives/input'
 
 const causes = ['no_candidate','model_permission','authorization','upstream_limit','deadline','unavailable','connect','open']
 
+const statuses = [422, 429, 502, 503, 504]
+export const allowsRetry = (status: number | undefined) => status === 429 || status === 503
+
 export function ErrorRules({ rules }: { rules: Schema['ErrorRule'][] }) {
   const { t } = useTranslation('routing')
   const [codes, setCodes] = useState(() => Object.fromEntries(rules.map(r => [r.cause, r.public_status])))
@@ -20,9 +23,9 @@ export function ErrorRules({ rules }: { rules: Schema['ErrorRule'][] }) {
         <select id={cause} name={'status-' + cause} value={code || ''} className="control"
           onChange={e => setCodes({ ...codes, [cause]: Number(e.target.value) })}>
           <option value="">{t('default')}</option>
-          {[422,429,502,503,504].map(value => <option key={value}>{value}</option>)}
+          {statuses.map(value => <option key={value}>{value}</option>)}
         </select>
-        {(code === 429 || code === 503) && <Input type="number" name={'retry-' + cause} defaultValue={rule?.retry_seconds ?? ''}
+        {(allowsRetry(code)) && <Input type="number" name={'retry-' + cause} defaultValue={rule?.retry_seconds ?? ''}
           min="1" max="3600" aria-label={t(cause) + ' Retry-After'} placeholder="Retry-After" />}
       </div>
     })}

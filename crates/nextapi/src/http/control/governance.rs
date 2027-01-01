@@ -24,7 +24,6 @@ pub fn routes() -> Router<Services> {
         )
         .route("/admin/accounts/{id}/costs", post(reconcile))
         .route("/admin/groups/{id}/costs", get(costs).post(sample))
-        .route("/admin/groups/{id}/policy", get(group_policy))
         .route("/admin/groups/{id}/copy", post(copy))
         .route("/admin/routing/defaults", get(defaults).put(set_defaults))
         .route("/public/protocol", get(protocol))
@@ -241,17 +240,6 @@ async fn reconcile(
         )
         .await?;
     Ok(StatusCode::NO_CONTENT)
-}
-async fn group_policy(
-    State(routing): State<storage::PgRouting>,
-    Admin(_): Admin,
-    Path(group): Path<i64>,
-) -> Result<Json<Value>> {
-    Ok(Json(
-        routing
-            .group_policy(group.try_into().map_err(|_| ErrorCode::NotFound)?)
-            .await?,
-    ))
 }
 async fn copy(
     State(routing): State<storage::PgRoutingAdmin>,

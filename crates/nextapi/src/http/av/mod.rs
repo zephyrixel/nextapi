@@ -1,6 +1,5 @@
 //! Media admission and retrieval always use the authenticated grant.
 use super::{common::*, dto::ErrorCode, inference::Credential, moderation};
-use crate::media::capability;
 use axum::{
     Router,
     extract::{DefaultBodyLimit, Multipart, OriginalUri},
@@ -14,6 +13,7 @@ use gateway::{
 };
 use ledger::MeterSpec;
 use providers::media::{self, Client, Failure};
+use runtime::media::capability;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use storage::pg::{
@@ -22,6 +22,7 @@ use storage::pg::{
 };
 
 pub(super) mod audio;
+mod grok;
 mod realtime;
 pub(crate) mod video;
 mod voice;
@@ -129,11 +130,12 @@ async fn client(
     operation: &str,
     upstream: Option<&str>,
 ) -> Result<Client> {
-    crate::media::client(
-        outbound
+    runtime::media::client(
+        &outbound
             .integrations
             .as_ref()
-            .ok_or(ErrorCode::Unsatisfied)?,
+            .ok_or(ErrorCode::Unsatisfied)?
+            .upstream,
         &outbound.proxy_routes,
         access,
         alias,
@@ -141,6 +143,7 @@ async fn client(
         upstream,
     )
     .await
+    .map_err(Into::into)
 }
 
 struct Request<'a> {
@@ -205,19 +208,9 @@ async fn begin(
         .catalog
         .catalog_for(i.group, r.model, None, r.meter)
         .await?;
-    if catalog
-        .basis_name
-        .as_deref()
-        .is_some_and(|s| s != model.upstream)
-    {
-        return Err(ErrorCode::Unsatisfied);
-    }
-    catalog.require_provider(provider);
+    catalog.require_model_provider(provider, &model.upstream)?;
     if let Some(v) = r.voice {
-        catalog
-            .selection
-            .candidates
-            .retain(|a| a.get() == v.account_id);
+        catalog.require_account(v.account_id.try_into()?);
     }
     launch
         .catalog
@@ -259,7 +252,7 @@ async fn begin(
 }
 
 async fn failed(jobs: &storage::PgMediaJobs, id: i64, error: Failure) -> Result<()> {
-    let data = crate::media::failure(error).into();
+    let data = runtime::media::failure(error).into();
     jobs.finish_media(
         PollClaim {
             call: id.try_into()?,
@@ -283,7 +276,7 @@ async fn publish(
         .as_ref()
         .ok_or(ErrorCode::Unavailable)?
         .upstream
-        .seal(format!("media/{}", job.id).as_bytes(), data)?;
+        .seal_artifact(job.id, data)?;
     jobs.finish_media(
         job.poll_claim()?,
         ResultData::Output {
@@ -317,7 +310,7 @@ async fn download(
         .as_ref()
         .ok_or(ErrorCode::Unavailable)?
         .upstream
-        .open(format!("media/{id}").as_bytes(), &mut sealed)?;
+        .open_artifact(id, &mut sealed)?;
     Ok((
         [
             (

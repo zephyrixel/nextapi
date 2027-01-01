@@ -48,7 +48,7 @@ pub(super) async fn snapshot(
     account: i64,
     membership: i64,
     group_rpm: i32,
-    switching: bool,
+    admission: pool::capacity::Admission,
 ) -> Result<(Occupancy, Occupancy)> {
     let mut rows:Vec<Occupancy>=sqlx::query_as("WITH t AS MATERIALIZED (SELECT clock_timestamp() checked),
       occupancy AS MATERIALIZED (
@@ -59,11 +59,11 @@ pub(super) async fn snapshot(
         WHERE (c.kind='user' AND c.resource_id=$1) OR (c.kind='account' AND c.resource_id=capacity_owner($2))
         GROUP BY c.kind,c.resource_id,t.checked
       ), scopes(kind,id,ceiling) AS (
-        SELECT kind,resource_id,rpm FROM occupancy WHERE kind='account' OR NOT $5
-        UNION ALL SELECT 'membership',$3::bigint,$4::int WHERE NOT $5
+        SELECT kind,resource_id,rpm FROM occupancy WHERE kind='account' OR $5
+        UNION ALL SELECT 'membership',$3::bigint,$4::int WHERE $6
       ), limits AS (
         SELECT * FROM scopes WHERE ceiling>0 AND NOT EXISTS (
-          SELECT FROM occupancy WHERE NOT free AND (kind='account' OR NOT $5))
+          SELECT FROM occupancy WHERE NOT free AND (kind='account' OR $5))
       ), charged AS (
         INSERT INTO rpm_buckets AS bucket
         SELECT kind,id,date_trunc('minute',checked),1 FROM limits,t ORDER BY kind,id
@@ -74,7 +74,7 @@ pub(super) async fn snapshot(
       SELECT resource_id,free,checked,wake,
         (SELECT count(*) FROM charged)=(SELECT count(*) FROM limits) rate_ok
       FROM occupancy ORDER BY kind")
-        .bind(user).bind(account).bind(membership).bind(group_rpm).bind(switching)
+        .bind(user).bind(account).bind(membership).bind(group_rpm).bind(admission.needs_user_capacity()).bind(admission.charges_membership())
         .fetch_all(&mut **tx).await?;
     let u = rows.pop().ok_or(Error::Denied)?;
     if !u.rate_ok {

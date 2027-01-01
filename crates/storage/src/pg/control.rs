@@ -71,10 +71,7 @@ pub struct Snapshot {
     pub ids: Vec<i64>,
     pub revisions: Vec<i64>,
 }
-pub struct Scheduling {
-    pub enabled: Option<bool>,
-    pub ceiling: Option<i32>,
-}
+pub use pool::resources::Scheduling;
 
 /// Keep each submitted account paired with its expected revision for SQL unnest.
 pub struct AccountSelection {
@@ -101,19 +98,26 @@ impl PgAccountBatches {
         accounts: &AccountSelection,
         edit: Scheduling,
     ) -> Result<Snapshot> {
+        if !edit.valid() {
+            return Err(Error::Invalid);
+        }
         let snapshot=sqlx::query_as("INSERT INTO account_batches(actor,revision,ids,revisions,enabled,ceiling)
             SELECT $1,$2,array_agg(id ORDER BY id),array_agg(revision ORDER BY id),$5,$6 FROM accounts
             WHERE (id,revision) IN (SELECT * FROM unnest($3::bigint[],$4::bigint[]))
+              AND ($7 OR parent_id IS NULL)
               AND EXISTS(SELECT FROM users WHERE id=$1 AND revision=$2 AND enabled FOR SHARE)
               AND batch_in_scope($1,$2,$3)
             HAVING count(*)=cardinality($3) AND count(*) BETWEEN 1 AND 100
             RETURNING id,expires_at,ids,revisions")
             .bind(actor.id).bind(actor.revision).bind(&accounts.ids).bind(&accounts.revisions)
-            .bind(edit.enabled).bind(edit.ceiling).fetch_optional(&self.ordinary).await?;
+            .bind(edit.enabled).bind(edit.ceiling).bind(edit.allows_shadow()).fetch_optional(&self.ordinary).await?;
         snapshot.ok_or(Error::Stale)
     }
 
     pub async fn schedule(&self, cmd: Command, id: i64, edit: Scheduling) -> Result<Snapshot> {
+        if !edit.valid() {
+            return Err(Error::Invalid);
+        }
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         let batch:Snapshot=sqlx::query_as("SELECT id,expires_at,ids,revisions FROM account_batches
             WHERE id=$1 AND actor=$2 AND revision=$3 AND enabled IS NOT DISTINCT FROM $4
@@ -129,7 +133,7 @@ impl PgAccountBatches {
                 ORDER BY id FOR NO KEY UPDATE",
             )
             .bind(&batch.ids)
-            .bind(edit.ceiling.is_none())
+            .bind(edit.allows_shadow())
             .fetch_all(&mut *tx)
             .await?;
             // Association edits take the account lock too. Take a fresh

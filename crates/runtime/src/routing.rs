@@ -195,44 +195,24 @@ impl<'a> Route<'a> {
     }
 }
 
-use pool::routes::{Rule, matching};
+use pool::{
+    routes::{Match, RouteLookupError},
+    selection::RankedRoutes,
+};
 
 impl ModelRoutes {
     fn choices<'a>(
         &'a self,
         group: i64,
-        platform: &str,
-        model: &str,
         operation: &str,
-        policy: (&[Rule], bool, &[String]),
+        matched: &Match<'_>,
     ) -> Result<Vec<Route<'a>>> {
-        let (rules, mixed, platforms) = policy;
-        if let Some(rule) = matching(rules, model, operation) {
-            let alias = rule.rewrite.as_deref().unwrap_or(model);
-            return rule
-                .platforms
-                .iter()
-                .map(|p| {
-                    self.route(group, p, alias, operation)
-                        .ok_or(Error::Unsatisfied)
-                })
-                .collect();
-        }
-        if mixed {
-            let mut owners = platforms
-                .iter()
-                .filter_map(|p| self.route(group, p, model, operation));
-            let owner = owners.next().ok_or(Error::Unsatisfied)?;
-            if owners.next().is_some() {
-                return Err(Error::Conflict);
-            }
-            Ok(vec![owner])
-        } else {
-            Ok(vec![
-                self.route(group, platform, model, operation)
-                    .ok_or(Error::Unsatisfied)?,
-            ])
-        }
+        matched
+            .resolve(|platform, alias| self.route(group, platform, alias, operation))
+            .map_err(|error| match error {
+                RouteLookupError::Unavailable => Error::Unsatisfied,
+                RouteLookupError::Ambiguous => Error::Conflict,
+            })
     }
     pub fn discover(
         &self,
@@ -240,30 +220,35 @@ impl ModelRoutes {
         operation: &str,
         dedicated: bool,
     ) -> Option<Route<'_>> {
-        self.choices(
-            row.group_id,
+        let matched = Match::new(
+            &row.rules,
+            row.composite,
+            &row.platforms,
             &row.platform,
             &row.model,
             operation,
-            (&row.rules, row.composite, &row.platforms),
-        )
-        .ok()?
-        .into_iter()
-        .find(|r| r.allowed(dedicated) && r.available(row))
+        );
+        self.choices(row.group_id, operation, &matched)
+            .ok()?
+            .into_iter()
+            .find(|r| r.allowed(dedicated) && r.available(row))
     }
-    pub fn resolve(
-        &self,
+    pub fn resolve<'a>(
+        &'a self,
         c: &mut Catalog,
         operation: &str,
         dedicated: bool,
-    ) -> Result<Vec<Route<'_>>> {
-        let mut routes = self.choices(
-            c.group.get(),
+    ) -> Result<(RankedRoutes<Route<'a>>, Option<pool::routes::Rule>)> {
+        let matched = Match::new(
+            &c.rules,
+            c.composite,
+            &c.platforms,
             c.route.platform.as_str(),
             &c.route.model,
             operation,
-            (&c.rules, c.composite, &c.platforms),
-        )?;
+        );
+        let mut routes = self.choices(c.group.get(), operation, &matched)?;
+        let rule = matched.rule.cloned();
         routes.retain(|r| {
             r.allowed(dedicated)
                 && c.basis_name
@@ -273,20 +258,10 @@ impl ModelRoutes {
         if routes.is_empty() {
             return Err(Error::Unsatisfied);
         }
-        let ranks = c
-            .selection
-            .candidates
-            .iter()
-            .filter_map(|&account| {
-                let provider = c.provider(account);
-                routes
-                    .iter()
-                    .position(|route| route.accepts(provider))
-                    .map(|rank| (account, rank))
-            })
-            .collect();
-        c.selection.route_order(&ranks);
-        Ok(routes)
+        Ok((
+            c.rank_routes(routes, |provider, route| route.accepts(provider)),
+            rule,
+        ))
     }
 }
 

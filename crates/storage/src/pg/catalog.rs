@@ -135,7 +135,7 @@ pub struct Catalog {
     authorizations: std::collections::BTreeMap<AccountId, (String, i64)>,
     pub route: Route,
     pub rate: ::ledger::Rate,
-    pub selection: Selection,
+    selection: Selection,
 }
 
 impl Catalog {
@@ -174,6 +174,44 @@ impl Catalog {
     pub fn provider(&self, id: AccountId) -> Option<&str> {
         self.authorizations.get(&id).map(|(p, _)| p.as_str())
     }
+    pub fn candidates(&self) -> &[AccountId] {
+        self.selection.candidates()
+    }
+    pub fn excluded(&self) -> &[AccountId] {
+        self.selection.excluded()
+    }
+    pub fn require_account(&mut self, account: AccountId) {
+        self.selection.prefer(account, true);
+    }
+
+    pub fn rank_routes<R>(
+        &mut self,
+        routes: Vec<R>,
+        accepts: impl Fn(Option<&str>, &R) -> bool,
+    ) -> pool::selection::RankedRoutes<R> {
+        let providers = &self.authorizations;
+        self.selection.rank_routes(routes, |account, route| {
+            accepts(
+                providers
+                    .get(&account)
+                    .map(|(provider, _)| provider.as_str()),
+                route,
+            )
+        })
+    }
+
+    pub fn require_model_provider(&mut self, provider: &str, upstream: &str) -> Result<()> {
+        if self
+            .basis_name
+            .as_deref()
+            .is_some_and(|name| name != upstream)
+        {
+            return Err(Error::Denied);
+        }
+        self.require_provider(provider);
+        Ok(())
+    }
+
     pub fn require_provider(&mut self, provider: &str) {
         self.selection.retain(|account| {
             self.authorizations
@@ -191,11 +229,7 @@ impl gateway::invoke::Catalog for Catalog {
     }
 
     fn candidates(&self) -> &[AccountId] {
-        &self.selection.candidates
-    }
-
-    fn provider(&self, account: AccountId) -> Option<&str> {
-        self.provider(account)
+        self.selection.candidates()
     }
 
     fn pin(&mut self, id: AccountId, generation: i64) -> Result<()> {
@@ -203,7 +237,7 @@ impl gateway::invoke::Catalog for Catalog {
             .authorizations
             .get(&id)
             .is_some_and(|(_, version)| *version == generation)
-            || !self.selection.candidates.contains(&id)
+            || !self.selection.candidates().contains(&id)
         {
             return Err(Error::Denied);
         }
@@ -587,4 +621,13 @@ pub(super) async fn personalize<'a>(
         return Err(Error::Denied);
     }
     Ok(())
+}
+
+pub(super) fn supports_margin(cost: &str, factor: Option<&str>, margin: i32) -> Result<bool> {
+    let Some(factor) = factor else {
+        return Ok(false);
+    };
+    let cost = ::ledger::charge::usd(cost).map_err(|_| Error::Invalid)?;
+    let factor = ::ledger::charge::usd(factor).map_err(|_| Error::Invalid)?;
+    Ok(pool::selection::profitable(&cost, &factor, margin))
 }

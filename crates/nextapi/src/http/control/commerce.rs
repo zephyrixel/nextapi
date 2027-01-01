@@ -29,7 +29,7 @@ pub async fn create_order(
     headers: HeaderMap,
     Json(body): Json<OrderCreate>,
 ) -> Result<(StatusCode, Json<OrderView>)> {
-    let op = operation(&headers, None, &body)?;
+    let write = api::http::write::metadata(&headers, None, &body)?;
     let method = serde_json::to_value(body.method).map_err(|_| ErrorCode::InvalidInput)?;
     let method = method.as_str().ok_or(ErrorCode::InvalidInput)?;
     let place = commerce::Place {
@@ -41,8 +41,8 @@ pub async fn create_order(
     };
     let id = PlaceOrder::execute(
         &checkout.orders,
-        op,
         place,
+        async |offers| checkout.orders.place(write, place, offers).await,
         payment::rails(&checkout.integrations),
         |id, action| payment::seal(&checkout.integrations, id, action),
     )
@@ -294,11 +294,7 @@ async fn read_order(checkout: &Checkout, owner: i64, id: i64) -> Result<OrderVie
         && let Some(checkout) = checkout.payments.checkout(id).await?
     {
         if let Some(mut sealed) = checkout.sealed_action {
-            let context = format!("checkout/{id}");
-            view.next_action = Some(
-                serde_json::from_slice(c.upstream.open(context.as_bytes(), &mut sealed)?)
-                    .map_err(|_| ErrorCode::Unavailable)?,
-            );
+            view.next_action = Some(runtime::checkout::open(&c.upstream, id, &mut sealed)?.into());
         } else if checkout.quote.instance_id == 5 && checkout.prepay_dispatched_at.is_none() {
             view.next_action = Some(CheckoutAction::WechatAuthorization);
         }

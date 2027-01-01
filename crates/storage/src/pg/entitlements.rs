@@ -217,16 +217,14 @@ pub(super) async fn grant_subscription(
     id: i64,
     grant: SubscriptionGrant,
 ) -> Result<i64> {
-    if !(1..=366).contains(&grant.days)
-        || [
+    if !::ledger::windows::valid_subscription(
+        grant.days,
+        &[
             Some(&grant.daily),
             grant.weekly.as_ref(),
             grant.monthly.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|amount| amount.atoms() <= 0)
-    {
+        ],
+    ) {
         return Err(Error::Invalid);
     }
     sqlx::query("SELECT owner_id FROM wallets WHERE owner_id=$1 FOR UPDATE")

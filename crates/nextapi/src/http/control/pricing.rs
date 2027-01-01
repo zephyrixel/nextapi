@@ -230,8 +230,8 @@ async fn preview(
     let group = typed_id(&body.group_id)?;
     let at = body.at.as_deref().map(instant).transpose()?;
     let mut c = catalog.catalog_for(group, &body.model, at, meter).await?;
-    let routes = model_routes.resolve(&mut c, &body.operation, false)?;
-    let matched = pool::routes::matching(&c.rules, &c.route.model, &body.operation).map(|r| {
+    let (routes, rule) = model_routes.resolve(&mut c, &body.operation, false)?;
+    let matched = rule.map(|r| {
         format!(
             "{} {} {} ({})",
             r.endpoint,
@@ -243,24 +243,21 @@ async fn preview(
     let (time_factor, usage_only) = tariffs.time_price(group, at).await?;
     c.apply_margin(&time_factor)?;
     let cost_factor = c
-        .selection
-        .candidates
+        .candidates()
         .first()
         .and_then(|id| c.costs.get(id))
         .map(ToString::to_string);
-    let selected = |id| routes.iter().find(|r| r.accepts(c.provider(id)));
+    let selected = |id| routes.for_account(id);
     let upstream = c
-        .selection
-        .candidates
+        .candidates()
         .first()
         .and_then(|a| selected(*a))
-        .or(routes.first())
+        .or(routes.first_route())
         .ok_or(ErrorCode::Unsatisfied)?
         .model(&c.route.model)
         .to_owned();
     let candidates = c
-        .selection
-        .candidates
+        .candidates()
         .iter()
         .copied()
         .enumerate()
@@ -279,9 +276,9 @@ async fn preview(
         })
         .collect();
     let exclusions = c
-        .selection
-        .excluded
-        .into_iter()
+        .excluded()
+        .iter()
+        .copied()
         .map(|a| Exclusion {
             account_id: a.get().to_string(),
             reason: "ineligible_account".into(),

@@ -121,6 +121,66 @@ fn valid_name(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 128
 }
 
+pub enum RouteLookupError {
+    Unavailable,
+    Ambiguous,
+}
+
+pub struct Match<'a> {
+    pub rule: Option<&'a Rule>,
+    pub platforms: &'a [String],
+    pub default_platform: &'a str,
+    pub alias: &'a str,
+    pub mixed: bool,
+}
+
+impl<'a> Match<'a> {
+    pub fn new(
+        rules: &'a [Rule],
+        mixed: bool,
+        platforms: &'a [String],
+        default_platform: &'a str,
+        name: &'a str,
+        operation: &str,
+    ) -> Self {
+        let rule = matching(rules, name, operation);
+        Self {
+            rule,
+            platforms,
+            default_platform,
+            alias: rule.and_then(|r| r.rewrite.as_deref()).unwrap_or(name),
+            mixed,
+        }
+    }
+
+    pub fn resolve<R>(
+        &self,
+        mut lookup: impl FnMut(&str, &str) -> Option<R>,
+    ) -> Result<Vec<R>, RouteLookupError> {
+        if let Some(rule) = self.rule {
+            return rule
+                .platforms
+                .iter()
+                .map(|platform| lookup(platform, self.alias).ok_or(RouteLookupError::Unavailable))
+                .collect();
+        }
+        if !self.mixed {
+            return lookup(self.default_platform, self.alias)
+                .map(|route| vec![route])
+                .ok_or(RouteLookupError::Unavailable);
+        }
+        let mut owners = self
+            .platforms
+            .iter()
+            .filter_map(|platform| lookup(platform, self.alias));
+        let route = owners.next().ok_or(RouteLookupError::Unavailable)?;
+        if owners.next().is_some() {
+            return Err(RouteLookupError::Ambiguous);
+        }
+        Ok(vec![route])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

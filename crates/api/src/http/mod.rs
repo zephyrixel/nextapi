@@ -3,6 +3,7 @@ pub mod control;
 pub mod error;
 pub mod federation;
 pub mod inference;
+pub mod payment;
 pub mod profiles;
 pub mod session;
 pub mod write;

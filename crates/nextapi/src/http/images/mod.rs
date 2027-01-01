@@ -56,26 +56,25 @@ async fn submit(
         super::moderation::Material::Media(&body.prompt, body.source.as_deref()),
     )
     .await?;
-    let mut cmd = invocation_command(
-        &inv,
+    let meta = ::api::http::write::metadata(
         headers,
-        "generate_image",
         None,
         &(inv.grant.get(), &body, body.source.as_ref().map(digest)),
     )?;
     let alias = text(body.model)?;
     let Some(config) = submission.integrations.as_ref() else {
-        return Ok(MediaJobs::enqueue(
-            &submission.media_jobs,
-            cmd,
-            inv,
-            ImageBatch {
-                alias: &alias,
-                count,
-                source: ImageSource::Local,
-            },
-        )
-        .await?);
+        return Ok(submission
+            .media_jobs
+            .enqueue(
+                meta,
+                inv,
+                ImageBatch {
+                    alias: &alias,
+                    count,
+                    source: ImageSource::Local,
+                },
+            )
+            .await?);
     };
     let platform = submission
         .catalog
@@ -99,7 +98,6 @@ async fn submit(
         })
         .ok_or(ErrorCode::Unsatisfied)?;
     let batch = inv.id.get();
-    cmd.target = Some(batch);
     let sealed = config
         .upstream
         .seal(format!("image/{batch}/{provider}").as_bytes(), {
@@ -111,22 +109,23 @@ async fn submit(
             }
             input
         })?;
-    Ok(MediaJobs::enqueue(
-        &submission.media_jobs,
-        cmd,
-        inv,
-        ImageBatch {
-            alias: &alias,
-            count,
-            source: ImageSource::Provider {
-                provider,
-                protocol,
-                upstream: &model.upstream,
-                sealed,
+    Ok(submission
+        .media_jobs
+        .enqueue(
+            meta,
+            inv,
+            ImageBatch {
+                alias: &alias,
+                count,
+                source: ImageSource::Provider {
+                    provider,
+                    protocol,
+                    upstream: &model.upstream,
+                    sealed,
+                },
             },
-        },
-    )
-    .await?)
+        )
+        .await?)
 }
 
 async fn download(

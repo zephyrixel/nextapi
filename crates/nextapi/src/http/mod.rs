@@ -38,15 +38,50 @@ pub fn contract() -> openapi::OpenApi {
             operations.insert(op, profiles);
         }
     }
-    api.extensions
-        .get_or_insert_with(Default::default)
-        .insert("x-input-profiles".into(), serde_json::json!(operations));
+    let meters = gateway::meter::CallOperation::NAMED
+        .iter()
+        .map(|&(name, operation)| {
+            use gateway::meter::CallOperation::*;
+            let meter = gateway::meter::spec(operation);
+            // Preview-only operations have no publishable input profile.
+            let transports = match operation {
+                Transcribe => &["multipart"][..],
+                AudioTurn => &["ws"][..],
+                _ => &["json"][..],
+            };
+            (
+                name,
+                serde_json::json!({
+                    "dimension": meter.name(),
+                    "unit": meter.unit().as_str(),
+                    "transports": transports,
+                }),
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let extensions = api.extensions.get_or_insert_with(Default::default);
+    extensions.insert("x-input-profiles".into(), serde_json::json!(operations));
+    extensions.insert("x-operation-meters".into(), serde_json::json!(meters));
     api
 }
 
 pub fn routes(app: Services, group_policy: Router<Services>) -> Router {
     use axum::routing::put;
     use control::{community, overview, promotions};
+    let integrations = crate::integrations::Configured::from_ref(&app);
+    let payment_store = storage::PgPayments::from_ref(&app);
+    let notices = api::http::payment::notices(move |method, revision, notice| {
+        let integrations = integrations.clone();
+        let store = payment_store.clone();
+        async move {
+            let rails =
+                payment::rails(&integrations).ok_or(application::write::Failure::Missing)?;
+            Ok(
+                ::commerce::ConfirmPayment::notify(&store, rails, &method, revision, notice)
+                    .await?,
+            )
+        }
+    });
     let control = Router::new()
         .merge(control::governance::routes())
         .merge(control::passkeys::routes())
@@ -453,14 +488,7 @@ pub fn routes(app: Services, group_policy: Router<Services>) -> Router {
                 .patch(inference::objects::update)
                 .delete(inference::objects::read),
         )
-        .route(
-            "/payments/{method}/notify",
-            get(payment::notify).post(payment::notify),
-        )
-        .route(
-            "/payments/{method}/{revision}/notify",
-            get(payment::notify).post(payment::notify),
-        )
+        .merge(notices)
         .route("/health/ready", get(health::ready))
         .route("/health/live", get(|| async { "ok" }))
         .fallback(assets::serve)

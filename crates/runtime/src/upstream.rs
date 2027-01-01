@@ -89,42 +89,43 @@ impl Upstream {
         name: &'a str,
         groups: &[i64],
     ) -> Result<(&'a str, &'a Proxy), oauth::Error> {
-        let proxy = self
+        self.select_proxy(name, groups, None)
+    }
+
+    pub fn resolve_route<'a>(
+        &'a self,
+        route: &'a storage::pg::proxies::Route,
+        groups: &[i64],
+    ) -> Result<(&'a str, &'a Proxy), oauth::Error> {
+        self.select_proxy(
+            &route.transport,
+            groups,
+            Some((route.expires_at, route.fallback.as_deref())),
+        )
+    }
+
+    fn select_proxy<'a>(
+        &'a self,
+        name: &'a str,
+        groups: &[i64],
+        route: Option<(Option<chrono::DateTime<chrono::Utc>>, Option<&'a str>)>,
+    ) -> Result<(&'a str, &'a Proxy), oauth::Error> {
+        let primary = self
             .proxies
             .get(name)
             .filter(|p| p.allows(groups))
             .ok_or(oauth::Error::Denied)?;
-        if proxy.active() {
-            return Ok((name, proxy));
+        let (expires, fallback) = route.unwrap_or((None, primary.fallback.as_deref()));
+        if primary.active() && expires.is_none_or(|at| at > chrono::Utc::now()) {
+            return Ok((name, primary));
         }
-        let fallback = proxy.fallback.as_deref().ok_or(oauth::Error::Unavailable)?;
+        let fallback = fallback.ok_or(oauth::Error::Unavailable)?;
         let backup = self
             .proxies
             .get(fallback)
             .filter(|p| p.active() && p.allows(groups))
             .ok_or(oauth::Error::Unavailable)?;
         Ok((fallback, backup))
-    }
-    pub fn resolve_route<'a>(
-        &'a self,
-        r: &'a storage::pg::proxies::Route,
-        groups: &[i64],
-    ) -> Result<(&'a str, &'a Proxy), oauth::Error> {
-        let primary = self
-            .proxies
-            .get(&r.transport)
-            .filter(|p| p.allows(groups))
-            .ok_or(oauth::Error::Denied)?;
-        if primary.active() && r.expires_at.is_none_or(|v| v > chrono::Utc::now()) {
-            return Ok((&r.transport, primary));
-        }
-        let other = r.fallback.as_deref().ok_or(oauth::Error::Unavailable)?;
-        let proxy = self
-            .proxies
-            .get(other)
-            .filter(|p| p.active() && p.allows(groups))
-            .ok_or(oauth::Error::Unavailable)?;
-        Ok((other, proxy))
     }
     pub async fn routed(
         &self,
@@ -222,6 +223,14 @@ impl Upstream {
         serde_json::from_slice(self.open(context.as_bytes(), &mut sealed)?)
             .map_err(|_| oauth::Error::Invalid)
     }
+    pub fn seal_artifact(&self, id: i64, data: Vec<u8>) -> Result<Vec<u8>, oauth::Error> {
+        self.seal(format!("media/{id}").as_bytes(), data)
+    }
+
+    pub fn open_artifact<'a>(&self, id: i64, data: &'a mut [u8]) -> Result<&'a [u8], oauth::Error> {
+        self.open(format!("media/{id}").as_bytes(), data)
+    }
+
     pub fn seal(&self, context: &[u8], mut data: Vec<u8>) -> Result<Vec<u8>, oauth::Error> {
         let nonce = OsRng.r#gen::<[u8; 12]>();
         self.seal

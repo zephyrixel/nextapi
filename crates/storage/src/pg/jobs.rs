@@ -1,7 +1,7 @@
 //! Owner-scoped image operations. External jobs are never replayed by the
 //! local producer, including after an interrupted handoff.
 use super::*;
-use gateway::chat::{Finish, Invocation, Proof};
+use gateway::chat::{Finish, Invocation, Lease, Proof};
 use gateway::{
     MediaJobs,
     media::{ImageAction, ImageChange, ImageState},
@@ -105,23 +105,23 @@ impl Image {
     }
 }
 
-pub(super) async fn complete(tx: &mut Tx<'_>, root: &finish::Root) -> Result<()> {
+pub(super) async fn expire(tx: &mut Tx<'_>, lease: Lease) -> Result<Option<Finish>> {
     const CARD:&[u8]=br##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" fill="#172554"/><circle cx="32" cy="32" r="19" fill="#5eead4"/></svg>"##;
-    let id = root.lease.call.get();
+    let id = lease.call.get();
     let row:Option<(String,bool)>=sqlx::query_as(
         "SELECT state,provider IS NOT NULL FROM image_jobs WHERE call_id=$1 AND expires_at<=clock_timestamp() FOR UPDATE"
     ).bind(id).fetch_optional(&mut **tx).await?;
     if let Some((state, external)) = row {
         let state = state.parse::<ImageState>().map_err(|_| Error::Invalid)?;
-        if let Some(plan) = MediaJobs::expire_image(root.lease, state, external, CARD) {
+        if let Some(plan) = MediaJobs::expire_image(lease, state, external, CARD) {
             sqlx::query("UPDATE image_jobs SET output=$2,state=$3,sealed=NULL WHERE call_id=$1")
                 .bind(id)
                 .bind(plan.output)
                 .bind(plan.state.name())
                 .execute(&mut **tx)
                 .await?;
-            finish::apply(tx, root, plan.finish, gateway::FinishSource::Attempt).await?;
+            return Ok(Some(plan.finish));
         }
     }
-    Ok(())
+    Ok(None)
 }

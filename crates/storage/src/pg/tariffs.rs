@@ -86,13 +86,58 @@ impl PgTariffs {
         group: core_types::GroupId,
         at: Option<Time>,
     ) -> Result<(String, bool)> {
-        Ok(sqlx::query_as(
-            "SELECT factor::ledger_amount::text,usage_only FROM tariff_at($1,coalesce($2,now()))",
-        )
-        .bind(group.get())
-        .bind(at)
-        .fetch_one(&self.ordinary)
-        .await?)
+        let tariff: Snapshot = sqlx::query_as(concat!(
+            "SELECT tariff.* FROM (SELECT $1::bigint AS group_id,coalesce($2,now()) AS at) tariff_input
+             CROSS JOIN LATERAL (", include_str!("tariff_snapshot.sql"), ") tariff"
+        )).bind(group.get()).bind(at).fetch_one(&self.ordinary).await?;
+        Ok((tariff.factor("1")?, tariff.usage_only))
+    }
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct Snapshot {
+    pub(super) revision: Option<i64>,
+    pub(super) usage_only: bool,
+    pub(super) enforce_grant_window: bool,
+    periods: sqlx::types::Json<Vec<LocalPeriod>>,
+}
+
+#[derive(Deserialize)]
+struct LocalPeriod {
+    layer: String,
+    factor: String,
+    weekdays: bool,
+    start: i32,
+    end: i32,
+    minute: i32,
+    day: i32,
+}
+
+impl Snapshot {
+    pub(super) fn factor(&self, membership: &str) -> Result<String> {
+        let mut layers = std::collections::BTreeMap::new();
+        for row in &self.periods.0 {
+            if ::ledger::pricing::tariff_period_applies(
+                row.start,
+                row.end,
+                row.weekdays,
+                row.minute,
+                row.day,
+            ) && layers
+                .insert(
+                    &row.layer,
+                    ::ledger::charge::usd(&row.factor).map_err(|_| Error::Invalid)?,
+                )
+                .is_some()
+            {
+                return Err(Error::Invalid);
+            }
+        }
+        let membership = ::ledger::charge::usd(membership).map_err(|_| Error::Invalid)?;
+        let factors = layers.into_values().collect::<Vec<_>>();
+        let factor =
+            ::ledger::charge::scaled(&membership, 1, 1, &factors).map_err(|_| Error::Invalid)?;
+        Ok(factor.to_string())
     }
 }
 

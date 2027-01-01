@@ -364,7 +364,7 @@ installation → identity → commerce → billing
 1. [responses](../crates/nextapi/src/http/inference.rs) 在 HTTP 父级按原顺序解析混合输入并分派。[音视频](../crates/nextapi/src/http/av/mod.rs) 不再转调 `inference/grok`。`gateway` 决定执行方式，平台报文回 `providers`。
 2. [图像](../crates/nextapi/src/http/images/mod.rs) 与 `av::begin` 共享授权、审核、目标和绑定步骤，保留不同启动限制。`ImageQueue::Command` 改用主体和写入材料。`pg::media` 在原事务调用 `calls::runs::stage`，写任务并确认提交后才可派发。
 3. `gateway::media` 决定交接、取消、迟到结果与终态。`runtime::media` 领取、外呼和轮询。保留 [start_media / handoff / finish_media](../crates/storage/src/pg/production.rs) 的锁序、领取代次与提交回查。已交接或结果未知的任务不得重新提交。
-4. 即时产物、[视频读取](../crates/nextapi/src/http/av/video.rs)和[后台产物](../crates/nextapi/src/media/video.rs)共用 `media/{id}` 读写及归属条件。保留 `video/{id}` 暂存和图片任务历史格式，区分下载、删除、清理的授权与保留期。
+4. 即时产物、[视频读取](../crates/nextapi/src/http/av/video.rs)和[后台产物](../crates/runtime/src/media/video.rs)共用 `media/{id}` 读写及归属条件。保留 `video/{id}` 暂存和图片任务历史格式，区分下载、删除、清理的授权与保留期。
 5. [stop_media](../crates/storage/migrations/0096_media.sql) 负责调用离开运行态时停轮询。[cleanup_batch_files](../crates/storage/migrations/0098_batch_files.sql) 负责 Gemini 图像离开发送态时登记清理。Rust 不重复执行触发器已有动作。
 
 <a id="b7"></a>

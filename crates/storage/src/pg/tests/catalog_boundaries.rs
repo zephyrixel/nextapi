@@ -40,10 +40,7 @@ async fn route_publication_is_versioned_and_preserves_selection() -> TestResult 
         .catalog_for(group, "media", None, MeterSpec::IMAGES)
         .await?;
     assert!(catalog.display_upstream);
-    assert_eq!(
-        catalog.selection.candidates,
-        [16.try_into()?, 13.try_into()?]
-    );
+    assert_eq!(catalog.candidates(), [16.try_into()?, 13.try_into()?]);
     Ok(())
 }
 

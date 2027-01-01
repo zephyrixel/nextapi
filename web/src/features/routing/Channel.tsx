@@ -4,7 +4,7 @@ import type { Schema } from '@/api/http'
 import { Command, ReadState, Records, Section, useResource } from '@/features/ops/admin'
 import { Field } from '@/shared/ui/Field'
 import { Input } from '@/shared/ui/primitives/input'
-import { ErrorRules } from './ErrorRules'
+import { allowsRetry, ErrorRules } from './ErrorRules'
 import { Preview, TargetFields } from './Preview'
 
 export default function Channel({ group }: { group: Schema['GroupView'] }) {
@@ -27,7 +27,7 @@ export default function Channel({ group }: { group: Schema['GroupView'] }) {
             const rules = data.getAll('cause').map(String).flatMap(cause => {
               const public_status = Number(data.get('status-' + cause))
               const retry = Number(data.get('retry-' + cause))
-              return public_status ? [{ cause, public_status, ...retry && [429,503].includes(public_status) && { retry_seconds: retry } }] : []
+              return public_status ? [{ cause, public_status, ...retry && allowsRetry(public_status) && { retry_seconds: retry } }] : []
             })
             return { path, header, body: { revision: plan.data.revision, min_margin_bps, buffer_bps, rules,
               oauth_only: data.has('oauth_only'), antigravity_only: data.has('antigravity_only'),

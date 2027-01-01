@@ -31,7 +31,7 @@ impl PgMediaJobs {
         &self,
         job: &Pending,
     ) -> Result<(i64, Vec<u8>, monitor::Egress, serde_json::Value)> {
-        let (root,sealed,proxy,groups,headers)=sqlx::query_as("SELECT h.account_id,h.sealed,owner.proxy_name,ARRAY(SELECT group_id FROM account_groups WHERE account_id=j.account_id),owner.header_overrides
+        let (root, sealed, proxy, groups, headers, cost, factor, margin): (_, _, _, _, _, String, Option<String>, i32)=sqlx::query_as("SELECT h.account_id,h.sealed,owner.proxy_name,ARRAY(SELECT group_id FROM account_groups WHERE account_id=j.account_id),owner.header_overrides,owner.cost_multiplier::text,q.price_factor::text,g.min_margin_bps+g.buffer_bps
             FROM image_jobs j JOIN calls c ON c.id=j.call_id JOIN quotes q ON q.id=c.id
             JOIN grants k ON k.id=j.grant_id AND k.user_id=j.owner_id AND k.group_id=j.group_id AND k.revision=q.grant_revision
             JOIN users u ON u.id=j.owner_id AND u.enabled
@@ -41,23 +41,22 @@ impl PgMediaJobs {
             JOIN account_authorizations h ON h.account_id=coalesce(owner.parent_id,owner.id) AND h.binding_id=j.binding_id AND h.provider=j.provider
             JOIN operator_settings cfg ON cfg.section='gateway' AND cfg.enabled
             WHERE j.call_id=$1 AND j.state='sending' AND j.expires_at>clock_timestamp()+interval '120 seconds'
-                AND k.active AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp()) AND c.state='running'
-                AND owner.cost_multiplier*10000<=q.price_factor*(10000-g.min_margin_bps-g.buffer_bps)")
+                AND k.active AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp()) AND c.state='running'")
             .bind(job.id).fetch_one(&self.ordinary).await?;
+        if !catalog::supports_margin(&cost, factor.as_deref(), margin)? {
+            return Err(Error::Stale);
+        }
         Ok((root, sealed, monitor::Egress { proxy, groups }, headers))
     }
-}
-
-impl ImageQueue for PgMediaJobs {
-    type Error = Error;
-    type Image = Pending;
-    type Command = Command;
-    async fn enqueue(
+    pub async fn enqueue(
         &self,
-        cmd: Command,
+        meta: application::write::WriteMeta,
         mut inv: Invocation,
         batch: ImageBatch<'_>,
     ) -> Result<i64> {
+        MediaJobs::validate_batch(&batch)?;
+        let target = batch.external().then_some(inv.id.get());
+        let cmd = Operation::from(meta).invocation(&inv, "generate_image", target);
         let mut w = command::begin(&self.ordinary, cmd).await?;
         if !w.fresh {
             Image::load(&mut w.tx, &inv, w.id, false).await?;
@@ -75,14 +74,7 @@ impl ImageQueue for PgMediaJobs {
             ImageSource::Provider {
                 provider, upstream, ..
             } => {
-                if catalog
-                    .basis_name
-                    .as_deref()
-                    .is_some_and(|name| name != *upstream)
-                {
-                    return Err(Error::Denied);
-                }
-                catalog.require_provider(provider);
+                catalog.require_model_provider(provider, upstream)?;
                 catalog::personalize(&mut *w.tx, &mut catalog, &inv, None, None).await?;
             }
             ImageSource::Local
@@ -137,6 +129,11 @@ impl ImageQueue for PgMediaJobs {
         }
         Ok(w.commit_intent(&self.ordinary).await?.0)
     }
+}
+
+impl ImageQueue for PgMediaJobs {
+    type Error = Error;
+    type Image = Pending;
 
     async fn claim_image(&self) -> Result<Option<(CallId, Pending)>> {
         let mut tx = self.ordinary.begin().await?;

@@ -1,4 +1,4 @@
-use super::{ErrorCode, Integrations, Runtime, capability, client, failure};
+use super::{Error, Runtime, Upstream, capability, client, failure};
 use gateway::media::{Failure, ResultData, VideoSubmission};
 use ledger::{Dimension, MeterSpec};
 use providers::media::{self, Client};
@@ -6,10 +6,10 @@ use reqwest::Method;
 use serde_json::{Value, json};
 use storage::pg::production::Job;
 
-pub(crate) const ARK: &str = "/api/v3/contents/generations/tasks";
+pub const ARK: &str = "/api/v3/contents/generations/tasks";
 
-pub(crate) async fn submit(
-    config: &Integrations,
+pub async fn submit(
+    config: &Upstream,
     job: &Job,
     client: Client,
     mut input: Value,
@@ -45,7 +45,7 @@ fn rejected(reply: &Value) -> bool {
 }
 
 fn grok_output(
-    config: &Integrations,
+    config: &Upstream,
     job: &Job,
     reply: &Value,
 ) -> Result<ResultData<'static>, Failure> {
@@ -60,15 +60,14 @@ fn grok_output(
 }
 
 fn output(
-    config: &Integrations,
+    config: &Upstream,
     job: &Job,
     units: u32,
     mime: &'static str,
     data: Vec<u8>,
 ) -> Result<ResultData<'static>, Failure> {
     let sealed = config
-        .upstream
-        .seal(format!("media/{}", job.id).as_bytes(), data)
+        .seal_artifact(job.id, data)
         .map_err(|_| Failure::Unknown)?;
     Ok(ResultData::Output {
         units,
@@ -76,7 +75,7 @@ fn output(
         sealed,
     })
 }
-pub(crate) fn resolution(meter: MeterSpec) -> Option<String> {
+pub fn resolution(meter: MeterSpec) -> Option<String> {
     match meter.dimension() {
         Dimension::Video { height } => Some(format!("{height}p")),
         _ => None,
@@ -86,7 +85,7 @@ pub(crate) fn resolution(meter: MeterSpec) -> Option<String> {
 pub(super) async fn poll(
     app: &Runtime,
     job: &mut Job,
-) -> Result<Option<ResultData<'static>>, ErrorCode> {
+) -> Result<Option<ResultData<'static>>, Error> {
     let ark = job.operation == "seedance";
     let grok = job.meter == MeterSpec::VIDEO;
     let c = client(
@@ -102,32 +101,23 @@ pub(super) async fn poll(
         Some(&job.upstream),
     )
     .await?;
-    let remote = job.remote_id.as_deref().ok_or(ErrorCode::Conflict)?;
+    let remote = job.remote_id.as_deref().ok_or(Error::Conflict)?;
     let path = if ark {
         format!("{ARK}/{remote}")
     } else {
         format!("/v1/videos/{remote}")
     };
-    let reply = media::json(
-        c.request(Method::GET, &path)
-            .map_err(|_| ErrorCode::Upstream)?,
-    )
-    .await
-    .map_err(|_| ErrorCode::Upstream)?;
+    let reply = media::json(c.request(Method::GET, &path).map_err(|_| Error::Upstream)?)
+        .await
+        .map_err(|_| Error::Upstream)?;
     match reply["status"].as_str() {
         _ if rejected(&reply) => Ok(Some(ResultData::Rejected)),
         Some("done" | "completed" | "succeeded") if grok => {
             Ok(grok_output(&app.config, job, &reply).ok())
         }
         Some("done" | "completed" | "succeeded") => {
-            let _permit = app
-                .downloads
-                .try_acquire()
-                .map_err(|_| ErrorCode::Capacity)?;
-            let bytes = c
-                .video(&reply, ark)
-                .await
-                .map_err(|_| ErrorCode::Upstream)?;
+            let _permit = app.downloads.try_acquire().map_err(|_| Error::Capacity)?;
+            let bytes = c.video(&reply, ark).await.map_err(|_| Error::Upstream)?;
             let Some(duration) = media::video_duration(&bytes) else {
                 return Ok(Some(ResultData::Unknown));
             };

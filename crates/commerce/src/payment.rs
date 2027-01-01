@@ -33,14 +33,7 @@ pub fn original<'a, R: PaymentRail>(rails: &'a [R], quote: &Quote) -> Result<&'a
 }
 
 pub trait OrderWriter: Sync {
-    type Operation;
     type Error: From<PaymentIssue>;
-    fn place(
-        &self,
-        op: Self::Operation,
-        place: Place<'_>,
-        offers: Offers,
-    ) -> impl Future<Output = Result<Placed, Self::Error>> + Send;
     fn save_checkout(
         &self,
         order: OrderId,
@@ -59,8 +52,8 @@ pub struct PlaceOrder;
 impl PlaceOrder {
     pub async fn execute<S: OrderWriter, R: PaymentRail>(
         store: &S,
-        op: S::Operation,
         place: Place<'_>,
+        persist: impl AsyncFnOnce(Offers) -> Result<Placed, S::Error>,
         rails: Option<&[R]>,
         seal: impl FnOnce(OrderId, CheckoutAction) -> Option<Vec<u8>>,
     ) -> Result<OrderId, S::Error> {
@@ -81,7 +74,7 @@ impl PlaceOrder {
                 Offers::Published(offers)
             }
         };
-        let (order, index, expires_at) = match store.place(op, place, offers).await? {
+        let (order, index, expires_at) = match persist(offers).await? {
             Placed::Existing(order)
             | Placed::New {
                 order, offer: None, ..

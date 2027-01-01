@@ -2,7 +2,7 @@ use super::*;
 
 use ::ledger::{CallDebit, CallQuote, Funding, MeterSpec};
 use core_types::{AccountId, Amount, CallId, GroupId, SubscriptionId, UserId};
-use gateway::chat::{Finish, Lease, Proof, ServiceTier, Usage};
+use gateway::chat::{Finish, Lease, ServiceTier, Usage};
 use gateway::{CallState, FinishAction, FinishSource, TransitionError};
 
 #[derive(sqlx::FromRow)]
@@ -27,7 +27,7 @@ struct RootRow {
 }
 
 pub(super) struct Root {
-    user: UserId,
+    pub(super) user: UserId,
     pub(super) state: CallState,
     pub(super) lease: Lease,
     attempt: i64,
@@ -125,14 +125,20 @@ impl Root {
         }))
     }
 
-    async fn finalize_funds(&self, tx: &mut Tx<'_>, usage: Option<&Amount>) -> Result<()> {
-        sqlx::query("SELECT finalize_funds($1,$2,$3)")
-            .bind(self.lease.call.get())
-            .bind(self.user.get())
-            .bind(usage.map(numeric))
-            .execute(&mut **tx)
-            .await?;
-        Ok(())
+    pub(super) fn meter(&self) -> MeterSpec {
+        self.quote.meter
+    }
+
+    pub(super) fn needs_input_units(&self) -> bool {
+        self.quote.rate.output_unit.is_some()
+    }
+
+    pub(super) async fn finalize_funds(
+        &self,
+        tx: &mut Tx<'_>,
+        usage: Option<&Amount>,
+    ) -> Result<()> {
+        billing::finalize(tx, self.lease.call.get(), self.user, usage).await
     }
 }
 
@@ -158,13 +164,10 @@ pub(super) async fn apply(
             TransitionError::Stale => Error::Stale,
             TransitionError::Conflict => Error::Conflict,
         })?;
-    let review = source == FinishSource::Manual;
-    if review && root.quote.meter == MeterSpec::IMAGES {
-        sqlx::query("UPDATE image_jobs SET state='failed' WHERE call_id=$1 AND state='review'")
-            .bind(id)
-            .execute(&mut **tx)
-            .await?;
+    if action == FinishAction::Replay {
+        return Ok(None);
     }
+    let review = source == FinishSource::Manual;
     if root.quote.meter == MeterSpec::CACHE {
         if action == FinishAction::Release {
             sqlx::query("UPDATE provider_objects SET modifying=NULL WHERE modifying=$1")
@@ -417,144 +420,6 @@ impl PgSettlement {
     pub async fn delivered(&self, lease: Lease) -> Result<()> {
         sqlx::query("UPDATE calls SET ended=true WHERE id=$1 AND generation=$2 AND state='settled' AND output_attempt IS NOT NULL")
             .bind(lease.call.get()).bind(lease.generation).execute(&self.settlement).await?;
-        Ok(())
-    }
-}
-
-#[derive(Clone)]
-pub struct PgReview {
-    pub(super) ordinary: PgPool,
-}
-
-impl PgReview {
-    pub async fn resolve(
-        &self,
-        cmd: Command,
-        mut proof: Proof,
-        evidence: String,
-    ) -> Result<Option<i64>> {
-        let mut w = super::command::begin_admin(&self.ordinary, cmd).await?;
-        // Check replays as well as new decisions. begin_admin holds the actor
-        // revision and checks the write action until commit.
-        sqlx::query("SELECT 1 WHERE review_in_scope($1,$2,$3)")
-            .bind(w.command.actor)
-            .bind(w.command.revision)
-            .bind(w.id)
-            .fetch_one(&mut *w.tx)
-            .await?;
-        let mut released = None;
-        if w.fresh {
-            let root = Root::lock(&mut w.tx, w.id).await?;
-            if root.state == CallState::Review
-                && let Proof::Complete(ref mut units) = proof
-            {
-                let (confirmed, input, tier, cached) = sqlx::query_as::<_,(Option<i64>, Option<i64>, Option<String>, Option<i64>)>(
-                    "SELECT confirmed_units,confirmed_input,confirmed_tier,confirmed_cached_input FROM review_details WHERE call_id=$1",
-                )
-                .bind(w.id)
-                .fetch_one(&mut *w.tx)
-                .await?;
-                // Only the original attempt can attest discounts.
-                units.cached_input = cached
-                    .map(u32::try_from)
-                    .transpose()
-                    .map_err(|_| Error::Invalid)?;
-                units.tier = tier
-                    .map(|value| value.parse().map_err(|_| Error::Invalid))
-                    .transpose()?;
-                if let Some(n) = input {
-                    let n = u32::try_from(n).map_err(|_| Error::Invalid)?;
-                    if units.input.is_some_and(|given| given != n) {
-                        return Err(Error::Conflict);
-                    }
-                    units.input = Some(n);
-                }
-                if confirmed.is_some_and(|n| i64::from(units.total) < n)
-                    || (root.quote.rate.output_unit.is_some() && units.input.is_none())
-                {
-                    return Err(Error::Conflict);
-                }
-            }
-            let cmd = Finish {
-                lease: root.lease,
-                proof,
-                cause: "verified",
-            };
-            let decision = apply(&mut w.tx, &root, cmd, FinishSource::Manual)
-                .await?
-                .ok_or(Error::Conflict)?;
-            released = Some(root.lease.account.get());
-            sqlx::query("UPDATE reviews SET reviewer=$2,evidence=$3,decision=$4,resolved_at=now() WHERE call_id=$1 AND resolved_at IS NULL RETURNING call_id")
-                .bind(w.id).bind(w.command.actor).bind(evidence).bind(decision.as_str()).fetch_one(&mut *w.tx).await?;
-            sqlx::query("DELETE FROM work WHERE action_kind='review' AND business_id=$1")
-                .bind(w.id)
-                .execute(&mut *w.tx)
-                .await?;
-        }
-        w.commit().await?;
-        Ok(released)
-    }
-}
-
-#[derive(Clone)]
-pub struct PgRecovery {
-    pub(super) recovery: PgPool,
-}
-
-impl PgRecovery {
-    /// Recheck after taking the root lock. Expiry never proves non-acceptance.
-    pub async fn recover(&self, id: i64) -> Result<()> {
-        let mut tx = self.recovery.begin().await?;
-        let root = Root::lock(&mut tx, id).await?;
-        if root.quote.meter == MeterSpec::IMAGES && root.state == CallState::Running {
-            jobs::complete(&mut tx, &root).await?;
-        } else if root.quote.meter == MeterSpec::IMAGES && root.state == CallState::Settled {
-            sqlx::query(
-                "UPDATE image_jobs SET state='deleted',output=NULL
-                WHERE call_id=$1 AND state='completed' AND retain_until<=clock_timestamp()",
-            )
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        } else if root.state == CallState::Review {
-            let due: bool = sqlx::query_scalar(
-                "SELECT active AND release_by<=clock_timestamp() FROM holds WHERE id=$1",
-            )
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
-            if due {
-                root.finalize_funds(&mut tx, None).await?;
-                sqlx::query(
-                    "INSERT INTO notices(owner_id,call_id,kind) VALUES($1,$2,'hold_expired')",
-                )
-                .bind(root.user.get())
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-                sqlx::query(
-                    "UPDATE work SET status='review' WHERE action_kind='review' AND business_id=$1",
-                )
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-            }
-        } else if root.expired
-            && let Some(proof) = root.state.expiry_proof()
-        {
-            apply(
-                &mut tx,
-                &root,
-                Finish {
-                    lease: root.lease,
-                    proof,
-                    cause: "lease_expired",
-                },
-                FinishSource::Attempt,
-            )
-            .await?;
-        }
-        tx.commit().await?;
         Ok(())
     }
 }

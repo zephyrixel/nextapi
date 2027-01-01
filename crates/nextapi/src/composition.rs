@@ -1,7 +1,7 @@
 #[cfg(feature = "fixtures")]
 use crate::adapters;
 use crate::{
-    config::Config, http, integrations, invoke, lifecycle, media, moderation, operations, routing,
+    config::Config, http, integrations, invoke, lifecycle, moderation, operations, routing,
 };
 use axum::extract::FromRef;
 use std::sync::Arc;
@@ -251,6 +251,7 @@ fn group_policy(services: &Services) -> axum::Router<Services> {
     let routes = services.0.model_routes.clone();
     let platform_routes = routes.clone();
     let store = services.0.routing_admin.clone();
+    let read = services.0.routing.clone();
     api::http::control::routing::routes(
         services.0.session.clone(),
         move |name| platform_routes.supports_platform(name),
@@ -262,6 +263,15 @@ fn group_policy(services: &Services) -> axum::Router<Services> {
                     .publish_routes(&actor, write, group, revision, policy)
                     .await?;
                 Ok(())
+            }
+        },
+        move |group| {
+            let read = read.clone();
+            async move {
+                let group = group
+                    .try_into()
+                    .map_err(|_| application::write::Failure::Missing)?;
+                Ok(read.group_policy(group).await?)
             }
         },
     )
@@ -492,8 +502,8 @@ pub(crate) fn application(
         simulator,
     }));
     let external = integrations.map(|config| lifecycle::External {
-        media: media::Runtime {
-            config: config.clone(),
+        media: runtime::media::Runtime {
+            config: config.upstream.clone(),
             jobs: FromRef::from_ref(&services),
             routes: FromRef::from_ref(&services),
             downloads,

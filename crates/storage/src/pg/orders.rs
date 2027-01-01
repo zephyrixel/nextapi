@@ -30,17 +30,20 @@ pub struct PgOrders {
     pub(super) ordinary: PgPool,
 }
 
-impl OrderWriter for PgOrders {
-    type Operation = Operation;
-    type Error = Error;
+impl PgOrders {
     /// Resolve replays before entering the payment-method lock shared with publish_product.
-    async fn place(
+    pub async fn place(
         &self,
-        operation: Operation,
+        write: application::write::WriteMeta,
         place: Place<'_>,
         offers: Offers,
     ) -> Result<Placed> {
-        let cmd = operation.command(place.buyer.get(), place.authority_revision, "place", None);
+        let cmd = Operation::from(write).command(
+            place.buyer.get(),
+            place.authority_revision,
+            "place",
+            None,
+        );
         let mut w = command::begin(&self.ordinary, cmd).await?;
         if !w.fresh {
             return Ok(Placed::Existing(
@@ -109,6 +112,11 @@ impl OrderWriter for PgOrders {
             offer: selected.map(|(index, _)| index),
         })
     }
+}
+
+impl OrderWriter for PgOrders {
+    type Error = Error;
+
     /// Once this update commits, retries can only query the original transaction.
     async fn dispatch_wechat(&self, order: OrderId, session: &[u8]) -> Result<InstantUtc> {
         let expiry:Time=sqlx::query_scalar("UPDATE external_checkouts e SET prepay_dispatched_at=clock_timestamp()
@@ -227,7 +235,7 @@ impl PaymentWriter for PgPayments {
         if paid {
             return Ok(None);
         }
-        let checkout: payments::Checkout =
+        let checkout: checkout::Checkout =
             sqlx::query_as("SELECT * FROM external_checkouts WHERE order_id=$1")
                 .bind(order.get())
                 .fetch_one(&self.ordinary)

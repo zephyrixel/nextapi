@@ -69,30 +69,20 @@ pub async fn set(
     Json(body): Json<DispatchView>,
 ) -> Result<StatusCode> {
     let cmd = command(&actor, &headers, "dispatch", Some(group), &body)?;
-    const CAUSES: [&str; 8] = [
-        "no_candidate",
-        "model_permission",
-        "authorization",
-        "upstream_limit",
-        "deadline",
-        "unavailable",
-        "connect",
-        "open",
-    ];
     if !(0..=10000).contains(&body.min_margin_bps)
         || !(0..=10000 - body.min_margin_bps).contains(&body.buffer_bps)
-        || body.rules.len() > 8
+        || body.rules.len() > gateway::invoke::PUBLIC_CAUSES.len()
     {
         return Err(ErrorCode::InvalidInput);
     }
     let mut causes = std::collections::BTreeSet::new();
     for rule in &body.rules {
-        if !CAUSES.contains(&rule.cause.as_str())
-            || !causes.insert(rule.cause.as_str())
-            || ![422, 429, 502, 503, 504].contains(&rule.public_status)
-            || rule.retry_seconds.is_some_and(|seconds| {
-                !(1..=3600).contains(&seconds) || ![429, 503].contains(&rule.public_status)
-            })
+        if !causes.insert(rule.cause.as_str())
+            || !gateway::invoke::valid_public_rule(
+                &rule.cause,
+                rule.public_status,
+                rule.retry_seconds,
+            )
         {
             return Err(ErrorCode::InvalidInput);
         }

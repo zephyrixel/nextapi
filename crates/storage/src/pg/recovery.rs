@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    finish::{Root, apply},
+    *,
+};
+use ::ledger::MeterSpec;
+use gateway::{
+    CallState, FinishSource,
+    chat::{Finish, Proof},
+};
 use sqlx::postgres::PgListener;
 use std::time::Duration;
 
@@ -71,5 +79,153 @@ impl PgRecovery {
         )
         .fetch_one(&self.recovery)
         .await?)
+    }
+}
+
+#[derive(Clone)]
+pub struct PgReview {
+    pub(super) ordinary: PgPool,
+}
+
+impl PgReview {
+    pub async fn resolve(
+        &self,
+        cmd: Command,
+        mut proof: Proof,
+        evidence: String,
+    ) -> Result<Option<i64>> {
+        let mut w = super::command::begin_admin(&self.ordinary, cmd).await?;
+        // Check replays as well as new decisions. begin_admin holds the actor
+        // revision and checks the write action until commit.
+        sqlx::query("SELECT 1 WHERE review_in_scope($1,$2,$3)")
+            .bind(w.command.actor)
+            .bind(w.command.revision)
+            .bind(w.id)
+            .fetch_one(&mut *w.tx)
+            .await?;
+        let mut released = None;
+        if w.fresh {
+            let root = Root::lock(&mut w.tx, w.id).await?;
+            if root.state == CallState::Review
+                && let Proof::Complete(ref mut units) = proof
+            {
+                let (confirmed, input, tier, cached) = sqlx::query_as::<_,(Option<i64>, Option<i64>, Option<String>, Option<i64>)>(
+                    "SELECT confirmed_units,confirmed_input,confirmed_tier,confirmed_cached_input FROM review_details WHERE call_id=$1",
+                )
+                .bind(w.id)
+                .fetch_one(&mut *w.tx)
+                .await?;
+                // Only the original attempt can attest discounts.
+                units.cached_input = cached
+                    .map(u32::try_from)
+                    .transpose()
+                    .map_err(|_| Error::Invalid)?;
+                units.tier = tier
+                    .map(|value| value.parse().map_err(|_| Error::Invalid))
+                    .transpose()?;
+                if let Some(n) = input {
+                    let n = u32::try_from(n).map_err(|_| Error::Invalid)?;
+                    if units.input.is_some_and(|given| given != n) {
+                        return Err(Error::Conflict);
+                    }
+                    units.input = Some(n);
+                }
+                if confirmed.is_some_and(|n| i64::from(units.total) < n)
+                    || (root.needs_input_units() && units.input.is_none())
+                {
+                    return Err(Error::Conflict);
+                }
+            }
+            let cmd = Finish {
+                lease: root.lease,
+                proof,
+                cause: "verified",
+            };
+            let decision = apply(&mut w.tx, &root, cmd, FinishSource::Manual)
+                .await?
+                .ok_or(Error::Conflict)?;
+            if root.meter() == MeterSpec::IMAGES {
+                sqlx::query(
+                    "UPDATE image_jobs SET state='failed' WHERE call_id=$1 AND state='review'",
+                )
+                .bind(w.id)
+                .execute(&mut *w.tx)
+                .await?;
+            }
+            released = Some(root.lease.account.get());
+            sqlx::query("UPDATE reviews SET reviewer=$2,evidence=$3,decision=$4,resolved_at=now() WHERE call_id=$1 AND resolved_at IS NULL RETURNING call_id")
+                .bind(w.id).bind(w.command.actor).bind(evidence).bind(decision.as_str()).fetch_one(&mut *w.tx).await?;
+            sqlx::query("DELETE FROM work WHERE action_kind='review' AND business_id=$1")
+                .bind(w.id)
+                .execute(&mut *w.tx)
+                .await?;
+        }
+        w.commit().await?;
+        Ok(released)
+    }
+}
+
+#[derive(Clone)]
+pub struct PgRecovery {
+    pub(super) recovery: PgPool,
+}
+
+impl PgRecovery {
+    /// Recheck after taking the root lock. Expiry never proves non-acceptance.
+    pub async fn recover(&self, id: i64) -> Result<()> {
+        let mut tx = self.recovery.begin().await?;
+        let root = Root::lock(&mut tx, id).await?;
+        if root.meter() == MeterSpec::IMAGES && root.state == CallState::Running {
+            if let Some(cmd) = jobs::expire(&mut tx, root.lease).await? {
+                apply(&mut tx, &root, cmd, FinishSource::Attempt).await?;
+            }
+        } else if root.meter() == MeterSpec::IMAGES && root.state == CallState::Settled {
+            sqlx::query(
+                "UPDATE image_jobs SET state='deleted',output=NULL
+                WHERE call_id=$1 AND state='completed' AND retain_until<=clock_timestamp()",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        } else if root.state == CallState::Review {
+            let due: bool = sqlx::query_scalar(
+                "SELECT active AND release_by<=clock_timestamp() FROM holds WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if due {
+                root.finalize_funds(&mut tx, None).await?;
+                sqlx::query(
+                    "INSERT INTO notices(owner_id,call_id,kind) VALUES($1,$2,'hold_expired')",
+                )
+                .bind(root.user.get())
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "UPDATE work SET status='review' WHERE action_kind='review' AND business_id=$1",
+                )
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            }
+        } else if root.expired
+            && let Some(proof) = root.state.expiry_proof()
+        {
+            apply(
+                &mut tx,
+                &root,
+                Finish {
+                    lease: root.lease,
+                    proof,
+                    cause: "lease_expired",
+                },
+                FinishSource::Attempt,
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 }

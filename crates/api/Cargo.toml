@@ -8,6 +8,7 @@ publish.workspace = true
 access.workspace = true
 application.workspace = true
 axum.workspace = true
+commerce.workspace = true
 inference.workspace = true
 tokio-stream.workspace = true
 pool.workspace = true

@@ -25,7 +25,6 @@ pub trait Catalog: Send + Sync {
     type Error;
     fn model(&self) -> &str;
     fn candidates(&self) -> &[AccountId];
-    fn provider(&self, account: AccountId) -> Option<&str>;
     fn pin(&mut self, account: AccountId, generation: i64) -> Result<(), Self::Error>;
     fn into_plan(
         self,
@@ -70,7 +69,7 @@ pub trait Planner: Send + Sync {
         catalog: &mut Self::Catalog,
         operation: &str,
         dedicated: bool,
-    ) -> Result<Vec<Self::Route>, Self::Error>;
+    ) -> Result<pool::selection::RankedRoutes<Self::Route>, Self::Error>;
     fn personalize(
         &self,
         catalog: &mut Self::Catalog,
@@ -108,22 +107,10 @@ impl<T> Targets<T> {
 
 pub(super) struct Selected<C, R> {
     pub(super) catalog: C,
-    routes: Vec<R>,
-    first: usize,
+    routes: pool::selection::RankedRoutes<R>,
+    first: AccountId,
     object: Option<Binding>,
     history: Option<CallId>,
-}
-
-fn route_index(
-    catalog: &impl Catalog,
-    routes: &[impl Route],
-    account: AccountId,
-) -> Result<usize, Rejection> {
-    let provider = catalog.provider(account);
-    routes
-        .iter()
-        .position(|r| r.accepts(provider))
-        .ok_or(Rejection::Unsatisfied)
 }
 
 impl Invoke {
@@ -192,11 +179,10 @@ impl Invoke {
             catalog.pin(binding.account, binding.generation)?;
         }
         let first = *catalog.candidates().first().ok_or(Rejection::Unsatisfied)?;
-        let index = route_index(&catalog, &routes, first)?;
         Ok(Selected {
             catalog,
             routes,
-            first: index,
+            first,
             object,
             history,
         })
@@ -208,7 +194,11 @@ impl Invoke {
         selected: &Selected<P::Catalog, P::Route>,
     ) -> Result<(), P::Error> {
         let model = selected.catalog.model();
-        let upstream = selected.routes[selected.first].model(model);
+        let upstream = selected
+            .routes
+            .for_account(selected.first)
+            .ok_or(Rejection::Unsatisfied)?
+            .model(model);
         if selected
             .object
             .as_ref()
@@ -240,9 +230,12 @@ impl Invoke {
         self,
         request: &mut P,
     ) -> Result<(Plan, P::Route), P::Error> {
-        let mut selected = self.candidates(request).await?;
+        let selected = self.candidates(request).await?;
         self.restore(request, &selected).await?;
-        let route = selected.routes.swap_remove(selected.first);
+        let route = selected
+            .routes
+            .take_for_account(selected.first)
+            .ok_or(Rejection::Unsatisfied)?;
         let plan = selected
             .catalog
             .into_plan(self.invocation, false, route.limit(), None)?;
@@ -260,15 +253,18 @@ pub(super) fn prepare<P: Planner>(
         first,
         ..
     } = selected;
-    if routes.len() == 1 {
-        let (target, bound) = request.prepare(catalog, &routes[*first])?;
+    if routes.has_single_route() {
+        let (target, bound) = request.prepare(
+            catalog,
+            routes.for_account(*first).ok_or(Rejection::Unsatisfied)?,
+        )?;
         return Ok((Targets::Single(target), bound));
     }
     // Freeze every eligible request before reserving the largest applicable bound.
     let mut entries = BTreeMap::new();
     let mut limit = 0;
     for &account in catalog.candidates() {
-        let route = &routes[route_index(catalog, routes, account)?];
+        let route = routes.for_account(account).ok_or(Rejection::Unsatisfied)?;
         let (target, bound) = request.prepare(catalog, route)?;
         entries.insert(account, target);
         limit = limit.max(bound);

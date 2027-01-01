@@ -343,3 +343,24 @@ pub fn quote(terms: &Terms, at: InstantUtc) -> Result<Quote, PricingError> {
         terms_fingerprint,
     })
 }
+
+/// For an overnight weekday period, the late segment belongs to its start day.
+pub fn tariff_period_applies(start: i32, end: i32, weekdays: bool, minute: i32, day: i32) -> bool {
+    let overnight = start > end;
+    let continuation = overnight && minute < end;
+    let day = if continuation { (day + 5) % 7 + 1 } else { day };
+    (!weekdays || day < 6) && (continuation || (minute >= start && (overnight || minute < end)))
+}
+
+#[cfg(test)]
+mod tariff_period_tests {
+    use super::tariff_period_applies;
+
+    #[test]
+    fn overnight_weekdays_apply_through_saturday_morning() {
+        assert!(tariff_period_applies(1380, 60, true, 59, 6));
+        assert!(!tariff_period_applies(1380, 60, true, 60, 6));
+        assert!(!tariff_period_applies(1380, 60, true, 0, 1));
+        assert!(tariff_period_applies(1380, 60, true, 1380, 1));
+    }
+}

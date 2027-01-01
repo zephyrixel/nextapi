@@ -118,8 +118,12 @@ async fn payment_and_refund_replay() -> TestResult {
     let buy = || {
         PlaceOrder::execute(
             &orders,
-            operation("order", 1),
             place,
+            async |offers| {
+                orders
+                    .place(operation("order", 1).into(), place, offers)
+                    .await
+            },
             Some(&rails),
             |_, _| Some(vec![1]),
         )

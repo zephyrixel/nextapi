@@ -145,3 +145,29 @@ pub enum Placed {
     },
     Existing(OrderId),
 }
+
+pub fn valid_product_edit(title: &str, principal: i64, bonus: i64) -> bool {
+    !title.trim().is_empty()
+        && title.len() <= 96
+        && !title.chars().any(char::is_control)
+        && (0..=principal).contains(&bonus)
+}
+
+pub fn tier_tender(
+    principal: i64,
+    currency: &str,
+    rate: i64,
+    fee: i32,
+    timeout: i32,
+) -> Option<i64> {
+    if !(1..=999_999_999_999).contains(&principal)
+        || !(1..=1_000_000_000).contains(&rate)
+        || (currency == "USD" && rate != 1_000_000)
+        || !(0..=10_000).contains(&fee)
+        || !(1..=1440).contains(&timeout)
+    {
+        return None;
+    }
+    let numerator = i128::from(principal) * i128::from(rate) * i128::from(10_000 + fee);
+    i64::try_from((numerator + 9_999_999_999) / 10_000_000_000).ok()
+}

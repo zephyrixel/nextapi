@@ -1,5 +1,6 @@
 use super::*;
 use core_types::{AccountId, GroupId};
+use pool::resources::ImportDecision;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -125,7 +126,10 @@ impl PgGovernance {
         }
         for a in &batch.accounts {
             let status = account_diff(&mut tx, a).await?;
-            changes.insert(format!("{}/{}", a.source, a.external_id), status);
+            changes.insert(
+                format!("{}/{}", a.source, a.external_id),
+                status.label().into(),
+            );
         }
         let preview: i64 = sqlx::query_scalar(
             "INSERT INTO transfer_previews(actor,fingerprint) VALUES($1,$2) RETURNING id",
@@ -167,18 +171,36 @@ impl PgGovernance {
     }
 }
 
-async fn account_diff(tx: &mut Tx<'_>, a: &ImportAccount) -> Result<String> {
-    Ok(sqlx::query_scalar("SELECT coalesce((
-        SELECT CASE WHEN name=$3 AND platform=$4 AND capacity=$5 AND cost_multiplier=$6::text::numeric
-            AND proxy IS NOT DISTINCT FROM $7 AND groups @> $8::text[] AND groups <@ $8 THEN 'unchanged' ELSE 'conflict' END
-        FROM resource_inventory WHERE source=$1 AND external_id=$2),
-        CASE WHEN EXISTS(SELECT FROM accounts WHERE name=$3) THEN 'conflict'
-        WHEN EXISTS(SELECT FROM unnest($8::text[]) wanted
-            LEFT JOIN groups g ON g.id=wanted::bigint
-            WHERE g.id IS NULL OR NOT(g.composite OR channel_accepts(g.id,$4))) THEN 'invalid_group'
-        ELSE 'create_disabled' END)")
-        .bind(&a.source).bind(&a.external_id).bind(&a.name).bind(&a.platform).bind(a.capacity)
-        .bind(&a.cost_multiplier).bind(&a.proxy).bind(&a.groups).fetch_one(&mut **tx).await?)
+async fn account_diff(tx: &mut Tx<'_>, a: &ImportAccount) -> Result<ImportDecision> {
+    let (existing_matches, name_taken, bad_group) = sqlx::query_as(
+        "WITH existing AS (
+           SELECT name=$3 AND platform=$4 AND capacity=$5 AND cost_multiplier=$6::text::numeric
+              AND proxy IS NOT DISTINCT FROM $7 AND groups @> $8::text[] AND groups <@ $8 AS matches
+           FROM resource_inventory WHERE source=$1 AND external_id=$2
+         ), facts AS (
+           SELECT (SELECT matches FROM existing) matches,
+             EXISTS(SELECT FROM accounts WHERE name=$3) taken
+         )
+         SELECT matches,taken,CASE WHEN matches IS NULL AND NOT taken THEN EXISTS(
+           SELECT FROM unnest($8::text[]) wanted LEFT JOIN groups g ON g.id=wanted::bigint
+           WHERE g.id IS NULL OR NOT(g.composite OR channel_accepts(g.id,$4))
+         ) ELSE false END FROM facts",
+    )
+    .bind(&a.source)
+    .bind(&a.external_id)
+    .bind(&a.name)
+    .bind(&a.platform)
+    .bind(a.capacity)
+    .bind(&a.cost_multiplier)
+    .bind(&a.proxy)
+    .bind(&a.groups)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(ImportDecision::decide(
+        existing_matches,
+        name_taken,
+        bad_group,
+    ))
 }
 
 async fn link(tx: &mut Tx<'_>, account: i64, groups: &[i64]) -> Result<()> {
@@ -251,9 +273,9 @@ impl PgGovernance {
                     .bind(p.name).bind(p.transport).bind(p.fallback).bind(p.expires_at).fetch_optional(&mut *w.tx).await?.ok_or(Error::Conflict)?;
             }
             for a in batch.accounts {
-                match account_diff(&mut w.tx, &a).await?.as_str() {
-                    "unchanged" => continue,
-                    "create_disabled" => {}
+                match account_diff(&mut w.tx, &a).await? {
+                    ImportDecision::Unchanged => continue,
+                    ImportDecision::CreateDisabled => {}
                     _ => return Err(Error::Conflict),
                 }
                 let groups = a
