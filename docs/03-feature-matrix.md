@@ -1,8 +1,8 @@
 # 03 · Sub2API → NextAPI 功能矩阵
 
-[调研报告](01-research.md) · [完全重构计划](02-rebuild-plan.md)
+[调研报告](01-research.md) · [功能归属](05-implementation/coverage.md)
 
-这份清单以 v0.2.33 的用户操作、管理动作、推理契约和后台能力为单位，决定 NextAPI 的目标范围。**保留**表示保持可观察的业务行为，可重写全部实现。**简化**表示保留用途，改变入口、配置或执行方式，理由列说明差异。**删除**表示新系统不提供该行为，旧权益或历史数据需先按 02 交接。所有取舍均为设计建议，尚未执行下线。
+这份清单以 v0.2.33 的用户操作、管理动作、推理契约和后台能力为单位，决定 NextAPI 的目标范围。**保留**表示保持可观察的业务行为，可重写全部实现。**简化**表示保留用途，改变入口、配置或执行方式，理由列说明差异。**删除**表示新系统不提供该行为，旧权益或历史数据需先按[迁移约定](05-implementation/migration.md)交接。所有取舍均为设计建议，尚未执行下线。
 
 同一资源的等价增删改查、同义路径或不同回调步骤可共用一项。涉及收费、授权、破坏性操作或不同去留的动作拆开列。矩阵不把每种字段组合、每个模型名和每个测试分支重复算成功能。
 
@@ -238,7 +238,7 @@
 | N16 | 代理连通、质量、统计、关联账号、自动选择 | 保留 | 选择依据有时效，资源范围不能扩大 | A537-540 service/custom_admin_key_proxy_selection.go |
 | N17 | 代理到期、受控回退和恢复原代理 | 简化 | 只在批准的候选间切换，不允许失败后无授权直连 | A408 service/proxy_expiry_service.go、proxy_fallback.go |
 | N18 | 账号级请求头覆盖和变量 | 简化 | 明确允许的字段和来源，禁止覆盖认证与路由边界 | service/account_header_override.go、account_header_override_vars.go |
-| N19 | TLS 指纹模板增删改查、模拟客户端身份 | 保留 | [P2 客户端适配](06-gap-plan.md#客户端适配)。部署方在受限配置中管理命名 TLS 模板，按提供方选择套件、密钥交换组、版本和 ALPN。保持证书、域名与出口校验，模板或指定代理不可用时不回退 | A765-769 pkg/tlsfingerprint |
+| N19 | TLS 指纹模板增删改查、模拟客户端身份 | 保留 | [客户端适配](08-client-adaptation.md#ports)。部署方在受限配置中管理命名 TLS 模板，按提供方选择套件、密钥交换组、版本和 ALPN。保持证书、域名与出口校验，模板或指定代理不可用时不回退 | A765-769 pkg/tlsfingerprint |
 | N20 | 平台与账号暂停阈值、窗口成本、RPM、过期自动停用 | 保留 | 形成可查询的不可调度原因及恢复条件 | service/account_scheduling_threshold_eval.go、account.go |
 | N21 | 认证失败、过载、限流、模型级封锁、健康熔断、代理流异常隔离 | 简化 | 归一为账号、模型、代理三个明确作用域，保留平台给出的恢复时间 | A592-599 service/ratelimit_service.go、openai_apikey_health_breaker.go |
 | N22 | 影子账号共享授权故障、独立额度冷却 | 保留 | 母账号身份失效会阻断子资源，独立额度不能因另一维度用尽而一并重置或停用 | service/shadow_routing.go |
@@ -263,7 +263,7 @@
 | R12 | 渠道模型映射、可用模型限制、价格查询与模型同步 | 保留 | 映射与可售范围在同一预览中展示 | A794-795 service/channel_service.go |
 | R13 | Messages 分派、默认映射、OAuth 限制、隐私要求、媒体与实时开关 | 简化 | 统一组级能力条件和模型映射，不重复维护入口判断 | backend/ent/schema/group.go、service/openai_messages_dispatch.go |
 | R14 | 客户端版本上下限、版本同步、兼容能力名单 | 简化 | 支持明确协议版本协商及弃用提醒，去掉依赖客户端内部特征的分支 | handler/dto/settings.go、service/claude_code_version_sync_service.go |
-| R15 | 客户端指纹统一、身份伪装、特定客户端签名和隐式日期改写 | 保留 | [P2 客户端适配](06-gap-plan.md#客户端适配)。普通应用可由部署方为授权推理和计数启用客户端身份，换号重新绑定。HTTP 消息签名与 Claude 日期规范化分别启用，保留原年月日，遵守 Q26 | handler/dto/settings.go、pkg/anthropicfp |
+| R15 | 客户端指纹统一、身份伪装、特定客户端签名和隐式日期改写 | 保留 | [客户端适配](08-client-adaptation.md#ports)。普通应用可由部署方为授权推理和计数启用客户端身份，换号重新绑定。HTTP 消息签名与 Claude 日期规范化分别启用，保留原年月日，遵守 Q26 | handler/dto/settings.go、pkg/anthropicfp |
 | R16 | 组、模型、账号候选快照与变更事件、重建及受控回源 | 保留 | 减少全表扫描，快照过期不能越权 | service/scheduler_snapshot_service.go、repository/scheduler_outbox_repo.go |
 | R17 | 粘性、上一响应、调用历史、父子账号亲和、跨端点续接 | 保留 | 把不可换号的归属和可让位的偏好分开 | service/openai_guardian_affinity.go、openai_previous_response_id.go |
 | R18 | 多层选号、高级打分、加权粘性、低成本与订阅优先 | 简化 | 单个可解释策略，先过滤再按优先级、负载和健康排序。仅保留回放证明确有收益的权重 | service/openai_account_scheduler.go、gateway_scheduling.go |

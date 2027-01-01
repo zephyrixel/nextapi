@@ -1,1 +1,0 @@
-{"stalled_replica_db": true, "holder_live": true, "readiness": [200, 503], "upstream_closed": true, "review_s": 29.973, "exercise_s": 30.171, "calls": 2, "settlements": 2, "windows": [18, 18], "booked": 64, "held": 0, "slots": 0}

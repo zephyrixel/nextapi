@@ -1,6 +1,6 @@
 # 07 · 集成配置与本地核验
 
-[优先级与范围](06-gap-plan.md) · [客户端适配](08-client-adaptation.md#ports) · [扩展平台与搜索](08-client-adaptation.md#p2-a-config) · [回环实验](../tools/m1/integrations.py) · [HTTP 路由](../crates/nextapi/src/http/mod.rs)
+[功能范围](03-feature-matrix.md) · [客户端适配](08-client-adaptation.md#ports) · [扩展平台与搜索](08-client-adaptation.md#p2-a-config) · [回环实验](../tools/m1/integrations.py) · [HTTP 路由](../crates/nextapi/src/http/mod.rs)
 
 ## 启动边界
 

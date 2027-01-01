@@ -1,5 +1,5 @@
 use super::*;
-use core_types::AccountId;
+use core_types::{AccountId, CallId};
 
 const USAGE: Usage = Usage {
     total: 8,

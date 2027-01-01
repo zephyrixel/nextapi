@@ -1052,7 +1052,6 @@ dependencies = [
 name = "gateway"
 version = "0.1.0"
 dependencies = [
- "access",
  "core-types",
  "getset",
  "inference",
@@ -2233,7 +2232,6 @@ name = "pool"
 version = "0.1.0"
 dependencies = [
  "core-types",
- "inference",
 ]
 
 [[package]]

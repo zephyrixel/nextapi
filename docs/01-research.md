@@ -1,6 +1,6 @@
 # 01 · Sub2API v0.2.33 调研报告
 
-[完全重构计划](02-rebuild-plan.md) · [功能矩阵](03-feature-matrix.md)
+[技术设计](04-technical-design.md) · [功能矩阵](03-feature-matrix.md)
 
 [规模与基线](#scale) · [实际架构](#architecture) · [五条核心链路](#flows) · [问题清单](#risks)
 

@@ -9,7 +9,6 @@ getset.workspace = true
 thiserror.workspace = true
 core-types.workspace = true
 inference.workspace = true
-access.workspace = true
 pool.workspace = true
 ledger.workspace = true
 

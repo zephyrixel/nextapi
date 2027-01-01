@@ -1,14 +1,6 @@
-use core_types::AttemptId;
 pub use inference::CallOperation;
 use inference::MediaMeasurement;
-use ledger::{Meter, MeterSpec};
-
-/// Collected terminal evidence. Missing or contradictory usage is a review.
-#[non_exhaustive]
-pub struct Evidence {
-    pub attempt: AttemptId,
-    pub meter: Meter,
-}
+use ledger::MeterSpec;
 
 /// The only mapping from inference operations to accounting quantities.
 pub fn spec(operation: CallOperation) -> MeterSpec {

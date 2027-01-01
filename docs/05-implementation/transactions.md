@@ -1,6 +1,6 @@
 # 原子操作 · 准入、换号、结算与接管
 
-[总计划](README.md) · [数据库](database.md) · [gateway](crates/gateway.md) · [04 锁协议](../04-technical-design.md#slots)
+[重构计划](../15-refactor2-plan.md#sql) · [数据库迁移](../../crates/storage/migrations) · [gateway](../../crates/gateway/src) · [04 锁协议](../04-technical-design.md#slots)
 
 ## 事务边界
 
@@ -22,7 +22,7 @@ PostgreSQL 使用 READ COMMITTED。一次事务只完成一个本地决策，网
 
 ## B · 一次安全换号
 
-由 [gateway](crates/gateway.md) 证明明确未受理且仍可重放。按 A 的相同顺序锁原调用、版本、新旧容量并集及成员，检查输出未绑定、原尝试和代次、用户槽仍有效。仅扣除已确认可释放的旧尝试。保留原报价、原窗口、用户 RPM 和用户槽。
+由 [gateway](../../crates/gateway/src) 证明明确未受理且仍可重放。按 A 的相同顺序锁原调用、版本、新旧容量并集及成员，检查输出未绑定、原尝试和代次、用户槽仍有效。仅扣除已确认可释放的旧尝试。保留原报价、原窗口、用户 RPM 和用户槽。
 
 | 结果 | 提交内容 | 后续 |
 |---|---|---|
@@ -30,7 +30,7 @@ PostgreSQL 使用 READ COMMITTED。一次事务只完成一个本地决策，网
 | 仅可等待 | 结束旧尝试、记成本、释放旧账号，持久化“待下一尝试”和预期序号。新账号未获准，不写其 RPM | 事务外等待并续用户槽。唤醒仍以相同预期序号竞争，重复唤醒不能产生多个活动尝试 |
 | 不可继续 | 确认旧尝试与预留责任，终止新尝试申请 | 进入 C。提交结果不明先重读调用与尝试。不能由活动记录重建许可 |
 
-旧账号释放后若用户槽到期、补占失败或客户离开，停止换号。普通等待和换号等待共享原总预算。Redis 只登记与通知，见 [storage](crates/storage.md)。
+旧账号释放后若用户槽到期、补占失败或客户离开，停止换号。普通等待和换号等待共享原总预算。Redis 只登记与通知，见 [storage](../../crates/storage/src/redis.rs)。
 
 ## 续期、归还与缩容
 

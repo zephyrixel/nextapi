@@ -1,6 +1,6 @@
 # 08 · 客户端适配与指纹行为对照
 
-[功能取舍](03-feature-matrix.md) · [协议边界](04-technical-design.md#compat) · [缺口计划](06-gap-plan.md) · [现有集成](07-integrations.md) · [接入契约](#ports) · [实施计划](09-client-adaptation-plan.md) · [回归判据](#checks)
+[功能取舍](03-feature-matrix.md) · [协议边界](04-technical-design.md#compat) · [现有集成](07-integrations.md) · [接入契约](#ports) · [回归判据](#checks)
 
 ## 1. 结论与证据范围
 
@@ -222,7 +222,7 @@ C 的 `upstream.claude.session-date-pin-days` 在纯内存模式缺省 7 天，�
 | 落点 | 保证 |
 |---|---|
 | [HTTP 边界](../crates/nextapi/src/http/boundary.rs) 与 [Intent](../crates/providers/src/adaptation/intent.rs) | 单值拒绝重复，能力列表按特性解析，忽略 Connection 点名的扩展头。只接收版本、有限能力集合、会话摘要和传输信息。UA、来源声明、代理与认证不由此决定 |
-| [路由](../crates/nextapi/src/http/inference/routing.rs)、[连接器](../crates/providers/src/connector.rs) | 先恢复有归属的历史，再按目标协议与冻结的模型策略规划。组合池的每个候选都须能表达原输入。预算与模型在认领前确定 |
+| [路由](../crates/nextapi/src/routing.rs)、[连接器](../crates/providers/src/connector.rs) | 先恢复有归属的历史，再按目标协议与冻结的模型策略规划。组合池的每个候选都须能表达原输入。预算与模型在认领前确定 |
 | [规划与绑定](../crates/providers/src/adaptation/mod.rs) | `ClientAdaptation` 由 `Protocol` 静态实现。`plan` 从 RequestFacts 和 EffectivePolicy 得出 AdaptationPlan，`bind` 以本次 AttemptFacts 和冻结的正文生成 AttemptProfile。纯决策不接收授权材料或目的地址 |
 | [凭据检查](../crates/nextapi/src/integrations.rs) 与 [中继](../crates/nextapi/src/invoke/relay.rs) | 认领后重验授权，以用户、授权及修订、组、路由及修订、选中账号、授权根账号、代次和提供方派生隔离域。构造一次性出站请求，检查取消和期限后标记已发。绑定失败为未发送 |
 | [计数](../crates/nextapi/src/http/inference/models.rs) | 与生成共用策略、历史与字段转换。远端计数从自己的已验证上下文绑定。本地估算使用准备后的计数正文并标记 estimated。计数不创建生成预扣 |
@@ -317,7 +317,7 @@ C 的 `upstream.claude.session-date-pin-days` 在纯内存模式缺省 7 天，�
 1. A01、A04、A05、A09 由 [旧配置回归](../tools/m1/inference.py) 与 wire 测试核对四类文本协议、计数、并行结果及流终态。
 2. A02、A03、A07、A08 由 [策略测试](../crates/providers/src/adaptation/tests.rs)、[字段转换](../crates/wire/src/adaptation.rs) 和 [生产二进制回归](../tools/m1/adaptation.py) 核对配置、声明、日期、签名与不支持的组合。
 3. A06、A10–A12 结合上述回环脚本、[历史归属与过期](../tools/m1/continuity.py)、[TLS 代理握手](../crates/providers/src/transport/tests.rs) 与 [重放条件](../crates/gateway/src/chat.rs) 核对归属、换号、撤销、流中断、连接和释放。配置为启动快照，滚动替换时各进程沿用各自快照。
-4. [功能取舍](03-feature-matrix.md)、[协议承诺](04-technical-design.md#compat) 与[排程](06-gap-plan.md)同步记录 N19、R15 和 Q26。以上测试不使用生产凭据或参考仓库的运行实例。
+4. [功能取舍](03-feature-matrix.md)与[协议承诺](04-technical-design.md#compat)同步记录 N19、R15 和 Q26。以上测试不使用生产凭据或参考仓库的运行实例。
 
 按[集成复验步骤](07-integrations.md)安装依赖，设置 PG_BIN 和 REDIS_BIN 后在仓库根目录运行。P2 检查内嵌页面，最后一次构建须启用 embed-web。回环样本创建临时数据库与服务，签名和授权材料在运行时生成。
 
@@ -339,7 +339,7 @@ done
 
 ### 8.1 配置与授权边界
 
-先按[启动边界](07-integrations.md#启动边界)配置生产集成文件，数据库迁移到 0076。以下按[24 项复验清单](06-gap-plan.md#p2-a)接入，每种模式使用独立的 `oauth` 条目。下文 `{provider}` 指条目名，`platform` 指平台，`{group}` 指分组编号。
+先按[启动边界](07-integrations.md#启动边界)配置生产集成文件，使用与当前二进制匹配的数据库迁移。以下按[扩展供应商](05-implementation/m5/p2.md#扩展供应商)和[协议与搜索](05-implementation/m5/p2.md#协议与搜索)接入，每种模式使用独立的 `oauth` 条目。下文 `{provider}` 指条目名，`platform` 指平台，`{group}` 指分组编号。
 
 1. **登记模型。** 在条目的 `models` 中以公开别名为键，指定 `upstream` 和正整数 `context_tokens`。同一平台的不同条目不能复用一个别名。显式 `operations` 是该别名允许的全部操作，不能为空。普通文本默认使用平台支持的 `chat`、`responses`、`messages`。OpenCode 和 Antigravity 的默认选择见下表。搜索、缓存、交互、Gemini 原生生成和媒体都需显式开启，Antigravity 的模型族默认值除外。
 2. **创建分组与账号。** 管理员依次 POST 到 `/api/v2/admin/groups` 和 `/api/v2/admin/accounts`，分组指定 `platform`、`models`、`member_ids` 和 `mixed`，账号通过 `group_ids` 加入组。账号平台须与实际承载该别名的平台一致。按下述授权方式绑定，探测通过后才能参与调度。
@@ -412,4 +412,4 @@ done
 
 Grok 媒体须同时满足模型操作、价格和账号 `media` 开关，仍受统一 120 秒调用期限约束。管理员 GET `/api/v2/admin/accounts/{id}/grok` 查看本地策略和用量，PUT 同一路径携带 `Idempotency-Key` 全量写入。`free_calls` 为空时不设本地上限，零表示没有可用次数。`team` 读取时仅返回是否配置，写回时提供实际团队标识。运行中和待核对的尝试占用名额，拒绝后释放。成功次数归属已确认的执行账号，含图片和人工核定的尝试。`reset=true` 重新开始本地统计。`quota_url` 观察远端窗口，两者独立。
 
-以上为代码和配置契约。合并前仍需按平台执行有权模型、拒绝、授权撤销、断流、并发与计量核对，验收记录回填到[逐项清单](06-gap-plan.md#p2-a)。
+以上为代码和配置契约。合并前仍需按平台执行有权模型、拒绝、授权撤销、断流、并发与计量核对，验收记录回填到[逐项清单](05-implementation/m5/p2.md)。

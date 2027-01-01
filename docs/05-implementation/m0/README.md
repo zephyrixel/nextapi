@@ -26,36 +26,7 @@ python3 tools/m0/licenses.py
 
 [依赖清单](licenses.tsv) 按生态、包名、版本冻结 Cargo 元数据及 Bun 锁文件，包括测试和其他平台包。日常核对本地包清单，对未安装平台核对冻结记录。更新锁后用 `python3 tools/m0/licenses.py --refresh`，新增未安装平台包从 npm 读取版本元数据。清单是许可声明核对，不能替代随包法律文本。MIT、BSD、ISC、Zlib 等保留版权和许可声明，Apache-2.0 随附许可与适用 NOTICE，复合 AND 逐项满足，OR 记录所选条款。MPL-2.0 修改文件按文件履行源码义务。Unicode、CC-BY、CDLA、Python、BlueOak 和 BSL 按对应文本保留署名、声明及适用变更说明。测试工具、对照组件、PostgreSQL、Redis 和旧版均不作为 NextAPI 二进制分发。发版仍须针对实际嵌入内容复核 NOTICE 和来源。
 
-## 0B · 数据与工具链
-
-| 字段族 | D0 物理类型 | 写入和公开边界 |
-|---|---|---|
-| 内部主体和事实号 | positive_id，以 bigint 为底 | 只收正数，按资源新类型区分，管理接口用十进制字符串 |
-| 币种 | currency_code，以 text 为底 | C 排序规则下三位大写 ASCII，站点另限开放范围 |
-| 量化金额 | ledger_amount，以 numeric(28,8) 为底 | 有符号，拒绝非有限值。绑定前按 10⁻⁸ 原子精确检查，SQL 类型转换可能舍入，禁止把原始文本直写。公开金额用字符串 |
-| 时点 | timestamptz | UTC 微秒，禁止静默截断，起含止不含，日历规则另记时区 |
-| 渠道金额 | 整数最小单位与币种 | DTO 独立标注 scale，不能直接当账本原子 |
-
-[首迁移](../../../crates/storage/migrations/0001_value_types.sql) 只固定跨层值域。必填、唯一性、索引与外键随 [D1 起的业务表](../database.md) 落地。临时表实验验证空库、幂等重跑、校验漂移、正负端点、非法币种、溢出及 206 个往返样本。独立测试只创建一次性集群，退出即清理。使用私有实验机，禁止接入已有实例。
-
-```sh
-cargo fmt --all -- --check
-cargo check --locked --workspace --all-targets
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
-PG_BIN="$(pg_config --bindir)" python3 tools/m0/postgres.py
-(cd web && bun run generate --check && bun run typecheck && bun run build && bun run test:ui)
-```
-
-仓库不绑定工具链版本。以下版本仅用于记录实验环境。本次实测 Rust 1.101.0、Cargo 1.101.0，工作区 resolver 3、默认特性和锁文件。禁止边检查直接解析 04 表，读取包含可选、开发、构建依赖的 Cargo 声明，检查 12 包、36 条边、两个适配器的传递可达性及领域外部依赖白名单。领域新依赖须复核公开类型。离线 OpenAPI 由唯一组合根导出，`cd web && bun run generate` 同步类型和端点，`--check` 比对差异。流实验只验证文本解帧、显式 CONNECT、证书信任、慢读背压和取消。完整网关、协议终态及生产出站策略仍在后续工作包。
-
-### 编译实验
-
-[20 条实际计时记录](compile.jsonl) 包括命令耗时与缓存情况。
-
-AMD EPYC 9D25 宿主，来宾 4 vCPU、约 8 GiB 内存，Linux x86_64。先 `cargo fetch --locked` 再执行 `python3 tools/m0/timing.py`。脚本将工作区复制进 target/m0/timing 下的新目录，独立构建缓存，离线、3 个编译作业、开发增量开启。每个场景按包内 check、全库 check、全库 test、nextapi build --timings 顺序计时。冷场景只有第一条命令从零开始，后续命令明确复用前一条缓存。四次独立改动逐步累积，记录每条命令的实际墙钟、fresh、重建目标数和重建内部目标。末项含编译与链接，不能当纯链接时间。Cargo HTML 留在 target/m0/timing，用于查关键路径。M1 复跑真实代码。
-
-## 0C · 旧版实验
+## 旧版短测
 
 冻结 [配置](../../../tools/m0/budget.json) 和 [逐轮记录](legacy.jsonl)，[逐组中位数](baseline.md) 由脚本导出。附加 p95 ≤ 1 ms 视为近零，绝对上界固定 1.1 ms，其他为旧版 1.10 倍。对 1 ms 以下的小量采用相同边界，避免计时噪声放大成比例回退。吞吐不降，拒绝和超时不升，单组失败不能用其他组抵消。未核平、越限、重复交付或双扣直接阻断。
 
@@ -80,12 +51,3 @@ python3 tools/m0/legacy.py --smoke target/m0/smoke.jsonl
 python3 tools/m0/legacy.py target/m0/replay.jsonl
 python3 tools/m0/report.py target/m0/replay.jsonl
 ```
-
-## 0C · 前端
-
-见[三入口构建和交互记录](frontend.md)。入口仅使用合成数据，用户输入不发送，操作不持久化。
-
-
-## 验证记录
-
-本次验证使用本地隔离环境。cargo fmt、check、clippy（全部目标且警告视为错误）、test 和真实 PostgreSQL 测试通过。Bun 冻结安装、OpenAPI 重生成比对、typecheck、build、共享组件测试、三构建 Chromium 路径和 axe 检查通过。核对 611 个第三方包版本，未把许可证声明等同于分发授权。36 个采样波次共 28,608 次全部交付并核平。单热账号 2000 并发时 Chat 与 SSE 的附加 p95 中位数分别约 21.29 和 22.05 秒，明显包含同机排队开销。通过核账不表示这些延迟可作为生产目标。

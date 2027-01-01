@@ -1,10 +1,10 @@
 # 04 · NextAPI 重构技术设计
 
-[调研基线](01-research.md) · [重构计划](02-rebuild-plan.md) · [功能矩阵](03-feature-matrix.md)
+[调研基线](01-research.md) · [第二轮实施计划](15-refactor2-plan.md) · [功能矩阵](03-feature-matrix.md)
 
 [决策](#decisions) · [crate](#crates) · [类型与状态](#states) · [时序](#sequence) · [调度与槽](#slots) · [协议范围](#compat) · [流](#streams) · [账本](#ledger) · [任务与收款](#jobs) · [API](#api) · [React](#react) · [部署](#runtime) · [迁移](#migration) · [验证](#tests)
 
-**定版范围**　一个 Rust 模块化单体，一个内嵌 Bun + React + TypeScript 静态站点的发布二进制，必需 PostgreSQL 和 Redis。可部署多个同构副本。没有 SQLite 单机模式、本地替代后端或第二套一致性语义。对象存储随大文件能力启用。本文规定目标行为和验收方法，未交付应用或宣称已通过生产负载验证。
+**定版范围**　一个 Rust 模块化单体，一个内嵌 Bun + React + TypeScript 静态站点的发布二进制，必需 PostgreSQL 和 Redis。可部署多个同构副本。没有 SQLite 单机模式、本地替代后端或第二套一致性语义。对象存储随大文件能力启用。本文保留设计依据和当前工作区依赖表。重构目标与实施顺序见[第二轮计划](15-refactor2-plan.md)。
 
 一个普通调用只认一个主体、一份客户报价、一个下游输出来源和一份最终客户账。允许有多个尝试，每次单记上游成本。实时轮次、批量条目和分次退款有各自的业务编号。凡外部结果未知，保留责任记录，先核对再决定下一步。
 
@@ -21,13 +21,13 @@
 | 方案 | 收益 | 代价及适用边界 |
 |---|---|---|
 | 少量分层 crate，领域放 Rust 模块 | 文件与公开接口少，移动类型容易。小团队可以用模块可见性约束 | 调度、权益与支付同属一个领域包时，跨域引用主要靠评审。协议变更容易波及整个应用的编译与测试 |
-| 02 初稿十个 crate，`wire` 同时持有语义和编解码 | 已分开访问、调度、账本、交易与存储。由 `gateway` 定义出站端口很直接 | 调度为使用能力类型而依赖全部编解码，连接器为实现端口而依赖整个网关及其访问与账务依赖。可以用模块隔开 API，但编译边仍存在 |
+| 初稿十个 crate，`wire` 同时持有语义和编解码 | 已分开访问、调度、账本、交易与存储。由 `gateway` 定义出站端口很直接 | 调度为使用能力类型而依赖全部编解码，连接器为实现端口而依赖整个网关及其访问与账务依赖。可以用模块隔开 API，但编译边仍存在 |
 | 十一个 crate，抽出 `inference`，模型和支付同在 `providers` | 调度、编解码、连接器与网关共享操作语义。协议转换可离线测，两类适配器共用网络实现 | 模型单测也要编译 `commerce → ledger`，支付改动会使模型所在包失效。模块私有性可隐藏内部实现，但 Cargo 无法只对其中一个模块禁用包的直接依赖 |
 | 保持十一包，把支付实现移入 `nextapi` | 模型侧可去掉交易依赖，少维护一个包。仅有仿真渠道时成本低 | 支付适配器与全部领域、SQL 和 HTTP 入口一起编译，可绕过端口直连存储。五类渠道的验签、查询与退款测试也绑在装配层 |
 | 十二个 crate，把渠道适配抽到 `payments` | 两类适配器可独立检查，模型侧不再编译交易和账本，支付侧不引入推理协议 | 多一个构建单元和一组装配测试。根类型变更仍可影响全部包，完整发布仍要编译两侧 |
 | 再按供应商、协议、存储引擎或每个端口拆包 | 独立发布、重型可选依赖、独立维护者有收益 | 当前单产物，跨表事务与共用测试大量存在。过多装配、特性组合与类型转交，尚无独立发布证据 |
 
-**M1 选择十二个，当前增加共享出站策略包 outbound。** `inference` 保留推理契约，`commerce` 保留订单规则和支付端口，只把渠道实现拆出。当前 §2.1 有 39 条内部直接依赖，单独构建 `providers` 需要 5 个工作区包（含自身）。换得的确定收益是编译期隔离，整库构建耗时仍待测。M1 用真实的最小余额路径、仿真收款确认和两账号文本调用验证各包，不建空壳。后续功能按需补齐。日常改动的影响范围和合并条件见 [§2.2](#build-cost)。
+**M1 选择十二个，当前增加共享出站策略包 outbound。** `inference` 保留推理契约，`commerce` 保留订单规则和支付端口，只把渠道实现拆出。当前 §2.1 有 37 条内部直接依赖，单独构建 `providers` 需要 5 个工作区包（含自身）。换得的确定收益是编译期隔离，整库构建耗时仍待测。M1 用真实的最小余额路径、仿真收款确认和两账号文本调用验证各包，不建空壳。后续功能按需补齐。日常改动的影响范围和合并条件见 [§2.2](#build-cost)。
 
 ### 1.2 Redis 放哪些状态
 
@@ -73,9 +73,9 @@ Redis 必需，负责登录及公共接口短时防滥用、跨副本等待登�
 | wire | core-types、inference | `decode(head, body) → Input`、`encode(plan, event) → Frames`、各协议增量解析器、原生字段许可表和错误渲染。无网络与重试 |
 | access | core-types | `authenticate → Principal`、`authorize(subject, action, resource) → Grant`、身份绑定、会话撤销、`IdentityStore`、审计意图。无费用变更 |
 | ledger | core-types | `quote(terms, instant) → Quote`、`reserve(snapshot, demand) → HoldPlan`、`settle(quote, meter) → PostingPlan`、`grant/reverse`、`LedgerStore`。输入为计量值和权益快照 |
-| pool | core-types、inference | `resolve → Route`、`rank → Candidates`、`check(target, facts, margin)`、`CatalogStore`、`WaitRoom`。管理资源和规则，仅处理授权引用与已算成本 |
+| pool | core-types | `select / Selection`、`profitable`、`WaitRoom`。确定性排序、利润门槛与等待契约。路由规则与资源管理待第二轮重构从生产发布路径提取 |
 | commerce | core-types、ledger | `Order`、`Receipt`、`Refund`、`decide(order, fact) → Effect`、`Orders`、`PaymentRail`。用 ledger 生成权益变动 |
-| gateway | core-types、inference、access、pool、ledger | `run(input, sink, cancel) → Outcome`、`Runs`、`Moderation`、`MediaJobs`。组合调用与尝试，跟踪输出提交和计量，不选择具体供应商实现 |
+| gateway | core-types、inference、pool、ledger | `run(input, sink, cancel) → Outcome`、`Runs`、`Moderation`、`MediaJobs`。组合调用与尝试，跟踪输出提交和计量，不选择具体供应商实现 |
 | outbound | 无 | 共享 HTTP 直连和 DNS 地址约束，不持有业务凭据 |
 | providers | core-types、inference、wire、outbound | 模型适配器维护平台目录及推理协议，负责授权刷新、代理和探测，不自行换号或计费 |
 | payments | core-types、commerce、outbound | 渠道适配器实现 `PaymentRail`，负责下单、验签、查单和退款的渠道交互。返回核实的渠道事实，不决定订单状态或发放权益 |

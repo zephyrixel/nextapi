@@ -1,6 +1,6 @@
 # 已知工程问题
 
-**审计基点 `960b236`。** 第 1–4、6、9 项的处置见[退出验收](14-refactor/acceptance.md)。其余问题的范围和证据按编号单列。
+**审计基点 `960b236`。** 第一轮处置记录截至 `20a9af1`。后续架构调整见[第二轮计划](15-refactor2-plan.md)。
 
 `http/`、`pg/` 分别指 `crates/nextapi/src/http/`、`crates/storage/src/pg/`。其余 Rust 路径省略 `crates/`，编号 SQL 文件位于 `crates/storage/migrations/`。
 
@@ -8,11 +8,11 @@
 
 ### 1. PgStore 集中承载多个业务域的操作（已收敛）
 
-G1 已移除旧类型、旧导出和根字段。`PgStorage::connect` 只在装配时分配[存储能力](05-implementation/crates/storage.md)。
+G1 已移除旧类型、旧导出和根字段。`PgStorage::connect` 只在装配时分配[存储能力](../crates/storage/src/pg/connections.rs)。
 
 ### 2. 七个领域接口没有生产实现（C8、D1–D8 已收敛）
 
-C8、D1–D8 已完成。七项契约的替代类型和生产消费点见[退出验收](14-refactor/acceptance.md)。
+C8、D1–D8 已完成。保留 `WaitRoom`，其余由查询与写入句柄、`Invoke`、`PlaceOrder` 和 `MediaJobs` 承接。
 
 ### 3. 预留和结算另有一套生产实现（已收敛）
 
@@ -28,7 +28,7 @@ C 阶段与 E1 已处理。生产结算使用 `gateway::CallState`。订单列�
 
 ### 6. HTTP 处理函数依赖整个应用对象（已收敛）
 
-G2 已移除业务处理函数的根状态参数。单项查询直接提取具体能力，多依赖用例通过 `FromRef` 取得具名子状态。见[组合根](05-implementation/crates/nextapi.md)。
+G2 已移除业务处理函数的根状态参数。单项查询直接提取具体能力，多依赖用例通过 `FromRef` 取得具名子状态。见[组合根](../crates/nextapi/src/composition.rs)。
 
 ### 7. MCP 委托信息依赖任务上下文（隐式依赖）
 
@@ -128,7 +128,7 @@ D7 保留原语义。`PgRefunds::claim` 先提交派发标记。发送前中断�
 
 ### 30. 订单状态过滤与返回值不一致（查询语义）
 
-E1 保留二值筛选。管理端 `pending` 包含未付款的取消和过期订单，`paid` 包含迟付。列表和详情按同一规则展示五种状态，详见 [commerce](05-implementation/crates/commerce.md)。
+E1 保留二值筛选。管理端 `pending` 包含未付款的取消和过期订单，`paid` 包含迟付。列表和详情按同一规则展示五种状态，详见 [commerce](../crates/commerce/src/order.rs)。
 
 ### 31. 订单总额与退款申请使用不同基数（金额口径）
 

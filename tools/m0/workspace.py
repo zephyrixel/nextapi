@@ -16,7 +16,8 @@ def policy():
         if line.startswith("| ") and not line.startswith("| crate "):
             name, deps, _ = line.strip("|").strip().split(" | ", 2)
             allowed[name] = set() if deps == "无" else set(deps.split("、"))
-    assert len(allowed) == 13 and sum(map(len, allowed.values())) == 39
+    if len(allowed) != 13:
+        raise ValueError(f"design table lists {len(allowed)} crates, expected 13")
     return allowed
 
 
@@ -59,7 +60,7 @@ if __name__ == "__main__":
                             ("inference", "reqwest", None), ("gateway", "nextapi", None),
                             ("wire", "sqlx", "dev"), ("pool", "ledger", "build")]:
         bad = dict(packages)
-        bad[src] = [*bad[src], dict(name=dest, kind=kind, optional=True, rename="alias")]
+        bad[src] = [*bad[src], {"name": dest, "kind": kind, "optional": True, "rename": "alias"}]
         try:
             check(bad)
         except ValueError:

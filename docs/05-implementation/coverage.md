@@ -1,6 +1,6 @@
 # 03 功能归属 · 304 项
 
-[总计划](README.md) · [原始决策与源码索引](../03-feature-matrix.md) · [验收方法](verification.md)
+[基线索引](README.md) · [原始决策与源码索引](../03-feature-matrix.md) · [逐项样本](m5/cases.md)
 
 每个编号在下表只归一次。范围含两端，逗号表示并列。主包指完成该项范围的验收包，最小切片可以提前做。0A 为每一项展开消费者、角色、旧行为、目标行为和证据。保留项验证成功、拒绝和副作用，简化项加新限制和迁移提示。删除项单列，5B 核销。表中的观测点用于设计样本，不代表功能已上线。
 
@@ -8,63 +8,63 @@
 
 | 编号 | 主包 | 实现入口 | 逐项观测点 |
 |---|---|---|---|
-| B01–B03 | 1A | [nextapi](crates/nextapi.md) | 初始化互斥、重复部署、存活与就绪分离 |
-| B05–B09 | 4A | [站点](frontend/auth.md) | 可见性、条款版本、页面媒体同权、后台模式 |
-| B10–B11 | 1D | [前端](frontend/README.md) | 内嵌资源、公开投影、双语与密度 |
-| B12 | 4C | [工作台](frontend/workspace.md) | 首次接入与受限导出 |
-| I04、I08 | 1A | [access](crates/access.md) | 续期、撤销、绑定与限速 |
-| I01–I03、I05–I07、I09–I19 | 4A | [身份](frontend/auth.md) | 注册限制、外部归属、复验、恢复方式、首次权益只发一次 |
-| W01、W05–W07、W09 | 2B | [用量](frontend/workspace.md) | 本人详情、错误裁剪、用尽后自查、实际窗口 |
-| W02–W04 | 3A | [访问管理](frontend/workspace.md) | 受限访问、说明与实际能力和倍率一致 |
-| W08、W12–W15、W24–W25、W27 | 4A | [API](api.md) | 公告已读、具名授权、37 项工具逐个允许及拒绝 |
-| W10–W11 | 4B | [权益](frontend/finance.md) | 兑换与邀请转出防重 |
-| W16–W18 | 4A | [运营](frontend/ops.md) | 趋势分母、权限及重复补算 |
-| W19–W23 | 4A | [用户管理](frontend/finance.md) | 调整、范围、批量、平台额度与属性单独授权 |
+| B01–B03 | 1A | [nextapi](../../crates/nextapi/src) | 初始化互斥、重复部署、存活与就绪分离 |
+| B05–B09 | 4A | [站点](../../web/src/features/auth) | 可见性、条款版本、页面媒体同权、后台模式 |
+| B10–B11 | 1D | [前端](../../web/src) | 内嵌资源、公开投影、双语与密度 |
+| B12 | 4C | [工作台](../10-frontend-design.md) | 首次接入与受限导出 |
+| I04、I08 | 1A | [access](../../crates/access/src) | 续期、撤销、绑定与限速 |
+| I01–I03、I05–I07、I09–I19 | 4A | [身份](../../web/src/features/auth) | 注册限制、外部归属、复验、恢复方式、首次权益只发一次 |
+| W01、W05–W07、W09 | 2B | [用量](../10-frontend-design.md) | 本人详情、错误裁剪、用尽后自查、实际窗口 |
+| W02–W04 | 3A | [访问管理](../10-frontend-design.md) | 受限访问、说明与实际能力和倍率一致 |
+| W08、W12–W15、W24–W25、W27 | 4A | [API](../../crates/nextapi/src/http/control.rs) | 公告已读、具名授权、37 项工具逐个允许及拒绝 |
+| W10–W11 | 4B | [权益](../../web/src/features/billing) | 兑换与邀请转出防重 |
+| W16–W18 | 4A | [运营](../../web/src/features/ops) | 趋势分母、权限及重复补算 |
+| W19–W23 | 4A | [用户管理](../../web/src/features/billing) | 调整、范围、批量、平台额度与属性单独授权 |
 
 ## 推理、平台与资源
 
 | 编号 | 主包 | 实现入口 | 逐项观测点 |
 |---|---|---|---|
-| Q03 | 3A | [wire](crates/wire.md) | 1C–1D 先做普通与流，3A 补工具与多模态 |
-| Q01–Q02、Q04–Q05、Q07–Q13、Q15–Q20 | 3A | [注册表](protocol.md) | 计数、目录、状态关联与专用操作的独立拒绝样本 |
-| Q06、Q14 | 3B | [实时与资源](media.md) | WS 轮次及显式缓存的原账号、存储费用和到期 |
-| Q21–Q25、Q27–Q29 | 3A | [方向与事件](protocol.md) | 必需能力保真、原生限制、同义入口、压缩上限 |
-| H01–H09、H19 | 3B | [任务](frontend/jobs.md) | 同步、异步、批次、产量、下载与清理 |
-| H10–H18 | 3B | [媒体](media.md) | 暂存归属、视频完成判据、侧通道、声音资源和音频单位 |
-| F01–F04、F06–F18 | 3A | [平台目录](protocol.md#platforms) | 协议、接入模式、模型能力和价格缺口逐一验收 |
-| F05、F31 | 3B | [媒体](media.md) | Grok 媒体资格、团队限制及操作差异 |
-| F20–F21、F23–F24、F27–F29、F32–F33、F35–F37 | 3A | [providers](crates/providers.md) | 授权刷新互斥、配额时效、手工确认与目录一致性 |
-| N01–N04、N06–N22 | 3A | [账号](frontend/accounts.md) | 批量、诊断、探测、代理、TLS 模板与父子共享维度 |
+| Q03 | 3A | [wire](../../crates/wire/src) | 1C–1D 先做普通与流，3A 补工具与多模态 |
+| Q01–Q02、Q04–Q05、Q07–Q13、Q15–Q20 | 3A | [注册表](../04-technical-design.md#compat) | 计数、目录、状态关联与专用操作的独立拒绝样本 |
+| Q06、Q14 | 3B | [实时与资源](../15-refactor2-plan.md#b6f) | WS 轮次及显式缓存的原账号、存储费用和到期 |
+| Q21–Q25、Q27–Q29 | 3A | [方向与事件](../04-technical-design.md#compat) | 必需能力保真、原生限制、同义入口、压缩上限 |
+| H01–H09、H19 | 3B | [任务](../../web/src/features/jobs) | 同步、异步、批次、产量、下载与清理 |
+| H10–H18 | 3B | [媒体](../15-refactor2-plan.md#b6f) | 暂存归属、视频完成判据、侧通道、声音资源和音频单位 |
+| F01–F04、F06–F18 | 3A | [平台目录](../08-client-adaptation.md#p2-a-config) | 协议、接入模式、模型能力和价格缺口逐一验收 |
+| F05、F31 | 3B | [媒体](../15-refactor2-plan.md#b6f) | Grok 媒体资格、团队限制及操作差异 |
+| F20–F21、F23–F24、F27–F29、F32–F33、F35–F37 | 3A | [providers](../../crates/providers/src) | 授权刷新互斥、配额时效、手工确认与目录一致性 |
+| N01–N04、N06–N22 | 3A | [账号](../../web/src/features/accounts) | 批量、诊断、探测、代理、TLS 模板与父子共享维度 |
 | N05 | 5A | [导入](migration.md) | 一次性旧源预览，禁止长期双写 |
-| R01–R15、R26–R27 | 3A | [选路](frontend/routing.md) | 公开名、模型映射、Composite、组回退、客户端适配与授权交集 |
-| R16–R19、R22 | 3A | [pool](crates/pool.md) | 快照、强归属、排序、利润和串行资源 |
-| R20、R23–R25、R28 | 1D | [调用](crates/gateway.md) | 竞争、取消、重放、超时、体积与失效复核 |
+| R01–R15、R26–R27 | 3A | [选路](../../web/src/features/routing) | 公开名、模型映射、Composite、组回退、客户端适配与授权交集 |
+| R16–R19、R22 | 3A | [pool](../../crates/pool/src) | 快照、强归属、排序、利润和串行资源 |
+| R20、R23–R25、R28 | 1D | [调用](../../crates/gateway/src) | 竞争、取消、重放、超时、体积与失效复核 |
 | R21 | 3B | [事务](transactions.md) | 长连接和普通流共享容量，调用身份并发仅观测 |
 
 ## 计量与经营
 
 | 编号 | 主包 | 实现入口 | 逐项观测点 |
 |---|---|---|---|
-| E01–E10、E14、E27 | 2A | [ledger](crates/ledger.md) | 准入资格、单位、来源、档位和独立成本 |
-| E11–E13、E29、E31 | 3B | [媒体](media.md) | 图像、视频、搜索及音频计量，按项解占 |
+| E01–E10、E14、E27 | 2A | [ledger](../../crates/ledger/src) | 准入资格、单位、来源、档位和独立成本 |
+| E11–E13、E29、E31 | 3B | [媒体](../15-refactor2-plan.md#b6f) | 图像、视频、搜索及音频计量，按项解占 |
 | E15、E17–E23、E28、E30 | 2B | [账务](transactions.md) | 保留去重、通知、订阅变动、欠费与待核对 |
-| E24–E26 | 4B | [权益](frontend/finance.md) | 兑换资源、促销范围和使用历史 |
-| Y01–Y06、Y08 | 4B | [收银](frontend/checkout.md) | 本人原单恢复、渠道选择和退款申请 |
-| Y09–Y13 | 4B | [支付适配](crates/payments.md) | 五类渠道分别验通知、确认和退款 |
-| Y14–Y20、Y22–Y25 | 4B | [commerce](crates/commerce.md) | 订单、实例、续期、分退、迟到和返利闭环 |
+| E24–E26 | 4B | [权益](../../web/src/features/billing) | 兑换资源、促销范围和使用历史 |
+| Y01–Y06、Y08 | 4B | [收银](../../web/src/features/checkout) | 本人原单恢复、渠道选择和退款申请 |
+| Y09–Y13 | 4B | [支付适配](../../crates/payments/src) | 五类渠道分别验通知、确认和退款 |
+| Y14–Y20、Y22–Y25 | 4B | [commerce](../../crates/commerce/src) | 订单、实例、续期、分退、迟到和返利闭环 |
 
 ## 风控、运营与部署
 
 | 编号 | 主包 | 实现入口 | 逐项观测点 |
 |---|---|---|---|
-| J01–J02、J04–J11、J15 | 4A | [审核与审计](frontend/ops.md) | 合规、阻断与观察差异、误报恢复及限流 |
-| J12–J14 | 1D | [组合根](crates/nextapi.md) | 来源、受控出站、写入幂等与冲突 |
-| O01–O02、O10–O12 | 2B | [诊断](frontend/ops.md) | 用量、拒绝、尝试、关联错误及保留边界 |
-| O03–O09、O13–O19 | 4A | [运行](operations.md) | 水位、告警、主动与被动分母、任务接管 |
-| Z01–Z04 | 4A | [设置](frontend/settings.md) | 分域授权、模板、邮件与公告受众 |
-| Z05–Z07、Z09、Z11、Z16–Z19、Z21 | 5B | [发布](operations.md) | 备份、部署、排空、离线预演与版本兼容 |
-| Z08 | 3B | [对象](media.md) | 媒体对象配置、用途与备份隔离 |
-| Z15 | 3A | [网络适配](crates/providers.md) | 受控传输替代外部执行包 |
+| J01–J02、J04–J11、J15 | 4A | [审核与审计](../../web/src/features/ops) | 合规、阻断与观察差异、误报恢复及限流 |
+| J12–J14 | 1D | [组合根](../../crates/nextapi/src) | 来源、受控出站、写入幂等与冲突 |
+| O01–O02、O10–O12 | 2B | [诊断](../../web/src/features/ops) | 用量、拒绝、尝试、关联错误及保留边界 |
+| O03–O09、O13–O19 | 4A | [运行](../../deploy/README.md) | 水位、告警、主动与被动分母、任务接管 |
+| Z01–Z04 | 4A | [设置](../../web/src/features/settings) | 分域授权、模板、邮件与公告受众 |
+| Z05–Z07、Z09、Z11、Z16–Z19、Z21 | 5B | [发布](../../deploy/README.md) | 备份、部署、排空、离线预演与版本兼容 |
+| Z08 | 3B | [对象](../15-refactor2-plan.md#b6f) | 媒体对象配置、用途与备份隔离 |
+| Z15 | 3A | [网络适配](../../crates/providers/src) | 受控传输替代外部执行包 |
 
 ## 18 项删除的关闭条件
 

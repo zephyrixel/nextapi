@@ -1,20 +1,4 @@
-use crate::Delivery;
 use crate::chat::{Finish, Lease, Proof, Usage};
-use access::Grant;
-use core_types::{CallId, InstantUtc, SettlementId};
-use inference::{OperationKind, Prepared};
-use ledger::{CostEstimate, Quote};
-use pool::Decision;
-
-/// Stages of the in-memory command, never decoded from a calls row.
-pub enum CallPhase {
-    Parsed,
-    Authorized,
-    Planned,
-    Admitted,
-    Rejected,
-    Cancelled,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallState {
@@ -115,25 +99,6 @@ impl CallState {
             _ => Err(TransitionError::Conflict),
         }
     }
-}
-
-pub struct Call {
-    pub id: CallId,
-    pub grant: Grant,
-    pub operation: OperationKind,
-    pub quote: Quote,
-    pub deadline: InstantUtc,
-    pub phase: CallPhase,
-    pub delivery: Delivery,
-    pub generation: u64,
-}
-
-pub struct Plan {
-    pub call: Call,
-    pub routing: Decision,
-    pub prepared: Prepared,
-    pub cost: CostEstimate,
-    pub moderation_charge: Option<SettlementId>,
 }
 
 #[cfg(test)]

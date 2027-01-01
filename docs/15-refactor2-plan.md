@@ -1,241 +1,428 @@
-# NextAPI 第二轮架构重构与整体验收计划
+# NextAPI 第二轮重构实施计划
 
-验收对象是整个 NextAPI。**`nextapi` 整个 crate 只负责启动、组合根和入口适配。** 每条生产路径都有明确的用例归属，每条业务规则只有一个实现，能脱离 HTTP、PostgreSQL 和外部服务验证。运行时适配有明确的实现模块。九个已知难点保留为回归样本，全部通过也不能代替整体验收。
+以 `096e05b` 为起点，工作区从 13 个 crate 调整为 16 个。新增 [api](#api-modules)、[application](#application-modules)、[runtime](#runtime-modules)。[storage](#storage-modules) 专注持久化，唯一二进制 `nextapi` 负责装配与进程生命周期。保持现有协议、账务语义和部署方式，表结构重设计另排。
 
-## 1. 验收承诺与变更边界
+<a id="order"></a>
 
-承接[上一轮计划](14-refactor-plan.md)和 [A–G 验收记录](14-refactor/acceptance.md)。保留已拆出的业务能力、分池、事务和并发保证。以[技术设计](04-technical-design.md)、现有契约和特征测试为行为基线。本文是实施方案，以下迁移、门禁和验收均待实施。
+## 1. 实施顺序
 
-| 范围 | 必须交付 |
+**先交付组策略发布。** 用 `PUT /api/v2/admin/groups/{id}/policy` 串起入口、授权、规则、事务和装配。按下表的依赖顺序推进，R1–R9 标识同一业务操作在不同批次的改动。
+
+| 顺序 | 实施内容 |
 | --- | --- |
-| 工作区全部生产 crate | 核对依赖方向、公开能力、业务规则归属和真实调用方。已有实现满足边界的，给出验证依据，无须改写。 |
-| 所有可执行入口 | 覆盖 HTTP、流与长连接、MCP、回调、CLI、启动初始化、后台任务、维护与恢复、模拟部署。读、写、重放、异步续做都要闭合。 |
-| 系统对外边界 | 保持客户端及 Web 所见的协议、错误、分页、事件顺序、计量和资金结果，保持命令、配置、部署与退出行为。数据库结构、历史数据语义、事务边界和外部副作用契约不变。 |
+| [0](#b0) + [1](#b1) | 同步删旧模型和失效依赖，拆出首批需要的连接句柄 |
+| [2](#b2) + [3](#b3) | 接通 R1 组策略发布，移除旧 PUT。随首个调用加入 `api / application` |
+| [4A](#b4a) → [4B](#b4b) | 统一 R4 成员、R6 委派写入，再迁注册与登录，接入 `runtime` |
+| [5A](#b5a) → [6A](#b6a) → [6B](#b6b) → [6C](#b6c) → [6E](#b6e) → [6F](#b6f) | 推理、路由、容量、计费、终态和媒体 |
+| [5B](#b5b) → [6D](#b6d) | 退款、支付与履约。4B 后可独立推进，订阅窗口按 6C 的分工只拆一次 |
+| [7](#b7) → [8](#b8) | 迁完剩余查询、维护和部署，清理导出与依赖 |
 
-只解决职责、依赖和重复实现问题。发现功能缺口或需要改变语义时单独记录，不夹带产品改动、前端改版、换框架或数据迁移。以维护成本和行为正确性裁决取舍。工作量不构成豁免理由，拆分数量和删行数不构成成绩。
+**每次只改一条可切换的操作。** 将决定移回所属模块，原事务或驱动调用它，所有入口一起切换，随即删除旧实现及专属状态。迁移期间旧入口可用新能力，新库不得反向引用 `nextapi`。同一路由方法只注册一次，禁止新旧实现双写或重复派发。
 
-## 2. 全量基线与覆盖方法
+- 增加查询字段只改投影和呈现。修改规则只改决定函数，缺事实时再改查询。新增入口直接复用已有操作。
+- 不预建空库、目录和接口，不单排改名、搬文件或格式化。第 2–3 节的模块名表示归属，只有独立变化的实现才拆文件。
+- 本文源码链接指向迁移前的位置。
 
-下表是重写计划时的定位基线。实施开始时按同一口径复算，记录基准版本。数字用于找出漏项，不能用文本命中数推断违规数。
+[实施顺序](#order) · [工作区](#owners) · [重点模块](#boundaries) · [事务与 SQL](#sql) · [实施步骤](#work) · [发布边界](#release)
 
-| 盘点面 | 起点 | 复核口径 |
-| --- | --- | --- |
-| Rust 工作区 | 13 个 crate，39 条内部依赖边，8 个受纯依赖白名单约束的 crate | 按 `cargo metadata --locked --all-features --format-version 1` 的工作区成员和实际包名解析依赖，核对 `tools/m0/workspace.py` 与技术设计中的依赖表。 |
-| 全部 `crates/*/src` | 282 个 Rust 文件，54,912 行 | 包含内联测试和夹具。剔除独立的 `tests.rs` 与 `tests/` 后为 52,987 行，仍含内联测试。迁出和新增的目标模块一并计入。 |
-| `src` 之外 | 2 个构建脚本，4 个集成测试目标 | 核对 `nextapi` 和 `storage` 的 `build.rs`、`commerce` 的 `checkout` 以及 `nextapi` 的 `postgres`、`accounting`、`contention`。构建脚本只做构建工作，测试不得提供生产必需的另一套实现。 |
-| `nextapi/src` | 90 个文件，21,788 行。其中 `http/` 66 个文件、16,701 行，其余 24 个文件、5,087 行 | 全树逐模块检查，含条件编译、宏生成入口、非默认部署和内部启动的任务。只查路由文件会漏掉入口外的编排。 |
-| 具体存储依赖 | `nextapi/src` 中 65 个文件共 468 处 `Pg*`，其中 `http/` 54 个文件共 343 处 | 按单词边界后 `Pg` 加大写字母开头的标识符统计，包含测试和重复引用。逐一分清构造、类型泄漏、调用和测试用途。 |
-| `storage/src` | 61 个文件，其中 `pg/` 56 个文件、81 种 `impl Pg*` 自有类型。`PgStorage` 有 81 个字段 | 从事务、查询、后台领取以及 Redis、对象和迁移实现反查调用者。追到实际决策位置，不能止于方法名。 |
+<a id="owners"></a>
 
-上一版以 `Command` / `Operation` 定位的 94 处调用作为写路径复核起点。按接收者类型和目标方法核对实际读写及副作用，补齐绕开这两种类型的调用。历史调用点数、类型引用数和用例数分别统计。
+## 2. 工作区与模块归属
 
-沿用现有重构记录方式，盘点和验收共用一份清单。每行只记 **入口符号及别名 → 用例和规则所有者 → 读写或外部效果 → 旧符号处置 → 测试与复核结果**。同一行为的多个入口可合行，必须列全调用点及差异。一个处理器内不同的决策、任务派发与续做分别追踪。简单查询和无业务的静态、探活入口可按相同实现归组并说明终点。
+### 2.1 直接依赖
 
-1. **正向枚举。** 从二进制入口、路由挂载与合并、工具分派、命令分支、回调、定时器、队列消费者和启动分支出发。跟到读结果、拒绝、事务提交或外部效果的最终处理点，包含失败和恢复路径。
-2. **反向核销。** 从每个生产模块、公开能力、具体适配实现、SQL 写点、出站调用和任务创建点找入口。对清单外的决策补项，对无调用者的旧能力删除或证明其独立公开契约。检查重导出、别名、生成代码和功能开关。
-3. **以并集结账。** 基线项和后续新增项都要有去向。每项最终只能是“迁移并删旧”“原位合规且有证据”或“已删除且无调用”。改名、合并、拆分要能反查原项。未归属、待查、临时例外、缺证据各为零，才算覆盖完成。
+下图是允许的工作区依赖上限，按实际使用声明。只有 `nextapi` 能引用 `api` 或 `runtime`。
 
-## 3. 目标架构与依赖方向
-
-### 3.1 整个 nextapi 的保留清单
-
-| 可留下的责任 | 允许的最远一步 | 一旦出现就迁出 |
-| --- | --- | --- |
-| `main`、`config`、`bootstrap`、`lifecycle` 的启动部分 | 解析启动参数与配置、选择部署方式、绑定监听、发出取消、等待退出 | 初始化业务数据的条件、工作循环、补偿、定时业务、运行中配置决策 |
-| `composition` 及必要的装配函数 | 创建连接、客户端和资源，绑定实现与用例，给入口注入已装配能力，注册任务 | 查询业务事实、按业务状态选分支、执行事务、处理重试与副作用、向外暴露容器 |
-| HTTP、流、长连接、回调、MCP、CLI、进程信号等入口适配 | 协议解析、大小与格式限制、提取调用上下文、DTO 转换、调用用例、传递取消或背压、编码结果和错误 | 决定可见范围、业务默认值、路由、定价、状态迁移、重放、供应方选择、提交顺序或失败处置 |
-
-这张表适用于整个包的生产代码，包括内联模块、辅助函数、特性分支和新增二进制。入口只接触本次需要的用例或查询能力、业务值和协议类型。在 `nextapi` 内，只有装配代码可见具体存储、出站客户端与运行时实现。禁止入口直接使用数据库行、事务、连接、供应方客户端或从全局状态取任意服务。`Application`、`Services` 如需保留，只能在组合根内管理装配。删除入口能取到的聚合状态、具体 `Pg*` 能力及相应 `FromRef` 实现。入口的 `State` 只携带该入口实际调用的用例与查询能力。
-
-入口可以把流写入连接并报告写入事实，是否已绑定、能否重试、如何收费由用例裁决。CLI 可以输出版本和诊断结果，升级判定和维护操作交给其所有者。后台入口可以启动已绑定的任务，领取、续租、执行、重试和补偿都在包外。纯测试夹具按测试隔离，能在实际部署中启用的模拟路径仍按生产路径验收。
-
-### 3.2 业务、应用与运行时的归属
-
-现有模块优先。业务规则放在掌握不变量的模块，用例负责安排读取、决策、提交和后续效果，适配器执行 I/O。规则和用例可以是同一模块里的值、函数或已有类型上的方法。无需为每一步各建一层。
-
-| 所有者 | 目标职责 | 越界示例 |
-| --- | --- | --- |
-| `core-types`、`inference` | 基础值、推理输入、能力、事件、计量事实和连接契约 | 通用服务容器、HTTP 响应、供应方实现 |
-| `access`、`pool`、`ledger` | 动作与范围、资源与候选选择、计量计价与账务不变量 | 根据数据库行布局、请求字段名或运行时对象决定业务 |
-| `gateway`、`commerce` | 推理、准入、交付、审核、媒体和恢复用例，以及订单、支付、履约和退款用例。沿用已有执行器与写入契约 | 直接操作客户端、连接和任务执行器 |
-| `control`（拟新增的纯应用 crate） | 按成员、治理、运营等业务拆分尚无归属的管理用例和查询。复用已有领域规则，HTTP、MCP、CLI 共用 | 复制 `gateway` 或 `commerce` 的用例，把全部路由平移成一个服务 |
-| `wire` | 客户端协议与推理语义之间的纯编解码、事件投影 | 决定重试、结算、模型准入或供应方策略 |
-| `storage` | PostgreSQL 事实读写、原子提交、持久化幂等、查询投影、Redis 协调、对象与迁移适配 | 在 SQL、行映射或存储方法中独立制定业务规则 |
-| `providers`、`payments`、`outbound` | 分别实现供应方协议、支付通道协议和通用出站传输约束 | 持有业务流程、决定账务结果、跨领域分派 |
-| `runtime`（拟新增的运行时适配 crate） | 按能力实现现有适配 crate 无法独自承载的跨库桥接、异步驱动、通知投递、外部检测和进程外操作 | 新的万能运行时、业务判断、后台用例副本、入口路由 |
-
-以下是允许的依赖方向，纯模块间沿用现有方向。`control` 和 `runtime` 是拟议包名。确有无处归属的管理用例或跨库运行时适配时，随首条实际路径分别建立。若现有所有者可以完整承接，则记录实际归属并省去对应新包。
-
-- `nextapi` 的入口 → 已绑定的 `gateway`、`commerce`、`control` 等用例及 `wire`。仅组合根 → 构造所需的具体适配器。
-- `control` → 必需的纯业务模块。业务模块不反向引用 `control`。所有纯规则与用例均不依赖 `nextapi`、运行时、数据库、HTTP 框架或具体外部实现。
-- `storage`、`providers`、`payments` → 各自实现所需的业务契约和已有基础依赖。`runtime` → 需要桥接的业务契约与具体实现。下游不回引 `runtime` 或 `nextapi`。优先让持有实现类型的 crate 直接实现契约。受 Rust 孤儿规则限制时，再在适配侧用局部类型桥接。
-- 每条 Cargo 依赖必须有当前消费者。修改依赖时同步更新技术设计、依赖白名单、构建影响说明和反例。新纯用例包加入纯依赖检查。现有脚本对 13 个包、39 条边的断言随实际图同步修订，不放松逐边比对。
-
-### 3.3 事务与外部副作用
-
-- **读路径**由用例确定可见范围、筛选与排序语义。存储将确定的条件下推，在分页和聚合前生效，返回有明确含义的结果。简单查询可直接使用已绑定的查询能力，禁止为通过分层检查添加同签名转发。
-- **写路径**由用例定义原子工作和结果。随各写路径从 `http::common` 迁出业务命令构造、幂等与重放策略，入口只传递操作上下文。存储开启并持有事务，按既定次序锁定、读回事实、检查重放，在受保护的事实快照上调用唯一的业务裁决，按结果写入并提交。保留必要的约束、条件更新和并发复核。拒绝、冲突和重放各自沿用既有写入语义。不能把锁内判断提前到入口，也不能让用例跨多次独立提交拼回事务。
-- **外部效果**沿用各路径已有的领取、调用、记录、重试和恢复顺序。驱动报告接收、交付、失败或不确定事实，业务所有者决定下一步。不得把网络等待搬进事务、扩大锁范围、重复发送或把未知结果当成可重试。异步路径追到结果落定或交给可验证的恢复流程。
-
-## 4. 逐条交付与删除规则
-
-每次选择一条能独立验证的行为，从真实入口贯通到最终结果。先锁定行为和调用者，再在目标模块实现规则与用例，接入现有事务及外部适配，切换所有同义入口，同批删除旧规则、旧调用、失效字段、导出、装配、依赖和兼容分支。最后运行回归并更新清单。阶段可以分批完成，禁止把旧路径清理推迟到下一批。
-
-每条路径逐项通过 H1–H6。无写入的路径用查询结果、可见范围和无额外副作用证明终点。
-
-| 判据 | 通过条件 |
-| --- | --- |
-| H1 规则归属 | 能从真实生产调用定位到唯一裁决函数、输入事实和结果。在所属模块用普通值测试成功、拒绝和关键边界。只有测试调用的领域模型不算迁移。 |
-| H2 用例与效果 | 能指出谁决定顺序、谁持有事务或执行外部调用。验证重放、失败与并发时的结果和副作用次数，适用时验证恢复。 |
-| H3 入口独立 | 不经 HTTP、MCP 或 PostgreSQL 可执行核心用例。相同行为的入口调用同一所有者，协议差异留在边界。 |
-| H4 删除闭合 | 列出旧符号、原调用者和新终点。旧生产引用归零，旧行为测试迁到新所有者，保留入口契约测试。 |
-| H5 依赖最小 | 入口只得到所需能力。新增公开类型、依赖边和抽象有具体消费者，删除后不留服务定位器、空壳和多余转换。 |
-| H6 可复验 | 给出该路径的行为对照、边界检查和失败反例证据。自动检查覆盖机械约束，调用链复核覆盖决策归属。 |
-
-**骨架只随真实路径生长。** 先用一个能运行的切片确定最少的边界，第二个消费者出现后再提取确实相同的部分。禁止先铺目录、全套接口、统一命令总线或跨域仓库。
-
-## 5. 迁移顺序与验收矩阵
-
-按业务依赖顺序推进。每行可拆成多个完整切片，按 §4 逐项验收。跨表出现的行为只交付一次，以业务所有者所在阶段为准。同一操作的 HTTP、MCP、CLI、后台续做以及所需适配器随该操作一起切换，不能留到对应入口的集中清理阶段。
-
-例如余额调整在 §5.3 同时切换 HTTP 与 MCP，退款也在该阶段一起切换后台恢复。§5.2 检查工具分派本身，§5.6 检查剩余运维路径与进程接线。R1–R9 是上一版九个回归样本。所列测试供复用，新增断言仍需实施。
-
-### 5.0 先建清单，贯通第一条真实路径
-
-先完成 §2 的双向盘点，按现状运行 §7 的基线检查。给已合规区域立即加上禁止倒退的检查。尚未迁出的旧调用列入有具体符号的待办，随切片单向减少，禁止笼统豁免整个目录。
-
-**R1 路由发布作为首条骨架。** 从 `http::control::governance::publish` 进入，入口只转换输入和响应。由治理用例接收操作上下文，`pool` 负责组约束、规则重复、目标端点与模型能力的合法性，返回可发布结果或拒绝原因。`PgRoutingAdmin::publish_routes` 在事务内加载并复核当前事实、写入版本和结果。发布与匹配共享 `RouteRule`、`RouteRequest` 所表达的语义，删除处理器与存储侧的平行校验，`storage::pg::routing::Rule` 若仅承担行映射就留在存储侧，若承载匹配判断则当批移除这部分判断。
-
-交付一条真实的“入口 → 已装配用例 → 规则 → 提交 → 响应”调用链及对应的删除记录。复用 `route_publication_is_versioned_and_preserves_selection`，补齐非法目标、重复规则、并发版本冲突、同请求重放和失败无部分写入。用同一组事实核对发布前后的选择顺序。完成这条后再沿用已验证的装配和检查方式。
-
-### 5.1 发布、发现、调度与资源治理
-
-| 路径 | 迁移与删旧 | 完成证据 |
-| --- | --- | --- |
-| R2 发布后的预览、发现与实际请求 | 从定价预览、模型列表和推理入口追到 `PgCatalog::catalog_for`、`ModelRoutes` 和 `storage::pg::routing::matching`。`pool` 统一匹配、回退、可见性、优先级、排除和候选顺序。`gateway` 使用同一选择结果。存储只加载事实，删除各处独立排序、过滤和二次选路。只为预览和发现保留实际需要的只读能力。 | 对同一快照比较三条路径的候选、原因和顺序。覆盖显式端点、同优先级、无绑定、不可用与无可选目标。复用 `explicit_endpoint_breaks_ties_after_exact_match`、`route_priority_preserves_intra_route_order_and_exclusions` 和 `p2_routing.composite`。 |
-| R3 资源保存、批量调度与运行时选择 | 从 HTTP、MCP 的资源编辑和调度进入，贯通 `save_account`、`preview_schedule`、`schedule` 和实际准入。`pool` 复用 `RevisionPlan`、`Selection`、`Candidates`，裁决组、容量、覆盖、健康、等待和排除。核对 `OptionState` 与 `Selection` 的实际消费者，删除重复表示及分散在入口与 SQL 旁的同义判断。 | 同版本预览和执行一致。变更范围、容量或版本后锁内重验，冲突时整批无部分提交。复用 `account_batch_rechecks_scope_before_applying`、`stable_selection_and_no_binding_fallback`。 |
-| 治理与集成配置 | 覆盖组、默认策略、复制、资源导入导出和影子比较、调度策略、代理、探测、模型同步、成本采样。管理用例负责变更和影响预览，`pool` 持有资源规则。拆开 `routing`、`integrations` 中的决策与连接构造，将出站执行交给对应适配器。 | 对照预览与提交的差异集，验证导入冲突、替换失败、探测失败和回退。旧管理入口和实际调用不再各自解释配置。 |
-
-### 5.2 访问策略、成员与管理入口
-
-| 路径 | 迁移与删旧 | 完成证据 |
-| --- | --- | --- |
-| R4 范围与委派 | 从权限变更、委派、资源列表、报表、批量写入和异步续做追到真实读写。`access` 统一主体、动作、资源和范围的组合，管理用例传递原始上下文。事务按现有要求复核，删除散落的权限组合和事后过滤。 | 对照同主体、同资源的读写结果，覆盖关联缺失、权限收窄、撤销、拒绝及重放。复用 `reports_scope_before_pagination`、`delegated_replay_keeps_its_scope_across_tasks`。 |
-| 成员和账户全生命周期 | 覆盖首次初始化、个人设置、外部联动、组织成员、批量变更、通知偏好、管理设置与审计。入口只提取上下文和处理协议，`control` 编排操作、检查先后与结果，`access` 判定策略，存储执行原子变更，外部交互移到适配器。 | 自助、管理端和外部回调分别对照成功、过期、冲突、重复操作与失败后的可见状态。核对审计次数及异步操作使用的范围。 |
-| MCP 工具发现、分派与独有操作 | 逐个展开 `mcp::tools::invoke`，为全部工具标出所属切片。本阶段交付工具可见性、分派及成员管理路径。其他工具随各业务切片消除对 HTTP 处理函数、请求头、视图对象和具体存储的借用。协议声明、解析和编码分别保留。 | 工具清单、可见性、参数约束和错误映射不变。共用操作逐条对照读结果、写入和审计，来源差异单独断言。独有工具也有明确用例。 |
-
-### 5.3 计价、资金、订单与履约
-
-| 路径 | 迁移与删旧 | 完成证据 |
-| --- | --- | --- |
-| R5 价格发布、预览、预留与结算 | `ledger` 持有 `PriceRule`、`Rate`、`CallQuote` 和结算规则，统一单位、阶梯、倍率、覆盖、成本与舍入。`gateway` 提供计量事实，候选选择消费报价。按消费者核对 `Terms`、`Quote` 与 `CallQuote` 的单位及快照语义，删除预览、目录、SQL 和结算各自维护的计算式。 | 同一价格版本与计量输入对照报价、成本和分录。覆盖缺失与零、阶梯切点、精度边界和重放。复用 `aggregates_subatom_components_before_rounding`、`cost_is_independent_of_the_customer_override`。 |
-| R6 余额调整与账务写入 | HTTP、MCP 共用调整用例，`ledger::Adjustment` 决定金额、方向与分录。`PgAdjustments::adjust` 在同一事务内完成归属复核、重放、写账、审计与结果存储。删去入口间互调和存储内重复裁决。 | 比较初次、同请求重放、冲突、并发和中途失败的余额、分录数、操作结果与审计关联。复用 `finance.py`，验证不会重复记账。 |
-| R7 下单、支付、履约恢复与退款 | 从下单、通知、查询确认、模拟支付、`retry_fulfillment`、退款审批及后台恢复贯通 `PlaceOrder`、`ConfirmPayment`、`ProcessRefund`。`commerce` 根据原始证据决定状态与效果，`payments` 处理通道协议，写入方锁内复核。删除 `PgOrders::restore_fulfillment` 等处的平行状态机。 | 复用 `payment_and_refund_replay`。覆盖证据不足、重复通知、延迟结果、主动查询与回调竞争、恢复与退款并发。逐笔核对订单状态、履约、退款、外部调用和分录次数。 |
-| 其余资金与权益路径 | 覆盖商品、订阅、额度窗口、限额、优惠、兑换、推荐返利、转出、结算周期、对账与重建。`commerce` 持有资格、权益与生效条件，`ledger` 持有资金、额度及冲正规则。存储执行约束、聚合和持久化。 | 核对过期与跨窗口边界、并发最后一份额度、重复发放与冲正。用相同历史事实对照在线结果、报表和重建结果，验证重建可重跑。 |
-
-### 5.4 推理、转发、审查与恢复
-
-| 路径 | 迁移与删旧 | 完成证据 |
-| --- | --- | --- |
-| 推理请求和关联能力 | 覆盖普通请求、模型能力、计数、搜索、向量、历史、对象、工具、协议特化和长连接。`wire` 编解码，`inference` 定义语义，`gateway` 接管 `invoke` 中的准备、上下文恢复、目标选择、调用与提交后处理。供应方特有行为移到 `providers`。 | 相同语义跨协议对照输入、目标、响应及错误。覆盖引用缺失、续接、部分结果和取消。入口不再自己选择供应方或决定是否再次调用。 |
-| 准入、等待、转发与交付 | 从 `invoke::wait`、`invoke::relay` 追到 `gateway::Invoke`、占用、输出绑定和实际写出。`pool` 判定等待与选择，`gateway` 解释许可、接收、绑定、可重试性与交付证据。驱动负责计时、唤醒、续租、读取和取消，入口仅适配连接。 | 对照等待超时、丢失回执、首帧前后断开、部分写入、背压与客户端取消。验证未重复调用、绑定唯一、额度与租约按既有规则释放。复用 `streams.py`、`continuity.py` 和 `contention`。 |
-| 内容审核与外部检测 | 拆开 `moderation` 及其管理入口。`gateway::moderation` 负责策略、抽样、不可用时的处置与复核结果。外部检测、排队和并发限制由运行时驱动，管理用例负责发布和预览。 | 对照检测超时、队列满、供应方拒绝、人工处置及策略切换。核对业务结果、事件记录与实际发送次数。 |
-| R8 结束、人工复核与自动恢复 | 贯通正常结束、`finish::apply`、`PgReview::resolve`、超时恢复。`gateway::CallState::finish` 按状态、来源和证据裁决，`ledger` 生成账务结果。按生产调用核对 `gateway::chat::Plan`、`gateway::plan::Call` 和 `gateway::plan::Plan`，删除重复状态和终态判断。存储锁内读取、调用裁决、原子写入并释放占用。 | 复用 `transitions_by_state_source_and_proof`、`replay_requires_every_observed_field`。对照证据冲突、延迟确认、人工与自动恢复竞争，核对最终状态、分录、绑定和释放次数。 |
-
-### 5.5 媒体、异步作业与对象
-
-| 路径 | 迁移与删旧 | 完成证据 |
-| --- | --- | --- |
-| R9 媒体创建与交接 | 从 `http::av::begin`、图像与视频提交追到 `PgMediaJobs` 的 `start_media` 和任务交接。`gateway::media` 复用模型、能力、归属、绑定和计量规则，接管创建、接收与移交决策。存储保障任务和关联写入的原子性，`providers` 执行远端协议。 | 覆盖不可用模型、绑定不符、重复提交、拒绝与交接失败。核对任务、预留、远端调用及结果数量。复用 `single_connection_batch_is_atomic` 和 `p2.py` 调用的 `p2_providers.multimedia`、`p2_providers.videos` 场景。 |
-| 作业全生命周期与对象 | 覆盖图像、批量、音频、语音、实时连接、视频、暂存、列表、下载、取消、清理与恢复。拆出 `media::Runtime`、视频驱动及 HTTP 中的轮询和完成逻辑。用例决定领取资格、状态转换和结算，运行时调度，存储与供应方适配器执行读写。 | 验证轮询竞争、远端结果未知、接管后迟到的结果、重复完成、删除和跨范围读取。对照对象可见性、任务状态、账务与清理结果，入口不持有作业状态机。 |
-
-### 5.6 运营、维护与进程边界
-
-| 路径 | 迁移与删旧 | 完成证据 |
-| --- | --- | --- |
-| 运营读写与内容 | 覆盖概览、用量、诊断、指标与实时订阅、流量、监控、告警、审计、日志、公告、站点内容、模板、报表和备份管理。由 `control` 或已有所有者定义查询范围、时间窗、汇总语义和变更条件。删除处理器内业务拼装，保留展示转换。 | 对照空结果、分页、时区和窗口边界、订阅关闭、重复发布与操作失败。同一指标在控制台、工具、导出和 CLI 的口径一致。 |
-| 后台、通知与维护 | 展开 `workers`、`operations`、`mail`、`lifecycle` 启动的工作，覆盖退款、信号维护、清理、保留、归档、重建、报表与投递。各业务用例决定处理对象和重试条件，`runtime` 驱动定时、队列和外部投递，`storage` 实现领取与进度持久化。 | 核对重复领取、崩溃续做、取消、并发执行与重启。手动触发和定时执行共用用例。无重复业务效果，无遗留占用或未登记的后台循环。 |
-| CLI、启动与部署 | 逐分支检查 `cli`、`cli::releases`、`bootstrap`、`composition::maintenance`、`adapters` 和环境选择。`cost_report` 等维护查询、初始化与版本判定归用例，进程调用和集成配置的运行时加载归适配器，模拟服务归对应实现或测试夹具。探活、协议描述、静态资源与退出按 §3.1 复核。 | 对照部署分支、启动失败、重复初始化、版本顺序、维护输出、退出码、就绪与优雅关停。核对连接池分配和资源释放。默认路径通过不能替代其他可部署分支。 |
-
-### 5.7 反向复查全部入口与生产模块
-
-重新从工作区和二进制生成实际清单，与 §2 的并集逐项核销。检查所有保留代码，也检查迁入目标，特别是 `control`、`runtime`、`storage` 和各业务模块的公开表面。发现遗漏就回到所属切片补完，禁止用最后一轮目录搬迁收尾。
-
-针对 sub2api 的维护性顾虑，用本轮实际差异和测试核对三种变更成本。调整价格或选择规则能定位到唯一业务所有者，新增同义入口只涉及协议转换与装配，更换外部实现不牵动业务判定。若仍要横跨多个无关模块同步修改，就回到相关路径收敛职责。无需为演示增设入口或第二套实现。
-
-## 6. 代码质量清单
-
-每批连同 H1–H6 全项检查。评审以实际调用链、删除差异和测试为准，不设置文件行数、接口数量或覆盖率百分比指标。
-
-- [ ] **正确性与完整性。** 成功、拒绝、冲突、重放、并发、部分失败和恢复的可观察行为与基线一致。保持金额精度、时间、单位、顺序和缺失值语义。
-- [ ] **职责与内聚。** 一个规则一个所有者，一个业务动作一条权威路径。按业务变化原因组织代码。相关判断、类型和测试相邻，读写、协议和运行时细节各有边界。
-- [ ] **低耦合与最小依赖。** 调用方只知道所需的输入、行为和结果。依赖方向单向，状态生命周期清楚，默认私有。禁止隐式全局依赖、跨层取值和万能上下文。
-- [ ] **简洁与可读性。** 名称使用业务词汇，主路径顺序可读，分支表达真实差异。避免深层嵌套、布尔开关组合、过长参数链和按行数机械拆函数。注释说明不变量或取舍。
-- [ ] **类型与语义。** 复用准确的既有类型。业务状态、单位和失败原因用恰当的类型表达，转换在边界完成。禁止用松散字典、字符串约定或数据库结构贯穿各层。
-- [ ] **复用与扩展。** 只复用相同语义。优先直接函数、值和已有能力。确有外部依赖、实现差异或独立测试需要时才抽出最小契约，由使用方定义。保留确实不同的协议差异。
-- [ ] **零冗余。** 同步清理重复校验、重复计算、无效参数、无用字段、死分支、废弃导出、旧夹具和依赖。禁止一对一镜像接口、同义类型、无意义包装、透传服务和为将来预留的扩展点。
-- [ ] **适度校验。** 不可信输入在边界解析一次，业务不变量由所有者判定，只有会变化的事实在提交点按需复核。已由类型或约束保证的条件不逐层再查。禁止为假想异常堆分支，禁止用兜底值掩盖错误、静默降级或无依据地重试。
-- [ ] **错误与可诊断性。** 失败保留原因和必要上下文，只在语义变化处转换，最外层映射协议。避免吞错、重复记录或靠崩溃处理预期失败。保持既有审计、指标和追踪语义。
-- [ ] **事务、并发与资源。** 原子性、锁序、幂等、取消、背压和资源释放可验证。避免新增往返、逐行查询、无谓克隆、整条流的内存缓冲、常驻任务和热路径分配。必要开销给出实测依据。
-- [ ] **可测与可维护。** 纯规则直接测，用例以最少替身验证效果顺序，适配器做真实集成测试，入口只验证契约和接线。测试能捕获旧问题，删除对私有实现细节的脆弱断言。
-- [ ] **一致性与范围。** 遵循已有 Rust 风格、模块和错误约定。文档、依赖表、检查、测试与实现同批更新。只改本切片需要的代码，不做顺手整理或平行重写。
-
-## 7. 验证、证据与回退
-
-### 7.1 把机械约束放进现有检查
-
-实施时扩展 `tools/m0/workspace.py` 和 `.github/workflows/m0.yml` 的既有检查，复用 Cargo 元数据和已有测试。以下为目标能力，当前的依赖图检查不能证明 crate 内部已经分层。
-
-| 检查方式 | 失败条件 | 必须能抓住的反例 |
-| --- | --- | --- |
-| CI 检查依赖与纯度 | 实际依赖与技术设计不一致，纯模块出现框架或具体实现依赖，出现反向边或循环 | 新用例依赖 SQLx 或经内部模块回引运行时。保留已有别名、可选、开发与构建依赖反例。 |
-| CI 检查模块引用，人工复查接线 | 入口直接访问具体存储、连接或出站实现，业务模块反向依赖入口，已迁出的运行时逻辑重新在包内启动 | 处理器经别名取得具体存储、CLI 直接执行查询、维护入口自行建立消费循环。 |
-| 清单对比与调用者复核 | 已迁移路径留下旧调用、旧公开面或重复装配，新增生产入口没有归属 | 只切换 HTTP，MCP 或恢复任务继续走旧路径。 |
-| 业务测试与人工语义复核 | 程序能编译但决策仍在入口、SQL、驱动或新容器中，测试不能证明唯一实现 | 处理器在调用用例前自行筛选候选，写入方重新计算金额，新服务只做转发。 |
-
-对可机械判断的约束，保留最小正例和应失败的反例，验证检查本身确实会拦截违规。按模块实际引用和调用点区分装配、测试与生产路径。文本扫描只作定位，不能单靠关键词、目录、行数或统一禁用某个类型验收。语义、动态注册和事务顺序由逐条调用链复核，记录具体符号和断言。
-
-### 7.2 分层运行回归
-
-| 时点 | 必跑验证 |
-| --- | --- |
-| 基线与每个切片 | 先在旧路径确认特征断言，预期值来自既有契约或独立对照，不能用被测规则自行生成。执行所属模块的规则、用例、契约和拒绝测试，运行依赖与边界检查。切换后重跑相同断言，核对删除清单。 |
-| 有持久化、并发或外部效果的切片 | 运行对应真实适配器测试及 `python3 tools/m0/postgres.py`，覆盖临时 PostgreSQL、Redis 及 `postgres`、`accounting`、`contention` 等适用场景。比较最终数据、提交次数、回滚、重放和外部效果。 |
-| 每阶段收口 | 执行下列工作区命令，按影响面运行 `tools/m1/` 中的入口场景。新增或改变装配时验证默认、`fixtures` 及受影响的嵌入部署。 |
-| 整体验收 | 全量复跑工作区、真实适配器、下表全部入口组和现有 CI 契约与构建检查。复核全量生产模块和新增依赖，汇总未结项。 |
-
-```sh
-python3 tools/m0/matrix.py
-python3 tools/m0/workspace.py
-cargo fmt --all -- --check
-cargo check --locked --workspace --all-targets
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
+```text
+core-types   → 无
+inference    → core-types
+wire         → core-types、inference
+access       → core-types
+pool         → core-types、inference
+ledger       → core-types
+commerce     → core-types、ledger
+gateway      → core-types、inference、pool、ledger
+application  → core-types、access、pool、commerce、ledger
+outbound     → 无
+providers    → core-types、inference、wire、outbound
+payments     → core-types、commerce、outbound
+storage      → core-types、access、pool、ledger、commerce、gateway、application
+runtime      → core-types、inference、wire、access、pool、ledger、commerce、gateway、
+               application、storage、providers、payments、outbound
+api          → core-types、inference、wire、access、pool、ledger、commerce、gateway、application
+nextapi      → api、runtime、storage、providers、payments、outbound 及装配直接用到的业务库
 ```
 
-按现有脚本准备隔离的测试环境和构建产物。下表脚本均从仓库根目录运行，如 `python3 tools/m1/p2.py`。子场景通过主脚本运行。新发现的路径补上对应场景。
+`api` 与 `runtime` 互不引用。`api` 不得直接或间接引用 `storage / providers / payments / outbound`，也不引入数据库、Redis 或出站客户端。`application` 只接收业务值和显式事实，与领域库一起保持对运行时、框架和适配器的隔离。
 
-| 行为组 | `tools/m1/` 回归入口 |
+### 2.2 领域、外部适配与组合根
+
+按[现有功能与 Sub2API 的规模](01-research.md#scale)划分。
+
+| crate | 模块分工 |
 | --- | --- |
-| 治理、成员、管理、工具与恢复 | `boundaries.py`、`members.py`、`operations.py`、`p2.py`，含路由、MCP、供应方与恢复子场景 |
-| 资金、交易、权益和外部集成 | `finance.py`、`integrations.py`、`reservation.py` |
-| 协议、推理、交付与媒体 | `adaptation.py`、`protocol.py`、`inference.py`、`streams.py`、`continuity.py`、`media.py` |
-| 运行、通知与部署 | `workspace.py`、`submission.py`、`deployment.py`、`p1.py`、`p3.py` |
+| [core-types](../crates/core-types/src) | `id / money / time` 管强类型 ID、金额、币种和时间区间。业务舍入留在计价处 |
+| [inference](../crates/inference/src) | `operation` 定义 `CallOperation / MediaMeasurement`。`chat / native / tools` 管生产请求、工具、流片段和用量证据。保留 `Platform` |
+| [wire](../crates/wire/src) | `chat / messages / responses / gemini / native / search` 编解码，`sse` 分帧，`adaptation` 做协议转换 |
+| [access](../crates/access/src) | `identity / session` 管身份与失效，`policy / delegation` 管权限和委派，`membership` 管成员与授权变化。`console` 只投影可见动作 |
+| [pool](../crates/pool/src) | `routes` 发布与匹配，`resources` 管组、账号、代理及调度，`selection` 排序、利润和绑定，`capacity / wait` 定义占用归属、RPM 范围与等待契约 |
+| [ledger](../crates/ledger/src) | `meter / spec` 管单位，`pricing / charge` 算价和舍入，`reserve / windows` 选资金与额度，`posting / posting/call` 管结算、调整和冲正 |
+| [commerce](../crates/commerce/src) | `order` 管条款和订单状态，`payment / rail / refund` 管交易流程和渠道契约，`entitlements / rebate / top_up` 管权益、返利和充值。分录交 `ledger` |
+| [gateway](../crates/gateway/src) | `call` 管计划、尝试、租约和终态，`invoke` 组织选路、准入与转发，`meter` 映射计量，`moderation` 决定审核结果，`media` 管任务交接 |
+| [outbound](../crates/outbound/src) | 保留 `lib.rs` 的地址、DNS、直连与代理客户端构造，`tls` 管 TLS。无业务重试 |
+| [providers](../crates/providers/src) | `connector / adaptation / transport` 完成单次请求，`oauth / oidc / resets / probe / quota` 管授权与探测，`images / batch / media` 管远端作业。平台模块只保留差异 |
+| [payments](../crates/payments/src) | `rail` 构造与分派渠道，`product` 解析渠道配置。各渠道实现报文、验签和回执，共用金额编码 |
+| [nextapi](../crates/nextapi/src) | `main.rs` 启动和退出，`config` 读部署输入，`composition` 选实现并接线，`lifecycle` 监督、取消与排空。无路由、业务分支和任务循环 |
 
-按现有 CI 运行依赖许可、Web 生成物一致性、类型、构建、界面回归和生产度量检查。验证 `cargo build --locked -p nextapi --features fixtures`，Web 构建后验证 `cargo build --locked --release -p nextapi --features embed-web`。现有命令、协议描述、静态资源和启动方式都应可用。
+<a id="boundaries"></a>
 
-### 7.3 证据与回退
+## 3. 四个重点库
 
-每批在原清单中补上基准版本、变更后的调用链、删除与保留理由、检查命令、测试名和结果。统计新增与删除的公开能力、跨层引用和依赖边，解释净增加的必要性。记录断言与计数即可，无需保存请求正文、配置值或整段运行日志。
+**接线规则。** 先复用现有契约。单个操作可直接绑定异步函数。同一组方法反复一起使用时，在操作所属库定义窄接口，由现有句柄直接实现，组合根按组注入。避免逐接口增加服务、仓储和转发闭包。
 
-出现行为差异、事务保证削弱、重复效果、边界反例失效或旧路径未清理时，停止该切片扩展。先定位并修复，无法保持契约时整体回退该切片的入口、用例、适配和装配，重跑基线验证。不得靠双写、永久开关或并行实现回退。已提交的真实业务效果按原有恢复机制处理。未运行、跳过和环境阻塞单列，不能记作通过。
+- 参数与结果归操作所有。将 [storage::read](../crates/storage/src/read.rs) 中入口需要的钱包、订单、用量结果分别归入 `ledger / commerce / gateway`。数据库行和历史编码留在适配器，协议字段留在入口。同形数据只构造一次。
+- 适配器把错误转成操作失败，保留失败阶段、是否发出、提交确定性与重试提示。`api` 决定对外呈现。组合根不翻译错误。
+- 模块默认私有，一个公开能力保留一个导入路径。兄弟模块互相调用时，把协调步骤提到共同上级，避免双方持有完整的上层状态。
 
-## 8. 整体验收条件
+<a id="application-modules"></a>
 
-整体验收要求以下五项同时通过。
+### 3.1 application · 跨域决定与共享值
 
-1. 全部入口、全部生产模块、全部基线及新增项双向可追溯。未归属、未验证、无主公开能力和临时豁免均为零。
-2. 整个 `nextapi` 只剩 §3.1 的职责。包内业务裁决、用例编排、具体运行时适配和入口直连基础设施均为零。组合根只创建、绑定、注册和启动。
-3. 每条业务路径通过 H1–H6。规则与用例可脱离 HTTP、PostgreSQL 和真实外部服务验证。接收模块没有形成新的集中式业务容器。
-4. 全部事务、查询和外部效果有与原行为一致的证据。九个重点样本和其余所有路径均已核销，旧实现、兼容转发和重复裁决为零。
-5. 代码质量清单逐项通过，依赖表与实际图一致，机械检查、失败反例、调用链复核、集成回归和部署验证均有可复验的结果。
+只接收事实，返回决定或查询结果。允许 `storage` 在持锁时同步调用。单域操作直接使用所属库，保留 `Invoke / PlaceOrder / ProcessRefund` 的原有流程。
+
+| 模块 | 输入与结果 |
+| --- | --- |
+| `write` | `WriteMeta` 携带幂等键、指纹和来源证明。共享写入失败区分冲突、版本不符和提交未知。动作和目标由具体操作确定 |
+| `members` | 用锁内成员关系、版本和权限事实组合 `access / commerce / pool` 的决定，返回整批变更范围 |
+| `registration` | 区分新建、登录、首次绑定，组合钱包、容量、组关系与权益初始化 |
+| `overview` | 工作区与运营概览的查询范围、共享结果及必要的跨域计算。固定投影只定义结果 |
+| `site / notifications` | 前者组合发布内容、可见范围和设置变更，后者决定通知对象、投递条件与终态 |
+
+<a id="runtime-modules"></a>
+
+### 3.2 runtime · 执行与恢复
+
+负责等待、外呼、并发、取消和任务回收。纯数据库操作直接绑定存储能力。手动触发与定时任务复用同一次执行函数。
+
+| 模块 | 执行内容 | 决定归属 |
+| --- | --- | --- |
+| `credentials / identity / mail` | 密码散列与核对、外部身份交互、挑战与投递 | `access / application` |
+| `checks` | 上游授权、探测、轮换和额度重置 | `pool` 约束资源，`providers` 解释回执 |
+| `invoke/planning` | 读取快照、历史与对象，取得凭据，准备上游请求 | `pool` 选路，`gateway` 组织尝试 |
+| `invoke/wait`、`invoke/relay` | 单次准入、等待、续租、上传、背压与交付 | `gateway::invoke` 控制唯一的尝试循环 |
+| `media / moderation` | 作业领取、轮询与产物读写，检测器队列和超时 | `gateway::media / moderation` |
+| `checkout / refunds` | 渠道交互、结账动作恢复、退款派发和扫描 | `commerce` |
+| `maintenance / releases` | 前者调度刷新、通知、汇总与清理，后者执行候选程序 | 维护规则归所属操作，命令呈现归 `api` |
+
+拆 [Integrations](../crates/nextapi/src/integrations.rs) 时，`nextapi::config` 读文件，组合根把各项配置交给对应构造函数。旧入口复用迁出的实例，避免重复创建客户端。`runtime` 内共用一份封装与解封实现，保留令牌、历史、结账、产物各自的上下文和历史格式。
+
+<a id="storage-modules"></a>
+
+### 3.3 storage · 按事务组织读写
+
+[pg](../crates/storage/src/pg) 按下表归并。每笔事务由最外层操作开始和提交，内部步骤借用事务，最多开放到 `pub(in crate::pg)`。连接池、SQLx 行和事务不出库。
+
+| 目标模块 | 迁入内容 |
+| --- | --- |
+| `connections / command` | 前者管理连接池与句柄。后者管命令登记、来源锁定、重放、审计和提交回查，直接复用 `identity::delegation` 的锁定步骤 |
+| `identity` | `accounts / sessions / factors / members / delegation / profiles`。合入 `oauth` 用户绑定、`presence` 设备与通行密钥、`mcp` 委派记录 |
+| `routing` | `groups / routes / accounts / proxies / authorizations / candidates / dispatch`。收回资源维护、上游授权与重置、账号出口、批调度和候选刷新 |
+| `billing` | `pricing / tariffs / wallet / windows / posting / rebuild`。收回 `catalog / members` 的价格、`entitlements / runs` 的额度和账务步骤 |
+| `commerce` | `orders / checkout / payments / refunds / entitlements / affiliates / promotions / vouchers`。交易快照和回执映射集中到 `checkout`，消除订单和支付互引 |
+| `calls` | `runs / slots / finish / provider_objects / search / moderation`。合入 `dispatch` 的历史、尝试与失败记录 |
+| `media` | `jobs / production / batch / voices / image_stores`。任务、远端引用和产物归属 |
+| `recovery` | 期限监听、到期处理，以及同时涉及调用和图片的复核事务。退款恢复交 `commerce::refunds` |
+| `ops` | `settings / mail / announcements / audit / monitor / signals / telemetry`。合入模板、投递、公告、备份与运行设置 |
+| `reports` | `overview / usage / metrics` 与 `management` 的跨域投影。单域详情回各自模块 |
+| `import / installation` | 前者消费 `migration::Batch`。后者接管 `PgIdentity` 的迁移、预检、安装独占锁、初始化与安装材料 |
+
+上层可直接复用下层事务步骤。箭头表示调用方向，锁序以原事务为准。
+
+```text
+recovery → media → calls → billing
+installation → identity → commerce → billing
+```
+
+`redis` 共用连接，分开等待队列与短期限流，`wait.lua` 跟随等待实现。硬容量与消费 RPM 仍在 PostgreSQL。
+
+<a id="api-modules"></a>
+
+### 3.4 api · 按协议组织入口
+
+| 模块 | 职责 |
+| --- | --- |
+| `http/{boundary,session,error}` | 传输限制、来源、请求 ID、Cookie、身份提取、响应头与错误呈现 |
+| `http/control` | 按下表挂载控制面。处理器、专用 DTO 和 OpenAPI 声明相邻 |
+| `http/{inference,media}` | 模型、会话、搜索、计数与流，图片、音视频和产物。共用凭据提取与混合协议分派放在父级 |
+| `http/{payment,health,assets}` | 原始回调与回执、就绪与存活、静态资源和导航回退 |
+| `mcp` | 连接、OAuth、工具目录、参数与结果。与 HTTP 共用操作，禁止调用面板处理器 |
+| `cli / contract` | 参数、标准输入输出和退出码，汇聚已有契约与导出扩展 |
+
+[控制面](../crates/nextapi/src/http/control)每组只接收所需能力，局部 `with_state` 后交给父路由挂载。
+
+| 路由组 | 归属 |
+| --- | --- |
+| `identity` | 登录、注册、绑定、认证因素、通行密钥、会话和个人密钥 |
+| `members` | 成员、属性、改组、委派与管理授权 |
+| `routing` | 组、路由、账号、代理、候选、调度、上游授权和探测 |
+| `billing` | 价格、费率、成本预览、余额调整、用量与对账 |
+| `commerce` | 商品、订单、收款、退款、订阅、推广和兑换 |
+| `operations` | 概览、审计、监控、复核、站点、设置、模板和通知 |
+
+<a id="sql"></a>
+
+## 4. 事务与 SQL
+
+沿 Rust 调用追到 `include_str!`、函数、视图、触发器与约束。同名函数按签名和迁移顺序定位生效定义。
+
+| 逻辑 | 实现方式 |
+| --- | --- |
+| 资格、优先级、缺省值、计价、资金来源和状态转换 | 在需要决定的位置读取最小事实，交给业务模块，原事务执行结果。删除 SQL 和事务代码中重复做决定的分支 |
+| 授权范围、过滤、时区、聚合、排序和分页 | 业务模块提供口径与参数，数据库执行集合运算。过滤必须先于计数、排序截断和分页 |
+| 锁、硬容量、余额下界、唯一性、版本与代次 | 保留条件写入。按操作解释零行，区分未命中、已执行、冲突和资格变化。不得擅自换候选或资金来源 |
+
+**命令事务的顺序**
+
+1. 保留原来先于重放的拒绝。[command](../crates/storage/src/pg/command.rs) 在锁内复核主体、来源、委派与版本，按主体、动作和幂等键查重并比较指纹。目标版本及重放所需的范围检查留在原位置。
+2. 新命令按原锁序和隔离级别取事实。区分锁后新语句快照、`now()` 与 `clock_timestamp()`。需要前一步写入结果时就地再作决定。锁内不新增外呼。
+3. 批量条件更新并核对行数。业务记录、命令结果、审计和发件箱按原边界提交。条件失效整笔回滚，保留明确需提交的等待或复核状态。
+4. 区分 `commit` 和 `commit_intent`。后者丢失提交回执时，即便回查到记录也不能授予首次派发权。外呼在事务外进行，未知结果沿原证据核实。
+
+短 SQL 就近保留。复杂 CTE 和跨表写入放同模块的 `.sql`，写明参数、前置锁及零行含义。改动查询时写明列名、绑定参数，动态结构限已知片段。保留原子集合语句，避免逐行往返和扩大锁范围。业务判断迁出后移除旧数据库函数的线上调用，历史迁移保持原样。
+
+<a id="work"></a>
+
+## 5. 逐批实施
+
+<a id="b0"></a>
+
+### 第 0 批　删除旧调用与路由模型
+
+与第 1 批一并调整依赖。混合文件按符号删，保留仍被生产路径使用的定义。
+
+- [gateway](../crates/gateway/src) 删除 `plan` 的旧 `CallPhase / Call / Plan`，移除旧 `relay / rpm` 及闲置的 `Clock / meter::Evidence`。保留 `chat::Plan / CallState::finish / Invoke::run / invoke::relay`。
+- [pool](../crates/pool/src/lib.rs) 删除旧 `catalog / routing / decision / health`。保留 `OptionState / select / Selection / WaitRoom`。新路由规则从生产发布路径提取。
+- 移除 `gateway → access` 和旧 `pool → inference`。后者等 `pool` 直接使用生产平台或操作类型时再加入。
+
+<a id="b1"></a>
+
+### 第 1 批　工作区与连接句柄
+
+1. 同步 [Cargo.toml](../Cargo.toml)、[技术设计 §2.1](04-technical-design.md) 和 [workspace.py](../tools/m0/workspace.py)。去掉固定 13 个成员、39 条边，让设计表与实际依赖保持一致，覆盖别名、可选、开发及构建依赖，并保留传递隔离。新库首次使用时更新锁文件，`application` 纳入纯依赖限制。
+2. 拆 [PgStorage::from_options](../crates/storage/src/pg/connections.rs)。每实例共享一组 `ordinary / renewal / settlement / callback / recovery` 池，保留上限 `24 / 4 / 8 / 2 / 2`、空闲探测和取连接超时。先提供会话和发布句柄。
+3. [composition](../crates/nextapi/src/composition.rs) 按组绑定句柄，旧路由暂用原状态。字段失去消费者即移除对应 `FromRef`，不再给 `Services` 增补全量镜像。
+
+<a id="b2"></a>
+
+### 第 2 批　接通 R1 的公共依赖
+
+1. 拆 [common](../crates/nextapi/src/http/common.rs) 和 [boundary](../crates/nextapi/src/http/boundary.rs)。`User / Admin` 从局部状态取会话读取与限流能力。`access` 根据 `admin_only / exempt_admin_control` 等事实决定准入。保留重操作、来源、解压、支付回调例外、拒绝顺序和计数。
+2. 从 `WriteRequest` 提取 `WriteMeta`，将 [mcp::Binding](../crates/storage/src/pg/mcp.rs) 归入 `access::delegation`。推理来源由已认证的 `Invocation` 提供授权、组与通道事实。存储方法固定动作和目标，在内部构造 `Command`。
+3. 新旧控制路由各自绑定状态后合并，共用 `origin`，只挂一次 `/api/v2`。保留全站 `context / enforce`、请求大小与唯一回退。已有 [ControlApi](../crates/nextapi/src/http/control.rs) 声明随处理器迁移，按路径和方法合并，保持原有导出范围。
+
+<a id="b3"></a>
+
+### 第 3 批　R1 组策略发布
+
+1. 拆 [publish](../crates/nextapi/src/http/control/governance.rs)。`api::http::control::routing` 依次取身份、组 ID 和原请求体，先算指纹。`display_upstream` 省略表示保留，空列表恢复公开名。
+2. 把 [ProxyPolicy](../crates/nextapi/src/http/control/proxies.rs) 和 [ModelRoutes](../crates/nextapi/src/routing.rs) 的平台支持、别名映射作为只读事实交给 `pool::routes`。非混合模式规则为空，混合模式最多 128 条。按 `(endpoint, pattern, prefix, priority)` 判重。允许 `*`，禁止显式 `images`。保留平台集合、模式和改写链限制。历史解码不得直接生成受检发布值。
+3. 规则通过后再解析版本。绑定的 [publish_routes](../crates/storage/src/pg/routing.rs) 接收主体、写入材料、组 ID、版本与受检值。混合组不能有指定适配器的路由，非混合组须接纳组内所有账号平台。`pool` 定义兼容条件。SQL 保留版本和 `channel_accepts` 保护，沿用原 JSON 和 `Stale / Invalid` 区分。展示名更新失败一并回滚。
+4. 旧 `get(group_policy).put(publish)` 只留 GET。新组注册 PUT，成功仍回 `204`。删除原处理器和无约束的发布入口。
+
+<a id="b4a"></a>
+
+### 第 4A 批　R4 成员与 R6 委派写入
+
+**改组。** [edit_members](../crates/nextapi/src/http/control/members.rs)、批量 PUT 和 [admin_update_user](../crates/nextapi/src/http/mcp/tools.rs) 的改组分支共用 [change_members](../crates/storage/src/pg/members.rs) 的单笔命令事务。
+
+1. `application::members` 处理 1–100 人、最多 100 组、至少一项变更。区分省略与空列表。`pool` 约束容量 `0..=10000` 和正 RPM。
+2. 按 ID 有序锁定目标，复核启用状态、管理员身份、版本、数量、目标组与关系。`access` 决定关系和授权失效范围，`commerce` 决定失去资格后的订阅撤销。
+3. 按原序批量更新授权、订阅、关系、容量、版本与逐目标审计。保留 [0064](../crates/storage/migrations/0064_members.sql) 和历史预留。删除成员时撤销授权，停用成员时停用现有授权并处理会话与凭据代次。两者均不套用改组撤订逻辑。
+
+**多入口写入。** [Tool::allowed](../crates/nextapi/src/http/mcp/tools.rs)、`Command::check` 和 `mcp::guard` 共用 `access` 的动作与范围定义。发现、执行和重放各自在原时点授权，事务复核委派、会话和当前主体。
+
+- `Tool::parse` 直接提取参数，去掉伪造的 `HeaderMap`。MCP 版本按原格式带双引号参与指纹计算。保留各协议对空格、引号和缺省值的差异。指纹仍按 `(target, 原 If-Match 字节或缺省, body)` 序列化，保留字段顺序、单人转批量结构与 `mcp/{delegation}/{tool}/{key}` 命名。
+- [余额调整](../crates/nextapi/src/http/control/commerce.rs) 与 `admin_update_user_balance` 共用 `ledger::Adjustment` 和 [PgAdjustments::adjust](../crates/storage/src/pg/ledger.rs)。MCP 调账不要求 `revision`，改名、启停与改组仍按各自版本执行。
+- 迁移期间保留一个 MCP 分派入口，逐项改用迁出的操作。最后一个工具切换后再把分派入口移到 `api::mcp`。
+
+<a id="b4b"></a>
+
+### 第 4B 批　R4 注册、登录与绑定
+
+1. 合并 [bootstrap](../crates/nextapi/src/bootstrap.rs)、登录和密码修改的重复实现。`access::session` 区分新密码 12–256 字节限制与旧凭据核对。`runtime::credentials` 负责散列与核对。[Mailer](../crates/nextapi/src/mail.rs) 的地址、域名和注册资格回到 `access`。
+2. 拆 [联合登录](../crates/nextapi/src/http/federation/mod.rs)。`api` 处理参数、浏览器绑定和 Cookie，`runtime::identity` 执行登录与绑定，`runtime::checks` 执行上游授权。只传条款版本、注册条件、`external_group / first_binding_group` 等事实，移除对整份 `Publication / Integrations` 的依赖。
+3. 各创建路径在原事务内复用 [provision_user](../crates/storage/src/pg/accounts.rs)。注册邀请与普通兑换继续共用 [redeem_credit](../crates/storage/src/pg/community.rs)，保留 `registration_only` 区分。`ledger` 定义初始钱包，`pool` 提供容量与 RPM 默认值 `4 / 120`。
+
+| 来源 | 保留的差异 |
+| --- | --- |
+| 邮箱 | 按原序处理域名配额锁、挑战、创建、初始化、推荐、邀请、促销、条款和入组 |
+| [外部身份](../crates/storage/src/pg/oauth.rs) | 按颁发者和主体匹配。已有身份登录不重发权益。首次注册与首次绑定分开，保留组织同步、`first_identity_grants` 和 [map_display](../crates/storage/migrations/0091_profiles.sql) |
+| 管理员创建 | 新命令才初始化，不套用邮箱促销 |
+| [安装](../crates/storage/src/pg/identity.rs) | 切出 `pg::installation`，保留首位管理员、独占锁、安装材料和审计 |
+
+<a id="b5a"></a>
+
+### 第 5A 批　R8 推理与流式交付
+
+1. 将 [chat](../crates/gateway/src/chat.rs) 的 `Invocation / Plan / Permit / Lease / Finish` 与 `CallState` 归入 `gateway::call`。[execution](../crates/gateway/src/chat/execution.rs) 的 `Admission / Runtime / start / acquire` 归入 `invoke::admission`。由 [Invoke::run](../crates/gateway/src/invoke.rs) 统一尝试与重试，消除 `chat ↔ invoke` 互引。
+2. 拆 [Intent::read](../crates/providers/src/adaptation/intent.rs)。`api` 读路径、连接与头，`wire` 解码，`inference` 表达版本、Beta 和会话意图，`gateway` 判兼容性，`providers` 只准备上游请求。
+3. 将 [Request::start](../crates/nextapi/src/invoke.rs)、历史、对象、`ModelRoutes` 适配、`Integrations::credentials` 与检测器迁到对应驱动。去掉 `Deployment / ErrorCode` 回指。旧发现、预览和混合入口先消费迁出的能力，6A 收敛匹配规则，6F 再移交混合入口。
+4. [wait](../crates/nextapi/src/invoke/wait.rs) 从读取快照前计时，保留登记后复查、续租和离队。驱动每次只执行一次准入或等待，`gateway` 决定继续等、换号或终止。
+5. [exchange](../crates/nextapi/src/invoke/relay.rs) 复用 [forward](../crates/gateway/src/invoke/relay.rs) 的首帧前绑定、检查点追加预留与续传。区分发送、绑定和提交。只允许符合原条件的未绑定尝试换号，断开或超时本身不给重试权。
+6. `runtime` 持有任务和发送端，`api` 接收调用 ID 与有界通道，交付字节或错误。实时音频另留输入。提交未知沿用相同证据，结算确认后才交付终止帧。接收端关闭后驱动负责收尾。删除旧 `Inference / Dependencies`。
+
+<a id="b5b"></a>
+
+### 第 5B 批　R7 退款派发与恢复
+
+1. [审批后调度](../crates/nextapi/src/http/control/commerce.rs) 与 [45 秒扫描](../crates/nextapi/src/workers.rs) 共用 `runtime::refunds`。仅明确首次提交才即时调度。
+2. [ProcessRefund](../crates/commerce/src/refund.rs) 计算金额、决定派发或查询并解释证据。存储复核范围、锁订单并冻结，不侵占在途预留。[claim](../crates/storage/src/pg/refunds.rs) 原子登记首次派发。提交未知只能按原渠道、交易和金额查询，不能重发或凭超时解冻。
+3. `recover_refund` 重锁订单和工作记录，调用 `ProcessRefund::resolve`。`ledger` 决定解冻与冲正，`commerce::rebate` 决定返利冲回，原子提交分录、状态与发件箱。将 `RefundWriter::Command` 换为主体和写入材料。
+
+<a id="b6a"></a>
+
+### 第 6A 批　R2 发现、预览与实际选路
+
+1. [catalog_for](../crates/storage/src/pg/catalog.rs) 提供按用户、组、计量维度和时点读取的模型、授权代次、成本与容量。该步骤只向 `providers` 查询平台对别名和操作的支持。
+2. 合并 [matching](../crates/storage/src/pg/routing.rs) 与 [ModelRoutes::choices](../crates/nextapi/src/routing.rs)。`pool::routes` 按精确、显式端点、长前缀、优先值升序、原顺序择优。指定别名优先。混合组未命中时区分无候选和多平台冲突。
+3. `pool::selection` 按路由、利用率、成本、稳定 ID 排序，结果直接关联账号和路由。删掉 [route_index](../crates/gateway/src/invoke/planning.rs) 二次查找和 [av::begin](../crates/nextapi/src/http/av/mod.rs) 的 `candidates.retain`。候选只读，偏好只能重排，硬绑定失效不得回退。
+4. [预览](../crates/nextapi/src/http/control/pricing.rs) 直接呈现决定依据，保留原公开标签。发现只取公开模型。调用仅在模型未声明且符合原会话限制时跨组回退一次并重新授权，保留多目标准入前冻结与最大上限。
+
+<a id="b6b"></a>
+
+### 第 6B 批　R3 资源、容量与候选刷新
+
+- **资源**　合并 [治理](../crates/storage/src/pg/governance.rs)、[批调度](../crates/storage/src/pg/control.rs) 与 [管理](../crates/storage/src/pg/management.rs) 的同义判断。`pool::resources` 管组默认值、复制、导入、影子账号、模型同步与调度。预览与提交共用决定，写入复核范围、版本、容量和导入指纹。迁走 R1 余下的 GET。
+- **代理与授权**　`proxy / resolve_route` 共用主备资格，保留部署与数据库的组、过期与回退差异。[手动与周期探测](../crates/nextapi/src/http/federation/checks.rs) 共用领取、授权代次与轮换保存。[额度重置](../crates/nextapi/src/http/federation/resets.rs) 先查重放，再取剩余次数、比对票据并领取。仅首次领取可兑换，未知留待复核。
+- **快照**　保留[候选事件](../crates/storage/migrations/0053_dispatch.sql)和[父子失效](../crates/storage/migrations/0080_resource_views.sql)。[inference_accounts](../crates/storage/migrations/0104_dispatch_scope.sql) 仅用版本匹配的快照辅助排除，缺失或过期时查实时关系。
+
+[stage](../crates/storage/src/pg/runs.rs) 与 [snapshot](../crates/storage/src/pg/slots.rs) 由 `pool::capacity` 给出执行账号、容量所有者和 RPM 范围。`pg::calls` 锁定并原子扣减。
+
+| 情况 | 保留的事务行为 |
+| --- | --- |
+| 首次准入 | 组锁、实时轮次去重、用户与账号容量锁、等待后复核。扣适用的用户、成员和账号桶。满载回滚轮次、预留和扣减 |
+| 换号 | 复核旧调用代次、输出绑定和报价。保留用户占用，只扣新账号适用的 RPM。旧尝试只释放一次，新账号满载时按原逻辑提交等待状态 |
+| 再等待与释放 | 快照单次取时，保留桶顺序、行数保护、持有到确认的槽位与原唤醒行为。任一桶超限回滚整次扣减 |
+
+<a id="b6c"></a>
+
+### 第 6C 批　R5 计量、报价、预留与结算
+
+**计量和报价**
+
+1. [CallOperation](../crates/inference/src/operation.rs) 定义操作，[gateway::meter](../crates/gateway/src/meter.rs) 映射到 [MeterSpec](../crates/ledger/src/spec.rs)，`ledger` 按冻结单位取整。区分实时连接与音频轮次、视频时长、分辨率和令牌。
+2. 对齐 [profiles](../crates/nextapi/src/http/control/catalog.rs)、[契约扩展](../crates/nextapi/src/http/mod.rs) 和 [Web 映射](../web/src/features/routing/meter.ts)。沿原契约生成流程共享单位与传输信息，保留可调用、可预览、可发布三种范围和未知值行为。
+3. 从 [tariff_at](../crates/storage/migrations/0092_tariffs.sql) 收回版本选取、跨午夜工作日、分段、组与渠道倍率和缺省规则。`ledger::pricing` 算价，数据库换算时区和批量投影。区分缺失、零与非法精度。冻结实际报价、费率版本、会员倍率、计量模式与窗口依据。
+
+**利润门槛**　[profitable](../crates/pool/src/selection.rs) 使用 `成本 × 10000 ≤ 倍率 × (10000 − 最低毛利基点 − 缓冲基点)`。共用比较规则，保留下列取值差异。
+
+| 入口 | 事实来源 |
+| --- | --- |
+| [runs::revalidate](../crates/storage/src/pg/runs.rs) | 锁内最新条件，换号保留冻结的用户报价 |
+| [inference_material](../crates/storage/src/pg/oauth.rs) | 取凭据前复核，优先报价，再用会员倍率或 1 |
+| [image_material](../crates/storage/src/pg/media.rs) | 发送前复核任务、账号和绑定，沿用队列报价 |
+| [scoped_candidates](../crates/storage/migrations/0091_profiles.sql) | 管理候选按倍率 1 在 SQL 内过滤，保留组范围与共享代理遮蔽，最后按 ID 取 100 条 |
+
+**资金**　从 [reserve.sql](../crates/storage/src/pg/reserve.sql) 追到预留函数，并沿追加、订阅发放和结算路径分别迁移。`calls::runs` 持有准入事务，`billing` 写入资金和窗口变更。预留被拒时，RPM 和槽位一并回滚。
+
+| 原实现 | 移出的决定 | 留在事务中的约束 |
+| --- | --- | --- |
+| [reserve_funds](../crates/storage/migrations/0057_subscription_status.sql) | `ledger::reserve` 根据未决复核、钱包、订阅和窗口选资金。有效订阅缺必需窗口时拒绝 | 钱包、订阅与窗口锁序，锁后取时，余额下界 |
+| [reserve_usage](../crates/storage/migrations/0092_tariffs.sql) | 只计量时不选用户资金，按费率决定授权窗口 | 保留账号、平台硬限额和按 ID 锁定 |
+| [hard_windows / adjust_hold](../crates/storage/migrations/0085_platform_windows.sql) | `ledger` 算锚点、边界、追加额度。换号只替换账号与平台窗口 | 冲突后重读，按序锁定新旧窗口，保护代次、上限与明细 |
+| [grant_subscription](../crates/storage/src/pg/entitlements.rs) | `commerce` 决定发放、续订与撤销，`ledger` 算限额和窗口。订阅管理与兑换共用同一步骤 | 原计划重放、时区换算与集合插入，保留夏令时和过期续订语义 |
+| [finalize_funds](../crates/storage/migrations/0011_funding.sql) | `ledger::settle` 算客户扣款、上游成本与分录，区分复核释放和真实结算 | 按冻结明细释放占用并落账，不能按当前订阅重选来源 |
+
+<a id="b6d"></a>
+
+### 第 6D 批　R7 商品、支付与履约
+
+1. **发布。** [Product::validate](../crates/payments/src/product.rs) 与[控制面](../crates/nextapi/src/http/control/products.rs)共用 `commerce::order` 的档位、赠送、费率和期限规则。保留汇率、手续费与取整顺序，赠送不计本金。渠道保留旧档位与修订摘要格式。
+2. **下单。** `PlaceOrder` 按发布版本、额度和已下单事实选报价。[订单事务](../crates/storage/src/pg/orders.rs) 先重放再锁支付方式，提交未知不得再建远端订单。`OrderWriter::Operation` 改用 `WriteMeta`。
+3. **结账。** 合并 [seal](../crates/nextapi/src/http/payment.rs) 和 [read_order](../crates/nextapi/src/http/control/commerce.rs) 的结账动作编码与恢复，保留 `checkout/{id}`、浏览器绑定、渠道版本和预支付派发权。`commerce` 决定订单能否继续及是否需要微信授权。
+4. **确认。** `api` 留原查询串、签名头和报文字节。`payments` 验签、查询与生成回执。通知、主动查询和模拟支付共用 `ConfirmPayment`。拆出 [payments.rs](../crates/storage/src/pg/payments.rs) 与订单共用的交易快照。
+5. **履约。** `commerce` 决定首次发放及[促销](../crates/storage/src/pg/promotions.rs)、[兑换](../crates/storage/src/pg/community.rs)、[返利与转出](../crates/storage/src/pg/affiliates.rs)的资格。`ledger` 生成分录。`restore_fulfillment` 只按已收款和结算事实补缺，不能重复入账或发放权益。
+
+<a id="b6e"></a>
+
+### 第 6E 批　R8 审核、调用终态与恢复
+
+- [gateway::moderation](../crates/gateway/src/moderation.rs) 统一采样、不可用处置、命中与复核。驱动只返回检测事实。普通调用共用 `Invoke`，无需准入的计数保留 `count_plan`。
+- `gateway` 统一[公开错误规则](../crates/nextapi/src/http/control/dispatch.rs)的 8 个原因与状态码 `422 / 429 / 502 / 503 / 504`。仅 `429 / 503` 可带 1–3600 秒重试提示，独立于内部换号资格。合并 [ErrorRules](../web/src/features/routing/ErrorRules.tsx) 与 [Channel](../web/src/features/routing/Channel.tsx) 的重复清单，保留数据库约束与内部原因边界。
+
+**拆掉 `finish → jobs → finish`。**
+
+1. 把 [PgRecovery::recover 与 PgReview::resolve](../crates/storage/src/pg/finish.rs) 移到 `pg::recovery`。先锁调用根，再按分支读取图片、持有、检查点和复核事实。
+2. `CallState::finish` 根据租约、绑定和证据决定 `Settle / Release / Review / Replay`。`gateway::media` 给出媒体动作。将 [jobs::complete](../crates/storage/src/pg/jobs.rs) 拆成图片写入与结算两步，由外层事务分别调用 `media::jobs` 和 `calls::finish`。重放不得重复写历史、对象或分录。
+3. [finish.sql](../crates/storage/src/pg/finish.sql) 保留检查点、输出尝试、代次和容量保护，原子落账、写终态、按需释放槽位并写发件箱。复核所需占用不得提前释放。
+4. [恢复监听](../crates/storage/src/pg/recovery.rs) 先订阅再读期限，断线重建。到期后在事务中重读事实，超时不能证明上游未执行。复核预留到期仍按原逻辑释放、通知和转人工。
+
+<a id="b6f"></a>
+
+### 第 6F 批　R9 媒体任务与产物
+
+1. [responses](../crates/nextapi/src/http/inference.rs) 在 HTTP 父级按原顺序解析混合输入并分派。[音视频](../crates/nextapi/src/http/av/mod.rs) 不再转调 `inference/grok`。`gateway` 决定执行方式，平台报文回 `providers`。
+2. [图像](../crates/nextapi/src/http/images/mod.rs) 与 `av::begin` 共享授权、审核、目标和绑定步骤，保留不同启动限制。`ImageQueue::Command` 改用主体和写入材料。`pg::media` 在原事务调用 `calls::runs::stage`，写任务并确认提交后才可派发。
+3. `gateway::media` 决定交接、取消、迟到结果与终态。`runtime::media` 领取、外呼和轮询。保留 [start_media / handoff / finish_media](../crates/storage/src/pg/production.rs) 的锁序、领取代次与提交回查。已交接或结果未知的任务不得重新提交。
+4. 即时产物、[视频读取](../crates/nextapi/src/http/av/video.rs)和[后台产物](../crates/nextapi/src/media/video.rs)共用 `media/{id}` 读写及归属条件。保留 `video/{id}` 暂存和图片任务历史格式，区分下载、删除、清理的授权与保留期。
+5. [stop_media](../crates/storage/migrations/0096_media.sql) 负责调用离开运行态时停轮询。[cleanup_batch_files](../crates/storage/migrations/0098_batch_files.sql) 负责 Gemini 图像离开发送态时登记清理。Rust 不重复执行触发器已有动作。
+
+<a id="b7"></a>
+
+### 第 7 批　查询、维护和部署
+
+**7A　查询与报表**
+
+- [workspace_view / operations_view](../crates/nextapi/src/http/control/overview.rs) 与 MCP 共用 `application::overview` 的范围和结果。`pg::reports` 保持并行读取与各指标取时。相同 `as_of` 不代表同一快照。
+- 合并 `user_page` 的 50 与 [users](../crates/storage/src/pg/overview.rs) 的 51，按页长多取一条生成游标。[management](../crates/storage/src/pg/management.rs) 拆出成员、权益详情与跨域统计。移除 SQL 中的展示文案、字符串 ID 拼装和 [profiles](../crates/storage/src/pg/profiles.rs) 的 `ToSchema`。
+- 用量、现金流、导出和重建共用各自的去重、冲正、时区与迟到结果口径。拆分 [growth](../crates/nextapi/src/http/control/growth.rs) 的费率、推荐、属性和候选接口。迁完剩余 MCP 查询和连接入口，移除 `Tools` 容器。
+
+**7B　站点与后台任务**
+
+| 来源 | 切换内容 |
+| --- | --- |
+| [发布](../crates/nextapi/src/http/control/publication.rs)与[设置](../crates/nextapi/src/http/control/settings.rs) | `application::site` 组合公开内容、价格范围、可修改字段与清空语义。`access` 决定可见性。部署输入与图片清理在加载时完成，`api` 只编码公开结果 |
+| [通知](../crates/storage/src/pg/operations.rs)与[信号](../crates/storage/src/pg/signals.rs) | `notifications` 决定阈值、日界、接收范围和续投。数据库聚合、去重、领取和条件提交。区分运营邮件第 5 次失败终止、站内通知延迟清理、邮箱挑战指数退避 |
+| [入口计数](../crates/nextapi/src/http/health.rs)与[维护](../crates/nextapi/src/operations.rs) | `api` 记录四类拒绝，`runtime` 读取计数快照并投递差值，失败不盲目重放。按原时限更新日志级别 |
+| [workers](../crates/nextapi/src/workers.rs) | 保留候选与信号 30 秒、维护循环 10 秒的节奏，授权探测归 `checks`。保留备份、汇总、归档与清理的领取及取消边界 |
+
+**7C　命令与进程**
+
+将 [CLI](../crates/nextapi/src/cli.rs) 移到 `api::cli`。参数只解析一次，组合根按模式装配，CLI 调用已绑定操作并输出，保留错误顺序与退出码。
+
+| 命令 | 装配与执行 |
+| --- | --- |
+| `version / export-contract` | 不建立数据库连接。组合根传入包版本、存储提供的末次迁移版本和嵌入标记。导出调用 `api::contract` |
+| [releases](../crates/nextapi/src/cli/releases.rs) | `runtime::releases` 调候选程序的 `version / preflight`，保留版本比较、预检结果与嵌入要求 |
+| `preflight / init` | 沿用数据库、Redis 和安装状态读取顺序。仅 `init` 执行迁移，保留 32 KiB 输入上限 |
+| `profit-preview GROUP / cleanup-ingress [--apply]` | 分别绑定 `cost_report / expired_ingress`，保留预览和执行区别 |
+| `serve` | 组合根建监听并监督，`api` 接收请求，`runtime` 运行任务，`PgRecovery` 监听数据库 |
+
+1. [build.rs](../crates/nextapi/build.rs)、[静态资源](../crates/nextapi/src/http/assets.rs)、契约汇聚和[模拟 HTTP 入口](../crates/nextapi/src/adapters.rs) 移到 `api`。二进制转发 `embed-web` 与 `fixtures`，模拟客户端归各自适配器。
+2. 按[原路由树](../crates/nextapi/src/http/mod.rs)合并全部前缀、回调和方法，保留中间件顺序与例外。删除过渡挂载、`substate! / FromRef` 全局装配及 `Services / Application / PgStorage` 全量字段。
+3. [lifecycle](../crates/nextapi/src/lifecycle.rs) 保留就绪、监听与监督失败的行为。取消后依次停收、HTTP 排空 20 秒、任务等待 15 秒、结束恢复监督、查询待恢复调用 2 秒。未完成意图交持久恢复。
+
+<a id="b8"></a>
+
+### 第 8 批　清理残余实现
+
+最后一个调用方移走即清理。以下只处理仍有残留的项。历史行为需要解释时在现役实现旁写短注释，不留整段注释代码。
+
+| 位置 | 移除 | 保留 |
+| --- | --- | --- |
+| [ledger](../crates/ledger/src/pricing.rs) | 旧 `PriceRule / Terms / Quote / quote`、`rating::rate / cost::estimate` | `Rate / PriceStep / Usage / CallQuote / MeterSpec` |
+| [commerce](../crates/commerce/src) | `offer::offer / receipt::decide / fulfillment::plan` | `Tender / Receipt / VerifiedFact / OrderState::at` 和履约修复 |
+| [access](../crates/access/src) 与 `storage::objects` | 旧 `Grant / Scope / AuthorizedObject` 独占模型 | `Actor`、在用授权、委派范围和历史解码 |
+| [providers](../crates/providers/src) | 未消费的 `specs / PlatformCatalog / MaterialSource` | 平台能力、探测和凭据轮换 |
+| [wire](../crates/wire/src) 与 [inference](../crates/inference/src) | 先清无调用的编解码声明，再删旧 `Input / Target / Prepared / Connector` 及专属类型 | `wire::native::Input`、生产聊天模型与平台值 |
+| [pg::work](../crates/storage/src/pg/work.rs) | 仅出现在装配和导出中的 `PgWork`、专属 `claim / complete` 和字段 | 在用的 `work` 表、退款意图、复核与到期恢复 |
+
+确认订单、退款、图片队列的关联类型已迁走后，将 `pg::Command / Operation` 收为私有或删除。移除空模块、废弃重导出、未使用的依赖和失效开关。同步更新契约生成、部署说明、[pressure.py](../tools/m1/pressure.py) 与 [compare.py](../tools/m1/compare.py) 的源码路径，不留空转发文件。
+
+<a id="release"></a>
+
+## 6. 发布与回退
+
+- 普通批次沿用原表、历史编码与[账务基线](14-refactor/accounting.md)。按完整操作回退，已提交的外部效果沿持久记录恢复。
+- 函数、视图或触发器迁移单独发布。[preflight](../crates/storage/src/pg/identity.rs) 匹配版本与校验和。跨版本用兼容当前迁移的修复版二进制，必要时追加前向迁移，禁止改写历史。
+- 表结构、历史数据以及[已知问题](12-known-issues.md)中的倍率精度、改写发布与调用差异、共享容量唤醒另行处理。
