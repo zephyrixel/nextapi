@@ -178,10 +178,15 @@ async fn admit(
             gateway::meter::spec(gateway::meter::CallOperation::Generate),
         )
         .await?;
-    directory
-        .personalize(&mut catalog, &invocation, None, None)
+    let context = directory
+        .selection_context(&catalog.route.model, &invocation, None, None)
         .await?;
-    let plan = catalog.into_plan(invocation, false, 10, None)?;
+    catalog
+        .personalize(context, false)
+        .map_err(|_| StorageError::Denied)?;
+    let plan = catalog
+        .into_plan(invocation, false, 10, None)
+        .map_err(|_| StorageError::Denied)?;
     let Start::Granted(permit) = admission.admit(plan.attempt(None), None).await? else {
         panic!("{funding:?} admission was not granted");
     };

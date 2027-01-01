@@ -5,8 +5,8 @@ use tokio::time::sleep_until;
 
 // Local backpressure only. One writer and one revalidation can be in
 // progress per account and replica. PostgreSQL still grants every slot.
-#[derive(Default)]
-pub struct AdmissionLanes(tokio::sync::Mutex<HashMap<AccountId, Arc<Semaphore>>>);
+#[derive(Clone, Default)]
+pub struct AdmissionLanes(Arc<tokio::sync::Mutex<HashMap<AccountId, Arc<Semaphore>>>>);
 
 impl AdmissionLanes {
     async fn for_account(&self, id: AccountId) -> Arc<Semaphore> {
@@ -32,12 +32,12 @@ impl gateway::invoke::admission::Admission for Call {
     }
 
     fn room(&self) -> &Self::Room {
-        &self.app.waiting
+        &self.execution.waiting
     }
 
     async fn inspect(&self, account: AccountId) -> Result<(), DeliveryError> {
         crate::moderation::inspect(
-            &self.app.inspection,
+            &self.execution.inspection,
             self.plan.invocation(),
             self.plan.affinity(),
             Some(account.get()),
@@ -49,21 +49,28 @@ impl gateway::invoke::admission::Admission for Call {
 
     async fn admit(&self, cmd: Admit<'_>, account: AccountId) -> Result<Start, DeliveryError> {
         let deadline = self.deadline().into();
-        if self.output.is_closed() || self.app.shutdown.is_cancelled() || Instant::now() >= deadline
+        if self.output.is_closed()
+            || self.execution.shutdown.is_cancelled()
+            || Instant::now() >= deadline
         {
             return Err(Error::Timeout.into());
         }
-        let lane = self.app.lanes.for_account(account).await;
+        let lane = self.execution.lanes.for_account(account).await;
         let _queued = tokio::select! {
             biased;
             _=self.output.closed()=>return Err(Error::Timeout.into()),
-            _=self.app.shutdown.cancelled()=>return Err(Error::Unavailable.into()),
+            _=self.execution.shutdown.cancelled()=>return Err(Error::Unavailable.into()),
             _=sleep_until(deadline)=>return Err(Error::Capacity.into()),
             permit=lane.acquire()=>permit.map_err(|_|Error::Unavailable)?,
         };
         let mut timing =
             (self.timing.is_some() && cmd.previous.is_none()).then(AdmissionTiming::default);
-        let start = self.app.admission.admit(cmd, timing.as_mut()).await?;
+        let start = self
+            .execution
+            .admission
+            .admit(cmd, timing.as_mut())
+            .await
+            .map_err(Error::from)?;
         if matches!(start, Start::Granted(_))
             && let Some(t) = &self.timing
         {
@@ -87,11 +94,11 @@ impl gateway::invoke::admission::Admission for Call {
             tokio::select! {
                 biased;
                 _=self.output.closed()=>return Err(Error::Timeout.into()),
-                _=self.app.shutdown.cancelled()=>return Err(Error::Unavailable.into()),
+                _=self.execution.shutdown.cancelled()=>return Err(Error::Unavailable.into()),
                 _=sleep_until(deadline)=>return Err(Error::Capacity.into()),
                 _=sleep_until((*next_renew).into()),if previous.is_some()=>{
                     if let Some(lease)=previous{
-                        self.app.leases.renew(lease).await?;
+                        self.execution.leases.renew(lease).await.map_err(Error::from)?;
                         *next_renew=std::time::Instant::now()+Duration::from_secs(10);
                     }
                 }
@@ -100,6 +107,6 @@ impl gateway::invoke::admission::Admission for Call {
         }
     }
     async fn wake(&self, account: AccountId) {
-        self.app.waiting.wake(account.get()).await;
+        self.execution.waiting.wake(account.get()).await;
     }
 }

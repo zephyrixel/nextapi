@@ -395,7 +395,7 @@ impl PgSettlement {
         &self,
         cmd: Finish,
         history: Option<&[u8]>,
-        object: Option<&provider_objects::Change>,
+        object: Option<&gateway::invoke::objects::Change>,
     ) -> Result<()> {
         let mut tx = self.settlement.begin().await?;
         let root = Root::lock(&mut tx, cmd.lease.call.get()).await?;
@@ -403,7 +403,7 @@ impl PgSettlement {
         if let Some(change) = object
             && transition == Some(CallState::Settled)
         {
-            change.apply(&mut tx, cmd.lease).await?;
+            provider_objects::apply(change, &mut tx, cmd.lease).await?;
         }
         if let Some(sealed) = history
             && transition == Some(CallState::Settled)

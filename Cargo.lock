@@ -1930,6 +1930,7 @@ dependencies = [
  "lettre",
  "outbound",
  "payments",
+ "pool",
  "providers",
  "rand 0.8.8",
  "rcgen",
@@ -2266,6 +2267,7 @@ name = "pool"
 version = "0.1.0"
 dependencies = [
  "core-types",
+ "inference",
  "serde",
 ]
 

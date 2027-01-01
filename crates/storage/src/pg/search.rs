@@ -10,14 +10,12 @@ impl PgSearch {
         &self,
         i: &gateway::chat::Invocation,
         provider: &str,
-        kind: &str,
-        tool: bool,
-        limit: Option<u32>,
+        registration: gateway::invoke::registration::Search,
     ) -> Result<()> {
         let mut tx = self.ordinary.begin().await?;
         let group = i.group.get();
         let call = i.id.get();
-        let generation = if let Some(limit) = limit {
+        let generation = if let Some(limit) = registration.quota {
             let generation:i64=sqlx::query_scalar("INSERT INTO search_limits(provider,group_id) VALUES($1,$2)
                 ON CONFLICT(provider,group_id) DO UPDATE SET provider=excluded.provider RETURNING generation")
                 .bind(provider).bind(group).fetch_one(&mut *tx).await?;
@@ -32,8 +30,8 @@ impl PgSearch {
             None
         };
         sqlx::query("INSERT INTO search_calls(call_id,provider,group_id,kind,native_tool,connector_generation)
-            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(call_id) DO UPDATE SET connector_generation=excluded.connector_generation")
-            .bind(call).bind(provider).bind(group).bind(kind).bind(tool).bind(generation).execute(&mut *tx).await?;
+            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(call_id) DO UPDATE SET provider=excluded.provider,connector_generation=excluded.connector_generation")
+            .bind(call).bind(provider).bind(group).bind(registration.kind).bind(registration.native).bind(generation).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())
     }

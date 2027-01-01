@@ -40,6 +40,14 @@ async fn route_publication_is_versioned_and_preserves_selection() -> TestResult 
         .catalog()
         .catalog_for(group, "media", None, MeterSpec::IMAGES)
         .await?;
+    let member = s.identity().login("member").await?;
+    let discovery = s
+        .catalog()
+        .models(member.id, &[10], MeterSpec::IMAGES)
+        .await?;
+    assert_eq!(discovery.len(), 1);
+    assert_eq!(discovery[0].model, "media");
+    assert_eq!(discovery[0].sources.len(), 2);
     assert!(catalog.display_upstream);
     assert_eq!(catalog.candidates(), [16.try_into()?, 13.try_into()?]);
     Ok(())
@@ -132,7 +140,9 @@ async fn disconnected_account_rejects_in_flight_probe() -> TestResult {
         quota: None,
     };
     assert!(matches!(
-        s.account_checks().complete_check(&lease, sample).await,
+        s.account_checks()
+            .complete_check(&lease, pool::resources::checks::Health::Healthy, sample)
+            .await,
         Err(Error::Stale)
     ));
     assert!(matches!(

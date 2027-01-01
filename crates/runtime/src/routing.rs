@@ -1,10 +1,10 @@
 //! Pool-backed route policy shared by discovery, preview and invocation.
 use crate::Error;
+use gateway::invoke::Catalog;
 use gateway::invoke::Route as _;
 use providers::adaptation::{Intent, Purpose};
 use providers::connector::{Model, Protocol, Request};
 use std::{collections::BTreeMap, sync::Arc};
-use storage::pg::catalog::Catalog;
 #[cfg(feature = "fixtures")]
 use wire::chat::Format;
 use wire::native::Input;
@@ -93,35 +93,11 @@ impl ModelRoutes {
 }
 
 impl<'a> Route<'a> {
-    fn allowed(&self, dedicated: bool) -> bool {
-        !dedicated
-            || matches!(
-                self,
-                Self::Remote {
-                    platform: "antigravity",
-                    ..
-                }
-            )
-    }
-
-    fn available(&self, row: &storage::pg::catalog::Model) -> bool {
-        if !gateway::pricing::matches_basis(row.basis_name.as_deref(), self.model(&row.model)) {
-            return false;
-        }
+    fn platform(&self) -> Option<&str> {
         match self {
-            Self::Remote { provider, .. } => {
-                let Some(factor) = &row.factor else {
-                    return false;
-                };
-                row.providers.iter().zip(&row.costs).any(|(name, cost)| {
-                    name == provider
-                        && ::ledger::charge::usd(cost).ok().is_some_and(|cost| {
-                            pool::selection::profitable(&cost, factor, row.margin)
-                        })
-                })
-            }
+            Self::Remote { platform, .. } => Some(platform),
             #[cfg(feature = "fixtures")]
-            Self::Fixture => !row.providers.is_empty(),
+            Self::Fixture => None,
         }
     }
 
@@ -217,7 +193,17 @@ impl ModelRoutes {
         self.choices(row.group_id, operation, &matched)
             .ok()?
             .into_iter()
-            .find(|r| r.allowed(dedicated) && r.available(row))
+            .find(|route| {
+                pool::routes::grant_supports(dedicated, route.platform())
+                    && gateway::pricing::discoverable(
+                        route,
+                        &row.model,
+                        row.basis_name.as_deref(),
+                        row.factor.as_ref(),
+                        row.margin,
+                        &row.sources,
+                    )
+            })
     }
     pub fn resolve<'a>(
         &'a self,
@@ -236,7 +222,7 @@ impl ModelRoutes {
         let mut routes = self.choices(c.group.get(), operation, &matched)?;
         let rule = matched.rule.cloned();
         routes.retain(|r| {
-            r.allowed(dedicated)
+            pool::routes::grant_supports(dedicated, r.platform())
                 && gateway::pricing::matches_basis(c.basis_name.as_deref(), r.model(&c.route.model))
         });
         if routes.is_empty() {

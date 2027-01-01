@@ -79,3 +79,12 @@ impl From<AdaptationError> for Error {
         }
     }
 }
+
+impl From<crate::sealing::Error> for Error {
+    fn from(error: crate::sealing::Error) -> Self {
+        match error {
+            crate::sealing::Error::Invalid => Self::InvalidInput,
+            crate::sealing::Error::Unavailable => Self::Unavailable,
+        }
+    }
+}

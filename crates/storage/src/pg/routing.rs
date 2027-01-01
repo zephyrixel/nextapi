@@ -88,7 +88,7 @@ impl PgRoutingAdmin {
                             EXISTS(SELECT FROM prices WHERE group_id=$1 AND model=$2
                                    AND starts_at<=now() AND ends_at>now() AND dimension='total_tokens')",
                 ).bind(group.map(GroupId::get)).bind(model).fetch_one(&mut *w.tx).await?;
-                if !pool::resources::valid_fallback(model, has_default, priced) {
+                if !pool::routes::valid_fallback(model, has_default, priced) {
                     return Err(Error::Stale);
                 }
             }

@@ -98,16 +98,15 @@ pub fn read_intent(headers: &HeaderMap, path: &str, socket: bool) -> Result<Inte
     Ok(intent)
 }
 
-pub async fn deliver<E: Send + 'static>(
+pub async fn deliver(
     id: i64,
-    mut rx: mpsc::Receiver<Result<Vec<u8>, E>>,
+    mut rx: mpsc::Receiver<Result<Vec<u8>, gateway::invoke::delivery::DeliveryError>>,
     stream: bool,
     speech: bool,
-    error: impl FnOnce(E) -> Response,
 ) -> Response {
     let mut response = match rx.recv().await {
         None => Error::Unavailable.into_response(),
-        Some(Err(failure)) => error(failure),
+        Some(Err(failure)) => super::error::delivery_response(failure),
         Some(Ok(first)) => {
             let (media, body) = if stream {
                 let chunks = tokio_stream::once(Ok(first))

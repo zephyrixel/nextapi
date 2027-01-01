@@ -150,9 +150,10 @@ async fn exchange(
     command.turn = Some(digest(format!("{key}/{id}")));
     let (_, mut rx) = material
         .request(engine, Input::Conversation(chat, format))
-        .start(command, false, None)?;
+        .start(command, false, None)
+        .map_err(|failure| api::http::error::Error::from(failure.code))?;
     while let Some(frame) = rx.recv().await {
-        let bytes = frame.map_err(|failure| ErrorCode::from(failure.code))?;
+        let bytes = frame.map_err(|failure| api::http::error::Error::from(failure.code))?;
         let text = std::str::from_utf8(&bytes).map_err(|_| ErrorCode::Upstream)?;
         // The renderer owns event boundaries. A single upstream chunk may
         // produce several events, each sent as its own WebSocket message.

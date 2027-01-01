@@ -16,7 +16,7 @@ pub(crate) struct ProxyPolicy {
 impl ProxyPolicy {
     pub(super) fn supports(&self, name: &str) -> bool {
         crate::routing::ModelRoutes::supports_in(
-            self.config().map(|c| c.upstream.oauth.as_ref()),
+            self.config().map(|c| c.connections.oauth.as_ref()),
             name,
         )
     }
@@ -30,7 +30,7 @@ impl ProxyPolicy {
     }
 
     pub(super) fn groups(&self, transport: &str, fallback: Option<&str>) -> Result<&[i64]> {
-        let proxies = &self.configured()?.upstream.proxies;
+        let proxies = &self.configured()?.connections.proxies;
         let primary = proxies.get(transport).ok_or(ErrorCode::InvalidInput)?;
         if fallback.is_some_and(|f| {
             f == transport
@@ -48,11 +48,11 @@ impl ProxyPolicy {
         if name.starts_with('@') {
             let route = self.routes.proxy_route(name).await?;
             let groups = self.groups(&route.transport, None)?;
-            config.upstream.resolve_route(&route, groups)?;
+            config.connections.resolve_route(&route, groups)?;
             Ok(groups)
         } else {
             let groups = self.groups(name, None)?;
-            config.upstream.proxy(name, groups)?;
+            config.connections.proxy(name, groups)?;
             Ok(groups)
         }
     }
@@ -61,10 +61,10 @@ impl ProxyPolicy {
         let config = self.configured()?;
         if name.starts_with('@') {
             config
-                .upstream
+                .connections
                 .resolve_route(&self.routes.proxy_route(name).await?, groups)?;
         } else {
-            config.upstream.proxy(name, groups)?;
+            config.connections.proxy(name, groups)?;
         }
         Ok(())
     }
@@ -103,7 +103,7 @@ pub async fn list(
     let config = policy.configured()?;
     let routes = inventory.proxy_routes().await?;
     let names: Vec<_> = config
-        .upstream
+        .connections
         .proxies
         .keys()
         .cloned()

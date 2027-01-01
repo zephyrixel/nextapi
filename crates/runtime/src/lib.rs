@@ -13,3 +13,5 @@ pub mod identity;
 pub mod maintenance;
 pub mod media;
 pub mod releases;
+
+pub mod sealing;

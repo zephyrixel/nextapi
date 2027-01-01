@@ -46,7 +46,9 @@ struct ProxyConfig {
 pub(crate) type Configured = Option<std::sync::Arc<Integrations>>;
 
 pub struct Integrations {
-    pub upstream: Arc<runtime::upstream::Upstream>,
+    pub connections: Arc<runtime::upstream::Connections>,
+    pub sealing: Arc<runtime::sealing::Sealer>,
+    pub inference_credentials: Arc<runtime::credentials::InferenceCredentials>,
     pub protocol: Option<ProtocolPolicy>,
     pub screening: Arc<runtime::moderation::Settings>,
     pub publication: crate::http::control::publication::Publication,
@@ -127,7 +129,10 @@ impl Integrations {
         }
         for (name, proxy) in &proxies {
             if let Some(other) = &proxy.fallback
-                && (other == name || !proxies.get(other).is_some_and(|p| p.allows(&proxy.groups)))
+                && (other == name
+                    || !proxies
+                        .get(other)
+                        .is_some_and(|p| pool::resources::covers_groups(&p.groups, &proxy.groups)))
             {
                 return Err("invalid proxy fallback");
             }
@@ -185,14 +190,19 @@ impl Integrations {
             }
             rails.push(rail);
         }
-        let upstream = Arc::new(runtime::upstream::Upstream::new(
-            &key,
-            file.openai_bridge,
+        let sealing = Arc::new(runtime::sealing::Sealer::new(&key)?);
+        let connections = Arc::new(runtime::upstream::Connections::new(
             proxies,
             Arc::new(oauth),
-        )?);
+        ));
+        let inference_credentials = Arc::new(runtime::credentials::InferenceCredentials::new(
+            &key,
+            connections.clone(),
+            sealing.clone(),
+            file.openai_bridge,
+        ));
         let screening = Arc::new(runtime::moderation::Settings {
-            upstream: upstream.clone(),
+            sealing: sealing.clone(),
             detectors: file
                 .detectors
                 .into_iter()
@@ -200,7 +210,9 @@ impl Integrations {
                 .collect::<Result<_, &str>>()?,
         });
         Ok(Self {
-            upstream,
+            connections,
+            sealing,
+            inference_credentials,
             screening,
             protocol: file.protocol,
             publication: file.publication,

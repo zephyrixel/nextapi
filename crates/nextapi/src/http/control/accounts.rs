@@ -92,7 +92,7 @@ pub(super) async fn queue(
         "from":mailer.config.sender,"to":[address],"subject":title,
         "text":message
     });
-    let sealed = config.upstream.seal(
+    let sealed = config.sealing.seal(
         &digest,
         serde_json::to_vec(&body).map_err(|_| ErrorCode::Unavailable)?,
     )?;
@@ -339,7 +339,7 @@ pub async fn unlink(
         .as_ref()
         .ok_or(ErrorCode::NotFound)?;
     let client = config
-        .upstream
+        .connections
         .oauth
         .get(&provider)
         .filter(|p| p.upstream().is_none())
@@ -348,7 +348,7 @@ pub async fn unlink(
     let issuer = client.namespace();
     let cmd = authenticated_write(&actor, &headers, Some(actor.id), &issuer)?;
     let available: Vec<_> = config
-        .upstream
+        .connections
         .oauth
         .values()
         .filter(|p| p.upstream().is_none())

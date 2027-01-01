@@ -1,5 +1,4 @@
 use super::*;
-use serde_json::{Value, json};
 
 pub(super) fn context(call: i64, operation: &str, upstream: &str) -> Vec<u8> {
     format!("history/{call}/{operation}/{upstream}").into_bytes()
@@ -13,7 +12,7 @@ impl Call {
         if !chat.native.retain {
             return Ok(());
         }
-        let (mut items, upstream) = match self.target.for_account(account)? {
+        let (items, upstream) = match self.target.for_account(account)? {
             Target::Remote { request, .. } => (
                 request.history().ok_or(Error::Upstream)?,
                 request.upstream(),
@@ -21,27 +20,14 @@ impl Call {
             #[cfg(feature = "fixtures")]
             Target::Fixture(_) => return Err(Error::Unsatisfied),
         };
-        let mut result: Value = serde_json::from_slice(body).map_err(|_| Error::Upstream)?;
-        match format {
-            Format::Messages => {
-                items.push(json!({"role":"assistant","content":result["content"].take()}))
-            }
-            Format::Responses => {
-                if chat.native.compact {
-                    items.clear();
+        let raw =
+            wire::history::append(*format, chat.native.compact, items, body).map_err(|error| {
+                match error {
+                    wire::history::Error::Unsupported => Error::Unsatisfied,
+                    wire::history::Error::InvalidResponse => Error::Upstream,
                 }
-                let output = result["output"].as_array_mut().ok_or(Error::Upstream)?;
-                for mut item in output.drain(..) {
-                    let object = item.as_object_mut().ok_or(Error::Upstream)?;
-                    object.remove("id");
-                    object.remove("status");
-                    items.push(item);
-                }
-            }
-            _ => return Err(Error::Unsatisfied),
-        }
-        let raw = serde_json::to_vec(&items).map_err(|_| Error::Unavailable)?;
-        if raw.len() > 1048576 - 28 {
+            })?;
+        if raw.len() > gateway::invoke::HISTORY_LIMIT - crate::sealing::OVERHEAD {
             return Err(Error::Capacity);
         }
         let aad = context(
@@ -50,9 +36,11 @@ impl Call {
             upstream,
         );
         let sealed = self
-            .app
+            .execution
+            .deployment
             .integrations()
             .ok_or(Error::Unsatisfied)?
+            .sealing
             .seal(&aad, raw)?;
         self.history.set(sealed).map_err(|_| Error::Conflict)
     }

@@ -171,7 +171,7 @@ impl Mailer {
     }
 
     async fn send(&self, config: &Integrations, accounts: &storage::PgAccounts, mut mail: Mail) {
-        let Ok(body) = config.upstream.open(&mail.digest, &mut mail.sealed) else {
+        let Ok(body) = config.sealing.open(&mail.digest, &mut mail.sealed) else {
             return;
         };
         let sent = self
@@ -204,7 +204,7 @@ impl Mailer {
         let Ok(proof) = serde_json::to_vec(&(n.destination, n.verified)) else {
             return;
         };
-        let Ok(bytes) = cfg.upstream.seal(b"unsubscribe", proof) else {
+        let Ok(bytes) = cfg.sealing.seal(b"unsubscribe", proof) else {
             return;
         };
         let url = format!(

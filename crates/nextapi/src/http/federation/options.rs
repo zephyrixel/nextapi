@@ -49,7 +49,7 @@ pub async fn list(
     let mut providers = Vec::new();
     let mut methods = Vec::new();
     if let Some(config) = integrations.as_ref() {
-        for (name, provider) in config.upstream.oauth.iter() {
+        for (name, provider) in config.connections.oauth.iter() {
             if provider.direct() || config.publication.admin_only && provider.upstream().is_none() {
                 continue;
             }

@@ -4,7 +4,7 @@ use inference::chat::Part;
 /// A live provider stream. Only the adapter handles clocks, transport and encoding.
 pub trait Stream {
     type Error;
-    fn next(&mut self, bound: bool) -> impl Future<Output = Result<Part, Self::Error>> + Send;
+    fn next(&mut self) -> impl Future<Output = Result<Part, Self::Error>> + Send;
     fn bind(&mut self) -> impl Future<Output = Result<(), Self::Error>> + Send;
     fn write(&mut self, bytes: Vec<u8>) -> impl Future<Output = Result<(), Self::Error>> + Send;
     fn extend(
@@ -27,7 +27,7 @@ pub async fn forward<S: Stream>(
     limit: Option<u32>,
 ) -> Result<(Vec<u8>, Usage), S::Error> {
     let (mut body, units) = loop {
-        match source.next(*bound).await? {
+        match source.next().await? {
             Part::Data(bytes) => {
                 if !*bound {
                     source.bind().await?;

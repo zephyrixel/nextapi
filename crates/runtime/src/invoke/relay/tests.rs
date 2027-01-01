@@ -3,6 +3,7 @@ use super::*;
 use sqlx::PgPool;
 use std::net::Ipv4Addr;
 use storage::{PgPools, RedisWaitRoom};
+use wire::chat::Format;
 
 #[tokio::test]
 #[ignore = "isolated PostgreSQL and Redis"]

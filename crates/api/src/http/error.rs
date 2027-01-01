@@ -44,9 +44,9 @@ impl From<Failure> for Error {
     }
 }
 
-impl IntoResponse for Error {
-    fn into_response(self) -> Response {
-        let status = match self {
+impl Error {
+    fn status(&self) -> StatusCode {
+        match self {
             Self::InvalidInput => StatusCode::BAD_REQUEST,
             Self::Unauthenticated => StatusCode::UNAUTHORIZED,
             Self::Forbidden => StatusCode::FORBIDDEN,
@@ -59,7 +59,39 @@ impl IntoResponse for Error {
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Timeout => StatusCode::GATEWAY_TIMEOUT,
             Self::Upstream => StatusCode::BAD_GATEWAY,
-        };
+        }
+    }
+}
+
+impl From<gateway::invoke::delivery::FailureCode> for Error {
+    fn from(code: gateway::invoke::delivery::FailureCode) -> Self {
+        use gateway::invoke::delivery::FailureCode;
+        match code {
+            FailureCode::InvalidInput => Self::InvalidInput,
+            FailureCode::Unauthenticated => Self::Unauthenticated,
+            FailureCode::Forbidden => Self::Forbidden,
+            FailureCode::NotFound => Self::NotFound,
+            FailureCode::Conflict => Self::Conflict,
+            FailureCode::RevisionMismatch => Self::RevisionMismatch,
+            FailureCode::Unsatisfied => Self::Unsatisfied,
+            FailureCode::RateLimited => Self::RateLimited,
+            FailureCode::Capacity => Self::Capacity,
+            FailureCode::Upstream => Self::Upstream,
+            FailureCode::Unavailable => Self::Unavailable,
+            FailureCode::Timeout => Self::Timeout,
+        }
+    }
+}
+
+pub fn delivery_response(failure: gateway::invoke::delivery::DeliveryError) -> Response {
+    let code = Error::from(failure.code);
+    let status = code.status();
+    response(code, status, failure.retry_after)
+}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        let status = self.status();
         let retry_after = matches!(self, Self::RateLimited).then_some(60);
         response(self, status, retry_after)
     }

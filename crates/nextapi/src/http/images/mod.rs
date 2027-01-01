@@ -86,7 +86,7 @@ async fn submit(
         return Err(ErrorCode::Unsatisfied);
     }
     let (provider, protocol, model) = config
-        .upstream
+        .connections
         .oauth
         .iter()
         .filter(|(_, p)| p.upstream() == Some(platform.as_str()))
@@ -98,7 +98,7 @@ async fn submit(
         .ok_or(ErrorCode::Unsatisfied)?;
     let batch = inv.id.get();
     let sealed = config
-        .upstream
+        .sealing
         .seal(format!("image/{batch}/{provider}").as_bytes(), {
             // The prompt cannot contain NUL. Retain the existing text-only encoding.
             let mut input = body.prompt.into_bytes();

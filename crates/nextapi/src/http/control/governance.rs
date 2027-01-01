@@ -327,7 +327,7 @@ async fn authorizations(
             return Err(ErrorCode::InvalidInput);
         }
         let provider = cfg
-            .upstream
+            .connections
             .oauth
             .get(&r.provider)
             .ok_or(ErrorCode::InvalidInput)?;
@@ -340,7 +340,7 @@ async fn authorizations(
             .expires_at
             .filter(|t| *t > chrono::Utc::now())
             .ok_or(ErrorCode::InvalidInput)?;
-        let sealed = cfg.upstream.seal(
+        let sealed = cfg.sealing.seal(
             format!("{account}/{}", provider.namespace()).as_bytes(),
             serde_json::to_vec(&r.material).map_err(|_| ErrorCode::InvalidInput)?,
         )?;

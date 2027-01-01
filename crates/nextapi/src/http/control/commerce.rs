@@ -293,7 +293,7 @@ async fn read_order(checkout: &Checkout, owner: i64, id: i64) -> Result<OrderVie
         && let Some(checkout) = checkout.payments.checkout(id).await?
     {
         if let Some(mut sealed) = checkout.sealed_action {
-            view.next_action = Some(runtime::checkout::open(&c.upstream, id, &mut sealed)?.into());
+            view.next_action = Some(runtime::checkout::open(&c.sealing, id, &mut sealed)?.into());
         } else if checkout.quote.instance_id == 5 && checkout.prepay_dispatched_at.is_none() {
             view.next_action = Some(CheckoutAction::WechatAuthorization);
         }

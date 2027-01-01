@@ -1,7 +1,7 @@
 use super::*;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
+use invoke::objects::Change;
 use serde_json::Value;
-use storage::pg::provider_objects::Change;
 use wire::native::action::{Cache, Kind};
 
 fn context(kind: &str, call: i64) -> String {
@@ -13,39 +13,27 @@ pub(super) async fn resolve(
     i: &chat::Invocation,
     input: &mut Input,
 ) -> Result<Option<Binding>> {
-    let (kind, call) = match &*input {
-        Input::Generate { body, .. } if body.cached_content.is_some() => (
-            "cache",
-            body.cached_content
-                .as_deref()
-                .and_then(|s| s.strip_prefix("cachedContents/"))
-                .and_then(|s| s.parse::<i64>().ok())
-                .filter(|&id| id > 0)
-                .ok_or(Error::InvalidInput)?,
-        ),
-        Input::Action(a) if a.reference.is_some() => (
-            if a.kind == Kind::Interaction {
-                "interaction"
-            } else {
-                "cache"
-            },
-            a.reference.ok_or(Error::InvalidInput)?,
-        ),
-        _ => return Ok(None),
+    let Some((kind, call)) = wire::native::objects::reference(input) else {
+        return Ok(None);
     };
+    let call = call.ok_or(Error::InvalidInput)?;
     let mut row = app
         .provider_objects
         .objects(i, kind, Some(call), None, 1)
         .await?
         .pop()
         .ok_or(Error::NotFound)?;
-    if !input.model().is_empty() && input.model() != row.model {
+    if !invoke::objects::model_matches(input.model(), &row.model) {
         return Err(Error::Unsatisfied);
     }
     let config = app.integrations().ok_or(Error::Unsatisfied)?;
-    let remote = std::str::from_utf8(config.open(context(kind, call).as_bytes(), &mut row.sealed)?)
-        .map_err(|_| Error::Unavailable)?
-        .to_owned();
+    let remote = std::str::from_utf8(
+        config
+            .sealing
+            .open(context(kind, call).as_bytes(), &mut row.sealed)?,
+    )
+    .map_err(|_| Error::Unavailable)?
+    .to_owned();
     match input {
         Input::Generate { body, .. } => body.cached_content = Some(remote),
         Input::Action(a) => {
@@ -54,21 +42,14 @@ pub(super) async fn resolve(
             a.version = row.version;
             a.stored_tokens = row.tokens.and_then(|n| u32::try_from(n).ok());
             if a.kind == Kind::Cache(Cache::Update) {
-                let end: DateTime<Utc> = serde_json::from_value(a.body["expireTime"].clone())
-                    .map_err(|_| Error::InvalidInput)?;
-                a.seconds = u32::try_from((end - row.expires_at).num_milliseconds().max(0) + 999)
-                    .map_err(|_| Error::InvalidInput)?
-                    / 1000;
+                let end = wire::native::objects::requested_expiry(a).ok_or(Error::InvalidInput)?;
+                a.seconds = invoke::objects::renewal_seconds(row.expires_at, end)
+                    .ok_or(Error::InvalidInput)?;
             }
         }
         _ => return Err(Error::InvalidInput),
     }
-    Ok(Some(Binding {
-        call: row.call_id.try_into()?,
-        account: row.account_id.try_into()?,
-        generation: row.authorization_generation,
-        upstream: row.upstream,
-    }))
+    Ok(Some(row.binding))
 }
 
 impl Call {
@@ -90,71 +71,44 @@ impl Call {
             },
             Kind::Cache(Cache::Get | Cache::Update) => {
                 let id = a.reference.ok_or(Error::InvalidInput)?;
-                doc["name"] = format!("cachedContents/{id}").into();
-                let end: DateTime<Utc> = serde_json::from_value(doc["expireTime"].clone())
-                    .map_err(|_| Error::Upstream)?;
+                wire::native::objects::public_reference(&mut doc, "cache", id);
+                let end = providers::objects::expiry(&doc).ok_or(Error::Upstream)?;
                 *body = serde_json::to_vec(&doc).map_err(|_| Error::Unavailable)?;
                 if a.kind == Kind::Cache(Cache::Get) {
                     return Ok(());
                 }
-                if serde_json::from_value::<DateTime<Utc>>(a.body["expireTime"].clone()).ok()
-                    != Some(end)
-                {
-                    return Err(Error::Upstream);
-                }
-                Change::Update {
-                    id,
-                    expires_at: end,
-                }
+                Change::renewal(id, wire::native::objects::requested_expiry(a), end)
+                    .ok_or(Error::Upstream)?
             }
             Kind::Interaction | Kind::Cache(Cache::Create) => {
                 let (kind, remote, expires_at, tokens) = if a.kind == Kind::Interaction {
-                    let name = doc["id"].take().as_str().ok_or(Error::Upstream)?.to_owned();
-                    doc["id"] = call.to_string().into();
+                    let remote = providers::objects::interaction(&doc).ok_or(Error::Upstream)?;
                     (
                         "interaction",
-                        name,
-                        Utc::now() + chrono::Duration::days(30),
+                        remote,
+                        invoke::objects::interaction_expiry(Utc::now()),
                         None,
                     )
                 } else {
-                    let name = doc["name"]
-                        .take()
-                        .as_str()
-                        .ok_or(Error::Upstream)?
-                        .to_owned();
-                    doc["name"] = format!("cachedContents/{call}").into();
-                    let end: DateTime<Utc> = serde_json::from_value(doc["expireTime"].clone())
-                        .map_err(|_| Error::Upstream)?;
-                    let now = Utc::now();
-                    if end <= now || end > now + chrono::Duration::seconds(i64::from(a.seconds) + 5)
-                    {
+                    let (remote, end, tokens) =
+                        providers::objects::cache(&doc).ok_or(Error::Upstream)?;
+                    if !invoke::objects::cache_created(Utc::now(), end, a.seconds) {
                         return Err(Error::Upstream);
                     }
-                    (
-                        "cache",
-                        name,
-                        end,
-                        doc["usageMetadata"]["totalTokenCount"].as_i64(),
-                    )
+                    ("cache", remote, end, tokens)
                 };
-                let suffix = if kind == "cache" {
-                    remote
-                        .strip_prefix("cachedContents/")
-                        .ok_or(Error::Upstream)?
-                } else {
-                    &remote
-                };
-                if suffix.is_empty()
-                    || suffix.len() > 512
-                    || !suffix
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-                {
+                if !invoke::objects::valid_remote(kind, remote) {
                     return Err(Error::Upstream);
                 }
-                let config = self.app.integrations().ok_or(Error::Unsatisfied)?;
-                let sealed = config.seal(context(kind, call).as_bytes(), remote.into_bytes())?;
+                let config = self
+                    .execution
+                    .deployment
+                    .integrations()
+                    .ok_or(Error::Unsatisfied)?;
+                let sealed = config
+                    .sealing
+                    .seal(context(kind, call).as_bytes(), remote.as_bytes().to_vec())?;
+                wire::native::objects::public_reference(&mut doc, kind, call);
                 *body = serde_json::to_vec(&doc).map_err(|_| Error::Unavailable)?;
                 let upstream = match self.target.for_account(lease.account)? {
                     Target::Remote { request, .. } => request.upstream().to_owned(),

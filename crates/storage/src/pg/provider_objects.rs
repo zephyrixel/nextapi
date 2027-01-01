@@ -1,5 +1,11 @@
 use super::*;
-use gateway::chat::{Invocation, Lease};
+use gateway::{
+    chat::{Invocation, Lease},
+    invoke::{
+        Binding,
+        objects::{Change, Stored},
+    },
+};
 
 #[derive(Clone)]
 pub struct PgProviderObjects {
@@ -7,7 +13,7 @@ pub struct PgProviderObjects {
 }
 
 #[derive(sqlx::FromRow)]
-pub struct Object {
+struct ObjectRow {
     pub call_id: i64,
     pub model: String,
     pub account_id: i64,
@@ -19,44 +25,25 @@ pub struct Object {
     pub version: i64,
 }
 
-pub enum Change {
-    Create {
-        kind: &'static str,
-        upstream: String,
-        sealed: Vec<u8>,
-        authorization_generation: i64,
-        expires_at: Time,
-        tokens: Option<i64>,
-    },
-    Update {
-        id: i64,
-        expires_at: Time,
-    },
-    Delete {
-        id: i64,
-    },
-}
-impl Change {
-    pub(super) async fn apply(&self, tx: &mut Tx<'_>, lease: Lease) -> Result<()> {
-        let call = lease.call.get();
-        let account = lease.account.get();
-        let result=match self {
-            Self::Create{kind,upstream,sealed,authorization_generation,expires_at,tokens}=>sqlx::query(
+pub(super) async fn apply(change: &Change, tx: &mut Tx<'_>, lease: Lease) -> Result<()> {
+    let call = lease.call.get();
+    let account = lease.account.get();
+    let result=match change {
+            Change::Create{kind,upstream,sealed,authorization_generation,expires_at,tokens}=>sqlx::query(
                 "INSERT INTO provider_objects(call_id,kind,account_id,authorization_generation,upstream,sealed,expires_at,tokens)
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
                 .bind(call).bind(kind).bind(account).bind(authorization_generation).bind(upstream).bind(sealed).bind(expires_at).bind(tokens)
                 .execute(&mut **tx).await?,
-            Self::Update{id,expires_at}=>sqlx::query(
+            Change::Update{id,expires_at}=>sqlx::query(
                 "UPDATE provider_objects SET expires_at=$4,version=version+1,modifying=NULL WHERE call_id=$1 AND modifying=$2 AND account_id=$3")
                 .bind(id).bind(call).bind(account).bind(expires_at).execute(&mut **tx).await?,
-            Self::Delete{id}=>sqlx::query("DELETE FROM provider_objects WHERE call_id=$1 AND modifying=$2 AND account_id=$3")
+            Change::Delete{id}=>sqlx::query("DELETE FROM provider_objects WHERE call_id=$1 AND modifying=$2 AND account_id=$3")
                 .bind(id).bind(call).bind(account).execute(&mut **tx).await?,
         };
-        if result.rows_affected() != 1 {
-            return Err(Error::Stale);
-        }
-        Ok(())
+    if result.rows_affected() != 1 {
+        return Err(Error::Stale);
     }
+    Ok(())
 }
 
 impl PgProviderObjects {
@@ -67,8 +54,8 @@ impl PgProviderObjects {
         id: Option<i64>,
         before: Option<i64>,
         limit: i64,
-    ) -> Result<Vec<Object>> {
-        Ok(sqlx::query_as("SELECT o.call_id,c.model,o.account_id,o.authorization_generation,o.upstream,o.sealed,o.expires_at,o.tokens,o.version
+    ) -> Result<Vec<Stored>> {
+        let rows: Vec<ObjectRow> = sqlx::query_as("SELECT o.call_id,c.model,o.account_id,o.authorization_generation,o.upstream,o.sealed,o.expires_at,o.tokens,o.version
             FROM provider_objects o JOIN calls c ON c.id=o.call_id JOIN quotes q ON q.id=c.id
             JOIN account_authorizations a ON a.account_id=capacity_owner(o.account_id) AND a.generation=o.authorization_generation
             JOIN inference_routes r ON r.id=o.account_id AND r.group_id=c.group_id AND r.model=c.model
@@ -77,7 +64,8 @@ impl PgProviderObjects {
              AND ($7::bigint IS NULL OR o.call_id<$7)
             ORDER BY o.call_id DESC LIMIT $8")
             .bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(i.revision)
-            .bind(kind).bind(id).bind(before).bind(limit).fetch_all(&self.ordinary).await?)
+            .bind(kind).bind(id).bind(before).bind(limit).fetch_all(&self.ordinary).await?;
+        rows.into_iter().map(Stored::try_from).collect()
     }
 
     // Compare-and-set before dispatch. An ambiguous write remains fenced until
@@ -115,5 +103,25 @@ impl PgProviderObjects {
             .bind(lease.call.get()).bind(lease.generation).bind(lease.account.get()).bind(i64::try_from(units).map_err(|_|Error::Invalid)?)
             .fetch_one(&self.ordinary).await?;
         Ok(())
+    }
+}
+
+impl TryFrom<ObjectRow> for Stored {
+    type Error = Error;
+
+    fn try_from(row: ObjectRow) -> Result<Self> {
+        Ok(Self {
+            binding: Binding {
+                call: row.call_id.try_into()?,
+                account: row.account_id.try_into()?,
+                generation: row.authorization_generation,
+                upstream: row.upstream,
+            },
+            model: row.model,
+            sealed: row.sealed,
+            expires_at: row.expires_at,
+            tokens: row.tokens,
+            version: row.version,
+        })
     }
 }

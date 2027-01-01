@@ -51,7 +51,7 @@ pub async fn identities(
     let linked = oauth.identity_issuers(actor.id).await?;
     Ok(Json(
         config
-            .upstream
+            .connections
             .oauth
             .iter()
             .filter(|(_, provider)| {
@@ -89,7 +89,8 @@ pub async fn start(
         identity: &identity,
         catalog: &catalog_store,
         oauth: &oauth,
-        upstream: &config.upstream,
+        connections: &config.connections,
+        sealing: &config.sealing,
         policy: &registration_policy(config),
     }
     .run(&name, input.into(), destination.return_to, || {
@@ -126,7 +127,7 @@ pub async fn callback(
 ) -> Result<Response> {
     let config = issuer.integrations.as_ref().ok_or(ErrorCode::NotFound)?;
     let provider = config
-        .upstream
+        .connections
         .oauth
         .get(&name)
         .ok_or(ErrorCode::NotFound)?;
@@ -143,7 +144,8 @@ pub async fn callback(
         identity: &issuer.identity,
         oauth: &oauth,
         members: &issuer.members,
-        upstream: &config.upstream,
+        connections: &config.connections,
+        sealing: &config.sealing,
         policy: &registration_policy(config),
         authorization: runtime::checks::Authorization {
             bindings: &account_bindings,

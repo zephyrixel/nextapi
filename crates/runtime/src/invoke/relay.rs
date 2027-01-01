@@ -1,9 +1,13 @@
 use super::*;
-use storage::pg::oauth::Pause;
+use pool::resources::checks::{self, FailureAction, Pause};
 use tokio::time::{sleep_until, timeout_at};
 use wire::chat::Part;
+use wire::native::action::{Cache, Kind};
 
-use gateway::invoke::relay;
+use gateway::invoke::{
+    evidence::{self, Interrupted},
+    relay,
+};
 use providers::{Exchange, connector::Failure};
 
 enum Source {
@@ -12,53 +16,8 @@ enum Source {
     Voice(Box<providers::grok::Voice>),
 }
 
-struct Interrupted {
-    proof: Proof,
-    cause: &'static str,
-    error: DeliveryError,
-}
-
-impl Interrupted {
-    fn new(proof: Proof, cause: &'static str, code: Error) -> Self {
-        Self {
-            proof,
-            cause,
-            error: code.into(),
-        }
-    }
-
-    fn unknown(cause: &'static str) -> Self {
-        Self::new(Proof::Unknown, cause, Error::Upstream)
-    }
-}
-
-impl From<Failure> for Interrupted {
-    fn from(error: Failure) -> Self {
-        match error {
-            Failure::Content => Self::new(Proof::Rejected, "content", Error::Forbidden),
-            Failure::NotSent => Self::new(Proof::NotSent, "connect", Error::Unavailable),
-            Failure::Forbidden => Self::new(Proof::Rejected, "model_permission", Error::Upstream),
-            Failure::Rejected => Self::new(Proof::Rejected, "authorization", Error::Upstream),
-            Failure::RateLimited(retry_after) => Self {
-                proof: Proof::Rejected,
-                cause: "upstream_limit",
-                error: DeliveryError {
-                    code: Error::RateLimited,
-                    retry_after,
-                },
-            },
-            Failure::Timeout => Self::new(Proof::Unknown, "deadline", Error::Timeout),
-            Failure::Unavailable(retry_after) => Self {
-                proof: Proof::Unknown,
-                cause: "unavailable",
-                error: DeliveryError {
-                    code: Error::Unavailable,
-                    retry_after,
-                },
-            },
-            Failure::Invalid => Self::unknown("open"),
-        }
-    }
+fn provider_failure(error: Failure) -> Interrupted {
+    evidence::interpret(error.evidence())
 }
 
 impl Call {
@@ -70,7 +29,7 @@ impl Call {
         // latency must never extend an unconfirmed lease.
         let checked = Instant::from_std(permit.checked());
         if self.output.is_closed()
-            || self.app.shutdown.is_cancelled()
+            || self.execution.shutdown.is_cancelled()
             || checked.elapsed() >= Duration::from_secs(27)
             || self.started.elapsed() >= Duration::from_secs(40)
         {
@@ -86,10 +45,10 @@ impl Call {
             result=self.forward(permit,&mut bound,&mut sent)=>result,
             _=self.output.closed()=>Err(Interrupted::unknown("client_gone")),
             _=async {
-                self.app.shutdown.cancelled().await;
+                self.execution.shutdown.cancelled().await;
                 tokio::time::sleep(Duration::from_secs(15)).await;
             }=>Err(Interrupted::unknown("shutdown")),
-            _=sleep_until(self.started+Duration::from_secs(120))=>Err(Interrupted::from(Failure::Timeout)),
+            _=sleep_until(self.started+Duration::from_secs(120))=>Err(evidence::interpret(inference::failure::Evidence::Timeout)),
             _=self.keep_alive(lease,checked)=>Err(Interrupted::unknown("lost_lease")),
         };
         Self::outcome(outcome, sent, bound)
@@ -107,7 +66,7 @@ impl Call {
                 cause,
                 error,
             }) => Outcome::Interrupted {
-                proof: if sent { proof } else { Proof::NotSent },
+                proof: evidence::proof(proof, sent, bound, cause),
                 bound,
                 cause,
                 error,
@@ -120,7 +79,11 @@ impl Call {
             sleep_until(base + Duration::from_secs(10)).await;
             let started = Instant::now();
             if !matches!(
-                timeout_at(base + Duration::from_secs(27), self.app.leases.renew(lease)).await,
+                timeout_at(
+                    base + Duration::from_secs(27),
+                    self.execution.leases.renew(lease)
+                )
+                .await,
                 Ok(Ok(()))
             ) {
                 return;
@@ -136,14 +99,14 @@ impl Call {
         let stale =
             || Interrupted::new(Proof::NotSent, "authorization_changed", Error::Unsatisfied);
         match (
-            &self.app.deployment,
+            &self.execution.deployment,
             self.target.for_account(account).map_err(|_| stale())?,
         ) {
             (Backend::Configured(config), Target::Remote { provider, request }) => {
                 let (client, tokens, facts) = config
                     .credentials(
-                        &self.app.inference_access,
-                        &self.app.proxy_routes,
+                        &self.execution.inference_access,
+                        &self.execution.proxy_routes,
                         &self.plan,
                         account,
                         provider,
@@ -154,7 +117,7 @@ impl Call {
                     Interrupted::new(Proof::NotSent, "adaptation", Error::Unsatisfied)
                 })?;
                 if self.output.is_closed()
-                    || self.app.shutdown.is_cancelled()
+                    || self.execution.shutdown.is_cancelled()
                     || checked.elapsed() >= Duration::from_secs(27)
                 {
                     return Err(Interrupted::new(
@@ -163,45 +126,54 @@ impl Call {
                         Error::Unavailable,
                     ));
                 }
-                if let Input::Action(a) = &self.input
-                    && matches!(a.kind, wire::native::action::Kind::Search(_))
-                {
-                    let i = self.plan.invocation();
-                    let quota = if a.proxy {
-                        Some(client.search_quota(i.group.get()).ok_or_else(stale)?)
-                    } else {
-                        None
-                    };
-                    self.app
-                        .search
-                        .search_start(i, provider, a.kind.operation(), a.native, quota)
-                        .await
-                        .map_err(|e| Interrupted::new(Proof::NotSent, "search_limit", e.into()))?;
-                }
-                if let Input::Action(a) = &self.input
-                    && matches!(
-                        a.kind,
-                        wire::native::action::Kind::Cache(
-                            wire::native::action::Cache::Update
-                                | wire::native::action::Cache::Delete
-                        )
-                    )
-                {
-                    self.app
-                        .provider_objects
-                        .lock_object(a.reference.ok_or_else(stale)?, a.version, lease)
-                        .await
-                        .map_err(|_| stale())?;
-                }
-                if request.allow_ai_credits {
-                    self.app
-                        .provider_objects
-                        .credit_permission(lease)
-                        .await
-                        .map_err(|_| stale())?;
+                use invoke::registration::{self, Action, Registration};
+                let action = match &self.input {
+                    Input::Action(action) => match action.kind {
+                        Kind::Search(_) => Some(Action::Search {
+                            kind: action.kind.operation(),
+                            native: action.native,
+                            connector: action.proxy,
+                        }),
+                        Kind::Cache(Cache::Update | Cache::Delete) => Some(Action::ModifyObject {
+                            reference: action.reference,
+                            version: action.version,
+                        }),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let i = self.plan.invocation();
+                let registrations =
+                    registration::before_send(action, request.allow_ai_credits, || {
+                        client.search_quota(i.group.get())
+                    })
+                    .map_err(|_| stale())?;
+                for registration in registrations {
+                    match registration {
+                        Registration::Search(search) => self
+                            .execution
+                            .search
+                            .search_start(i, provider, search)
+                            .await
+                            .map_err(|e| {
+                                Interrupted::new(Proof::NotSent, "search_limit", Error::from(e))
+                            })?,
+                        Registration::ModifyObject { id, version } => self
+                            .execution
+                            .provider_objects
+                            .lock_object(id, version, lease)
+                            .await
+                            .map_err(|_| stale())?,
+                        Registration::Credits => self
+                            .execution
+                            .provider_objects
+                            .credit_permission(lease)
+                            .await
+                            .map_err(|_| stale())?,
+                    }
                 }
                 *sent = true;
-                use wire::native::action::Kind;
+
                 let result = match &self.input {
                     Input::Action(a) if matches!(a.kind, Kind::Tts | Kind::Stt) => client
                         .media(&tokens, request, a)
@@ -225,43 +197,34 @@ impl Call {
                         .map(|s| Source::Exchange(Box::new(s))),
                 };
                 if let Err(failure) = &result
-                    && !matches!(&self.input,Input::Action(a) if matches!(a.kind,wire::native::action::Kind::Search(_)))
                     && let Some(generation) = self.plan.authorization(account)
                 {
-                    let pause = match failure {
-                        Failure::Forbidden => Some(Pause::Permission),
-                        Failure::RateLimited(seconds) => {
-                            Some(Pause::Limited(seconds.unwrap_or(30)))
-                        }
-                        Failure::Unavailable(seconds) => {
-                            Some(Pause::Unavailable(seconds.unwrap_or(30)))
-                        }
-                        Failure::Timeout => Some(Pause::Unavailable(30)),
-                        Failure::Rejected => {
+                    let search = matches!(&self.input, Input::Action(a) if matches!(a.kind, Kind::Search(_)));
+                    match checks::after_failure(failure.evidence(), search) {
+                        FailureAction::Pause(pause) => {
+                            let model = &self.plan.route().model;
+                            let affected = if matches!(pause, Pause::Limited(_)) {
+                                client.limited_models(model)
+                            } else {
+                                vec![model.clone()]
+                            };
                             let _ = self
-                                .app
+                                .execution
+                                .account_checks
+                                .pause_models(account.get(), generation, &affected, pause)
+                                .await;
+                        }
+                        FailureAction::Recheck => {
+                            let _ = self
+                                .execution
                                 .account_checks
                                 .recheck_authorization(account.get(), generation)
                                 .await;
-                            None
                         }
-                        _ => None,
-                    };
-                    if let Some(pause) = pause {
-                        let model = &self.plan.route().model;
-                        let affected = if matches!(pause, Pause::Limited(_)) {
-                            client.limited_models(model)
-                        } else {
-                            vec![model.clone()]
-                        };
-                        let _ = self
-                            .app
-                            .account_checks
-                            .pause_models(account.get(), generation, &affected, pause)
-                            .await;
+                        FailureAction::Keep => {}
                     }
                 }
-                result.map_err(Into::into)
+                result.map_err(provider_failure)
             }
             #[cfg(feature = "fixtures")]
             (Backend::Fixture(models), Target::Fixture(format)) => {
@@ -303,7 +266,7 @@ impl Call {
         };
         let source = timeout_at(first, self.open(permit, sent))
             .await
-            .map_err(|_| Interrupted::from(Failure::Timeout))??;
+            .map_err(|_| evidence::interpret(inference::failure::Evidence::Timeout))??;
         if let Some(t) = &self.timing {
             t.upstream_open.get_or_init(Instant::now);
         }
@@ -325,7 +288,11 @@ impl Call {
             deadline,
             end: self.started + Duration::from_secs(120),
         };
-        let limit = self.app.integrations().map(|_| self.plan.bound());
+        let limit = self
+            .execution
+            .deployment
+            .integrations()
+            .map(|_| self.plan.bound());
         relay::forward(&mut stream, bound, limit).await
     }
 }
@@ -345,25 +312,17 @@ impl relay::Stream for Stream<'_> {
         Interrupted::unknown(cause)
     }
 
-    async fn next(&mut self, bound: bool) -> Result<Part, Interrupted> {
+    async fn next(&mut self) -> Result<Part, Interrupted> {
         let deadline = self.deadline;
         // Sending microphone frames does not count as upstream activity.
         loop {
             let part = match &mut self.source {
                 Source::Exchange(exchange) => timeout_at(deadline, exchange.next(&self.call.input))
                     .await
-                    .map_err(|_| Interrupted::from(Failure::Timeout))?
+                    .map_err(|_| evidence::interpret(inference::failure::Evidence::Timeout))?
                     .map_err(|_| {
                         if exchange.refused() {
-                            Interrupted::new(
-                                if bound {
-                                    Proof::Unknown
-                                } else {
-                                    Proof::Rejected
-                                },
-                                "content",
-                                Error::Forbidden,
-                            )
+                            evidence::interpret(inference::failure::Evidence::ContentRefused)
                         } else {
                             Interrupted::unknown("incomplete")
                         }
@@ -380,18 +339,18 @@ impl relay::Stream for Stream<'_> {
                         .lock()
                         .await;
                     tokio::select! {
-                        _ = sleep_until(deadline) => return Err(Failure::Timeout.into()),
+                        _ = sleep_until(deadline) => return Err(evidence::interpret(inference::failure::Evidence::Timeout)),
                         frame = input.recv() => {
                             let frame = frame.ok_or_else(|| Interrupted::unknown("client_gone"))?;
                             timeout_at(deadline, voice.send(frame))
-                                .await.map_err(|_| Interrupted::from(Failure::Timeout))??;
+                                .await.map_err(|_| evidence::interpret(inference::failure::Evidence::Timeout))?.map_err(provider_failure)?;
                             continue
                         }
                         result=voice.next()=>{
-                            match result?{
+                            match result.map_err(provider_failure)?{
                                 (body,Some(measurement)) => {
                                     let units = gateway::meter::media_units(self.call.plan.route().meter, measurement)
-                                        .ok_or(Failure::Invalid)?;
+                                        .ok_or_else(|| Interrupted::unknown("open"))?;
                                     Part::Final { body, units: wire::native::action::units(units) }
                                 },
                                 (body,None)=>Part::Data(body),
@@ -410,7 +369,7 @@ impl relay::Stream for Stream<'_> {
 
     async fn bind(&mut self) -> Result<(), Interrupted> {
         self.call
-            .app
+            .execution
             .output_binding
             .bind(self.lease)
             .await
@@ -442,7 +401,7 @@ impl relay::Stream for Stream<'_> {
         {
             Ok(self
                 .call
-                .app
+                .execution
                 .hold_changes
                 .extend_hold(self.lease, next, Some(units))
                 .await
@@ -457,7 +416,7 @@ impl relay::Stream for Stream<'_> {
 
     async fn resume(&mut self, next: u32) -> Result<(), Interrupted> {
         #[cfg(feature = "fixtures")]
-        if let Backend::Fixture(models) = &self.call.app.deployment
+        if let Backend::Fixture(models) = &self.call.execution.deployment
             && let Source::Exchange(exchange) = &mut self.source
         {
             return models
@@ -478,7 +437,7 @@ impl relay::Stream for Stream<'_> {
             && let Some(credits) = exchange.credits_consumed()
         {
             self.call
-                .app
+                .execution
                 .provider_objects
                 .credit_observation(lease, credits)
                 .await

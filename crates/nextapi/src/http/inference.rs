@@ -91,7 +91,7 @@ pub async fn infer(
 pub enum ResponseInput {
     Conversation(ResponsesRequest),
     Image(super::images::api::ImageTool),
-    Search(search::Native),
+    Search(wire::native::search::Native),
     Video(super::av::video::Read),
 }
 
@@ -107,7 +107,14 @@ pub async fn responses(
 ) -> Result<Response> {
     let input = match input {
         ResponseInput::Search(s) => {
-            return run(engine, generation.access, headers, material, s.input()?).await;
+            return run(
+                engine,
+                generation.access,
+                headers,
+                material,
+                s.input().ok_or(ErrorCode::Unsatisfied)?,
+            )
+            .await;
         }
         ResponseInput::Video(input) => {
             return super::av::video::read(
@@ -202,13 +209,11 @@ async fn respond(request: Request<'_>, command: Invoke, diagnostics: bool) -> Re
     let stream = request.input.stream();
     let speech =
         matches!(&request.input, Input::Action(a) if a.kind == wire::native::action::Kind::Tts);
-    let (id, rx) = request.start(command, diagnostics, None)?;
-    Ok(
-        api::http::inference::deliver(id, rx, stream, speech, |failure| {
-            ErrorCode::from(failure.code).response(failure.retry_after)
-        })
-        .await,
-    )
+    let (id, rx) = match request.start(command, diagnostics, None) {
+        Ok(started) => started,
+        Err(failure) => return Ok(api::http::error::delivery_response(failure)),
+    };
+    Ok(api::http::inference::deliver(id, rx, stream, speech).await)
 }
 
 pub async fn usage(

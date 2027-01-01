@@ -14,6 +14,7 @@ async fn chat_plan(
         .catalog_for(invocation.group, "chat", None, ledger::MeterSpec::TOKENS)
         .await?
         .into_plan(invocation, false, bound, None)
+        .map_err(|_| StorageError::Denied)
 }
 
 #[tokio::test]
@@ -89,7 +90,9 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         .catalog_for(invocation.group, "chat", None, ledger::MeterSpec::TOKENS)
         .await?;
     mismatched.route.meter = ledger::MeterSpec::VIDEO_TOKENS;
-    let wrong = mismatched.into_plan(invocation.clone(), false, 30, None)?;
+    let wrong = mismatched
+        .into_plan(invocation.clone(), false, 30, None)
+        .map_err(|_| StorageError::Denied)?;
     assert!(matches!(
         admission.admit(wrong.attempt(None), None).await,
         Err(StorageError::Stale)
@@ -157,7 +160,8 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
             ledger::MeterSpec::TOKENS,
         )
         .await?
-        .into_plan(stale.invocation().clone(), true, 30, Some(vec![1; 32]))?;
+        .into_plan(stale.invocation().clone(), true, 30, Some(vec![1; 32]))
+        .map_err(|_| StorageError::Denied)?;
     assert!(matches!(
         admission.admit(queued.attempt(None), None).await?,
         Start::Full { .. }

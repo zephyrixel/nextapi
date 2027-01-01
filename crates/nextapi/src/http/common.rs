@@ -280,3 +280,9 @@ impl From<runtime::Error> for ErrorCode {
         }
     }
 }
+
+impl From<runtime::sealing::Error> for ErrorCode {
+    fn from(error: runtime::sealing::Error) -> Self {
+        runtime::Error::from(error).into()
+    }
+}

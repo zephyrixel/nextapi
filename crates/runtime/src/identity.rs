@@ -4,13 +4,14 @@ use rand::{Rng, rngs::OsRng};
 use sha2::{Digest, Sha256};
 use storage::{PgCatalog, PgIdentity, PgMembers, PgOAuth, pg::oauth::Flow};
 
-use crate::{Error, checks::Authorization, upstream::Upstream};
+use crate::{Error, checks::Authorization, sealing::Sealer, upstream::Connections};
 
 pub struct Start<'a> {
     pub identity: &'a PgIdentity,
     pub catalog: &'a PgCatalog,
     pub oauth: &'a PgOAuth,
-    pub upstream: &'a Upstream,
+    pub connections: &'a Connections,
+    pub sealing: &'a Sealer,
     pub policy: &'a ExternalPolicy,
 }
 
@@ -24,7 +25,8 @@ pub struct Callback<'a> {
     pub identity: &'a PgIdentity,
     pub oauth: &'a PgOAuth,
     pub members: &'a PgMembers,
-    pub upstream: &'a Upstream,
+    pub connections: &'a Connections,
+    pub sealing: &'a Sealer,
     pub authorization: Authorization<'a>,
     pub policy: &'a ExternalPolicy,
 }
@@ -51,7 +53,7 @@ impl Start<'_> {
         return_path: Option<String>,
         session_digest: impl FnOnce() -> Result<Vec<u8>, Error>,
     ) -> Result<FlowStart, Error> {
-        let provider = self.upstream.oauth.get(name).ok_or(Error::NotFound)?;
+        let provider = self.connections.oauth.get(name).ok_or(Error::NotFound)?;
         if provider.direct() {
             return Err(Error::Unsatisfied);
         }
@@ -113,9 +115,7 @@ impl Start<'_> {
                 &Sha256::digest(browser.as_bytes()),
                 Flow {
                     provider: flow_namespace(name, provider, self.policy),
-                    verifier: self
-                        .upstream
-                        .seal(state.as_bytes(), verifier.into_bytes())?,
+                    verifier: self.sealing.seal(state.as_bytes(), verifier.into_bytes())?,
                     session_digest: session,
                     account_id: account,
                     register,
@@ -177,14 +177,15 @@ impl Callback<'_> {
             .filter(|value| !value.is_empty())
             .ok_or(Error::Forbidden)?;
         let verifier =
-            std::str::from_utf8(self.upstream.open(state.as_bytes(), &mut flow.verifier)?)
+            std::str::from_utf8(self.sealing.open(state.as_bytes(), &mut flow.verifier)?)
                 .map_err(|_| Error::Unavailable)?;
         if provider.upstream().is_some() {
             let account = flow.account_id.ok_or(Error::Forbidden)?;
             let session = flow.session_digest.ok_or(Error::Unauthenticated)?;
             self.authorization
                 .finish(
-                    self.upstream,
+                    self.connections,
+                    self.sealing,
                     provider,
                     crate::checks::AccountCallback {
                         name,

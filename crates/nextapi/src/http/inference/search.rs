@@ -1,18 +1,6 @@
 use super::*;
-use serde::Deserialize;
 use serde_json::{Value, json};
-use wire::native::action::{Action, Kind, Search};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct QueryBody {
-    model: String,
-    #[serde(alias = "input")]
-    query: String,
-    max_results: Option<usize>,
-    #[serde(default)]
-    connector: bool,
-}
+use wire::native::{action::Search, search::QueryBody};
 
 pub async fn search(
     State((engine, gate)): State<(crate::invoke::Driver, InvocationAccess)>,
@@ -26,22 +14,8 @@ pub async fn search(
     } else {
         Search::Web
     };
-    let limit = q.max_results.unwrap_or(5);
-    if q.query.trim().is_empty()
-        || q.query.len() > 8192
-        || !(1..=20).contains(&limit)
-        || q.connector && kind == Search::X
-    {
-        return Err(ErrorCode::InvalidInput);
-    }
-    let mut a = Action::new(
-        Kind::Search(kind),
-        q.model,
-        json!({"query":q.query,"max_results":limit}),
-    );
-    a.limit = limit;
-    a.proxy = q.connector;
-    run(engine, gate, headers, material, a.input()).await
+    let input = q.input(kind).ok_or(ErrorCode::InvalidInput)?;
+    run(engine, gate, headers, material, input).await
 }
 
 pub async fn alpha(
@@ -50,80 +24,8 @@ pub async fn alpha(
     material: Credential,
     Json(body): Json<Value>,
 ) -> Result<Response> {
-    let model = body["model"]
-        .as_str()
-        .ok_or(ErrorCode::InvalidInput)?
-        .to_owned();
-    if body.as_object().is_none_or(|m| {
-        m.len() < 2
-            || m.keys().any(|k| {
-                !matches!(
-                    k.as_str(),
-                    "model"
-                        | "query"
-                        | "input"
-                        | "tools"
-                        | "action"
-                        | "search"
-                        | "user_location"
-                        | "instructions"
-                        | "search_context_size"
-                        | "request"
-                        | "messages"
-                )
-            })
-    }) {
-        return Err(ErrorCode::InvalidInput);
-    }
-    run(
-        engine,
-        gate,
-        headers,
-        material,
-        Action::new(Kind::Search(Search::Alpha), model, body).input(),
-    )
-    .await
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Native {
-    model: String,
-    input: String,
-    tools: [Tool; 1],
-    store: Option<bool>,
-    stream: Option<bool>,
-    tool_choice: Option<String>,
-    include: Option<Vec<String>>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Tool {
-    r#type: String,
-}
-
-impl Native {
-    pub fn input(self) -> Result<Input> {
-        let kind = match self.tools[0].r#type.as_str() {
-            "web_search" => Search::Web,
-            "x_search" => Search::X,
-            _ => return Err(ErrorCode::Unsatisfied),
-        };
-        if self.input.trim().is_empty()
-            || self.input.len() > 65536
-            || self.store == Some(true)
-            || self.stream == Some(true)
-            || self.tool_choice.is_some_and(|s| s != "required")
-            || self
-                .include
-                .is_some_and(|v| kind != Search::Web || v != ["web_search_call.action.sources"])
-        {
-            return Err(ErrorCode::Unsatisfied);
-        }
-        let mut a = Action::new(Kind::Search(kind), self.model, json!({"query":self.input}));
-        a.native = true;
-        Ok(a.input())
-    }
+    let input = wire::native::search::alpha(body).ok_or(ErrorCode::InvalidInput)?;
+    run(engine, gate, headers, material, input).await
 }
 
 pub async fn connector(
@@ -139,7 +41,7 @@ pub async fn connector(
 ) -> Result<Json<Value>> {
     let config = integrations.as_ref().ok_or(ErrorCode::NotFound)?;
     let client = config
-        .upstream
+        .connections
         .oauth
         .get(&provider)
         .ok_or(ErrorCode::NotFound)?;

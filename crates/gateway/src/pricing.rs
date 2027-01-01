@@ -46,6 +46,25 @@ pub fn matches_basis(bound: Option<&str>, upstream: &str) -> bool {
     bound.is_none_or(|name| name == upstream)
 }
 
+pub fn discoverable(
+    route: &impl Route,
+    alias: &str,
+    basis: Option<&str>,
+    factor: Option<&Amount>,
+    margin: i32,
+    sources: &[(Option<String>, Option<Amount>)],
+) -> bool {
+    matches_basis(basis, route.model(alias))
+        && sources.iter().any(|(provider, cost)| {
+            route.accepts(provider.as_deref())
+                && (provider.is_none()
+                    || factor.is_some_and(|factor| {
+                        cost.as_ref()
+                            .is_some_and(|cost| pool::selection::profitable(cost, factor, margin))
+                    }))
+        })
+}
+
 pub struct Price {
     pub basis: Basis,
     pub group: GroupId,

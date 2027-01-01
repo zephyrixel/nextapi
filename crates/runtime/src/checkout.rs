@@ -1,4 +1,4 @@
-use crate::{Error, upstream::Upstream};
+use crate::{Error, sealing::Sealer};
 use core_types::OrderId;
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +25,7 @@ pub enum StoredAction {
     Pending,
 }
 
-pub fn seal(upstream: &Upstream, id: OrderId, action: commerce::CheckoutAction) -> Option<Vec<u8>> {
+pub fn seal(sealing: &Sealer, id: OrderId, action: commerce::CheckoutAction) -> Option<Vec<u8>> {
     let action = match action {
         commerce::CheckoutAction::QrCode(value) => StoredAction::QrCode { value },
         commerce::CheckoutAction::Redirect(url) => StoredAction::Redirect { url },
@@ -39,7 +39,7 @@ pub fn seal(upstream: &Upstream, id: OrderId, action: commerce::CheckoutAction) 
             signature: bridge.signature,
         },
     };
-    upstream
+    sealing
         .seal(
             format!("checkout/{}", id.get()).as_bytes(),
             serde_json::to_vec(&action).ok()?,
@@ -47,7 +47,7 @@ pub fn seal(upstream: &Upstream, id: OrderId, action: commerce::CheckoutAction) 
         .ok()
 }
 
-pub fn open(upstream: &Upstream, id: i64, sealed: &mut [u8]) -> Result<StoredAction, Error> {
-    let bytes = upstream.open(format!("checkout/{id}").as_bytes(), sealed)?;
+pub fn open(sealing: &Sealer, id: i64, sealed: &mut [u8]) -> Result<StoredAction, Error> {
+    let bytes = sealing.open(format!("checkout/{id}").as_bytes(), sealed)?;
     serde_json::from_slice(bytes).map_err(|_| Error::Unavailable)
 }

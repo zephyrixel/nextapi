@@ -74,8 +74,15 @@ impl PgMediaJobs {
             ImageSource::Provider {
                 provider, upstream, ..
             } => {
-                catalog.require_model_provider(provider, upstream)?;
-                catalog::personalize(&mut *w.tx, &mut catalog, &inv, None, None).await?;
+                catalog
+                    .require_model_provider(provider, upstream)
+                    .map_err(|_| Error::Denied)?;
+                let context =
+                    catalog::selection_context(&mut *w.tx, &catalog.route.model, &inv, None, None)
+                        .await?;
+                catalog
+                    .personalize(context, false)
+                    .map_err(|_| Error::Denied)?;
             }
             ImageSource::Local
                 if !matches!(
@@ -87,7 +94,9 @@ impl PgMediaJobs {
             }
             ImageSource::Local => {}
         }
-        let mut plan = catalog.into_plan(inv.clone(), false, 1, None)?;
+        let mut plan = catalog
+            .into_plan(inv.clone(), false, 1, None)
+            .map_err(|_| Error::Denied)?;
         for n in 0..batch.count {
             inv.id = if n == 0 {
                 w.id

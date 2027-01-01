@@ -1,8 +1,11 @@
 use super::*;
 use ::ledger::MeterSpec;
 use core_types::{AccountId, Amount, CallId, GroupId, UserId};
-use gateway::chat::{Invocation, Plan, Route};
-use pool::selection::{OptionState, Selection, select};
+use gateway::{
+    chat::{Invocation, Route},
+    invoke::{Catalog, SelectionContext},
+};
+use pool::selection::{OptionState, select};
 
 #[derive(sqlx::FromRow)]
 pub struct Group {
@@ -106,144 +109,11 @@ pub struct Model {
     pub billable: bool,
     pub basis_name: Option<String>,
     pub platform: String,
-    pub providers: Vec<String>,
-    pub costs: Vec<String>,
+    #[sqlx(skip)]
+    pub sources: Vec<(Option<String>, Option<Amount>)>,
     #[sqlx(skip)]
     pub factor: Option<Amount>,
     pub margin: i32,
-}
-
-pub struct Catalog {
-    pub display_upstream: bool,
-    pub composite: bool,
-    pub rules: Vec<pool::routes::Rule>,
-    pub platforms: Vec<String>,
-    pub group: GroupId,
-    pub basis_name: Option<String>,
-    pub basis: String,
-    pub costs: std::collections::BTreeMap<AccountId, Amount>,
-    margin: i32,
-    authorizations: std::collections::BTreeMap<AccountId, (String, i64)>,
-    pub route: Route,
-    pub rate: ::ledger::Rate,
-    selection: Selection,
-}
-
-impl Catalog {
-    pub fn into_plan(
-        self,
-        invocation: Invocation,
-        stream: bool,
-        bound: u32,
-        turn_digest: Option<Vec<u8>>,
-    ) -> Result<Plan> {
-        if invocation.group != self.group {
-            return Err(Error::Denied);
-        }
-        Plan::new(
-            invocation,
-            self.route,
-            stream,
-            bound,
-            turn_digest,
-            self.selection,
-            self.authorizations
-                .into_iter()
-                .map(|(a, (_, generation))| (a, generation))
-                .collect(),
-        )
-        .ok_or(Error::Denied)
-    }
-
-    pub fn apply_margin(&mut self, factor: &Amount) -> Result<()> {
-        self.selection
-            .retain_profitable(&self.costs, factor, self.margin)
-            .map_err(|_| Error::Denied)
-    }
-
-    pub fn provider(&self, id: AccountId) -> Option<&str> {
-        self.authorizations.get(&id).map(|(p, _)| p.as_str())
-    }
-    pub fn candidates(&self) -> &[AccountId] {
-        self.selection.candidates()
-    }
-    pub fn excluded(&self) -> &[AccountId] {
-        self.selection.excluded()
-    }
-    pub fn require_account(&mut self, account: AccountId) {
-        self.selection.prefer(account, true);
-    }
-
-    pub fn rank_routes<R>(
-        &mut self,
-        routes: Vec<R>,
-        accepts: impl Fn(Option<&str>, &R) -> bool,
-    ) -> pool::selection::RankedRoutes<R> {
-        let providers = &self.authorizations;
-        self.selection.rank_routes(routes, |account, route| {
-            accepts(
-                providers
-                    .get(&account)
-                    .map(|(provider, _)| provider.as_str()),
-                route,
-            )
-        })
-    }
-
-    pub fn require_model_provider(&mut self, provider: &str, upstream: &str) -> Result<()> {
-        if self
-            .basis_name
-            .as_deref()
-            .is_some_and(|name| name != upstream)
-        {
-            return Err(Error::Denied);
-        }
-        self.require_provider(provider);
-        Ok(())
-    }
-
-    pub fn require_provider(&mut self, provider: &str) {
-        self.selection.retain(|account| {
-            self.authorizations
-                .get(&account)
-                .is_some_and(|(name, _)| name == provider)
-        });
-    }
-}
-
-impl gateway::invoke::Catalog for Catalog {
-    type Error = Error;
-
-    fn model(&self) -> &str {
-        &self.route.model
-    }
-
-    fn candidates(&self) -> &[AccountId] {
-        self.selection.candidates()
-    }
-
-    fn pin(&mut self, id: AccountId, generation: i64) -> Result<()> {
-        if !self
-            .authorizations
-            .get(&id)
-            .is_some_and(|(_, version)| *version == generation)
-            || !self.selection.candidates().contains(&id)
-        {
-            return Err(Error::Denied);
-        }
-        self.selection.prefer(id, true);
-        Ok(())
-    }
-
-    fn into_plan(
-        self,
-        invocation: Invocation,
-        stream: bool,
-        bound: u32,
-        turn: Option<Vec<u8>>,
-    ) -> Result<Plan> {
-        self.into_plan(invocation, stream, bound, turn)
-    }
 }
 
 impl PgCatalog {
@@ -440,6 +310,7 @@ impl PgCatalog {
         struct Row {
             #[sqlx(flatten)]
             model: Model,
+            sources: Vec<(Option<String>, String)>,
             membership_factor: String,
             #[sqlx(flatten)]
             tariff: tariffs::Snapshot,
@@ -451,15 +322,11 @@ impl PgCatalog {
                 CROSS JOIN LATERAL (", include_str!("tariff_snapshot.sql"), ") tariff
             )
             SELECT g.id group_id,g.revision AS group_revision,r.model,coalesce(r.adapter,ch.platform) platform,g.composite,g.route_rules rules,
-            ($2='total_tokens' AND EXISTS(SELECT FROM routing_defaults d WHERE d.group_id=g.id AND d.fallback_model=r.model)
-              AND NOT EXISTS(SELECT FROM routes named WHERE named.group_id=g.id AND named.model='default')) is_fallback,
+            (r.model<>'default' AND r.model IS NOT DISTINCT FROM declared_model(g.id,'default',$2)) is_fallback,
             ARRAY(SELECT DISTINCT a.platform FROM account_groups ag JOIN accounts a ON a.id=ag.account_id WHERE ag.group_id=g.id) platforms,p.id IS NOT NULL billable,p.basis_name,
-            ARRAY(SELECT coalesce(a.provider,'') FROM inference_routes a
+            ARRAY(SELECT ROW(a.provider,owner.cost_multiplier::text) FROM inference_routes a
                   JOIN accounts owner ON owner.id=a.id
-                  WHERE a.group_id=g.id AND a.model=r.model ORDER BY a.id) providers,
-            ARRAY(SELECT owner.cost_multiplier::text FROM inference_routes a
-                  JOIN accounts owner ON owner.id=a.id
-                  WHERE a.group_id=g.id AND a.model=r.model ORDER BY a.id) costs,
+                  WHERE a.group_id=g.id AND a.model=r.model ORDER BY a.id) sources,
             coalesce(m.price_factor,1)::text membership_factor,t.usage_only,t.enforce_grant_window,t.periods,t.revision,
             g.min_margin_bps+g.buffer_bps margin
             FROM routes r JOIN channels ch ON ch.group_id=r.group_id JOIN groups g ON g.id=r.group_id
@@ -483,6 +350,11 @@ impl PgCatalog {
                     ),
                 };
                 row.model.factor.clone_from(factor);
+                row.model.sources = row
+                    .sources
+                    .into_iter()
+                    .map(|(provider, cost)| (provider, ::ledger::charge::usd(&cost).ok()))
+                    .collect();
                 Ok(row.model)
             })
             .collect()
@@ -505,14 +377,14 @@ impl PgCatalog {
         catalog_for(&self.ordinary, group, model, at, meter).await
     }
 
-    pub async fn personalize(
+    pub async fn selection_context(
         &self,
-        catalog: &mut Catalog,
+        model: &str,
         invocation: &Invocation,
         previous: Option<CallId>,
         affinity: Option<&[u8]>,
-    ) -> Result<()> {
-        personalize(&self.ordinary, catalog, invocation, previous, affinity).await
+    ) -> Result<SelectionContext> {
+        selection_context(&self.ordinary, model, invocation, previous, affinity).await
     }
 }
 
@@ -626,13 +498,13 @@ pub(super) async fn catalog_for<'a>(
     })
 }
 
-pub(super) async fn personalize<'a>(
+pub(super) async fn selection_context<'a>(
     db: impl sqlx::PgExecutor<'a>,
-    catalog: &mut Catalog,
+    model: &str,
     invocation: &Invocation,
     previous: Option<CallId>,
     affinity: Option<&[u8]>,
-) -> Result<()> {
+) -> Result<SelectionContext> {
     #[derive(sqlx::FromRow)]
     struct Context {
         membership_factor: String,
@@ -654,19 +526,16 @@ pub(super) async fn personalize<'a>(
     .bind(invocation.user.get())
     .bind(invocation.group.get())
     .bind(invocation.grant.get())
-    .bind(&catalog.route.model)
+    .bind(model)
     .bind(invocation.revision)
     .bind(previous.map(CallId::get))
     .bind(affinity)
     .fetch_one(db)
     .await?;
-    catalog.apply_margin(&tariff.rounded(&membership_factor)?)?;
-    if let Some(id) = account {
-        catalog.selection.prefer(id.try_into()?, previous.is_some())
-    } else if previous.is_some() {
-        return Err(Error::Denied);
-    }
-    Ok(())
+    Ok(SelectionContext {
+        factor: tariff.rounded(&membership_factor)?,
+        account: account.map(AccountId::try_from).transpose()?,
+    })
 }
 
 pub(super) fn supports_margin(cost: &str, factor: Option<&str>, margin: i32) -> Result<bool> {

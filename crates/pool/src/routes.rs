@@ -194,6 +194,14 @@ pub fn model_platform<'a>(
         .map_or(default, |(_, platform)| platform)
 }
 
+pub fn valid_fallback(model: &str, has_default_route: bool, has_active_price: bool) -> bool {
+    model != "default" && !has_default_route && has_active_price
+}
+
+pub fn grant_supports(dedicated: bool, platform: Option<&str>) -> bool {
+    !dedicated || platform == Some("antigravity")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

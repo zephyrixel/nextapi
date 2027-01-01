@@ -1,4 +1,4 @@
-use crate::{Error, upstream::Upstream};
+use crate::{Error, sealing::Sealer, upstream::Connections};
 use providers::oauth::Provider;
 use storage::{PgAccountBindings, PgAccountEgress, ProxyRoutes};
 
@@ -20,7 +20,8 @@ pub(crate) struct AccountCallback<'a> {
 impl Authorization<'_> {
     pub(crate) async fn finish(
         &self,
-        upstream: &Upstream,
+        connections: &Connections,
+        sealing: &Sealer,
         provider: &Provider,
         callback: AccountCallback<'_>,
     ) -> Result<(), Error> {
@@ -32,7 +33,7 @@ impl Authorization<'_> {
             state,
             verifier,
         } = callback;
-        let (provider, _) = upstream
+        let (provider, _) = connections
             .routed(
                 self.proxies,
                 provider,
@@ -42,7 +43,7 @@ impl Authorization<'_> {
         let platform = provider.upstream().ok_or(Error::Forbidden)?;
         let tokens = provider.exchange(code, state, verifier).await?;
         let context = format!("{account}/{}", provider.namespace());
-        let sealed = upstream.seal(
+        let sealed = sealing.seal(
             context.as_bytes(),
             serde_json::to_vec(&tokens).map_err(|_| Error::Unavailable)?,
         )?;
@@ -60,8 +61,9 @@ impl Authorization<'_> {
     }
 }
 
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use core_types::AccountId;
+use pool::resources::checks::{self as policy, Health, Probe};
 use providers::oauth::Error as OAuthError;
 use std::sync::Arc;
 use storage::{
@@ -71,8 +73,14 @@ use storage::{
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 #[derive(Clone)]
+pub struct Clients {
+    pub connections: Arc<Connections>,
+    pub sealing: Arc<Sealer>,
+}
+
+#[derive(Clone)]
 pub struct Checks {
-    pub upstream: Option<Arc<Upstream>>,
+    pub clients: Option<Clients>,
     pub egress: PgAccountEgress,
     pub routes: ProxyRoutes,
     pub checks: PgAccountChecks,
@@ -80,36 +88,32 @@ pub struct Checks {
     pub tasks: TaskTracker,
 }
 
-pub enum Check {
-    Probe,
-    Refresh,
-    Scheduled,
-}
+pub use pool::resources::checks::Mode as Check;
 
 async fn probe(
     checks: &storage::PgAccountChecks,
-    config: &Upstream,
+    sealing: &Sealer,
     auth: &mut Credential,
     provider: &providers::oauth::Provider,
-    force: bool,
+    mode: Check,
 ) -> Result<providers::oauth::Tokens, OAuthError> {
     let context = format!("{}/{}", auth.account_id, provider.namespace());
-    let mut tokens = config.tokens(auth.account_id, provider, std::mem::take(&mut auth.sealed))?;
-    if provider.direct() {
-        if auth.expires_at <= Utc::now() + Duration::seconds(30) {
-            return Err(OAuthError::Revoked);
+    let mut tokens = sealing.tokens(auth.account_id, provider, std::mem::take(&mut auth.sealed))?;
+    let remaining = (auth.expires_at - Utc::now()).num_milliseconds();
+    match policy::probe(mode, provider.direct(), remaining) {
+        Probe::Expired => return Err(OAuthError::Revoked),
+        Probe::Direct => {
+            provider.check(&tokens).await?;
+            return Ok(tokens);
         }
-        provider.check(&tokens).await?;
-        return Ok(tokens);
-    }
-    if !force && auth.expires_at > Utc::now() + Duration::minutes(2) {
-        match provider.check(&tokens).await {
+        Probe::CheckThenRotateIfRevoked => match provider.check(&tokens).await {
             Err(OAuthError::Revoked) => {}
             result => return result.map(|_| tokens),
-        }
+        },
+        Probe::Rotate => {}
     }
     tokens = provider.refresh(&tokens).await?;
-    auth.sealed = config.seal(
+    auth.sealed = sealing.seal(
         context.as_bytes(),
         serde_json::to_vec(&tokens).map_err(|_| OAuthError::Invalid)?,
     )?;
@@ -140,7 +144,7 @@ impl Checks {
     }
 
     async fn inspect(&self, account: AccountId, mode: Check) -> Result<Status, Error> {
-        let config = self.upstream.as_deref().ok_or(Error::NotFound)?;
+        let config = self.clients.as_ref().ok_or(Error::NotFound)?;
         if self.shutdown.is_cancelled() {
             return Err(Error::Unavailable);
         }
@@ -156,6 +160,7 @@ impl Checks {
         let mut quota_source = None;
         let result = async {
             let client = config
+                .connections
                 .oauth
                 .get(&auth.provider)
                 .ok_or(OAuthError::Unavailable)?;
@@ -168,16 +173,12 @@ impl Checks {
                 .egress(account)
                 .await
                 .map_err(|_| OAuthError::Denied)?;
-            let (client, active) = config.routed(&self.routes, client, &policy).await?;
+            let (client, active) = config
+                .connections
+                .routed(&self.routes, client, &policy)
+                .await?;
             proxy = active;
-            let tokens = probe(
-                &self.checks,
-                config,
-                &mut auth,
-                &client,
-                matches!(mode, Check::Refresh),
-            )
-            .await?;
+            let tokens = probe(&self.checks, &config.sealing, &mut auth, &client, mode).await?;
             let (catalog, usage) = tokio::join!(client.directory(&tokens), client.quota(&tokens));
             if let Ok(names) = catalog {
                 directory = "ok";
@@ -191,24 +192,21 @@ impl Checks {
             Ok(())
         }
         .await;
-        let status = match result {
-            Ok(()) => "healthy",
-            Err(OAuthError::Revoked) => "revoked",
-            Err(OAuthError::Limited) => "limited",
-            Err(OAuthError::Denied) => "denied",
-            Err(OAuthError::Invalid | OAuthError::Unavailable) => "unavailable",
+        let health = match result {
+            Ok(()) => Health::Healthy,
+            Err(OAuthError::Revoked) => Health::Revoked,
+            Err(OAuthError::Limited) => Health::Limited,
+            Err(OAuthError::Denied) => Health::Denied,
+            Err(OAuthError::Invalid | OAuthError::Unavailable) => Health::Unavailable,
         };
         let checked_at = self
             .checks
             .complete_check(
                 &auth,
+                health,
                 storage::pg::monitor::Sample {
-                    origin: match mode {
-                        Check::Scheduled => "scheduled",
-                        Check::Probe => "manual",
-                        Check::Refresh => "refresh",
-                    },
-                    status,
+                    origin: mode.origin(),
+                    status: health.name(),
                     duration_ms: started.elapsed().as_millis().min(i32::MAX as u128) as i32,
                     proxy: proxy.as_deref(),
                     directory,
@@ -222,7 +220,7 @@ impl Checks {
             )
             .await?;
         Ok(Status {
-            health: status.into(),
+            health: health.name().into(),
             expires_at: auth.expires_at,
             checked_at: Some(checked_at),
         })

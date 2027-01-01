@@ -142,12 +142,13 @@ async fn client(
     operation: &str,
     upstream: Option<&str>,
 ) -> Result<Client> {
+    let config = outbound
+        .integrations
+        .as_ref()
+        .ok_or(ErrorCode::Unsatisfied)?;
     runtime::media::client(
-        &outbound
-            .integrations
-            .as_ref()
-            .ok_or(ErrorCode::Unsatisfied)?
-            .upstream,
+        &config.connections,
+        &config.sealing,
         &outbound.proxy_routes,
         access,
         alias,
@@ -199,7 +200,7 @@ async fn begin(
         .integrations
         .as_ref()
         .and_then(|c| {
-            c.upstream.oauth.iter().find_map(|(name, p)| {
+            c.connections.oauth.iter().find_map(|(name, p)| {
                 p.route(r.model, op)
                     .filter(|(protocol, _)| {
                         if grok_video {
@@ -220,15 +221,22 @@ async fn begin(
         .catalog
         .catalog_for(i.group, r.model, None, r.meter)
         .await?;
-    catalog.require_model_provider(provider, &model.upstream)?;
+    catalog
+        .require_model_provider(provider, &model.upstream)
+        .map_err(|_| ErrorCode::Unsatisfied)?;
     if let Some(v) = r.voice {
         catalog.require_account(v.account_id.try_into()?);
     }
-    launch
+    let context = launch
         .catalog
-        .personalize(&mut catalog, i, None, None)
+        .selection_context(&catalog.route.model, i, None, None)
         .await?;
-    let plan = catalog.into_plan(i.clone(), op == "realtime", bound, None)?;
+    catalog
+        .personalize(context, false)
+        .map_err(|_| ErrorCode::Unsatisfied)?;
+    let plan = catalog
+        .into_plan(i.clone(), op == "realtime", bound, None)
+        .map_err(|_| ErrorCode::Unsatisfied)?;
     if let Some(prompt) = r.prompt {
         moderation::inspect(
             &launch.screening,
@@ -286,7 +294,7 @@ async fn publish(
     let sealed = integrations
         .as_ref()
         .ok_or(ErrorCode::Unavailable)?
-        .upstream
+        .sealing
         .seal_artifact(job.id, data)?;
     jobs.finish_media(
         job.poll_claim()?,
@@ -320,7 +328,7 @@ async fn download(
     let data = integrations
         .as_ref()
         .ok_or(ErrorCode::Unavailable)?
-        .upstream
+        .sealing
         .open_artifact(id, &mut sealed)?;
     Ok((
         [

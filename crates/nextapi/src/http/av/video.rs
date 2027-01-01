@@ -55,7 +55,7 @@ pub(super) async fn upload(
     let sealed = integrations
         .as_ref()
         .ok_or(ErrorCode::Unsatisfied)?
-        .upstream
+        .sealing
         .seal(format!("video/{}", i.id.get()).as_bytes(), data.to_vec())?;
     let task = jobs.stage_video(meta, &i, sealed).await?;
     Ok(Json(
@@ -86,7 +86,7 @@ async fn staged(
     Ok(integrations
         .as_ref()
         .ok_or(ErrorCode::Unsatisfied)?
-        .upstream
+        .sealing
         .open(format!("video/{key}").as_bytes(), &mut data)?
         .to_vec())
 }
@@ -367,7 +367,7 @@ async fn submit(
     input: Value,
 ) -> Result<()> {
     let config = integrations.as_ref().ok_or(ErrorCode::Unavailable)?;
-    let send = runtime::media::video::submit(&config.upstream, job, client, input);
+    let send = runtime::media::video::submit(&config.sealing, job, client, input);
     if gateway::MediaJobs::submit_video(jobs, job.id.try_into()?, send).await? {
         Ok(())
     } else {
@@ -593,7 +593,7 @@ pub(in crate::http) async fn read(
                     .integrations
                     .as_ref()
                     .ok_or(ErrorCode::Unavailable)?
-                    .upstream
+                    .sealing
                     .seal_artifact(job.id, data)?;
                 streaming
                     .launch

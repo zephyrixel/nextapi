@@ -1,11 +1,11 @@
 //! Raw inputs live only in this bounded check. No prompt, detector response
 //! or keyword is included in a persisted event or client-facing error.
-use crate::{Error, upstream::Upstream};
+use crate::{Error, sealing::Sealer};
 use application::write::AuthenticatedWrite;
 
 pub struct Settings {
     pub detectors: BTreeMap<String, Detector>,
-    pub upstream: Arc<Upstream>,
+    pub sealing: Arc<Sealer>,
 }
 
 pub type Configured = Option<Arc<Settings>>;
@@ -178,7 +178,7 @@ pub fn words(
     let plain = integrations
         .as_ref()
         .ok_or(Error::Unavailable)?
-        .upstream
+        .sealing
         .open(word_context(group).as_bytes(), bytes)
         .map_err(|_| Error::Unavailable)?;
     serde_json::from_slice(plain).map_err(|_| Error::Unavailable)
@@ -430,7 +430,7 @@ pub async fn publish(
                     .integrations
                     .as_ref()
                     .ok_or(Error::Unavailable)?
-                    .upstream
+                    .sealing
                     .seal(word_context(group).as_bytes(), plain)?,
             )
         }

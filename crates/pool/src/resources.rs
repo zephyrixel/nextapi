@@ -43,10 +43,6 @@ impl ImportDecision {
     }
 }
 
-pub fn valid_fallback(model: &str, has_default_route: bool, has_active_price: bool) -> bool {
-    model != "default" && !has_default_route && has_active_price
-}
-
 pub fn can_shadow(parent_is_root: bool, groups_in_parent_scope: bool) -> bool {
     parent_is_root && groups_in_parent_scope
 }
@@ -64,4 +60,114 @@ pub fn can_sync_models(
         && sample_is_fresh
         && healthy_and_idle
         && directory_ok
+}
+
+pub mod checks;
+
+pub fn covers_groups(configured: &[i64], requested: &[i64]) -> bool {
+    !requested.is_empty() && requested.iter().all(|group| configured.contains(group))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum EgressError {
+    Denied,
+    Unavailable,
+}
+
+pub struct Egress<'a, P> {
+    pub transport: &'a P,
+    pub groups: &'a [i64],
+    pub active: bool,
+    pub fallback: Option<&'a str>,
+}
+
+/// The configured fallback applies only to configured routes. A stored
+/// route carries its own expiry and fallback.
+pub fn route_egress<'a, P>(
+    transport: &'a str,
+    stored_route: Option<(bool, Option<&'a str>)>,
+    groups: &[i64],
+    lookup: impl Fn(&str) -> Option<Egress<'a, P>>,
+) -> Result<(&'a str, &'a P), EgressError> {
+    let primary = lookup(transport).ok_or(EgressError::Denied)?;
+    if !covers_groups(primary.groups, groups) {
+        return Err(EgressError::Denied);
+    }
+    let (route_active, fallback) = stored_route.unwrap_or((true, primary.fallback));
+    if primary.active && route_active {
+        return Ok((transport, primary.transport));
+    }
+    let fallback = fallback.ok_or(EgressError::Unavailable)?;
+    let backup = lookup(fallback).ok_or(EgressError::Unavailable)?;
+    if backup.active && covers_groups(backup.groups, groups) {
+        Ok((fallback, backup.transport))
+    } else {
+        Err(EgressError::Unavailable)
+    }
+}
+
+/// A cohort is keyed by the physical authorization owner, including for shadows.
+pub fn bridge_transport<'a>(
+    explicit: Option<&str>,
+    platform: Option<&str>,
+    direct: bool,
+    owner: i64,
+    transport: &'a str,
+    percent: u8,
+) -> Option<&'a str> {
+    (explicit.is_none()
+        && platform == Some("openai")
+        && !direct
+        && owner.rem_euclid(100) < i64::from(percent))
+    .then_some(transport)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_egress_uses_its_own_fallback_and_checks_every_group() {
+        let proxy = |name: &str| match name {
+            "primary" => Some(Egress {
+                transport: &1,
+                groups: &[1, 2],
+                active: true,
+                fallback: Some("configured"),
+            }),
+            "configured" => Some(Egress {
+                transport: &2,
+                groups: &[1, 2],
+                active: true,
+                fallback: None,
+            }),
+            "stored" => Some(Egress {
+                transport: &3,
+                groups: &[1],
+                active: true,
+                fallback: None,
+            }),
+            _ => None,
+        };
+        assert_eq!(
+            route_egress("primary", None, &[1, 2], proxy),
+            Ok(("primary", &1))
+        );
+        assert_eq!(
+            route_egress("primary", Some((false, None)), &[1], proxy),
+            Err(EgressError::Unavailable)
+        );
+        assert_eq!(
+            route_egress("primary", Some((false, Some("stored"))), &[1], proxy),
+            Ok(("stored", &3))
+        );
+        assert_eq!(
+            route_egress("primary", Some((false, Some("stored"))), &[1, 2], proxy),
+            Err(EgressError::Unavailable)
+        );
+        assert_eq!(
+            route_egress("primary", None, &[3], proxy),
+            Err(EgressError::Denied)
+        );
+    }
 }

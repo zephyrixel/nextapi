@@ -9,21 +9,22 @@ use crate::{
     routing::{Route, Target},
 };
 use core_types::{AccountId, CallId, GroupId};
+use gateway::invoke::delivery::{DeliveryError, FailureCode};
 use gateway::{
     Invoke,
     call::{self as chat, Admit, Finish, Invocation, Lease, Permit, Plan, Proof, Start},
     invoke::admission::{CommitError, Outcome, Runtime},
-    invoke::{self, Binding, Failure, Planner, Rejection, Targets},
+    invoke::{self, Binding, Catalog, Failure, Planner, Rejection, Targets},
 };
-use pool::{WaitError, WaitRoom};
+use pool::WaitRoom;
 use providers::adaptation::{Intent, Purpose};
 use std::sync::OnceLock;
-use storage::pg::{catalog::Catalog, runs::AdmissionTiming};
+use storage::pg::runs::AdmissionTiming;
 use tokio::{
     sync::mpsc,
     time::{Duration, Instant, timeout},
 };
-use wire::{chat::Format, native::Input};
+use wire::native::Input;
 
 pub use wait::AdmissionLanes;
 type Result<T, E = Error> = std::result::Result<T, E>;
@@ -79,23 +80,23 @@ impl Timing {
     }
 }
 
-pub struct DeliveryError {
-    pub code: Error,
-    pub retry_after: Option<u32>,
-}
-
 impl From<Error> for DeliveryError {
-    fn from(code: Error) -> Self {
-        Self {
-            code,
-            retry_after: None,
-        }
-    }
-}
-
-impl From<storage::StorageError> for DeliveryError {
-    fn from(error: storage::StorageError) -> Self {
-        Error::from(error).into()
+    fn from(error: Error) -> Self {
+        let code = match error {
+            Error::InvalidInput => FailureCode::InvalidInput,
+            Error::Unauthenticated => FailureCode::Unauthenticated,
+            Error::Forbidden => FailureCode::Forbidden,
+            Error::NotFound => FailureCode::NotFound,
+            Error::Conflict => FailureCode::Conflict,
+            Error::RevisionMismatch => FailureCode::RevisionMismatch,
+            Error::Unsatisfied => FailureCode::Unsatisfied,
+            Error::RateLimited => FailureCode::RateLimited,
+            Error::Capacity => FailureCode::Capacity,
+            Error::Upstream => FailureCode::Upstream,
+            Error::Unavailable => FailureCode::Unavailable,
+            Error::Timeout => FailureCode::Timeout,
+        };
+        Self::from_code(code)
     }
 }
 
@@ -106,23 +107,6 @@ impl From<Rejection> for Error {
             Rejection::Forbidden => Self::Forbidden,
             Rejection::Unsatisfied => Self::Unsatisfied,
         }
-    }
-}
-
-impl From<Rejection> for DeliveryError {
-    fn from(reason: Rejection) -> Self {
-        Error::from(reason).into()
-    }
-}
-
-impl From<WaitError> for DeliveryError {
-    fn from(error: WaitError) -> Self {
-        match error {
-            WaitError::Full => Error::RateLimited,
-            WaitError::Expired => Error::Capacity,
-            WaitError::Unavailable => Error::Unavailable,
-        }
-        .into()
     }
 }
 
@@ -145,8 +129,9 @@ impl Driver {
     }
 }
 
+#[derive(Clone)]
 pub enum Backend {
-    Configured(std::sync::Arc<crate::upstream::Upstream>),
+    Configured(std::sync::Arc<crate::credentials::InferenceCredentials>),
     #[cfg(feature = "fixtures")]
     Fixture(providers::simulated::SimulatedConnector),
 }
@@ -176,20 +161,48 @@ pub struct DriverConfig {
 }
 
 impl DriverConfig {
-    fn integrations(&self) -> Option<&std::sync::Arc<crate::upstream::Upstream>> {
-        match &self.deployment {
-            Backend::Configured(config) => Some(config),
+    fn integrations(&self) -> Option<&crate::credentials::InferenceCredentials> {
+        self.deployment.integrations()
+    }
+}
+
+impl Backend {
+    fn integrations(&self) -> Option<&crate::credentials::InferenceCredentials> {
+        match self {
+            Self::Configured(config) => Some(config),
             #[cfg(feature = "fixtures")]
-            Backend::Fixture(_) => None,
+            Self::Fixture(_) => None,
         }
     }
 }
 
+// A running call retains execution handles only. Routing and task creation
+// stay on the driver.
+struct Execution {
+    deployment: Backend,
+    admission: storage::PgAdmission,
+    dispatch: storage::PgDispatch,
+    account_checks: storage::PgAccountChecks,
+    inference_access: storage::PgInferenceAccess,
+    proxy_routes: storage::ProxyRoutes,
+    provider_objects: storage::PgProviderObjects,
+    search: storage::PgSearch,
+    leases: storage::PgLeases,
+    output_binding: storage::PgOutputBinding,
+    settlement: storage::PgSettlement,
+    waiting: std::sync::Arc<storage::RedisWaitRoom>,
+    shutdown: tokio_util::sync::CancellationToken,
+    #[cfg(feature = "fixtures")]
+    hold_changes: storage::PgHoldChanges,
+    lanes: AdmissionLanes,
+    inspection: crate::moderation::Inspection,
+}
+
 struct Call {
-    object: OnceLock<storage::pg::provider_objects::Change>,
+    object: OnceLock<invoke::objects::Change>,
     audio: Option<tokio::sync::Mutex<mpsc::Receiver<String>>>,
     history: OnceLock<Vec<u8>>,
-    app: std::sync::Arc<DriverConfig>,
+    execution: Execution,
     plan: Plan,
     input: Input,
     target: Targets<Target>,
@@ -205,7 +218,6 @@ pub struct Request<'a> {
 }
 
 impl<'a> Planner for Request<'a> {
-    type Catalog = Catalog;
     type Route = Route<'a>;
     type Target = Target;
     type Error = Error;
@@ -255,17 +267,17 @@ impl<'a> Planner for Request<'a> {
             .map(|(routes, _)| routes)
     }
 
-    async fn personalize(
+    async fn selection_context(
         &self,
-        catalog: &mut Catalog,
+        model: &str,
         invocation: &Invocation,
         previous: Option<CallId>,
         affinity: Option<&[u8]>,
-    ) -> Result<()> {
+    ) -> Result<invoke::SelectionContext> {
         Ok(self
             .app
             .catalog
-            .personalize(catalog, invocation, previous, affinity)
+            .selection_context(model, invocation, previous, affinity)
             .await?)
     }
 
@@ -290,9 +302,10 @@ impl<'a> Planner for Request<'a> {
             .app
             .integrations()
             .ok_or(Error::Unsatisfied)?
+            .sealing
             .open(&history::context(call, operation, upstream), &mut sealed)
             .map_err(|_| Error::Unsatisfied)?;
-        chat.native.prefix = serde_json::from_slice(raw).map_err(|_| Error::Unavailable)?;
+        chat.native.prefix = wire::history::restore(raw).map_err(|_| Error::Unavailable)?;
         Ok(chat)
     }
 
@@ -315,14 +328,13 @@ impl Request<'_> {
             .map_err(|_| Error::Capacity)?;
         let config = app.integrations().ok_or(Error::Unsatisfied)?;
         let (plan, route) = command.count_plan(&mut self).await?;
-        use providers::connector::Protocol;
         let (provider, platform, protocol, model) = match route {
             Route::Remote {
                 provider,
                 platform,
-                protocol: protocol @ (Protocol::Messages | Protocol::Responses | Protocol::Generate),
+                protocol,
                 model,
-            } if local || matches!(platform, "claude" | "openai" | "gemini" | "antigravity") => {
+            } if providers::connector::supports_count(protocol, platform, local) => {
                 (provider, platform, protocol, model)
             }
             _ => return Err(Error::Unsatisfied),
@@ -375,7 +387,25 @@ impl Request<'_> {
             object: OnceLock::new(),
             audio: audio.map(tokio::sync::Mutex::new),
             history: OnceLock::new(),
-            app: self.app.clone(),
+            execution: Execution {
+                deployment: self.app.deployment.clone(),
+                admission: self.app.admission.clone(),
+                dispatch: self.app.dispatch.clone(),
+                account_checks: self.app.account_checks.clone(),
+                inference_access: self.app.inference_access.clone(),
+                proxy_routes: self.app.proxy_routes.clone(),
+                provider_objects: self.app.provider_objects.clone(),
+                search: self.app.search.clone(),
+                leases: self.app.leases.clone(),
+                output_binding: self.app.output_binding.clone(),
+                settlement: self.app.settlement.clone(),
+                waiting: self.app.waiting.clone(),
+                shutdown: self.app.shutdown.clone(),
+                #[cfg(feature = "fixtures")]
+                hold_changes: self.app.hold_changes.clone(),
+                lanes: self.app.lanes.clone(),
+                inspection: self.app.inspection.clone(),
+            },
             plan,
             input: self.input,
             target,
@@ -390,11 +420,11 @@ impl Request<'_> {
         command: Invoke,
         diagnostics: bool,
         audio: Option<mpsc::Receiver<String>>,
-    ) -> Result<(i64, mpsc::Receiver<Delivery>)> {
+    ) -> Result<(i64, mpsc::Receiver<Delivery>), DeliveryError> {
         let Self { app, input, intent } = self;
         let started = Instant::now();
         if !input.valid() {
-            return Err(Error::InvalidInput);
+            return Err(Error::InvalidInput.into());
         }
         let capacity = app
             .admission_budget
@@ -427,7 +457,7 @@ impl Request<'_> {
                 .await;
             if let Err(failure) = result {
                 let (cause, mut error) = match failure {
-                    Failure::Selection(error) if matches!(error.code, Error::Unsatisfied) => {
+                    Failure::Selection(error) if error.code == FailureCode::Unsatisfied => {
                         ("no_candidate", error)
                     }
                     Failure::Selection(error) | Failure::Admission(error) => ("admission", error),
@@ -438,16 +468,7 @@ impl Request<'_> {
                 };
                 let ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
                 match services.dispatch.report_error(&audit, cause, ms).await {
-                    Ok(Some(rule)) => {
-                        error.code = match rule.public_status {
-                            422 => Error::Unsatisfied,
-                            429 => Error::RateLimited,
-                            502 => Error::Upstream,
-                            504 => Error::Timeout,
-                            _ => Error::Unavailable,
-                        };
-                        error.retry_after = rule.retry_seconds.map(|n| n as u32);
-                    }
+                    Ok(Some(rule)) => error.apply_rule(rule.public_status, rule.retry_seconds),
                     Err(_) => eprintln!("gateway error storage unavailable"),
                     Ok(None) => {}
                 }
@@ -461,7 +482,7 @@ impl Request<'_> {
 impl Runtime for Call {
     async fn refusal(&self) {
         let _ = crate::moderation::provider_refusal(
-            &self.app.inspection.detectors.moderation_store,
+            &self.execution.inspection.detectors.moderation_store,
             self.plan.invocation(),
             self.plan.affinity(),
         )
@@ -469,11 +490,11 @@ impl Runtime for Call {
     }
 
     async fn record_retry(&self, lease: Lease, cause: &'static str) {
-        let _ = self.app.dispatch.record_retry(lease, cause).await;
+        let _ = self.execution.dispatch.record_retry(lease, cause).await;
     }
 
     async fn finish(&self, cmd: Finish) -> Result<(), CommitError<DeliveryError>> {
-        self.app
+        self.execution
             .settlement
             .finish_native(
                 cmd,
@@ -482,8 +503,10 @@ impl Runtime for Call {
             )
             .await
             .map_err(|error| match error {
-                storage::StorageError::CommitUnknown => CommitError::Unknown(error.into()),
-                _ => CommitError::Failed(error.into()),
+                storage::StorageError::CommitUnknown => {
+                    CommitError::Unknown(Error::from(error).into())
+                }
+                _ => CommitError::Failed(Error::from(error).into()),
             })?;
         if let Some(t) = &self.timing {
             t.finish.get_or_init(Instant::now);
@@ -506,13 +529,15 @@ impl Runtime for Call {
                 } else {
                     body
                 }));
-                let _ = self.app.settlement.delivered(lease).await;
+                let _ = self.execution.settlement.delivered(lease).await;
             }
         };
         tokio::join!(
             deliver,
-            self.app.waiting.wake(lease.account.get()),
-            self.app.waiting.wake(self.plan.invocation().user.get())
+            self.execution.waiting.wake(lease.account.get()),
+            self.execution
+                .waiting
+                .wake(self.plan.invocation().user.get())
         );
     }
 }

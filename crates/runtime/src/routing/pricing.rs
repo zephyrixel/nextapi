@@ -76,7 +76,9 @@ impl Previews {
                 _ => Failure::Denied,
             })?;
         let (time_factor, usage_only) = self.tariffs.time_price(request.group, request.at).await?;
-        catalog.apply_margin(&time_factor)?;
+        catalog
+            .apply_margin(&time_factor)
+            .map_err(|_| Failure::Denied)?;
         let channel_model = pricing::channel(&routes, catalog.candidates(), &catalog.route.model)
             .ok_or(Failure::Denied)?
             .to_owned();

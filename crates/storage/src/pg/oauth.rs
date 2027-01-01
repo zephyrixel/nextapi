@@ -1,10 +1,6 @@
 use super::*;
 
-pub enum Pause {
-    Permission,
-    Limited(u32),
-    Unavailable(u32),
-}
+use pool::resources::checks::Pause;
 
 #[derive(sqlx::FromRow)]
 pub struct ModelPause {
@@ -399,18 +395,24 @@ impl PgAccountChecks {
     pub async fn complete_check(
         &self,
         auth: &Authorization,
+        health: pool::resources::checks::Health,
         sample: monitor::Sample<'_>,
     ) -> Result<Time> {
+        use pool::resources::checks::{self as policy, Schedule};
+        let schedule = health.schedule();
         let mut tx = self.renewal.begin().await?;
         let at:Time=sqlx::query_scalar("UPDATE account_authorizations SET health=$3,
             proposed_models=coalesce($4,proposed_models),sampled_models_at=CASE WHEN $4::text[] IS NULL THEN sampled_models_at ELSE clock_timestamp() END,
             checked_at=clock_timestamp(),leased_until=NULL,next_check=CASE
-            WHEN $3='revoked' THEN 'infinity'::timestamptz
-            WHEN $3='healthy' THEN greatest(now()+interval '30 seconds',least(expires_at-interval '2 minutes',now()+make_interval(secs=>coalesce((SELECT probe_seconds FROM accounts WHERE id=$1),600))))
-            ELSE now()+interval '2 minutes' END
+            WHEN $5 THEN 'infinity'::timestamptz
+            WHEN $6 THEN greatest(now()+make_interval(secs=>$7),least(expires_at-make_interval(secs=>$8),now()+make_interval(secs=>coalesce((SELECT probe_seconds FROM accounts WHERE id=$1),$9))))
+            ELSE now()+make_interval(secs=>$10) END
             WHERE account_id=$1 AND generation=$2 AND leased_until>clock_timestamp()
             AND EXISTS(SELECT FROM accounts WHERE id=$1 AND enabled) RETURNING checked_at")
-            .bind(auth.account_id).bind(auth.generation).bind(sample.status).bind(sample.models)
+            .bind(auth.account_id).bind(auth.generation).bind(health.name()).bind(sample.models)
+            .bind(matches!(schedule, Schedule::Stop)).bind(matches!(schedule, Schedule::BeforeExpiry))
+            .bind(f64::from(policy::MIN_CHECK_SECONDS)).bind(policy::ROTATION_LEAD_SECONDS as f64)
+            .bind(policy::DEFAULT_CHECK_SECONDS).bind(f64::from(policy::FAILURE_RECHECK_SECONDS))
             .fetch_optional(&mut *tx).await?.ok_or(Error::Stale)?;
         sqlx::query("INSERT INTO probe_samples(account_id,sampled_at,origin,status,duration_ms,proxy_name,directory_status,quota_source,remaining,resets_at,quota_unit,quota_value)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")

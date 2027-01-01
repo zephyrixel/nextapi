@@ -36,6 +36,7 @@ access.workspace = true
 ledger.workspace = true
 commerce.workspace = true
 gateway.workspace = true
+pool.workspace = true
 providers.workspace = true
 payments.workspace = true
 storage.workspace = true

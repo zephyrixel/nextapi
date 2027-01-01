@@ -570,7 +570,8 @@ async fn media_handoff_and_uncertain_submission() -> TestResult {
         let plan = catalog
             .catalog_for(inv.group, "media", None, MeterSpec::VIDEO)
             .await?
-            .into_plan(inv, false, 2, None)?;
+            .into_plan(inv, false, 2, None)
+            .map_err(|_| Error::Denied)?;
         let start = || {
             media_jobs.start_media(
                 operation(key, 2),

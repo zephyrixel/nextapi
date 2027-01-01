@@ -184,8 +184,8 @@ pub(crate) fn application(
     let waiting = Arc::new(waiting);
     let (model_routes, backend) = match &deployment {
         Deployment::Integration(config) => (
-            routing::ModelRoutes::Integration(config.upstream.oauth.clone()),
-            invoke::Backend::Configured(config.upstream.clone()),
+            routing::ModelRoutes::Integration(config.connections.oauth.clone()),
+            invoke::Backend::Configured(config.inference_credentials.clone()),
         ),
         #[cfg(feature = "fixtures")]
         Deployment::Fixtures { models, .. } => (
@@ -297,7 +297,12 @@ pub(crate) fn application(
         tasks.clone(),
     );
     let checks = runtime::checks::Checks {
-        upstream: integrations.as_ref().map(|config| config.upstream.clone()),
+        clients: integrations
+            .as_ref()
+            .map(|config| runtime::checks::Clients {
+                connections: config.connections.clone(),
+                sealing: config.sealing.clone(),
+            }),
         egress: storage.account_egress(),
         routes: storage.proxy_routes(),
         checks: storage.account_checks(),
@@ -375,7 +380,8 @@ pub(crate) fn application(
     );
     let external = integrations.map(|config| lifecycle::External {
         media: runtime::media::Runtime {
-            config: config.upstream.clone(),
+            config: config.connections.clone(),
+            sealing: config.sealing.clone(),
             jobs: storage.media_jobs(),
             routes: storage.proxy_routes(),
             downloads,

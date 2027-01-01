@@ -741,3 +741,26 @@ impl Provider {
         .map_err(|_| Failure::Invalid)
     }
 }
+
+impl Failure {
+    pub fn evidence(&self) -> inference::failure::Evidence {
+        use inference::failure::Evidence;
+        match *self {
+            Self::Content => Evidence::ContentRefused,
+            Self::NotSent => Evidence::NotSent,
+            Self::Forbidden => Evidence::ModelPermission,
+            Self::Rejected => Evidence::AuthorizationRejected,
+            Self::RateLimited(seconds) => Evidence::RateLimited(seconds),
+            Self::Timeout => Evidence::Timeout,
+            Self::Unavailable(seconds) => Evidence::Unavailable(seconds),
+            Self::Invalid => Evidence::Invalid,
+        }
+    }
+}
+
+pub fn supports_count(protocol: Protocol, platform: &str, local: bool) -> bool {
+    matches!(
+        protocol,
+        Protocol::Messages | Protocol::Responses | Protocol::Generate
+    ) && (local || matches!(platform, "claude" | "openai" | "gemini" | "antigravity"))
+}

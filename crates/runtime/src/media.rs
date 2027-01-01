@@ -1,5 +1,5 @@
 //! Provider adapters for durable jobs. The scheduler owns no request state.
-use crate::{Error, upstream::Upstream};
+use crate::{Error, sealing::Sealer, upstream::Connections};
 use gateway::{
     MediaJobs,
     media::{BatchReader, BatchStatus, Failure, ImageSubmission},
@@ -17,7 +17,8 @@ pub mod video;
 
 pub struct Runtime {
     pub jobs: PgMediaJobs,
-    pub config: Arc<Upstream>,
+    pub config: Arc<Connections>,
+    pub sealing: Arc<Sealer>,
     pub routes: ProxyRoutes,
     pub downloads: Arc<tokio::sync::Semaphore>,
     pub shutdown: CancellationToken,
@@ -92,7 +93,8 @@ pub fn failure(error: providers::media::Failure) -> Failure {
 }
 
 pub async fn client(
-    config: &Upstream,
+    config: &Connections,
+    sealing: &Sealer,
     routes: &ProxyRoutes,
     access: &mut Access,
     alias: &str,
@@ -107,7 +109,7 @@ pub async fn client(
     if upstream.is_some_and(|u| u != model.upstream) {
         return Err(Error::Unsatisfied);
     }
-    let tokens = config.tokens(
+    let tokens = sealing.tokens(
         access.owner_id,
         provider,
         std::mem::take(&mut access.sealed),
@@ -140,7 +142,8 @@ async fn produce(app: &Runtime, mut job: Pending) -> Result<ImageSubmission, Fai
         .image_material(&job)
         .await
         .map_err(|_| Failure::NotSent)?;
-    let prompt = config
+    let prompt = app
+        .sealing
         .open(context.as_bytes(), &mut job.sealed)
         .map_err(|_| Failure::NotSent)?;
     let (prompt, source) = match prompt.iter().position(|&b| b == 0) {
@@ -152,7 +155,8 @@ async fn produce(app: &Runtime, mut job: Pending) -> Result<ImageSubmission, Fai
         .routed(&app.routes, provider, &policy)
         .await
         .map_err(|_| Failure::NotSent)?;
-    let tokens = config
+    let tokens = app
+        .sealing
         .tokens(root, &client, sealed)
         .map_err(|_| Failure::NotSent)?;
     let client = client
@@ -201,7 +205,8 @@ async fn open(app: &Runtime, remote: storage::pg::batch::Remote) -> Result<Reade
     let access = remote.access;
     let provider = config.oauth.get(&access.provider).ok_or(())?;
     provider.route(&remote.model, &remote.protocol).ok_or(())?;
-    let tokens = config
+    let tokens = app
+        .sealing
         .tokens(access.owner_id, provider, access.sealed)
         .map_err(|_| ())?;
     let (origin, _) = config

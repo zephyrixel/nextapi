@@ -6,7 +6,7 @@ pub mod admission;
 use crate::call::{Finish, Invocation, Permit, Plan, Proof};
 use admission::{CommitError, Outcome, Runtime, start};
 use core_types::CallId;
-pub use planning::{Binding, Catalog, Input, Planner, Route, Targets};
+pub use planning::{Binding, Catalog, Input, Planner, Route, SelectionContext, Targets};
 
 pub fn require_provider_policy(
     intent: &inference::intent::Intent,
@@ -135,6 +135,8 @@ pub fn retry(proof: Proof, bound: bool, ordinal: i64, candidates: usize, cause: 
         && !matches!(cause, "content" | "media_rejected")
 }
 
+pub const HISTORY_LIMIT: usize = 1024 * 1024;
+
 pub const PUBLIC_CAUSES: [&str; 8] = [
     "no_candidate",
     "model_permission",
@@ -148,8 +150,8 @@ pub const PUBLIC_CAUSES: [&str; 8] = [
 
 pub fn valid_public_rule(cause: &str, status: i32, retry: Option<i32>) -> bool {
     PUBLIC_CAUSES.contains(&cause)
-        && [422, 429, 502, 503, 504].contains(&status)
-        && retry.is_none_or(|seconds| [429, 503].contains(&status) && (1..=3600).contains(&seconds))
+        && delivery::configured_status(status).is_some()
+        && retry.is_none_or(|seconds| delivery::retry_seconds(status, seconds).is_some())
 }
 
 pub fn relay_error_cause(cause: &str) -> &str {
@@ -187,3 +189,10 @@ mod tests {
         assert!(!retry(Proof::Rejected, false, 2, 3, "authorization"));
     }
 }
+
+pub mod objects;
+pub mod registration;
+
+pub mod evidence;
+
+pub mod delivery;

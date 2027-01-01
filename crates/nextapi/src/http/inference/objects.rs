@@ -4,19 +4,10 @@ use super::*;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use wire::native::action::{Action, Cache, Kind};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Interaction {
-    model: String,
-    input: String,
-    previous_interaction_id: Option<String>,
-    system_instruction: Option<String>,
-    #[serde(default)]
-    stream: bool,
-    store: Option<bool>,
-}
+use wire::native::{
+    action::Cache,
+    objects::{self, Create, Interaction},
+};
 
 pub async fn interact(
     State((engine, gate)): State<(crate::invoke::Driver, InvocationAccess)>,
@@ -24,38 +15,9 @@ pub async fn interact(
     headers: HeaderMap,
     Json(i): Json<Interaction>,
 ) -> Result<Response> {
-    if i.stream || i.store == Some(false) || i.input.trim().is_empty() || i.input.len() > 65536 {
-        return Err(ErrorCode::InvalidInput);
-    }
-    let mut body = json!({"input":i.input,"store":true});
-    if let Some(system) = i.system_instruction {
-        body["system_instruction"] = system.into()
-    }
-    let mut a = Action::new(Kind::Interaction, i.model, body);
-    a.reference = i.previous_interaction_id.as_deref().map(id).transpose()?;
-    run(engine, gate, headers, material, a.input()).await
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Create {
-    model: String,
-    display_name: Option<String>,
-    contents: Vec<Content>,
-    system_instruction: Option<Content>,
-    ttl: Option<String>,
-}
-#[derive(Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-struct Content {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    role: Option<String>,
-    parts: Vec<Text>,
-}
-#[derive(Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-struct Text {
-    text: String,
+    let previous = i.previous_interaction_id.as_deref().map(id).transpose()?;
+    let input = i.input(previous).ok_or(ErrorCode::InvalidInput)?;
+    run(engine, gate, headers, material, input).await
 }
 
 fn seconds(ttl: &str) -> Result<u32> {
@@ -71,33 +33,9 @@ pub async fn create(
     headers: HeaderMap,
     Json(i): Json<Create>,
 ) -> Result<Response> {
-    if i.contents.is_empty()
-        || i.contents.iter().chain(&i.system_instruction).any(|c| {
-            c.role
-                .as_deref()
-                .is_some_and(|r| !matches!(r, "user" | "model" | "system"))
-                || c.parts.is_empty()
-                || c.parts.iter().any(|p| p.text.is_empty())
-        })
-    {
-        return Err(ErrorCode::InvalidInput);
-    }
-    let model = i
-        .model
-        .strip_prefix("models/")
-        .unwrap_or(&i.model)
-        .to_owned();
     let ttl = seconds(i.ttl.as_deref().unwrap_or("3600s"))?;
-    let mut body = json!({"contents":i.contents,"ttl":format!("{ttl}s")});
-    if let Some(system) = i.system_instruction {
-        body["systemInstruction"] = json!(system)
-    }
-    if let Some(name) = i.display_name {
-        body["displayName"] = name.into()
-    }
-    let mut a = Action::new(Kind::Cache(Cache::Create), model, body);
-    a.seconds = ttl;
-    run(engine, gate, headers, material, a.input()).await
+    let input = i.input(ttl).ok_or(ErrorCode::InvalidInput)?;
+    run(engine, gate, headers, material, input).await
 }
 
 #[derive(Deserialize)]
@@ -122,11 +60,16 @@ pub async fn list(
         .objects(&i, "cache", None, before, size + 1)
         .await?;
     let mut response = json!({"cachedContents":rows.iter().take(size as usize).map(|r|json!({
-        "name":format!("cachedContents/{}",r.call_id),"model":format!("models/{}",r.model),
+        "name":format!("cachedContents/{}",r.binding.call.get()),"model":format!("models/{}",r.model),
         "expireTime":r.expires_at,"usageMetadata":{"totalTokenCount":r.tokens}
     })).collect::<Vec<_>>()});
     if rows.len() > size as usize {
-        response["nextPageToken"] = rows[size as usize - 1].call_id.to_string().into()
+        response["nextPageToken"] = rows[size as usize - 1]
+            .binding
+            .call
+            .get()
+            .to_string()
+            .into()
     }
     Ok(Json(response))
 }
@@ -143,9 +86,14 @@ pub async fn read(
     } else {
         Cache::Get
     };
-    let mut a = Action::new(Kind::Cache(op), String::new(), json!({}));
-    a.reference = Some(id(&name)?);
-    run(engine, gate, headers, material, a.input()).await
+    run(
+        engine,
+        gate,
+        headers,
+        material,
+        objects::read(op, id(&name)?),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -179,11 +127,12 @@ pub async fn update(
         }
         _ => return Err(ErrorCode::InvalidInput),
     };
-    let mut a = Action::new(
-        Kind::Cache(Cache::Update),
-        String::new(),
-        json!({"expireTime":expiry}),
-    );
-    a.reference = Some(id(&name)?);
-    run(engine, gate, headers, material, a.input()).await
+    run(
+        engine,
+        gate,
+        headers,
+        material,
+        objects::update(id(&name)?, expiry),
+    )
+    .await
 }

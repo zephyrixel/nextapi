@@ -125,7 +125,7 @@ async fn unsubscribe(
     let bytes = integrations
         .as_ref()
         .ok_or(ErrorCode::Unavailable)?
-        .upstream
+        .sealing
         .open(b"unsubscribe", &mut proof)?;
     let (id, at) = serde_json::from_slice(bytes).map_err(|_| ErrorCode::InvalidInput)?;
     presence.unsubscribe(id, at).await?;

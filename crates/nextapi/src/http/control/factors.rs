@@ -62,7 +62,7 @@ pub async fn configure(
                 .integrations
                 .as_ref()
                 .ok_or(ErrorCode::Unsatisfied)?
-                .upstream
+                .sealing
                 .seal(
                     format!("totp/{}", actor.id).as_bytes(),
                     seed.to_bytes().map_err(|_| ErrorCode::Unavailable)?,
@@ -106,7 +106,7 @@ async fn consume(
         .integrations
         .as_ref()
         .ok_or(ErrorCode::Unsatisfied)?
-        .upstream
+        .sealing
         .open(aad.as_bytes(), &mut factor.sealed)?;
     let totp = TOTP::new(Algorithm::SHA1, 6, 0, 30, secret.to_vec())
         .map_err(|_| ErrorCode::Unavailable)?;

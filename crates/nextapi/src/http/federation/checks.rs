@@ -187,7 +187,7 @@ pub async fn bind_direct(
 ) -> Result<StatusCode> {
     let config = outbound.config.as_deref().ok_or(ErrorCode::NotFound)?;
     let provider = config
-        .upstream
+        .connections
         .oauth
         .get(&binding.provider)
         .ok_or(ErrorCode::NotFound)?;
@@ -205,13 +205,13 @@ pub async fn bind_direct(
     let tokens = provider.material(binding.material)?;
     let policy = outbound.egress.egress(account).await?;
     config
-        .upstream
+        .connections
         .routed(&outbound.routes, provider, &policy)
         .await?
         .0
         .check(&tokens)
         .await?;
-    let sealed = config.upstream.seal(
+    let sealed = config.sealing.seal(
         format!("{id}/{}", provider.namespace()).as_bytes(),
         serde_json::to_vec(&tokens).map_err(|_| ErrorCode::InvalidInput)?,
     )?;

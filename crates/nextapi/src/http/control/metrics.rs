@@ -82,7 +82,7 @@ impl RealtimeModels {
     pub(in crate::http) fn new(integrations: &crate::integrations::Configured) -> Self {
         let mut aliases = Vec::new();
         if let Some(cfg) = integrations.as_ref() {
-            for (name, client) in cfg.upstream.oauth.iter() {
+            for (name, client) in cfg.connections.oauth.iter() {
                 for model in client.models().keys() {
                     if client.route(model, "realtime").is_some() {
                         aliases.push((name.clone(), model.clone()));

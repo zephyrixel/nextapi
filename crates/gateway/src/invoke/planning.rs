@@ -3,8 +3,9 @@ use crate::{
     chat::{Invocation, Plan},
     meter,
 };
-use core_types::{AccountId, CallId, GroupId};
+use core_types::{AccountId, Amount, CallId, GroupId};
 use inference::chat::Chat;
+use pool::selection::Selection;
 use std::collections::BTreeMap;
 
 pub struct Input<'a> {
@@ -21,20 +22,6 @@ pub struct Binding {
     pub upstream: String,
 }
 
-pub trait Catalog: Send + Sync {
-    type Error;
-    fn model(&self) -> &str;
-    fn candidates(&self) -> &[AccountId];
-    fn pin(&mut self, account: AccountId, generation: i64) -> Result<(), Self::Error>;
-    fn into_plan(
-        self,
-        invocation: Invocation,
-        stream: bool,
-        bound: u32,
-        turn: Option<Vec<u8>>,
-    ) -> Result<Plan, Self::Error>;
-}
-
 pub trait Route: Send + Sync {
     fn limit(&self) -> u32;
     fn accepts(&self, provider: Option<&str>) -> bool;
@@ -43,10 +30,9 @@ pub trait Route: Send + Sync {
 
 /// Protocol and persistence adapters keep their native request and directory types.
 pub trait Planner: Send + Sync {
-    type Catalog: Catalog;
     type Route: Route;
     type Target;
-    type Error: From<Rejection> + From<<Self::Catalog as Catalog>::Error> + Send;
+    type Error: From<Rejection> + Send;
 
     fn input(&self) -> Input<'_>;
     fn declared(
@@ -63,20 +49,20 @@ pub trait Planner: Send + Sync {
         group: GroupId,
         model: &str,
         meter: ledger::MeterSpec,
-    ) -> impl Future<Output = Result<Self::Catalog, Self::Error>> + Send;
+    ) -> impl Future<Output = Result<Catalog, Self::Error>> + Send;
     fn resolve(
         &self,
-        catalog: &mut Self::Catalog,
+        catalog: &mut Catalog,
         operation: &str,
         dedicated: bool,
     ) -> Result<pool::selection::RankedRoutes<Self::Route>, Self::Error>;
-    fn personalize(
+    fn selection_context(
         &self,
-        catalog: &mut Self::Catalog,
+        model: &str,
         invocation: &Invocation,
         previous: Option<CallId>,
         affinity: Option<&[u8]>,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+    ) -> impl Future<Output = Result<SelectionContext, Self::Error>> + Send;
     fn restore(
         &mut self,
         invocation: &Invocation,
@@ -86,7 +72,7 @@ pub trait Planner: Send + Sync {
     ) -> impl Future<Output = Result<&Chat, Self::Error>> + Send;
     fn prepare(
         &self,
-        catalog: &Self::Catalog,
+        catalog: &Catalog,
         route: &Self::Route,
     ) -> Result<(Self::Target, u32), Self::Error>;
 }
@@ -105,8 +91,8 @@ impl<T> Targets<T> {
     }
 }
 
-pub(super) struct Selected<C, R> {
-    pub(super) catalog: C,
+pub(super) struct Selected<R> {
+    pub(super) catalog: Catalog,
     routes: pool::selection::RankedRoutes<R>,
     first: AccountId,
     object: Option<Binding>,
@@ -143,7 +129,7 @@ impl Invoke {
     pub(super) async fn candidates<P: Planner>(
         &self,
         request: &mut P,
-    ) -> Result<Selected<P::Catalog, P::Route>, P::Error> {
+    ) -> Result<Selected<P::Route>, P::Error> {
         let object = request.object(&self.invocation).await?;
         let input = request.input();
         let operation =
@@ -164,14 +150,15 @@ impl Invoke {
             return Err(Rejection::InvalidInput.into());
         }
         let pinned = history.or(self.previous);
-        request
-            .personalize(
-                &mut catalog,
+        let context = request
+            .selection_context(
+                &catalog.route.model,
                 &self.invocation,
                 pinned,
                 self.affinity.as_deref(),
             )
             .await?;
+        catalog.personalize(context, pinned.is_some())?;
         if let Some(binding) = &object {
             if pinned.is_some_and(|id| id != binding.call) {
                 return Err(Rejection::Unsatisfied.into());
@@ -191,9 +178,9 @@ impl Invoke {
     pub(super) async fn restore<P: Planner>(
         &self,
         request: &mut P,
-        selected: &Selected<P::Catalog, P::Route>,
+        selected: &Selected<P::Route>,
     ) -> Result<(), P::Error> {
-        let model = selected.catalog.model();
+        let model = &selected.catalog.route.model;
         let upstream = selected
             .routes
             .for_account(selected.first)
@@ -245,7 +232,7 @@ impl Invoke {
 
 pub(super) fn prepare<P: Planner>(
     request: &P,
-    selected: &Selected<P::Catalog, P::Route>,
+    selected: &Selected<P::Route>,
 ) -> Result<(Targets<P::Target>, u32), P::Error> {
     let Selected {
         catalog,
@@ -270,4 +257,133 @@ pub(super) fn prepare<P: Planner>(
         limit = limit.max(bound);
     }
     Ok((Targets::Pool(entries), limit))
+}
+
+pub struct SelectionContext {
+    pub factor: Amount,
+    pub account: Option<AccountId>,
+}
+
+pub struct Catalog {
+    pub display_upstream: bool,
+    pub composite: bool,
+    pub rules: Vec<pool::routes::Rule>,
+    pub platforms: Vec<String>,
+    pub group: GroupId,
+    pub basis_name: Option<String>,
+    pub basis: String,
+    pub costs: std::collections::BTreeMap<AccountId, Amount>,
+    pub margin: i32,
+    pub authorizations: std::collections::BTreeMap<AccountId, (String, i64)>,
+    pub route: crate::chat::Route,
+    pub rate: ledger::Rate,
+    pub selection: Selection,
+}
+
+impl Catalog {
+    pub fn into_plan(
+        self,
+        invocation: Invocation,
+        stream: bool,
+        bound: u32,
+        turn_digest: Option<Vec<u8>>,
+    ) -> Result<Plan, Rejection> {
+        if invocation.group != self.group {
+            return Err(Rejection::Unsatisfied);
+        }
+        Plan::new(
+            invocation,
+            self.route,
+            stream,
+            bound,
+            turn_digest,
+            self.selection,
+            self.authorizations
+                .into_iter()
+                .map(|(a, (_, generation))| (a, generation))
+                .collect(),
+        )
+        .ok_or(Rejection::Unsatisfied)
+    }
+
+    pub fn apply_margin(&mut self, factor: &Amount) -> Result<(), Rejection> {
+        self.selection
+            .retain_profitable(&self.costs, factor, self.margin)
+            .map_err(|_| Rejection::Unsatisfied)
+    }
+
+    pub fn provider(&self, id: AccountId) -> Option<&str> {
+        self.authorizations.get(&id).map(|(p, _)| p.as_str())
+    }
+    pub fn candidates(&self) -> &[AccountId] {
+        self.selection.candidates()
+    }
+    pub fn excluded(&self) -> &[AccountId] {
+        self.selection.excluded()
+    }
+    pub fn require_account(&mut self, account: AccountId) {
+        self.selection.prefer(account, true);
+    }
+
+    pub fn rank_routes<R>(
+        &mut self,
+        routes: Vec<R>,
+        accepts: impl Fn(Option<&str>, &R) -> bool,
+    ) -> pool::selection::RankedRoutes<R> {
+        let providers = &self.authorizations;
+        self.selection.rank_routes(routes, |account, route| {
+            accepts(
+                providers
+                    .get(&account)
+                    .map(|(provider, _)| provider.as_str()),
+                route,
+            )
+        })
+    }
+
+    pub fn require_model_provider(
+        &mut self,
+        provider: &str,
+        upstream: &str,
+    ) -> Result<(), Rejection> {
+        if !crate::pricing::matches_basis(self.basis_name.as_deref(), upstream) {
+            return Err(Rejection::Unsatisfied);
+        }
+        self.require_provider(provider);
+        Ok(())
+    }
+
+    pub fn require_provider(&mut self, provider: &str) {
+        self.selection.retain(|account| {
+            self.authorizations
+                .get(&account)
+                .is_some_and(|(name, _)| name == provider)
+        });
+    }
+    pub fn personalize(
+        &mut self,
+        context: SelectionContext,
+        pinned: bool,
+    ) -> Result<(), Rejection> {
+        self.apply_margin(&context.factor)?;
+        if let Some(account) = context.account {
+            self.selection.prefer(account, pinned);
+        } else if pinned {
+            return Err(Rejection::Unsatisfied);
+        }
+        Ok(())
+    }
+
+    pub(super) fn pin(&mut self, id: AccountId, generation: i64) -> Result<(), Rejection> {
+        if !self
+            .authorizations
+            .get(&id)
+            .is_some_and(|(_, version)| *version == generation)
+            || !self.selection.candidates().contains(&id)
+        {
+            return Err(Rejection::Unsatisfied);
+        }
+        self.selection.prefer(id, true);
+        Ok(())
+    }
 }

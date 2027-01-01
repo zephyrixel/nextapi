@@ -40,7 +40,7 @@ pub fn seal(
     id: core_types::OrderId,
     action: commerce::CheckoutAction,
 ) -> Option<Vec<u8>> {
-    runtime::checkout::seal(&integrations.as_ref()?.upstream, id, action)
+    runtime::checkout::seal(&integrations.as_ref()?.sealing, id, action)
 }
 
 use super::{dto::ErrorEnvelope, federation::AuthorizationLink};

@@ -1,4 +1,4 @@
-use super::{Error, Runtime, Upstream, capability, client, failure};
+use super::{Error, Runtime, capability, client, failure};
 use gateway::media::{Failure, ResultData, VideoSubmission};
 use ledger::{Dimension, MeterSpec};
 use providers::media::{self, Client};
@@ -9,7 +9,7 @@ use storage::pg::production::Job;
 pub const ARK: &str = "/api/v3/contents/generations/tasks";
 
 pub async fn submit(
-    config: &Upstream,
+    sealing: &crate::sealing::Sealer,
     job: &Job,
     client: Client,
     mut input: Value,
@@ -30,7 +30,7 @@ pub async fn submit(
     let remote = if ark { "id" } else { "request_id" };
     if job.meter == MeterSpec::VIDEO && reply.get(remote).is_none() {
         return Ok(VideoSubmission::Immediate(grok_output(
-            config, job, &reply,
+            sealing, job, &reply,
         )?));
     }
     let remote = media::handle(&reply[remote]).map_err(failure)?;
@@ -45,7 +45,7 @@ fn rejected(reply: &Value) -> bool {
 }
 
 fn grok_output(
-    config: &Upstream,
+    sealing: &crate::sealing::Sealer,
     job: &Job,
     reply: &Value,
 ) -> Result<ResultData<'static>, Failure> {
@@ -54,19 +54,19 @@ fn grok_output(
         .and_then(|(bytes, fact)| {
             gateway::meter::media_units(job.meter, fact).map(|units| (bytes, units))
         }) {
-        Some((bytes, units)) => output(config, job, units, "application/json", bytes),
+        Some((bytes, units)) => output(sealing, job, units, "application/json", bytes),
         None => Ok(ResultData::Unknown),
     }
 }
 
 fn output(
-    config: &Upstream,
+    sealing: &crate::sealing::Sealer,
     job: &Job,
     units: u32,
     mime: &'static str,
     data: Vec<u8>,
 ) -> Result<ResultData<'static>, Failure> {
-    let sealed = config
+    let sealed = sealing
         .seal_artifact(job.id, data)
         .map_err(|_| Failure::Unknown)?;
     Ok(ResultData::Output {
@@ -90,6 +90,7 @@ pub(super) async fn poll(
     let grok = job.meter == MeterSpec::VIDEO;
     let c = client(
         &app.config,
+        &app.sealing,
         &app.routes,
         &mut job.access,
         &job.model,
@@ -113,7 +114,7 @@ pub(super) async fn poll(
     match reply["status"].as_str() {
         _ if rejected(&reply) => Ok(Some(ResultData::Rejected)),
         Some("done" | "completed" | "succeeded") if grok => {
-            Ok(grok_output(&app.config, job, &reply).ok())
+            Ok(grok_output(&app.sealing, job, &reply).ok())
         }
         Some("done" | "completed" | "succeeded") => {
             let _permit = app.downloads.try_acquire().map_err(|_| Error::Capacity)?;
@@ -137,7 +138,7 @@ pub(super) async fn poll(
                 }
             };
             Ok(output(
-                &app.config,
+                &app.sealing,
                 job,
                 units.unwrap_or_default(),
                 "video/mp4",

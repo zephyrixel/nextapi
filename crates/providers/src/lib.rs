@@ -29,3 +29,5 @@ mod contract;
 mod safeguard;
 
 pub mod models;
+
+pub mod objects;
