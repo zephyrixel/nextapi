@@ -7,55 +7,72 @@ use serde_json::{Value, json};
 use storage::pg::jobs::Image;
 use tokio::time::{Duration, sleep};
 
+crate::substate! {
+    GenerationRequest {
+        batch: super::BatchSubmission,
+        access: super::super::inference::InvocationAccess,
+        downloads: crate::composition::Downloads,
+        shutdown: tokio_util::sync::CancellationToken,
+    }
+}
 pub(in crate::http) async fn create(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(submission): State<super::BatchSubmission>,
     headers: HeaderMap,
     material: Credential,
     Json(body): Json<Generation>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let inv = material.authenticate(&app, "images", 120).await?;
-    let batch = submit(&app, &headers, inv, body).await?;
+    let inv = material.authenticate(&gate, "images", 120).await?;
+    let batch = submit(&submission, &headers, inv, body).await?;
     Ok((StatusCode::ACCEPTED, Json(json!({"id":batch.to_string()}))))
 }
 
 pub(in crate::http) async fn sync(
-    State(app): State<Services>,
+    State(generation): State<GenerationRequest>,
     headers: HeaderMap,
     material: Credential,
     Json(body): Json<Generation>,
 ) -> Result<Response> {
-    generate(app, headers, material, body, false).await
+    generate(generation, headers, material, body, false).await
 }
 
 async fn generate(
-    app: Services,
+    generation: GenerationRequest,
     headers: HeaderMap,
     material: Credential,
     body: Generation,
     tool: bool,
 ) -> Result<Response> {
-    if body.n.unwrap_or(1) != 1 || app.integrations().is_none() {
+    if body.n.unwrap_or(1) != 1 || generation.batch.integrations.as_ref().is_none() {
         return Err(ErrorCode::Unsatisfied);
     }
-    let inv = material.authenticate(&app, "images", 120).await?;
-    let batch = submit(&app, &headers, inv.clone(), body).await?;
+    let inv = material
+        .authenticate(&generation.access, "images", 120)
+        .await?;
+    let batch = submit(&generation.batch, &headers, inv.clone(), body).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(125);
     loop {
         sleep(Duration::from_millis(500)).await;
-        if app.shutdown.is_cancelled() || tokio::time::Instant::now() >= deadline {
+        if generation.shutdown.is_cancelled() || tokio::time::Instant::now() >= deadline {
             return Ok(
                 (StatusCode::ACCEPTED, Json(json!({"id":batch.to_string()}))).into_response(),
             );
         }
-        let job = app.media_jobs.image(&inv, batch, ImageAction::Read).await?;
+        let job = generation
+            .batch
+            .media_jobs
+            .image(&inv, batch, ImageAction::Read)
+            .await?;
         match job.state.as_str() {
             "sending" | "queued" => continue,
             "completed" => {
-                let _slot = app
+                let _slot = generation
                     .downloads
+                    .0
                     .try_acquire()
                     .map_err(|_| ErrorCode::Capacity)?;
-                let image = app
+                let image = generation
+                    .batch
                     .media_jobs
                     .image(&inv, batch, ImageAction::Content)
                     .await?;
@@ -82,26 +99,25 @@ fn metadata(item: Image) -> Value {
     json!({"id":item.call_id.to_string(),"batch_id":item.batch_id.to_string(),"status":item.state,"expires_at":item.retain_until.to_rfc3339()})
 }
 pub(in crate::http) async fn task(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(jobs): State<storage::PgMediaJobs>,
     material: Credential,
     Path(id): Path<i64>,
     method: axum::http::Method,
 ) -> Result<Json<Value>> {
-    let inv = material.authenticate(&app, "images", 120).await?;
-    Ok(Json(metadata(
-        app.media_jobs.image(&inv, id, action(method)).await?,
-    )))
+    let inv = material.authenticate(&gate, "images", 120).await?;
+    Ok(Json(metadata(jobs.image(&inv, id, action(method)).await?)))
 }
 pub(in crate::http) async fn batch(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(jobs): State<storage::PgMediaJobs>,
     material: Credential,
     Path(id): Path<i64>,
     method: axum::http::Method,
 ) -> Result<Json<Vec<Value>>> {
-    let inv = material.authenticate(&app, "images", 120).await?;
+    let inv = material.authenticate(&gate, "images", 120).await?;
     Ok(Json(
-        app.media_jobs
-            .batch(&inv, id, action(method))
+        jobs.batch(&inv, id, action(method))
             .await?
             .into_iter()
             .map(metadata)
@@ -110,20 +126,24 @@ pub(in crate::http) async fn batch(
 }
 
 pub(in crate::http) async fn content(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(downloads): State<crate::composition::Downloads>,
+    State(jobs): State<storage::PgMediaJobs>,
     material: Credential,
     Path(id): Path<i64>,
 ) -> Result<Response> {
-    let inv = material.authenticate(&app, "images", 120).await?;
-    download(&app, &inv, id, false).await
+    let inv = material.authenticate(&gate, "images", 120).await?;
+    download(&downloads, &jobs, &inv, id, false).await
 }
 pub(in crate::http) async fn archive(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(downloads): State<crate::composition::Downloads>,
+    State(jobs): State<storage::PgMediaJobs>,
     material: Credential,
     Path(id): Path<i64>,
 ) -> Result<Response> {
-    let inv = material.authenticate(&app, "images", 120).await?;
-    download(&app, &inv, id, true).await
+    let inv = material.authenticate(&gate, "images", 120).await?;
+    download(&downloads, &jobs, &inv, id, true).await
 }
 
 #[derive(serde::Deserialize)]
@@ -140,14 +160,14 @@ enum Tool {
 }
 
 pub(in crate::http) async fn tool(
-    app: Services,
+    generation: GenerationRequest,
     headers: HeaderMap,
     material: Credential,
     tool: ImageTool,
 ) -> Result<Response> {
     let [Tool::ImageGeneration { size }] = tool.tools;
     generate(
-        app,
+        generation,
         headers,
         material,
         Generation {
@@ -163,15 +183,13 @@ pub(in crate::http) async fn tool(
 }
 
 pub(in crate::http) async fn edit(
-    State(app): State<Services>,
+    State(generation): State<GenerationRequest>,
+    State(inflating): State<crate::composition::InflationLimit>,
     headers: HeaderMap,
     material: Credential,
     mut multipart: axum::extract::Multipart,
 ) -> Result<Response> {
-    let _permit = app
-        .inflating
-        .try_acquire()
-        .map_err(|_| ErrorCode::Capacity)?;
+    let _permit = inflating.0.try_acquire().map_err(|_| ErrorCode::Capacity)?;
     let mut source = None;
     let mut fields = std::collections::BTreeMap::new();
     let read = async {
@@ -228,5 +246,5 @@ pub(in crate::http) async fn edit(
             .map_err(|_| ErrorCode::InvalidInput)?,
         source: Some(image),
     };
-    generate(app, headers, material, body, false).await
+    generate(generation, headers, material, body, false).await
 }

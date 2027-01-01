@@ -9,9 +9,9 @@ use super::{
     PgOrders, PgOutputBinding, PgOverview, PgPayments, PgPayouts, PgPersonalProfile, PgPresence,
     PgPricing, PgProfileFields, PgPromotions, PgProviderObjects, PgProxies, PgRebuild,
     PgReconciliation, PgRecovery, PgRedemptions, PgRefunds, PgResets, PgResourceInventory,
-    PgReview, PgRouting, PgRoutingAdmin, PgSearch, PgSettlement, PgSignals, PgStore,
-    PgSubscriptions, PgTariffs, PgTelemetry, PgTrafficReports, PgUsage, PgUserSignals, PgVoices,
-    PgVoucherAdmin, PgWork, ProxyRoutes, Result,
+    PgReview, PgRouting, PgRoutingAdmin, PgSearch, PgSettlement, PgSignals, PgSubscriptions,
+    PgTariffs, PgTelemetry, PgTrafficReports, PgUsage, PgUserSignals, PgVoices, PgVoucherAdmin,
+    PgWork, ProxyRoutes, Result,
 };
 use sqlx::{
     Connection, PgPool,
@@ -33,7 +33,6 @@ impl PgHealth {
 
 /// Split these capabilities at startup. Only the composition root needs the whole set.
 pub struct PgStorage {
-    pub store: PgStore,
     pub presence: PgPresence,
     pub resets: PgResets,
     pub search: PgSearch,
@@ -336,7 +335,7 @@ impl PgStorage {
             },
             refunds: PgRefunds {
                 ordinary: ordinary.clone(),
-                callback: callback.clone(),
+                callback,
                 recovery: recovery.clone(),
             },
             media_jobs: PgMediaJobs {
@@ -349,9 +348,7 @@ impl PgStorage {
             admission: PgAdmission {
                 ordinary: ordinary.clone(),
             },
-            leases: PgLeases {
-                renewal: renewal.clone(),
-            },
+            leases: PgLeases { renewal },
             output_binding: PgOutputBinding {
                 settlement: settlement.clone(),
             },
@@ -364,9 +361,7 @@ impl PgStorage {
             review: PgReview {
                 ordinary: ordinary.clone(),
             },
-            recovery: PgRecovery {
-                recovery: recovery.clone(),
-            },
+            recovery: PgRecovery { recovery },
             oauth: PgOAuth {
                 ordinary: ordinary.clone(),
             },
@@ -384,7 +379,7 @@ impl PgStorage {
             },
             voices: PgVoices {
                 ordinary: ordinary.clone(),
-                settlement: settlement.clone(),
+                settlement,
             },
             presence: PgPresence {
                 ordinary: ordinary.clone(),
@@ -395,10 +390,7 @@ impl PgStorage {
             search: PgSearch {
                 ordinary: ordinary.clone(),
             },
-            work: PgWork {
-                ordinary: ordinary.clone(),
-            },
-            store: PgStore { ordinary },
+            work: PgWork { ordinary },
         }
     }
 }
@@ -411,7 +403,6 @@ mod tests {
     async fn capabilities_share_their_assigned_pools() {
         let storage = PgStorage::from_options(PgConnectOptions::new_without_pgpass());
         let PgStorage {
-            store,
             payments,
             refunds,
             media_jobs,
@@ -422,7 +413,7 @@ mod tests {
             ..
         } = &storage;
         let pools = [
-            &store.ordinary,
+            &storage.health.ordinary,
             &storage.account_checks.renewal,
             &storage.settlement.settlement,
             &payments.callback,
@@ -432,7 +423,7 @@ mod tests {
             pools.map(|p| p.options().get_max_connections()),
             [24, 4, 8, 2, 2]
         );
-        store.ordinary.close().await;
+        storage.health.ordinary.close().await;
         let ordinary = [
             &storage.accounts.ordinary,
             &storage.control.ordinary,
@@ -498,6 +489,16 @@ mod tests {
             &storage.hold_changes.ordinary,
             &storage.review.ordinary,
             &storage.media_jobs.ordinary,
+            &storage.moderation.ordinary,
+            &storage.oauth.ordinary,
+            &storage.import.ordinary,
+            &storage.mcp.ordinary,
+            &storage.usage.ordinary,
+            &storage.provider_objects.ordinary,
+            &storage.voices.ordinary,
+            &storage.presence.ordinary,
+            &storage.resets.ordinary,
+            &storage.search.ordinary,
         ];
         assert!(ordinary.iter().all(|pool| pool.is_closed()));
         assert!(!settlement.settlement.is_closed());
@@ -512,9 +513,12 @@ mod tests {
         storage.settlement.settlement.close().await;
         assert!(output_binding.settlement.is_closed());
         assert!(media_jobs.settlement.is_closed());
+        assert!(storage.voices.settlement.is_closed());
+        assert!(storage.dispatch.settlement.is_closed());
         payments.callback.close().await;
         assert!(payments.callback.is_closed() && refunds.callback.is_closed());
         storage.recovery.recovery.close().await;
         assert!(refunds.recovery.is_closed());
+        assert!(storage.accounts.recovery.is_closed());
     }
 }

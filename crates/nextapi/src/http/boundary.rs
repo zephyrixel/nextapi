@@ -10,6 +10,15 @@ use std::{
     time::Duration,
 };
 
+crate::substate! {
+    Boundary {
+        inflating: crate::composition::InflationLimit,
+        integrations: crate::integrations::Configured,
+        origin: String,
+        shutdown: tokio_util::sync::CancellationToken,
+        waiting: std::sync::Arc<storage::RedisWaitRoom>,
+    }
+}
 #[derive(Clone, Copy)]
 pub(super) struct Heavy;
 pub(super) const BODY_LIMIT: usize = 256 * 1024;
@@ -43,19 +52,19 @@ fn source(peer: IpAddr, trusted: Option<IpAddr>, headers: &HeaderMap) -> Result<
 }
 
 pub async fn enforce(
-    State(app): State<Services>,
+    State(boundary): State<Boundary>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     mut request: Request,
     next: Next,
 ) -> Result<Response> {
     let path = request.uri().path();
     let headers = request.headers();
-    if app.shutdown.is_cancelled() {
+    if boundary.shutdown.is_cancelled() {
         return Err(ErrorCode::Unavailable);
     }
     let mut origins = headers.get_all("origin").iter();
     if let Some(origin) = origins.next()
-        && (origins.next().is_some() || origin.as_bytes() != app.origin.as_bytes())
+        && (origins.next().is_some() || origin.as_bytes() != boundary.origin.as_bytes())
         && !path.starts_with("/payments/")
     {
         return Err(ErrorCode::Forbidden);
@@ -89,7 +98,7 @@ pub async fn enforce(
             && (path.ends_with("/responses") || path.starts_with("/ws/"));
         let intent = providers::adaptation::Intent::read(headers, path, socket)
             .map_err(super::inference::adaptation_error)?;
-        if intent.requires_beta() && app.integrations().is_none() {
+        if intent.requires_beta() && boundary.integrations.as_ref().is_none() {
             return Err(ErrorCode::Unsatisfied);
         }
         Some(intent)
@@ -97,7 +106,12 @@ pub async fn enforce(
         None
     };
     let mut recommended = None;
-    if inference && let Some(policy) = app.integrations().and_then(|c| c.protocol.as_ref()) {
+    if inference
+        && let Some(policy) = boundary
+            .integrations
+            .as_ref()
+            .and_then(|c| c.protocol.as_ref())
+    {
         if headers.get_all("x-client-version").iter().count() > 1 {
             return Err(ErrorCode::InvalidInput);
         }
@@ -183,9 +197,12 @@ pub async fn enforce(
     } else {
         return Ok(next.run(request).await);
     };
-    let proxy = app.integrations().and_then(|config| config.trusted_proxy);
+    let proxy = boundary
+        .integrations
+        .as_ref()
+        .and_then(|config| config.trusted_proxy);
     let ip = source(peer.ip().to_canonical(), proxy, headers)?;
-    app.waiting.throttle(ip, category, limit).await?;
+    boundary.waiting.throttle(ip, category, limit).await?;
     request.extensions_mut().insert(ip);
     if let Some(intent) = intent {
         request.extensions_mut().insert(intent);
@@ -194,8 +211,9 @@ pub async fn enforce(
         request.extensions_mut().insert(Heavy);
     }
     if compressed {
-        let _slot = app
+        let _slot = boundary
             .inflating
+            .0
             .try_acquire()
             .map_err(|_| ErrorCode::Capacity)?;
         let (mut parts, body) = request.into_parts();
@@ -221,7 +239,7 @@ pub async fn enforce(
         );
     }
     if response.status() == StatusCode::UNAUTHORIZED {
-        app.waiting.reject_identity(ip).await?;
+        boundary.waiting.reject_identity(ip).await?;
     }
     Ok(response)
 }

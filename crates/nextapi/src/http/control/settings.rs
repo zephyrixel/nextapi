@@ -11,9 +11,9 @@ fn field(section: &Section) -> Result<(&'static str, &'static str)> {
     }
 }
 
-async fn view(app: &Services, actor: &Actor, section: Section) -> Result<Response> {
+async fn view(control: &storage::PgControl, actor: &Actor, section: Section) -> Result<Response> {
     let (key, name) = field(&section)?;
-    let row = app.control.settings(key, Some(actor)).await?;
+    let row = control.settings(key, Some(actor)).await?;
     let value = match (row.title, row.enabled) {
         (Some(title), None) => SettingValue::Text(title),
         (None, Some(enabled)) => SettingValue::Flag(enabled),
@@ -42,12 +42,12 @@ async fn view(app: &Services, actor: &Actor, section: Section) -> Result<Respons
     )
 )]
 pub async fn get_settings(
-    State(app): State<Services>,
+    State(control): State<storage::PgControl>,
     User(actor): User,
     Path(section): Path<Section>,
 ) -> Result<Response> {
     actor.require("read_settings")?;
-    view(&app, &actor, section).await
+    view(&control, &actor, section).await
 }
 
 #[utoipa::path(
@@ -63,7 +63,7 @@ pub async fn get_settings(
     )
 )]
 pub async fn update_settings(
-    State(app): State<Services>,
+    State(control): State<storage::PgControl>,
     User(actor): User,
     Path(section): Path<Section>,
     headers: HeaderMap,
@@ -95,7 +95,7 @@ pub async fn update_settings(
         ) => (None, Some(*b)),
         _ => return Err(ErrorCode::InvalidInput),
     };
-    app.control
+    control
         .configure(
             cmd,
             key,
@@ -106,5 +106,5 @@ pub async fn update_settings(
             },
         )
         .await?;
-    view(&app, &actor, section).await
+    view(&control, &actor, section).await
 }

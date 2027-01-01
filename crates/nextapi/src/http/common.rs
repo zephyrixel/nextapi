@@ -22,10 +22,21 @@ use storage::{
     pg::{Command, Operation},
 };
 
+crate::substate! {
+    UserAccess {
+        identity: storage::PgIdentity,
+        integrations: crate::integrations::Configured,
+        waiting: std::sync::Arc<storage::RedisWaitRoom>,
+    }
+}
 pub type Result<T, E = ErrorCode> = std::result::Result<T, E>;
 tokio::task_local! {static REQUEST_ID:String;}
 
-pub async fn context(State(app): State<Services>, req: Request, next: Next) -> Response {
+pub async fn context(
+    State(rejections): State<std::sync::Arc<crate::http::Rejections>>,
+    req: Request,
+    next: Next,
+) -> Response {
     let id = rand::random::<u64>();
     let started = std::time::Instant::now();
     let request_id = id.to_string();
@@ -62,7 +73,7 @@ pub async fn context(State(app): State<Services>, req: Request, next: Next) -> R
                 && res.status().is_client_error()
                 && !res.headers().contains_key("x-call-id")
             {
-                app.rejections.record(res.status());
+                rejections.record(res.status());
                 // A header rejection can leave an unread HTTP/1.1 request body.
                 // Tell the client before it attempts to reuse this connection.
                 if http1_body {
@@ -112,9 +123,13 @@ pub async fn context(State(app): State<Services>, req: Request, next: Next) -> R
         .await
 }
 
-pub async fn origin(State(app): State<Services>, req: Request, next: Next) -> Result<Response> {
+pub async fn origin(
+    State(site_origin): State<String>,
+    req: Request,
+    next: Next,
+) -> Result<Response> {
     if !req.method().is_safe()
-        && req.headers().get("origin").and_then(|v| v.to_str().ok()) != Some(&app.origin)
+        && req.headers().get("origin").and_then(|v| v.to_str().ok()) != Some(&site_origin)
     {
         return Err(ErrorCode::Forbidden);
     }
@@ -233,18 +248,29 @@ pub struct Admin(pub Actor);
 impl FromRequestParts<Services> for User {
     type Rejection = ErrorCode;
     async fn from_request_parts(parts: &mut Parts, app: &Services) -> Result<Self> {
-        let actor = app.identity.load(&session_digest(&parts.headers)?).await?;
-        if !actor.admin && app.integrations().is_some_and(|c| c.publication.admin_only) {
+        let user_access = <UserAccess as axum::extract::FromRef<_>>::from_ref(app);
+        let actor = user_access
+            .identity
+            .load(&session_digest(&parts.headers)?)
+            .await?;
+        if !actor.admin
+            && user_access
+                .integrations
+                .as_ref()
+                .is_some_and(|c| c.publication.admin_only)
+        {
             return Err(ErrorCode::Forbidden);
         }
         if !actor.admin
-            || !app
-                .integrations()
+            || !user_access
+                .integrations
+                .as_ref()
                 .is_some_and(|cfg| cfg.exempt_admin_control)
         {
             let heavy = parts.extensions.get::<super::boundary::Heavy>().is_some();
             let (category, limit) = if heavy { ("heavy", 60) } else { ("user", 1200) };
-            app.waiting
+            user_access
+                .waiting
                 .throttle_subject(category, actor.id, limit)
                 .await?;
         }

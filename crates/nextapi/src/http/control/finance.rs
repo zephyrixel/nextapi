@@ -1,11 +1,10 @@
-use super::state::{Entitlements, HardLimits, Rebuild, Reconciliation, UserSignals};
 use crate::http::{common::*, dto::*};
 use storage::pg::entitlements::LimitScope;
 
 #[utoipa::path(get,path="/api/v2/admin/reconciliation",operation_id="reconcile",
  responses((status=200,body=Page<BalanceCheck>),(status="default",body=ErrorEnvelope)))]
 pub async fn reconcile(
-    State(Reconciliation(checks)): State<Reconciliation>,
+    State(checks): State<storage::PgReconciliation>,
     User(actor): User,
 ) -> Result<Json<Page<BalanceCheck>>> {
     actor.require("reconcile")?;
@@ -25,7 +24,7 @@ pub async fn reconcile(
  params(("id"=String,Path),("Idempotency-Key"=String,Header)),
  responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn rebuild(
-    State(Rebuild(repairs)): State<Rebuild>,
+    State(repairs): State<storage::PgRebuild>,
     Admin(actor): Admin,
     Path(owner): Path<i64>,
     headers: HeaderMap,
@@ -42,7 +41,7 @@ pub async fn rebuild(
  params(("Idempotency-Key"=String,Header),("until"=String,Query)),
  responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn archive(
-    State(Rebuild(repairs)): State<Rebuild>,
+    State(repairs): State<storage::PgRebuild>,
     Admin(actor): Admin,
     Query(q): Query<Until>,
     headers: HeaderMap,
@@ -62,7 +61,7 @@ pub struct Until {
 #[utoipa::path(get,path="/api/v2/notices",operation_id="listNotices",
  responses((status=200,body=Page<Notice>),(status="default",body=ErrorEnvelope)))]
 pub async fn notices(
-    State(UserSignals(signals)): State<UserSignals>,
+    State(signals): State<storage::PgUserSignals>,
     User(actor): User,
 ) -> Result<Json<Page<Notice>>> {
     Ok(page(
@@ -82,7 +81,7 @@ pub async fn notices(
 #[utoipa::path(get,path="/api/v2/admin/reconciliation/windows",operation_id="reconcileWindows",
  responses((status=200,body=Page<WindowCheck>),(status="default",body=ErrorEnvelope)))]
 pub async fn windows(
-    State(Reconciliation(checks)): State<Reconciliation>,
+    State(checks): State<storage::PgReconciliation>,
     User(actor): User,
 ) -> Result<Json<Page<WindowCheck>>> {
     actor.require("reconcile")?;
@@ -104,7 +103,7 @@ pub async fn windows(
  params(("id"=String,Path),("Idempotency-Key"=String,Header)),
  responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn rebuild_window(
-    State(Rebuild(repairs)): State<Rebuild>,
+    State(repairs): State<storage::PgRebuild>,
     Admin(actor): Admin,
     Path(window): Path<i64>,
     headers: HeaderMap,
@@ -121,7 +120,7 @@ pub async fn rebuild_window(
  params(("id"=String,Path),("limit"=String,Path),("Idempotency-Key"=String,Header)),
  responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn reset_account_limit(
-    State(HardLimits(limits)): State<HardLimits>,
+    State(limits): State<storage::PgHardLimits>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Path((account, previous)): Path<(i64, i64)>,
@@ -150,7 +149,7 @@ pub async fn reset_account_limit(
  params(("Idempotency-Key"=String,Header)),request_body=HardLimit,
  responses((status=201,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn create_limit(
-    State(HardLimits(limits)): State<HardLimits>,
+    State(limits): State<storage::PgHardLimits>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<HardLimit>,
@@ -184,7 +183,7 @@ pub struct AccountLimit {
 #[utoipa::path(get,path="/api/v2/admin/accounts/{id}/limits",operation_id="accountLimits",
 params(("id"=String,Path)),responses((status=200,body=Vec<AccountLimit>),(status="default",body=ErrorEnvelope)))]
 pub async fn account_limits(
-    State(Entitlements(entitlements)): State<Entitlements>,
+    State(entitlements): State<storage::PgEntitlements>,
     Admin(_): Admin,
     Path(account): Path<i64>,
 ) -> Result<Json<Vec<AccountLimit>>> {

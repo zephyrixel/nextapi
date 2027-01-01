@@ -1,24 +1,22 @@
 # 已知工程问题
 
-**审计结论（`960b236`）　架构重构紧迫。** 设计列出的 7 个存储接口均无生产实现，HTTP 层至少 226 个函数直接访问 `app.store`。计费预留和结算已有独立于领域计划的执行路径，订单筛选和排队唤醒也已出现跨模块的语义偏差。沿用这些路径扩展业务，领域契约和相应测试对新增行为的约束会继续减弱。
-
-`Runtime` 和 `PaymentRail` 已接入生产调用，脱节集中在存储接口及部分业务模型。见 `http/inference.rs:495`、`http/inference.rs:527`、`payments/src/lib.rs:196`、`http/payment.rs:81`。
+**审计基点 `960b236`。** 第 1–4、6、9 项的处置见[退出验收](14-refactor/acceptance.md)。其余问题的范围和证据按编号单列。
 
 `http/`、`pg/` 分别指 `crates/nextapi/src/http/`、`crates/storage/src/pg/`。其余 Rust 路径省略 `crates/`，编号 SQL 文件位于 `crates/storage/migrations/`。
 
 ## 领域模型与模块边界
 
-### 1. PgStore 集中承载多个业务域的操作（上帝接口）
+### 1. PgStore 集中承载多个业务域的操作（已收敛）
 
-D8 后 PgStore 仍有 280 个公开实例方法。支付和媒体任务已按能力拆出，剩余声明与调用方见[生产依赖清单](14-refactor/dependencies.md)。
+G1 已移除旧类型、旧导出和根字段。`PgStorage::connect` 只在装配时分配[存储能力](05-implementation/crates/storage.md)。
 
 ### 2. 七个领域接口没有生产实现（C8、D1–D8 已收敛）
 
-C8、D1–D8 已处理。Redis 实现排队端口，运行、身份、目录、调账、订单和媒体分别由[具体能力](14-refactor/dependencies.md)承接。支付编排在 commerce，媒体编排在 gateway。
+C8、D1–D8 已完成。七项契约的替代类型和生产消费点见[退出验收](14-refactor/acceptance.md)。
 
-### 3. 预留和结算另有一套生产实现（领域逻辑分叉）
+### 3. 预留和结算另有一套生产实现（已收敛）
 
-`ledger` 定义了 `quote`、`reserve`、`settle`，生产链路没有消费其 `HoldPlan` 和 `PostingPlan`。准入用 `Rate::maximum` 和 `pg/reserve.sql` 预留，结算用 `Rate::charge` 和存储层 `post` 扣款。修改领域计划的计算规则不会同步改变实际扣款。见 `ledger/src/reserve.rs:57`、`ledger/src/posting.rs:155`、`pg/runs.rs:89`、`pg/finish.rs:143`。
+准入与结算已分别消费 `ledger::reserve` 和 `ledger::settle`。实际账务快照见[账务基线](14-refactor/accounting.md)。
 
 ### 4. 领域状态与生产状态各自演化（影子领域模型）
 
@@ -28,9 +26,9 @@ C 阶段与 E1 已处理。生产结算使用 `gateway::CallState`。订单列�
 
 `core-types/src/id.rs:36` 定义了 16 种名义 ID，`earnings`、`load`、`account_limits` 却分别用 `i64` 接收用户、分组、账号 ID。三者互换仍能通过编译。见 `pg/affiliates.rs:87`、`pg/metrics.rs:40`、`pg/entitlements.rs:194`。
 
-### 6. HTTP 处理函数依赖整个应用对象（依赖粒度过粗）
+### 6. HTTP 处理函数依赖整个应用对象（已收敛）
 
-`Services` 是 `Arc<Application>`，包含存储、部署、队列、任务及多组并发控制对象。`http/` 下有 289 个 `State<Services>` 参数，其中直接访问 `app.store` 的函数分布在 48 个文件中。仅读取图片存储列表也依赖完整应用类型。见 `nextapi/src/main.rs:17`、`http/control/stores.rs:22`。
+G2 已移除业务处理函数的根状态参数。单项查询直接提取具体能力，多依赖用例通过 `FromRef` 取得具名子状态。见[组合根](05-implementation/crates/nextapi.md)。
 
 ### 7. MCP 委托信息依赖任务上下文（隐式依赖）
 
@@ -40,9 +38,9 @@ E2 已处理。写工具显式传入委托，`pg/mcp::guard` 在命令事务内�
 
 E3 已处理命令事务。控制台、委托与调用主体的版本均由 `pg/command` 复核，管理操作另验权限。回调和系统恢复以独立业务事实入参。
 
-### 9. MCP 工具复用 HTTP 响应体（表现层耦合）
+### 9. MCP 工具复用 HTTP 响应体（已收敛）
 
-E2 已让写工具与 HTTP 共用结构化写入。账号详情等读取分支仍收集 HTTP 响应再解析，受编码及 1 MiB 上限约束。见 `http/mcp/tools::invoke`。
+G2 已移除工具对 HTTP 处理函数和响应体的依赖。读取和写入共用结构化结果，工具在 `http/mcp/tools` 独立编码。
 
 ### 10. 调度决策分散在多个模块（模块边界）
 
@@ -108,7 +106,7 @@ Responses 和 Live 有握手限速、帧大小限制及 90 秒单次接收超时
 
 ### 25. 数据库连接预算固定（部署配置）
 
-`PgStore::connect` 将普通、续租、结算、回调、恢复五池上限固定为 24、4、8、2、2。每个实例的上限合计 40，随副本数线性增加，部署配置不能调整各池配额。见 `pg/mod.rs:119`。
+`PgStorage::from_options` 将普通、续租、结算、回调、恢复五池上限固定为 24、4、8、2、2。每个实例的上限合计 40，随副本数线性增加，部署配置不能调整各池配额。见 `pg/connections.rs`。
 
 ### 26. 通用请求体上限限制大输入（协议兼容性）
 

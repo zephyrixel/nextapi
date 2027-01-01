@@ -11,6 +11,14 @@ use serde::{Deserialize, Serialize};
 use storage::pg::jobs::Image;
 use utoipa::ToSchema;
 
+crate::substate! {
+    BatchSubmission {
+        catalog: storage::PgCatalog,
+        integrations: crate::integrations::Configured,
+        media_jobs: storage::PgMediaJobs,
+        screening: crate::moderation::Inspection,
+    }
+}
 #[derive(Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Generation {
@@ -26,7 +34,7 @@ pub(crate) const MAX_IMAGES: u8 = MediaJobs::MAX_IMAGES;
 pub(crate) const MAX_PROMPT_BYTES: usize = 4096;
 
 async fn submit(
-    app: &Services,
+    submission: &BatchSubmission,
     headers: &HeaderMap,
     inv: Invocation,
     body: Generation,
@@ -41,7 +49,7 @@ async fn submit(
         return Err(ErrorCode::InvalidInput);
     }
     super::moderation::inspect(
-        app,
+        &submission.screening,
         &inv,
         None,
         None,
@@ -56,9 +64,9 @@ async fn submit(
         &(inv.grant.get(), &body, body.source.as_ref().map(digest)),
     )?;
     let alias = text(body.model)?;
-    let Some(config) = app.integrations() else {
+    let Some(config) = submission.integrations.as_ref() else {
         return Ok(MediaJobs::enqueue(
-            &app.media_jobs,
+            &submission.media_jobs,
             cmd,
             inv,
             ImageBatch {
@@ -69,7 +77,7 @@ async fn submit(
         )
         .await?);
     };
-    let platform = app
+    let platform = submission
         .catalog
         .groups(Some(inv.group))
         .await?
@@ -101,7 +109,7 @@ async fn submit(
         input
     })?;
     Ok(MediaJobs::enqueue(
-        &app.media_jobs,
+        &submission.media_jobs,
         cmd,
         inv,
         ImageBatch {
@@ -118,13 +126,16 @@ async fn submit(
     .await?)
 }
 
-async fn download(app: &Services, inv: &Invocation, id: i64, batch: bool) -> Result<Response> {
-    let _slot = app
-        .downloads
-        .try_acquire()
-        .map_err(|_| ErrorCode::Capacity)?;
+async fn download(
+    downloads: &crate::composition::Downloads,
+    jobs: &storage::PgMediaJobs,
+    inv: &Invocation,
+    id: i64,
+    batch: bool,
+) -> Result<Response> {
+    let _slot = downloads.0.try_acquire().map_err(|_| ErrorCode::Capacity)?;
     let (mime, bytes) = if batch {
-        let items = app.media_jobs.batch(inv, id, ImageAction::Content).await?;
+        let items = jobs.batch(inv, id, ImageAction::Content).await?;
         if items
             .iter()
             .any(|i| matches!(i.state.as_str(), "queued" | "sending"))
@@ -140,7 +151,7 @@ async fn download(app: &Services, inv: &Invocation, id: i64, batch: bool) -> Res
             .map_err(|_| ErrorCode::Unavailable)?;
         ("application/zip", bytes)
     } else {
-        let task = app.media_jobs.image(inv, id, ImageAction::Content).await?;
+        let task = jobs.image(inv, id, ImageAction::Content).await?;
         let mime = if matches!(task.platform.as_str(), "openai" | "grok" | "gemini") {
             "image/png"
         } else {

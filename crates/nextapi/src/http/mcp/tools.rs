@@ -4,6 +4,25 @@ use super::*;
 use crate::http::control::{catalog, commerce, identity, overview, subscriptions, usage};
 use serde::de::DeserializeOwned;
 
+crate::substate! {
+    Tools {
+        identity: storage::PgIdentity,
+        routing: storage::PgRouting,
+        usage: storage::PgUsage,
+        adjustments: storage::PgAdjustments,
+        catalog: storage::PgCatalog,
+        catalog_admin: storage::PgCatalogAdmin,
+        entitlements: storage::PgEntitlements,
+        management: storage::PgManagement,
+        management_reports: storage::PgManagementReports,
+        member_admin: storage::PgMemberAdmin,
+        members: storage::PgMembers,
+        model_routes: crate::routing::ModelRoutes,
+        overview: storage::PgOverview,
+        subscriptions: storage::PgSubscriptions,
+        waiting: std::sync::Arc<storage::RedisWaitRoom>,
+    }
+}
 pub(super) struct Tool {
     op: Operation,
     pub name: &'static str,
@@ -186,7 +205,7 @@ fn id_field<T: TryFrom<i64, Error = core_types::IdError>>(
 }
 
 pub(super) async fn invoke(
-    app: Services,
+    tools: Tools,
     access: Access,
     binding: Binding,
     tool: &Tool,
@@ -197,80 +216,65 @@ pub(super) async fn invoke(
     let (h, target, args) = tool.parse(args)?;
     let write = WriteRequest::delegated(&actor, &h, binding);
     let resource = || target.ok_or(ErrorCode::InvalidInput);
-    let state = State(app.clone());
     use Operation::*;
-    let response = match tool.op {
-        UserGetProfile => identity::current_user(User(actor)).await,
-        UserGetPlatformQuotas => {
-            return output(app.overview.platform_quotas(user.try_into()?).await?);
-        }
+    match tool.op {
+        UserGetProfile => output(identity::me(actor)),
+        UserGetPlatformQuotas => output(tools.overview.platform_quotas(user.try_into()?).await?),
         UserListGroups => {
-            let groups = app.overview.user_groups(user).await?;
-            return output(groups.into_iter().map(|g|
-        json!({"id":g.id.to_string(),"name":g.name,"platform":g.platform,"rpm":g.rpm,"price_factor":g.price_factor})).collect::<Vec<_>>());
+            let groups = tools.overview.user_groups(user).await?;
+            output(groups.into_iter().map(|g|
+        json!({"id":g.id.to_string(),"name":g.name,"platform":g.platform,"rpm":g.rpm,"price_factor":g.price_factor})).collect::<Vec<_>>())
         }
-        UserListChannels => {
-            return output(app.members.member_channels(user.try_into()?).await?);
+        UserListChannels => output(tools.members.member_channels(user.try_into()?).await?),
+        UserListApiKeys => output(identity::key_page(&tools.identity, user).await?),
+        UserGetApiKey => output(identity::read(&tools.identity, user, resource()?).await?),
+        UserCreateApiKey => {
+            output(identity::issue_key(&tools.identity, &tools.routing, write, input(args)?).await?)
         }
-        UserListApiKeys => {
-            return output(identity::list_keys(state, User(actor)).await?.0);
-        }
-        UserGetApiKey => identity::get_key(state, User(actor), Path(resource()?)).await?,
-        UserCreateApiKey => return output(identity::issue_key(&app, write, input(args)?).await?),
         UserUpdateApiKey => {
-            return output(identity::edit_key(&app, write, resource()?, input(args)?).await?);
+            output(identity::edit_key(&tools.identity, write, resource()?, input(args)?).await?)
         }
         UserDeleteApiKey => {
-            identity::remove_key(&app, write, resource()?).await?;
-            return Ok(json!({}));
+            identity::remove_key(&tools.identity, write, resource()?).await?;
+            Ok(json!({}))
         }
-        UserListUsage => {
-            return output(
-                usage::list_usage(state, User(actor), Query(input(args)?))
-                    .await?
-                    .0,
-            );
-        }
+        UserListUsage => output(usage::usage_page(&tools.usage, &actor, input(args)?).await?),
         UserGetUsageStats | AdminGetUsageStats => {
             let scope = (!tool.admin()).then_some(user);
-            return output(
-                app.overview
+            output(
+                tools
+                    .overview
                     .usage_buckets(scope, chrono::Utc::now())
                     .await?
                     .into_iter()
                     .map(overview::Bucket::from)
                     .collect::<Vec<_>>(),
-            );
+            )
         }
         UserGetDashboard => {
-            return output(overview::workspace_view(&app.overview, user.try_into()?).await?);
+            output(overview::workspace_view(&tools.overview, user.try_into()?).await?)
         }
-        UserListSubscriptions => {
-            return output(
-                subscriptions::list(state, User(actor), Query(input(args)?))
-                    .await?
-                    .0,
-            );
-        }
-        UserGetSubscriptionSummary => {
-            return output(
-                app.entitlements
-                    .subscription_summary(user.try_into()?)
-                    .await?,
-            );
-        }
-        AdminGetDashboard => {
-            return output(overview::operations_view(&app.overview).await?);
-        }
-        AdminListUsers => {
-            return output(overview::user_page(&app.overview, input(args)?).await?);
-        }
-        AdminGetUser => {
-            return Ok(app
-                .management_reports
-                .member_details(resource()?.try_into()?)
-                .await?);
-        }
+        UserListSubscriptions => output(
+            subscriptions::read(
+                &tools.entitlements,
+                Some(user.try_into()?),
+                None,
+                input::<subscriptions::Cursor>(args)?.cursor,
+            )
+            .await?,
+        ),
+        UserGetSubscriptionSummary => output(
+            tools
+                .entitlements
+                .subscription_summary(user.try_into()?)
+                .await?,
+        ),
+        AdminGetDashboard => output(overview::operations_view(&tools.overview).await?),
+        AdminListUsers => output(overview::user_page(&tools.overview, input(args)?).await?),
+        AdminGetUser => Ok(tools
+            .management_reports
+            .member_details(resource()?.try_into()?)
+            .await?),
         AdminUpdateUser => {
             let fields = args.as_object().ok_or(ErrorCode::InvalidInput)?;
             if (fields.contains_key("name") || fields.contains_key("enabled")) && fields.len() != 1
@@ -280,37 +284,36 @@ pub(super) async fn invoke(
             let member = resource()?;
             use crate::http::control::members;
             if let Some(name) = args.get("name") {
-                members::rename_member(&app.member_admin, write, member, input(name.clone())?)
+                members::rename_member(&tools.member_admin, write, member, input(name.clone())?)
                     .await?;
             } else if fields.contains_key("enabled") {
-                overview::set_member_status(&app.member_admin, write, member, input(args)?).await?;
+                overview::set_member_status(&tools.member_admin, write, member, input(args)?)
+                    .await?;
             } else {
                 let mut batch = args;
                 batch["members"] =
                     json!([{"id":member.to_string(),"revision":revision(&h)?.to_string()}]);
-                members::edit_members(&app.member_admin, write, input(batch)?).await?;
+                members::edit_members(&tools.member_admin, write, input(batch)?).await?;
             }
-            return Ok(json!({}));
+            Ok(json!({}))
         }
         AdminUpdateUserBalance => {
-            return output(commerce::adjust(&app.adjustments, write, input(args)?).await?);
+            output(commerce::adjust(&tools.adjustments, write, input(args)?).await?)
         }
-        AdminListGroups => return output(catalog::group_page(&app.catalog).await?),
+        AdminListGroups => output(catalog::group_page(&tools.catalog).await?),
         AdminGetGroup => {
-            return output(catalog::group_view(&app.catalog, resource()?.try_into()?).await?);
+            output(catalog::group_view(&tools.catalog, resource()?.try_into()?).await?)
         }
-        AdminCreateGroup => {
-            return output(
-                catalog::add_group(
-                    &app.catalog,
-                    &app.catalog_admin,
-                    &app.model_routes,
-                    write,
-                    input(args)?,
-                )
-                .await?,
-            );
-        }
+        AdminCreateGroup => output(
+            catalog::add_group(
+                &tools.catalog,
+                &tools.catalog_admin,
+                &tools.model_routes,
+                write,
+                input(args)?,
+            )
+            .await?,
+        ),
         AdminUpdateGroup => {
             let name = args
                 .get("name")
@@ -318,91 +321,76 @@ pub(super) async fn invoke(
                 .transpose()?;
             let sort = args.get("sort_order").cloned().map(input).transpose()?;
             let cmd = write.command("edit_group", target, &args)?;
-            app.management
+            tools
+                .management
                 .edit_group(cmd, revision(&h)?, name, sort)
                 .await?;
-            return Ok(json!({"id":resource()?.to_string()}));
+            Ok(json!({"id":resource()?.to_string()}))
         }
         AdminDeleteGroup => {
             let cmd = write.command("delete_group", target, &())?;
-            app.management.delete_group(cmd, revision(&h)?).await?;
-            return Ok(json!({}));
+            tools.management.delete_group(cmd, revision(&h)?).await?;
+            Ok(json!({}))
         }
-        AdminListAccounts => return output(catalog::account_page(&app.catalog).await?),
+        AdminListAccounts => output(catalog::account_page(&tools.catalog).await?),
         AdminGetAccount => {
-            return output(catalog::account_view(&app.catalog, resource()?.try_into()?).await?);
+            output(catalog::account_view(&tools.catalog, resource()?.try_into()?).await?)
         }
-        AdminUpdateAccount | AdminSetAccountSchedulable => {
-            return output(
-                catalog::edit_account(
-                    &app.catalog,
-                    &app.catalog_admin,
-                    &app.waiting,
-                    write,
-                    resource()?,
-                    input(args)?,
-                )
-                .await?,
-            );
-        }
+        AdminUpdateAccount | AdminSetAccountSchedulable => output(
+            catalog::edit_account(
+                &tools.catalog,
+                &tools.catalog_admin,
+                &tools.waiting,
+                write,
+                resource()?,
+                input(args)?,
+            )
+            .await?,
+        ),
         AdminClearAccountError => {
             let cmd = write.command("clear_account_error", target, &())?;
-            app.management.clear_transient(cmd, revision(&h)?).await?;
-            return Ok(json!({}));
+            tools.management.clear_transient(cmd, revision(&h)?).await?;
+            Ok(json!({}))
         }
-        AdminListUsage => {
-            return output(
-                app.management_reports
-                    .management_usage(id_field(&args, "user_id")?, id_field(&args, "before")?)
-                    .await?,
-            );
-        }
-        AdminListSubscriptions => {
-            return output(
-                subscriptions::admin(state, Admin(actor), Query(input(args)?))
-                    .await?
-                    .0,
-            );
-        }
-        AdminGetSubscription => {
-            return Ok(app
+        AdminListUsage => output(
+            tools
                 .management_reports
-                .subscription_detail(resource()?.try_into()?)
-                .await?);
+                .management_usage(id_field(&args, "user_id")?, id_field(&args, "before")?)
+                .await?,
+        ),
+        AdminListSubscriptions => {
+            output(subscriptions::admin_page(&tools.entitlements, input(args)?).await?)
         }
-        AdminAssignSubscription => {
-            return output(
-                subscriptions::assign_subscription(&app.subscriptions, write, input(args)?).await?,
-            );
-        }
+        AdminGetSubscription => Ok(tools
+            .management_reports
+            .subscription_detail(resource()?.try_into()?)
+            .await?),
+        AdminAssignSubscription => output(
+            subscriptions::assign_subscription(&tools.subscriptions, write, input(args)?).await?,
+        ),
         AdminExtendSubscription => {
             let days = input(args["days"].clone())?;
             let cmd = write.command("extend_subscription", target, &days)?;
-            app.subscriptions
+            tools
+                .subscriptions
                 .extend_subscription(cmd, revision(&h)?, days)
                 .await?;
-            return Ok(json!({}));
+            Ok(json!({}))
         }
         AdminRevokeSubscription => {
             let cmd = write.command("revoke_subscription", target, &true)?;
-            app.subscriptions
+            tools
+                .subscriptions
                 .set_subscription(cmd, revision(&h)?, true)
                 .await?;
-            return Ok(json!({}));
+            Ok(json!({}))
         }
         AdminGetOpsOverview => {
-            let activity = app.overview.activity(chrono::Utc::now(), &[]).await?;
-            return output(activity.into_iter().map(|a|
-        json!({"id":a.id.to_string(),"health":a.health,"active":a.active,"capacity":a.capacity,"attempts":a.attempts,"rejected":a.rejected,"p95_ms":a.p95_ms})).collect::<Vec<_>>());
+            let activity = tools.overview.activity(chrono::Utc::now(), &[]).await?;
+            output(activity.into_iter().map(|a|
+        json!({"id":a.id.to_string(),"health":a.health,"active":a.active,"capacity":a.capacity,"attempts":a.attempts,"rejected":a.rejected,"p95_ms":a.p95_ms})).collect::<Vec<_>>())
         }
-    };
-    if response.status() == StatusCode::NO_CONTENT {
-        return Ok(json!({}));
     }
-    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .map_err(|_| ErrorCode::Unavailable)?;
-    serde_json::from_slice(&bytes).map_err(|_| ErrorCode::Unavailable)
 }
 
 #[cfg(test)]

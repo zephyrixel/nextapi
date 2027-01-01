@@ -1,16 +1,6 @@
 use crate::http::{common::*, dto::ErrorEnvelope};
-use axum::extract::FromRef;
 use serde::{Deserialize, Serialize};
-use storage::PgImageStores;
 use utoipa::ToSchema;
-
-pub struct ImageStores(PgImageStores);
-
-impl FromRef<Services> for ImageStores {
-    fn from_ref(app: &Services) -> Self {
-        Self(app.image_stores.clone())
-    }
-}
 
 #[derive(Serialize, ToSchema)]
 pub struct ImageStore {
@@ -30,7 +20,7 @@ pub enum StoreChange {
 #[utoipa::path(get,path="/api/v2/admin/image-stores",operation_id="listImageStores",
  responses((status=200,body=[ImageStore]),(status="default",body=ErrorEnvelope)))]
 pub async fn stores(
-    State(ImageStores(stores)): State<ImageStores>,
+    State(stores): State<storage::PgImageStores>,
     Admin(_): Admin,
 ) -> Result<Json<Vec<ImageStore>>> {
     Ok(Json(
@@ -51,7 +41,7 @@ pub async fn stores(
 #[utoipa::path(put,path="/api/v2/admin/image-stores",operation_id="setImageStore",params(("Idempotency-Key"=String,Header)),request_body=StoreChange,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn set_store(
-    State(app): State<Services>,
+    State(jobs): State<storage::PgMediaJobs>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<StoreChange>,
@@ -63,18 +53,21 @@ pub async fn set_store(
         } => (None, text(name.clone())?, *retention_hours),
         StoreChange::Delete { id: value } => {
             let cmd = command(&actor, &headers, "retire_store", Some(id(value)?), &body)?;
-            app.media_jobs.retire_store(cmd).await?;
+            jobs.retire_store(cmd).await?;
             return Ok(StatusCode::NO_CONTENT);
         }
         StoreChange::Activate { id: value } => (Some(id(value)?), String::new(), 0),
     };
     let cmd = command(&actor, &headers, "image_store", target, &body)?;
-    app.media_jobs.activate_store(cmd, &name, hours).await?;
+    jobs.activate_store(cmd, &name, hours).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[utoipa::path(post,path="/api/v2/admin/image-stores/check",operation_id="checkImageStore",
  responses((status=204),(status="default",body=ErrorEnvelope)))]
-pub async fn test_store(State(app): State<Services>, Admin(_): Admin) -> Result<StatusCode> {
-    app.media_jobs.test_store().await?;
+pub async fn test_store(
+    State(jobs): State<storage::PgMediaJobs>,
+    Admin(_): Admin,
+) -> Result<StatusCode> {
+    jobs.test_store().await?;
     Ok(StatusCode::NO_CONTENT)
 }

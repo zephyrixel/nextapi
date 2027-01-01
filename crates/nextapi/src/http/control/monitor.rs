@@ -1,5 +1,4 @@
 use super::proxies::ProxyPolicy;
-use super::state::{AccountReports, Governance, OperationResults, ResourceInventory};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
@@ -50,8 +49,8 @@ pub struct ProxyOption {
 #[utoipa::path(get,path="/api/v2/admin/accounts/{id}/monitor",operation_id="accountMonitor",params(("id"=String,Path)),
  responses((status=200,body=MonitorView),(status="default",body=ErrorEnvelope)))]
 pub async fn monitor(
-    State(AccountReports(reports)): State<AccountReports>,
-    State(ResourceInventory(inventory)): State<ResourceInventory>,
+    State(reports): State<storage::PgAccountReports>,
+    State(inventory): State<storage::PgResourceInventory>,
     State(policy): State<ProxyPolicy>,
     Admin(_): Admin,
     Path(account): Path<i64>,
@@ -127,9 +126,9 @@ pub struct AccountPolicy {
 #[utoipa::path(put,path="/api/v2/admin/accounts/policy",operation_id="setAccountPolicy",params(("Idempotency-Key"=String,Header)),request_body=AccountPolicy,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn policy(
-    State(Governance(governance)): State<Governance>,
-    State(ResourceInventory(inventory)): State<ResourceInventory>,
-    State(OperationResults(results)): State<OperationResults>,
+    State(governance): State<storage::PgGovernance>,
+    State(inventory): State<storage::PgResourceInventory>,
+    State(results): State<storage::PgOperationResults>,
     State(policy): State<ProxyPolicy>,
     Admin(actor): Admin,
     headers: HeaderMap,
@@ -209,7 +208,7 @@ pub struct ModelSync {
 #[utoipa::path(put,path="/api/v2/admin/accounts/{id}/models",operation_id="applyModelDirectory",params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=ModelSync,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn sync(
-    State(Governance(governance)): State<Governance>,
+    State(governance): State<storage::PgGovernance>,
     Admin(actor): Admin,
     Path(account): Path<i64>,
     headers: HeaderMap,

@@ -1,4 +1,3 @@
-use super::state::{MetricsPolicy, Monitoring};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
@@ -82,7 +81,7 @@ pub struct RealtimeModels(Vec<(String, String)>);
 impl FromRef<Services> for RealtimeModels {
     fn from_ref(app: &Services) -> Self {
         let mut aliases = Vec::new();
-        if let Some(cfg) = app.integrations() {
+        if let Some(cfg) = crate::integrations::Configured::from_ref(app).as_ref() {
             for (name, client) in cfg.oauth.iter() {
                 for model in client.models().keys() {
                     if client.route(model, "realtime").is_some() {
@@ -105,10 +104,12 @@ pub struct LiveMetrics {
 impl FromRef<Services> for LiveMetrics {
     fn from_ref(app: &Services) -> Self {
         Self {
-            origin: app.integrations().map(|c| c.origin.clone()),
-            identity: app.identity.clone(),
-            budget: app.admission_budget.clone(),
-            shutdown: app.shutdown.clone(),
+            origin: crate::integrations::Configured::from_ref(app)
+                .as_ref()
+                .map(|c| c.origin.clone()),
+            identity: FromRef::from_ref(app),
+            budget: crate::composition::AdmissionBudget::from_ref(app).0,
+            shutdown: FromRef::from_ref(app),
         }
     }
 }
@@ -116,7 +117,7 @@ impl FromRef<Services> for LiveMetrics {
 #[utoipa::path(get,path="/api/v2/admin/metrics",operation_id="operatingMetrics",params(("group_id"=Option<String>,Query)),
     responses((status=200,body=Metrics),(status="default",body=ErrorEnvelope)))]
 pub async fn metrics(
-    State(Monitoring(monitoring)): State<Monitoring>,
+    State(monitoring): State<storage::PgMonitoring>,
     Admin(_): Admin,
     Query(query): Query<Scope>,
     State(RealtimeModels(realtime)): State<RealtimeModels>,
@@ -160,7 +161,7 @@ pub async fn metrics(
 }
 
 pub async fn live(
-    State(Monitoring(monitoring)): State<Monitoring>,
+    State(monitoring): State<storage::PgMonitoring>,
     Admin(actor): Admin,
     h: HeaderMap,
     Query(query): Query<Scope>,
@@ -200,7 +201,7 @@ pub async fn live(
 #[utoipa::path(delete,path="/api/v2/admin/alerts/{id}",operation_id="removeAlertRule",
     params(("id"=String,Path),("Idempotency-Key"=String,Header),("If-Match"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn disable(
-    State(MetricsPolicy(policy)): State<MetricsPolicy>,
+    State(policy): State<storage::PgMetrics>,
     Admin(actor): Admin,
     Path(key): Path<i64>,
     h: HeaderMap,
@@ -212,7 +213,7 @@ pub async fn disable(
 #[utoipa::path(put,path="/api/v2/admin/error-visibility",operation_id="showFailures",request_body=bool,
     params(("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn visibility(
-    State(MetricsPolicy(policy)): State<MetricsPolicy>,
+    State(policy): State<storage::PgMetrics>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(show): Json<bool>,
@@ -246,7 +247,7 @@ pub struct SystemEvents {
  params(("source"=Option<String>,Query),("before"=Option<String>,Query)),
  responses((status=200,body=SystemEvents),(status="default",body=ErrorEnvelope)))]
 pub async fn events(
-    State(Monitoring(monitoring)): State<Monitoring>,
+    State(monitoring): State<storage::PgMonitoring>,
     Admin(_): Admin,
     Query(q): Query<EventFilter>,
 ) -> Result<Json<SystemEvents>> {

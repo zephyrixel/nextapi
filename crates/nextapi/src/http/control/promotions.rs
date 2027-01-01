@@ -1,5 +1,4 @@
 use super::ListQuery;
-use super::state::Promotions;
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope, Money, Page},
@@ -87,12 +86,11 @@ pub struct PromotionUse {
 #[utoipa::path(get,path="/api/v2/admin/promotions",operation_id="listPromotions",params(("cursor"=Option<String>,Query)),
     responses((status=200,body=Page<Promotion>),(status="default",body=ErrorEnvelope)))]
 pub async fn list(
-    State(app): State<Services>,
+    State(promotions): State<storage::PgPromotions>,
     Admin(_): Admin,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Page<Promotion>>> {
-    let rows = app
-        .promotions
+    let rows = promotions
         .promotions(None, q.cursor.as_deref().map(id).transpose()?)
         .await?;
     Ok(cursor_page(rows.into_iter().map(Promotion::from), |p| {
@@ -103,12 +101,12 @@ pub async fn list(
 #[utoipa::path(get,path="/api/v2/admin/promotions/{id}",operation_id="getPromotion",params(("id"=String,Path)),
     responses((status=200,body=Promotion),(status="default",body=ErrorEnvelope)))]
 pub async fn get(
-    State(app): State<Services>,
+    State(promotions): State<storage::PgPromotions>,
     Admin(_): Admin,
     Path(key): Path<i64>,
 ) -> Result<Json<Promotion>> {
     Ok(Json(
-        app.promotions
+        promotions
             .promotions(Some(key), None)
             .await?
             .pop()
@@ -121,13 +119,12 @@ pub async fn get(
     params(("id"=String,Path),("cursor"=Option<String>,Query)),
     responses((status=200,body=Page<PromotionUse>),(status="default",body=ErrorEnvelope)))]
 pub async fn uses(
-    State(app): State<Services>,
+    State(promotions): State<storage::PgPromotions>,
     Admin(_): Admin,
     Path(key): Path<i64>,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Page<PromotionUse>>> {
-    let rows = app
-        .promotions
+    let rows = promotions
         .awards(key, q.cursor.as_deref().map(id).transpose()?)
         .await?;
     Ok(cursor_page(
@@ -146,7 +143,7 @@ pub async fn uses(
 #[utoipa::path(post,path="/api/v2/admin/promotions",operation_id="createPromotion",request_body=PromotionInput,
     params(("Idempotency-Key"=String,Header)),responses((status=201,body=super::community::Voucher),(status="default",body=ErrorEnvelope)))]
 pub async fn create(
-    State(Promotions(promotions)): State<Promotions>,
+    State(promotions): State<storage::PgPromotions>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(input): Json<PromotionInput>,
@@ -168,7 +165,7 @@ pub async fn create(
 #[utoipa::path(put,path="/api/v2/admin/promotions/{id}",operation_id="editPromotion",request_body=PromotionInput,
     params(("id"=String,Path),("If-Match"=String,Header),("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn edit(
-    State(Promotions(promotions)): State<Promotions>,
+    State(promotions): State<storage::PgPromotions>,
     Admin(actor): Admin,
     h: HeaderMap,
     Path(key): Path<i64>,
@@ -184,7 +181,7 @@ pub async fn edit(
 #[utoipa::path(delete,path="/api/v2/admin/promotions/{id}",operation_id="retirePromotion",
     params(("id"=String,Path),("If-Match"=String,Header),("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn retire(
-    State(Promotions(promotions)): State<Promotions>,
+    State(promotions): State<storage::PgPromotions>,
     Admin(actor): Admin,
     h: HeaderMap,
     Path(key): Path<i64>,

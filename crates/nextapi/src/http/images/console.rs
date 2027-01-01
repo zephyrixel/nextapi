@@ -31,20 +31,21 @@ pub struct BatchReference {
 #[utoipa::path(post,path="/api/v2/images",operation_id="createImages",params(("Idempotency-Key"=String,Header)),request_body=BatchCreate,
  responses((status=202,body=BatchReference),(status="default",body=ErrorEnvelope)))]
 pub async fn create(
-    State(app): State<Services>,
+    State(submission): State<super::BatchSubmission>,
+    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
     User(actor): User,
     Extension(ip): Extension<IpAddr>,
     headers: HeaderMap,
     Json(body): Json<BatchCreate>,
 ) -> Result<(StatusCode, Json<BatchReference>)> {
-    let inv = app
+    let inv = submission
         .media_jobs
         .owned_grant(actor.id, id(&body.grant_id)?, ip)
         .await?;
-    app.waiting
+    waiting
         .throttle_subject("images", inv.grant.get(), 120)
         .await?;
-    let batch = images::submit(&app, &headers, inv, body.request).await?;
+    let batch = images::submit(&submission, &headers, inv, body.request).await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(BatchReference {
@@ -60,13 +61,12 @@ pub struct ImageQuery {
 #[utoipa::path(get,path="/api/v2/images",operation_id="listImages",params(ImageQuery),
  responses((status=200,body=[ImageTask]),(status="default",body=ErrorEnvelope)))]
 pub async fn list(
-    State(app): State<Services>,
+    State(jobs): State<storage::PgMediaJobs>,
     User(actor): User,
     Extension(ip): Extension<IpAddr>,
     Query(q): Query<ImageQuery>,
 ) -> Result<Json<Vec<ImageTask>>> {
-    let rows = app
-        .media_jobs
+    let rows = jobs
         .images(actor.id, ip, q.batch.as_deref().map(id).transpose()?)
         .await?;
     Ok(Json(
@@ -93,23 +93,23 @@ pub enum ImageOperation {
 #[utoipa::path(post,path="/api/v2/images/{grant}/{id}",operation_id="changeImages",params(("grant"=String,Path),("id"=String,Path)),request_body=ImageOperation,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn change(
-    State(app): State<Services>,
+    State(jobs): State<storage::PgMediaJobs>,
     User(actor): User,
     Extension(ip): Extension<IpAddr>,
     Path((grant, id)): Path<(i64, i64)>,
     Json(action): Json<ImageOperation>,
 ) -> Result<StatusCode> {
     use gateway::media::ImageAction;
-    let inv = app.media_jobs.owned_grant(actor.id, grant, ip).await?;
+    let inv = jobs.owned_grant(actor.id, grant, ip).await?;
     match action {
         ImageOperation::CancelBatch => {
-            app.media_jobs.batch(&inv, id, ImageAction::Cancel).await?;
+            jobs.batch(&inv, id, ImageAction::Cancel).await?;
         }
         ImageOperation::DeleteBatch => {
-            app.media_jobs.batch(&inv, id, ImageAction::Delete).await?;
+            jobs.batch(&inv, id, ImageAction::Delete).await?;
         }
         ImageOperation::DeleteOutput => {
-            app.media_jobs.image(&inv, id, ImageAction::Delete).await?;
+            jobs.image(&inv, id, ImageAction::Delete).await?;
         }
     }
     Ok(StatusCode::NO_CONTENT)
@@ -118,16 +118,17 @@ pub async fn change(
 #[utoipa::path(get,path="/api/v2/images/{grant}/{id}/{kind}",operation_id="downloadImages",params(("grant"=String,Path),("id"=String,Path),("kind"=String,Path)),
  responses((status=200,content_type="application/octet-stream",body=Vec<u8>),(status="default",body=ErrorEnvelope)))]
 pub async fn download(
-    State(app): State<Services>,
+    State(downloads): State<crate::composition::Downloads>,
+    State(jobs): State<storage::PgMediaJobs>,
     User(actor): User,
     Extension(ip): Extension<IpAddr>,
     Path((grant, id, kind)): Path<(i64, i64, String)>,
 ) -> Result<Response> {
-    let inv = app.media_jobs.owned_grant(actor.id, grant, ip).await?;
+    let inv = jobs.owned_grant(actor.id, grant, ip).await?;
     let batch = match kind.as_str() {
         "archive" => true,
         "content" => false,
         _ => return Err(ErrorCode::NotFound),
     };
-    images::download(&app, &inv, id, batch).await
+    images::download(&downloads, &jobs, &inv, id, batch).await
 }

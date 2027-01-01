@@ -2,8 +2,9 @@
 //! acknowledged. Reuse the challenge id for provider-side deduplication.
 pub mod challenge;
 
-use crate::Services;
+use crate::integrations::Integrations;
 use serde::Deserialize;
+use std::sync::Arc;
 use std::{collections::BTreeSet, time::Duration};
 use storage::pg::accounts::Mail;
 
@@ -204,10 +205,7 @@ impl Mailer {
         })
     }
 
-    async fn send(&self, app: &Services, mut mail: Mail) {
-        let Some(config) = app.integrations() else {
-            return;
-        };
+    async fn send(&self, config: &Integrations, accounts: &storage::PgAccounts, mut mail: Mail) {
         let Ok(body) = config.open(&mail.digest, &mut mail.sealed) else {
             return;
         };
@@ -221,81 +219,82 @@ impl Mailer {
             .send()
             .await;
         if sent.is_ok_and(|r| r.status().is_success()) {
-            let _ = app.accounts.delivered_mail(mail.id, mail.attempts).await;
+            let _ = accounts.delivered_mail(mail.id, mail.attempts).await;
+        }
+    }
+
+    async fn notify(
+        &self,
+        cfg: &Integrations,
+        presence: &storage::PgPresence,
+        n: storage::pg::presence::Notice,
+    ) {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let title = match n.kind.as_str() {
+            "low_balance" => "余额不足",
+            "subscription_ending" => "订阅即将到期",
+            "quota_low" => "剩余额度较低",
+            _ => return,
+        };
+        let Ok(proof) = serde_json::to_vec(&(n.destination, n.verified)) else {
+            return;
+        };
+        let Ok(bytes) = cfg.seal(b"unsubscribe", proof) else {
+            return;
+        };
+        let url = format!(
+            "{}/api/v2/notifications/unsubscribe?proof={}",
+            cfg.origin,
+            URL_SAFE_NO_PAD.encode(bytes)
+        );
+        let sent = self
+            .client
+            .post(&self.config.endpoint)
+            .bearer_auth(&self.config.api_key)
+            .header(
+                "Idempotency-Key",
+                format!("notice/{}/{}", n.inbox_id, n.destination),
+            )
+            .json(
+                &serde_json::json!({"from":self.config.sender,"to":[n.address],"subject":title,
+         "text":format!("{title}。请登录查看详情。\n退订此邮箱的通知：{url}")}),
+            )
+            .send()
+            .await;
+        if sent.is_ok_and(|r| r.status().is_success()) {
+            let _ = presence.complete_notification(&n).await;
         }
     }
 }
 
-async fn notify(app: &Services, n: storage::pg::presence::Notice) {
-    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    let Some(cfg) = app.integrations() else {
-        return;
-    };
-    let Some(mailer) = &cfg.email else { return };
-    let title = match n.kind.as_str() {
-        "low_balance" => "余额不足",
-        "subscription_ending" => "订阅即将到期",
-        "quota_low" => "剩余额度较低",
-        _ => return,
-    };
-    let Ok(proof) = serde_json::to_vec(&(n.destination, n.verified)) else {
-        return;
-    };
-    let Ok(bytes) = cfg.seal(b"unsubscribe", proof) else {
-        return;
-    };
-    let url = format!(
-        "{}/api/v2/notifications/unsubscribe?proof={}",
-        app.origin,
-        URL_SAFE_NO_PAD.encode(bytes)
-    );
-    let sent = mailer
-        .client
-        .post(&mailer.config.endpoint)
-        .bearer_auth(&mailer.config.api_key)
-        .header(
-            "Idempotency-Key",
-            format!("notice/{}/{}", n.inbox_id, n.destination),
-        )
-        .json(
-            &serde_json::json!({"from":mailer.config.sender,"to":[n.address],"subject":title,
-         "text":format!("{title}。请登录查看详情。\n退订此邮箱的通知：{url}")}),
-        )
-        .send()
-        .await;
-    if sent.is_ok_and(|r| r.status().is_success()) {
-        let _ = app.presence.complete_notification(&n).await;
-    }
-}
-
-pub async fn deliver(app: Services) {
-    let Some(_) = app.integrations().and_then(|i| i.email.as_ref()) else {
+pub async fn deliver(
+    config: Arc<Integrations>,
+    accounts: storage::PgAccounts,
+    presence: storage::PgPresence,
+    shutdown: tokio_util::sync::CancellationToken,
+) {
+    use futures_util::future::join_all;
+    let Some(mailer) = config.email.as_ref() else {
         return;
     };
     let mut poll = tokio::time::interval(Duration::from_secs(2));
     loop {
-        tokio::select! {
-            _=app.shutdown.cancelled()=>break,
-            _=poll.tick()=> {
-                if let Ok(jobs) = app.accounts.due_mail().await {
-                    let mut workers = tokio::task::JoinSet::new();
-                    for job in jobs {
-                        let service = app.clone();
-                        workers.spawn(async move {
-                            if let Some(mailer)=service.integrations().and_then(|c|c.email.as_ref()) {
-                                mailer.send(&service,job).await;
-                            }
-                        });
-                    }
-                    if let Ok(notices)=app.presence.due_notifications().await{
-                        for n in notices{
-                            let service=app.clone();
-                            workers.spawn(async move{notify(&service,n).await;});
-                        }
-                    }
-                    while workers.join_next().await.is_some() {}
+        tokio::select! { _ = shutdown.cancelled() => break, _ = poll.tick() => {} }
+        if let Ok(jobs) = accounts.due_mail().await {
+            let deliveries = jobs
+                .into_iter()
+                .map(|job| mailer.send(&config, &accounts, job));
+            let notices = async {
+                if let Ok(notices) = presence.due_notifications().await {
+                    join_all(
+                        notices
+                            .into_iter()
+                            .map(|n| mailer.notify(&config, &presence, n)),
+                    )
+                    .await;
                 }
-            }
+            };
+            tokio::join!(join_all(deliveries), notices);
         }
     }
 }
@@ -367,9 +366,12 @@ impl Submission {
 }
 
 impl Mailer {
-    pub async fn deliver_notices(&self, app: &Services) -> Result<(), storage::StorageError> {
+    pub async fn deliver_notices(
+        &self,
+        operations: &storage::PgOperations,
+    ) -> Result<(), storage::StorageError> {
         for _ in 0..10 {
-            let Some(job) = app.operations.next_notice().await? else {
+            let Some(job) = operations.next_notice().await? else {
                 break;
             };
             let ok = self
@@ -384,7 +386,7 @@ impl Mailer {
                 .send()
                 .await
                 .is_ok_and(|reply| reply.status().is_success());
-            app.operations.sent_notice(&job, ok).await?;
+            operations.sent_notice(&job, ok).await?;
         }
         Ok(())
     }

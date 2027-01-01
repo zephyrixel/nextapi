@@ -1,7 +1,4 @@
-use super::{
-    proxies::ProxyPolicy,
-    state::{AccountReports, Governance, Models, ResourceInventory, Routing, RoutingAdmin},
-};
+use super::proxies::ProxyPolicy;
 use crate::http::{common::*, dto::ErrorCode};
 use axum::{
     Router,
@@ -34,7 +31,7 @@ pub fn routes() -> Router<Services> {
 }
 
 async fn export(
-    State(ResourceInventory(inventory)): State<ResourceInventory>,
+    State(inventory): State<storage::PgResourceInventory>,
     Admin(_): Admin,
 ) -> Result<Json<Transfer>> {
     Ok(Json(inventory.export_resources().await?))
@@ -92,7 +89,7 @@ async fn validate(policy: &ProxyPolicy, b: &Transfer) -> Result<()> {
     Ok(())
 }
 async fn preview(
-    State(Governance(governance)): State<Governance>,
+    State(governance): State<storage::PgGovernance>,
     State(policy): State<ProxyPolicy>,
     Admin(actor): Admin,
     h: HeaderMap,
@@ -113,7 +110,7 @@ struct Apply {
     batch: Transfer,
 }
 async fn import(
-    State(Governance(governance)): State<Governance>,
+    State(governance): State<storage::PgGovernance>,
     State(policy): State<ProxyPolicy>,
     Admin(actor): Admin,
     h: HeaderMap,
@@ -136,7 +133,7 @@ struct Shadow {
     groups: Vec<String>,
 }
 async fn shadow(
-    State(Governance(governance)): State<Governance>,
+    State(governance): State<storage::PgGovernance>,
     Admin(actor): Admin,
     Path(parent): Path<i64>,
     h: HeaderMap,
@@ -163,7 +160,7 @@ async fn shadow(
     ))
 }
 async fn account_policy(
-    State(AccountReports(reports)): State<AccountReports>,
+    State(reports): State<storage::PgAccountReports>,
     Admin(_): Admin,
     Path(account): Path<i64>,
 ) -> Result<Json<Value>> {
@@ -174,7 +171,7 @@ async fn account_policy(
     ))
 }
 async fn save_policy(
-    State(Governance(governance)): State<Governance>,
+    State(governance): State<storage::PgGovernance>,
     Admin(actor): Admin,
     Path(account): Path<i64>,
     h: HeaderMap,
@@ -187,7 +184,7 @@ async fn save_policy(
     Ok(StatusCode::NO_CONTENT)
 }
 async fn costs(
-    State(AccountReports(reports)): State<AccountReports>,
+    State(reports): State<storage::PgAccountReports>,
     Admin(_): Admin,
     Path(group): Path<i64>,
 ) -> Result<Json<Vec<Value>>> {
@@ -197,8 +194,8 @@ async fn costs(
     Ok(Json(reports.cost_report(group).await?))
 }
 async fn sample(
-    State(AccountReports(reports)): State<AccountReports>,
-    State(Governance(governance)): State<Governance>,
+    State(reports): State<storage::PgAccountReports>,
+    State(governance): State<storage::PgGovernance>,
     Admin(actor): Admin,
     Path(group): Path<i64>,
     h: HeaderMap,
@@ -221,7 +218,7 @@ struct Receipt {
     paid: String,
 }
 async fn reconcile(
-    State(Governance(governance)): State<Governance>,
+    State(governance): State<storage::PgGovernance>,
     Admin(actor): Admin,
     Path(account): Path<i64>,
     h: HeaderMap,
@@ -246,7 +243,7 @@ async fn reconcile(
     Ok(StatusCode::NO_CONTENT)
 }
 async fn group_policy(
-    State(Routing(routing)): State<Routing>,
+    State(routing): State<storage::PgRouting>,
     Admin(_): Admin,
     Path(group): Path<i64>,
 ) -> Result<Json<Value>> {
@@ -257,8 +254,8 @@ async fn group_policy(
     ))
 }
 async fn publish(
-    State(RoutingAdmin(routing)): State<RoutingAdmin>,
-    State(Models(model_routes)): State<Models>,
+    State(routing): State<storage::PgRoutingAdmin>,
+    State(model_routes): State<crate::routing::ModelRoutes>,
     State(policy): State<ProxyPolicy>,
     Admin(actor): Admin,
     Path(group): Path<i64>,
@@ -301,7 +298,7 @@ async fn publish(
     Ok(StatusCode::NO_CONTENT)
 }
 async fn copy(
-    State(RoutingAdmin(routing)): State<RoutingAdmin>,
+    State(routing): State<storage::PgRoutingAdmin>,
     Admin(actor): Admin,
     Path(group): Path<i64>,
     h: HeaderMap,
@@ -321,11 +318,14 @@ async fn copy(
             .to_string(),
     ))
 }
-async fn defaults(State(Routing(routing)): State<Routing>, Admin(_): Admin) -> Result<Json<Value>> {
+async fn defaults(
+    State(routing): State<storage::PgRouting>,
+    Admin(_): Admin,
+) -> Result<Json<Value>> {
     Ok(Json(routing.routing_defaults().await?))
 }
 async fn set_defaults(
-    State(RoutingAdmin(routing)): State<RoutingAdmin>,
+    State(routing): State<storage::PgRoutingAdmin>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(b): Json<Defaults>,
@@ -341,8 +341,8 @@ async fn set_defaults(
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
-async fn protocol(State(app): State<Services>) -> Json<Value> {
-    Json(json!({"versions":app.integrations().and_then(|c|c.protocol.as_ref())}))
+async fn protocol(State(integrations): State<crate::integrations::Configured>) -> Json<Value> {
+    Json(json!({"versions":integrations.as_ref().and_then(|c|c.protocol.as_ref())}))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -354,16 +354,20 @@ struct Replacement {
     material: providers::oauth::Tokens,
 }
 async fn authorizations(
-    State(app): State<Services>,
+    State(verification): State<super::factors::Verification>,
+    State(governance): State<storage::PgGovernance>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(b): Json<Vec<Replacement>>,
 ) -> Result<Json<String>> {
-    let cfg = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
+    let cfg = verification
+        .integrations
+        .as_ref()
+        .ok_or(ErrorCode::Unsatisfied)?;
     if !(1..=100).contains(&b.len()) {
         return Err(ErrorCode::InvalidInput);
     }
-    super::factors::sensitive(&app, actor.id, &h).await?;
+    super::factors::sensitive(&verification, actor.id, &h).await?;
     let cmd = command(&actor, &h, "update_authorizations", None, &b)?;
     let mut rows = Vec::with_capacity(b.len());
     let mut seen = BTreeSet::new();
@@ -396,7 +400,7 @@ async fn authorizations(
         });
     }
     Ok(Json(
-        app.governance
+        governance
             .replace_authorizations(cmd, rows)
             .await?
             .to_string(),

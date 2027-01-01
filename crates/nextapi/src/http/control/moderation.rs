@@ -37,18 +37,19 @@ pub struct GuardStatus {
 #[utoipa::path(get,path="/api/v2/admin/moderation/{id}",operation_id="moderationStatus",params(("id"=String,Path)),
  responses((status=200,body=GuardStatus),(status="default",body=ErrorEnvelope)))]
 pub async fn status(
-    State(app): State<Services>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(moderation): State<crate::composition::DetectorLimit>,
+    State(moderation_store): State<storage::PgModeration>,
     User(actor): User,
     Path(group): Path<String>,
 ) -> Result<Json<GuardStatus>> {
     actor.require("moderation")?;
-    let policy = app
-        .moderation_store
+    let policy = moderation_store
         .guard(id(&group)?, actor.id, None)
         .await?
         .map(|g| g.policy);
-    let scanners = app
-        .integrations()
+    let scanners = integrations
+        .as_ref()
         .into_iter()
         .flat_map(|c| c.detectors.iter())
         .map(|(key, d)| Scanner {
@@ -61,7 +62,7 @@ pub async fn status(
     Ok(Json(GuardStatus {
         policy,
         scanners,
-        available: app.moderation.available_permits(),
+        available: moderation.0.available_permits(),
     }))
 }
 
@@ -74,13 +75,13 @@ pub struct DetectorProbe {
 #[utoipa::path(post,path="/api/v2/admin/moderation/test",operation_id="testDetector",request_body=DetectorProbe,
  responses((status=200,body=i32),(status="default",body=ErrorEnvelope)))]
 pub async fn probe(
-    State(app): State<Services>,
+    State(probe): State<crate::moderation::DetectorProbe>,
     User(actor): User,
     Json(body): Json<DetectorProbe>,
 ) -> Result<Json<i32>> {
     actor.require("moderation")?;
     Ok(Json(
-        moderation::check(&app, actor.id, &body.name, &body.model).await?,
+        moderation::check(&probe, actor.id, &body.name, &body.model).await?,
     ))
 }
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -93,7 +94,8 @@ pub struct GuardUpdate {
 #[utoipa::path(put,path="/api/v2/admin/moderation",operation_id="publishModeration",params(("Idempotency-Key"=String,Header)),request_body=GuardUpdate,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn publish(
-    State(app): State<Services>,
+    State(probe): State<crate::moderation::DetectorProbe>,
+    State(operation_results): State<storage::PgOperationResults>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<GuardUpdate>,
@@ -101,9 +103,17 @@ pub async fn publish(
     actor.require("moderation")?;
     let cmd = command(&actor, &h, "moderation", None, &body)?;
     Ok(Json(
-        moderation::publish(&app, &actor, cmd, body.policy, body.replace, body.remove)
-            .await?
-            .to_string(),
+        moderation::publish(
+            &probe,
+            &operation_results,
+            &actor,
+            cmd,
+            body.policy,
+            body.replace,
+            body.remove,
+        )
+        .await?
+        .to_string(),
     ))
 }
 #[derive(Deserialize, ToSchema)]
@@ -115,7 +125,8 @@ pub struct KeywordPreview {
 #[utoipa::path(post,path="/api/v2/admin/moderation/preview",operation_id="previewKeywords",request_body=KeywordPreview,
  responses((status=200,body=[u32]),(status="default",body=ErrorEnvelope)))]
 pub async fn preview(
-    State(app): State<Services>,
+    State(moderation_store): State<storage::PgModeration>,
+    State(integrations): State<crate::integrations::Configured>,
     User(actor): User,
     Json(body): Json<KeywordPreview>,
 ) -> Result<Json<Vec<u32>>> {
@@ -125,13 +136,20 @@ pub async fn preview(
     }
     let group = id(&body.group_id)?;
     Ok(Json(
-        moderation::preview(&app, actor.id, group, &body.sample).await?,
+        moderation::preview(
+            &moderation_store,
+            &integrations,
+            actor.id,
+            group,
+            &body.sample,
+        )
+        .await?,
     ))
 }
 #[utoipa::path(post,path="/api/v2/admin/moderation/events",operation_id="moderationEvents",request_body=EventFilter,
  responses((status=200,body=[ModerationEvent]),(status="default",body=ErrorEnvelope)))]
 pub async fn events(
-    State(app): State<Services>,
+    State(moderation_store): State<storage::PgModeration>,
     User(actor): User,
     Json(q): Json<EventFilter>,
 ) -> Result<Json<Vec<ModerationEvent>>> {
@@ -140,7 +158,7 @@ pub async fn events(
         return Err(ErrorCode::InvalidInput);
     }
     Ok(Json(
-        app.moderation_store
+        moderation_store
             .moderation_events(EventSelection {
                 group: id(&q.group_id)?,
                 user: q.user_id.as_deref().map(id).transpose()?,
@@ -163,7 +181,7 @@ pub struct ReviewEvents {
 #[utoipa::path(post,path="/api/v2/admin/moderation/actions",operation_id="reviewModeration",params(("Idempotency-Key"=String,Header)),request_body=ReviewEvents,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn action(
-    State(app): State<Services>,
+    State(moderation_store): State<storage::PgModeration>,
     User(actor): User,
     h: HeaderMap,
     Json(q): Json<ReviewEvents>,
@@ -178,7 +196,7 @@ pub async fn action(
         q.minutes,
     )?;
     Ok(Json(
-        app.moderation_store
+        moderation_store
             .moderate_action(cmd, review)
             .await?
             .to_string(),

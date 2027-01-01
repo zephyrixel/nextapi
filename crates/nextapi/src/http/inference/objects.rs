@@ -19,7 +19,8 @@ pub struct Interaction {
 }
 
 pub async fn interact(
-    State(app): State<Services>,
+    State(engine): State<crate::invoke::Inference>,
+    State(gate): State<InvocationAccess>,
     material: Credential,
     headers: HeaderMap,
     Json(i): Json<Interaction>,
@@ -33,7 +34,7 @@ pub async fn interact(
     }
     let mut a = Action::new(Kind::Interaction, i.model, body);
     a.reference = i.previous_interaction_id.as_deref().map(id).transpose()?;
-    run(app, headers, material, a.input()).await
+    run(engine, gate, headers, material, a.input()).await
 }
 
 #[derive(Deserialize)]
@@ -66,7 +67,8 @@ fn seconds(ttl: &str) -> Result<u32> {
 }
 
 pub async fn create(
-    State(app): State<Services>,
+    State(engine): State<crate::invoke::Inference>,
+    State(gate): State<InvocationAccess>,
     material: Credential,
     headers: HeaderMap,
     Json(i): Json<Create>,
@@ -97,7 +99,7 @@ pub async fn create(
     }
     let mut a = Action::new(Kind::Cache(Cache::Create), model, body);
     a.seconds = ttl;
-    run(app, headers, material, a.input()).await
+    run(engine, gate, headers, material, a.input()).await
 }
 
 #[derive(Deserialize)]
@@ -108,18 +110,18 @@ pub struct Page {
 }
 
 pub async fn list(
-    State(app): State<Services>,
+    State(gate): State<InvocationAccess>,
+    State(provider_objects): State<storage::PgProviderObjects>,
     material: Credential,
     Query(page): Query<Page>,
 ) -> Result<Json<Value>> {
-    let i = material.authenticate(&app, "discovery", 300).await?;
+    let i = material.authenticate(&gate, "discovery", 300).await?;
     let size = page.page_size.unwrap_or(50);
     if !(1..=100).contains(&size) {
         return Err(ErrorCode::InvalidInput);
     }
     let before = page.page_token.as_deref().map(id).transpose()?;
-    let rows = app
-        .provider_objects
+    let rows = provider_objects
         .objects(&i, "cache", None, before, size + 1)
         .await?;
     let mut response = json!({"cachedContents":rows.iter().take(size as usize).map(|r|json!({
@@ -133,7 +135,8 @@ pub async fn list(
 }
 
 pub async fn read(
-    State(app): State<Services>,
+    State(engine): State<crate::invoke::Inference>,
+    State(gate): State<InvocationAccess>,
     material: Credential,
     Path(name): Path<String>,
     method: axum::http::Method,
@@ -146,7 +149,7 @@ pub async fn read(
     };
     let mut a = Action::new(Kind::Cache(op), String::new(), json!({}));
     a.reference = Some(id(&name)?);
-    run(app, headers, material, a.input()).await
+    run(engine, gate, headers, material, a.input()).await
 }
 
 #[derive(Deserialize)]
@@ -161,7 +164,8 @@ pub struct Mask {
     update_mask: Option<String>,
 }
 pub async fn update(
-    State(app): State<Services>,
+    State(engine): State<crate::invoke::Inference>,
+    State(gate): State<InvocationAccess>,
     material: Credential,
     Path(name): Path<String>,
     headers: HeaderMap,
@@ -186,5 +190,5 @@ pub async fn update(
         json!({"expireTime":expiry}),
     );
     a.reference = Some(id(&name)?);
-    run(app, headers, material, a.input()).await
+    run(engine, gate, headers, material, a.input()).await
 }

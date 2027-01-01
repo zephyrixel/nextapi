@@ -37,7 +37,7 @@ impl chat::execution::Admission for Call {
 
     async fn inspect(&self, account: AccountId) -> Result<(), DeliveryError> {
         crate::moderation::inspect(
-            &self.app,
+            &self.app.inspection,
             self.plan.invocation(),
             self.plan.affinity(),
             Some(account.get()),

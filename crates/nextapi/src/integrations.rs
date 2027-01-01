@@ -79,6 +79,8 @@ pub struct ProtocolPolicy {
     #[serde(default)]
     pub required: bool,
 }
+pub(crate) type Configured = Option<std::sync::Arc<Integrations>>;
+
 pub struct Integrations {
     openai_bridge: Option<Bridge>,
     pub protocol: Option<ProtocolPolicy>,

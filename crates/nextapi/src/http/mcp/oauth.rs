@@ -4,13 +4,13 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use storage::pg::mcp::{Approval, Exchange};
 use url::Url;
 
-pub(super) async fn resource(State(app): State<Services>) -> Json<Value> {
+pub(super) async fn resource(State(site_origin): State<String>) -> Json<Value> {
     Json(
-        json!({"resource":format!("{}/api/v2/mcp",app.origin),"authorization_servers":[app.origin],"bearer_methods_supported":["header"],"scopes_supported":tools::names()}),
+        json!({"resource":format!("{}/api/v2/mcp",site_origin),"authorization_servers":[site_origin],"bearer_methods_supported":["header"],"scopes_supported":tools::names()}),
     )
 }
-pub(super) async fn server(State(app): State<Services>) -> Json<Value> {
-    let o = &app.origin;
+pub(super) async fn server(State(site_origin): State<String>) -> Json<Value> {
+    let o = &site_origin;
     Json(
         json!({"issuer":o,"authorization_endpoint":format!("{o}/mcp/authorize"),"token_endpoint":format!("{o}/api/v2/mcp/oauth/token"),
  "registration_endpoint":format!("{o}/api/v2/mcp/oauth/register"),"revocation_endpoint":format!("{o}/api/v2/mcp/oauth/revoke"),
@@ -43,7 +43,10 @@ pub(super) struct Registration {
 fn failure(code: &str) -> Response {
     (StatusCode::BAD_REQUEST, Json(json!({"error":code}))).into_response()
 }
-pub(super) async fn register(State(app): State<Services>, Json(b): Json<Registration>) -> Response {
+pub(super) async fn register(
+    State(mcp): State<storage::PgMcp>,
+    Json(b): Json<Registration>,
+) -> Response {
     let name = b.client_name.unwrap_or_else(|| "MCP client".into());
     if name.trim().is_empty()
         || name.len() > 128
@@ -60,7 +63,7 @@ pub(super) async fn register(State(app): State<Services>, Json(b): Json<Registra
         return failure("invalid_client_metadata");
     }
     let client = random_value();
-    if let Err(e) = app.mcp.register_mcp(&client, &name, &b.redirect_uris).await {
+    if let Err(e) = mcp.register_mcp(&client, &name, &b.redirect_uris).await {
         return ErrorCode::from(e).into_response();
     }
     (StatusCode::CREATED,Json(json!({"client_id":client,"client_name":name,"redirect_uris":b.redirect_uris,
@@ -79,16 +82,19 @@ pub(super) struct Consent {
     approved: Option<Vec<String>>,
     password: Option<String>,
 }
-fn audience(app: &Services, resource: Option<&str>) -> bool {
-    resource.is_none_or(|s| s == format!("{}/api/v2/mcp", app.origin))
+fn audience(site_origin: &str, resource: Option<&str>) -> bool {
+    resource.is_none_or(|s| s == format!("{}/api/v2/mcp", site_origin))
 }
 pub(super) async fn consent(
-    State(app): State<Services>,
+    State(site_origin): State<String>,
+    State(confirmation): State<super::super::control::factors::Confirmation>,
+    State(verification): State<super::super::control::factors::Verification>,
+    State(mcp): State<storage::PgMcp>,
     User(actor): User,
     h: HeaderMap,
     Json(b): Json<Consent>,
 ) -> Result<Json<Value>> {
-    let client = app.mcp.mcp_client(&b.client_id).await?;
+    let client = mcp.mcp_client(&b.client_id).await?;
     let mut url = redirect(&b.redirect_uri).ok_or(ErrorCode::InvalidInput)?;
     if b.response_type != "code"
         || !client.redirects.contains(&b.redirect_uri)
@@ -97,7 +103,7 @@ pub(super) async fn consent(
         || !URL_SAFE_NO_PAD
             .decode(&b.code_challenge)
             .is_ok_and(|v| v.len() == 32)
-        || !audience(&app, b.resource.as_deref())
+        || !audience(&site_origin, b.resource.as_deref())
         || b.state.as_ref().is_some_and(|v| v.len() > 2048)
     {
         return Err(ErrorCode::InvalidInput);
@@ -129,7 +135,7 @@ pub(super) async fn consent(
     if let Some(state) = b.state {
         url.query_pairs_mut().append_pair("state", &state);
     }
-    url.query_pairs_mut().append_pair("iss", &app.origin);
+    url.query_pairs_mut().append_pair("iss", &site_origin);
     if approved.is_empty() {
         url.query_pairs_mut().append_pair("error", "access_denied");
     } else {
@@ -148,22 +154,26 @@ pub(super) async fn consent(
             .any(|s| tools::lookup(s).is_some_and(|t| t.write || t.admin()))
         {
             use crate::http::control::factors;
-            factors::reauthenticate(&app, &actor, b.password.ok_or(ErrorCode::Forbidden)?).await?;
-            factors::sensitive(&app, actor.id, &h).await?;
-        }
-        let code = random_value();
-        app.mcp
-            .approve_mcp(
+            factors::reauthenticate(
+                &confirmation,
                 &actor,
-                Approval {
-                    client: &b.client_id,
-                    redirect: &b.redirect_uri,
-                    challenge: &b.code_challenge,
-                    code: &digest(&code),
-                    scopes: &approved,
-                },
+                b.password.ok_or(ErrorCode::Forbidden)?,
             )
             .await?;
+            factors::sensitive(&verification, actor.id, &h).await?;
+        }
+        let code = random_value();
+        mcp.approve_mcp(
+            &actor,
+            Approval {
+                client: &b.client_id,
+                redirect: &b.redirect_uri,
+                challenge: &b.code_challenge,
+                code: &digest(&code),
+                scopes: &approved,
+            },
+        )
+        .await?;
         url.query_pairs_mut().append_pair("code", &code);
     }
     Ok(Json(json!({"location":url.as_str()})))
@@ -179,8 +189,12 @@ pub(super) struct Token {
     refresh_token: Option<String>,
     scope: Option<String>,
 }
-pub(super) async fn token(State(app): State<Services>, Form(b): Form<Token>) -> Response {
-    if !audience(&app, b.resource.as_deref()) {
+pub(super) async fn token(
+    State(site_origin): State<String>,
+    State(mcp): State<storage::PgMcp>,
+    Form(b): Form<Token>,
+) -> Response {
+    if !audience(&site_origin, b.resource.as_deref()) {
         return failure("invalid_target");
     }
     if b.scope.is_some() {
@@ -218,7 +232,7 @@ pub(super) async fn token(State(app): State<Services>, Form(b): Form<Token>) -> 
     };
     let access = random_value();
     let refresh = random_value();
-    match app.mcp.exchange_mcp(&b.client_id,exchange,&digest(raw),&digest(&access),&digest(&refresh)).await{
+    match mcp.exchange_mcp(&b.client_id,exchange,&digest(raw),&digest(&access),&digest(&refresh)).await{
     Ok(scopes)=>Json(json!({"access_token":access,"token_type":"Bearer","expires_in":3600,"refresh_token":refresh,"scope":scopes.join(" ")})).into_response(),
     Err(storage::StorageError::Authentication)=>failure("invalid_grant"),
     Err(e)=>ErrorCode::from(e).into_response()
@@ -230,32 +244,35 @@ pub(super) struct Revoke {
     token: String,
 }
 pub(super) async fn revoke(
-    State(app): State<Services>,
+    State(mcp): State<storage::PgMcp>,
     Form(b): Form<Revoke>,
 ) -> Result<StatusCode> {
-    app.mcp
-        .revoke_mcp(None, b.client_id.as_deref(), Some(&digest(b.token)))
+    mcp.revoke_mcp(None, b.client_id.as_deref(), Some(&digest(b.token)))
         .await?;
     Ok(StatusCode::OK)
 }
 pub(super) async fn connections(
-    State(app): State<Services>,
+    State(mcp): State<storage::PgMcp>,
+    State(site_origin): State<String>,
     User(actor): User,
 ) -> Result<Json<Value>> {
     Ok(Json(
-        json!({"endpoint":format!("{}/api/v2/mcp",app.origin),"connections":app.mcp.connections(actor.id).await?,"scopes":tools::names().into_iter().filter(|s|actor.admin||!s.starts_with("admin_")).collect::<Vec<_>>()}),
+        json!({"endpoint":format!("{}/api/v2/mcp",site_origin),"connections":mcp.connections(actor.id).await?,"scopes":tools::names().into_iter().filter(|s|actor.admin||!s.starts_with("admin_")).collect::<Vec<_>>()}),
     ))
 }
-pub(super) async fn purge(State(app): State<Services>, User(actor): User) -> Result<Json<Value>> {
-    Ok(Json(json!({"removed":app.mcp.purge_mcp(actor.id).await?})))
+pub(super) async fn purge(
+    State(mcp): State<storage::PgMcp>,
+    User(actor): User,
+) -> Result<Json<Value>> {
+    Ok(Json(json!({"removed":mcp.purge_mcp(actor.id).await?})))
 }
 
 pub(super) async fn remove(
-    State(app): State<Services>,
+    State(mcp): State<storage::PgMcp>,
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
-    app.mcp.revoke_mcp(Some((actor.id, id)), None, None).await?;
+    mcp.revoke_mcp(Some((actor.id, id)), None, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

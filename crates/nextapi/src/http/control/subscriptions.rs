@@ -1,4 +1,3 @@
-use super::state::Subscriptions;
 use crate::http::{common::*, dto::*};
 use core_types::{GroupId, SubscriptionId, UserId};
 use serde::{Deserialize, Serialize};
@@ -9,7 +8,7 @@ use utoipa::{IntoParams, ToSchema};
  params(("Idempotency-Key"=String,Header)),request_body=SubscriptionRequest,
  responses((status=201,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn grant_subscription(
-    State(Subscriptions(subscriptions)): State<Subscriptions>,
+    State(subscriptions): State<storage::PgSubscriptions>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<SubscriptionRequest>,
@@ -60,28 +59,37 @@ pub struct Filters {
 
 #[derive(Deserialize)]
 pub struct Cursor {
-    cursor: Option<String>,
+    pub(crate) cursor: Option<String>,
 }
 
 #[utoipa::path(get,path="/api/v2/subscriptions",operation_id="listSubscriptions",
  params(("cursor"=Option<String>,Query)), responses((status=200,body=Page<Subscription>),(status="default",body=ErrorEnvelope)))]
 pub async fn list(
-    State(app): State<Services>,
+    State(entitlements): State<storage::PgEntitlements>,
     User(actor): User,
     Query(q): Query<Cursor>,
 ) -> Result<Json<Page<Subscription>>> {
-    read(&app, Some(actor.id.try_into()?), None, q.cursor).await
+    Ok(Json(
+        read(&entitlements, Some(actor.id.try_into()?), None, q.cursor).await?,
+    ))
 }
 
 #[utoipa::path(get,path="/api/v2/admin/subscriptions",operation_id="adminSubscriptions",
  params(Filters), responses((status=200,body=Page<Subscription>),(status="default",body=ErrorEnvelope)))]
 pub async fn admin(
-    State(app): State<Services>,
+    State(entitlements): State<storage::PgEntitlements>,
     Admin(_): Admin,
     Query(q): Query<Filters>,
 ) -> Result<Json<Page<Subscription>>> {
+    Ok(Json(admin_page(&entitlements, q).await?))
+}
+
+pub(crate) async fn admin_page(
+    entitlements: &storage::PgEntitlements,
+    q: Filters,
+) -> Result<Page<Subscription>> {
     read(
-        &app,
+        entitlements,
         q.user_id
             .as_deref()
             .map(id)
@@ -99,14 +107,13 @@ pub async fn admin(
     .await
 }
 
-async fn read(
-    app: &Services,
+pub(crate) async fn read(
+    entitlements: &storage::PgEntitlements,
     user: Option<UserId>,
     group: Option<GroupId>,
     cursor: Option<String>,
-) -> Result<Json<Page<Subscription>>> {
-    let windows = app
-        .entitlements
+) -> Result<Page<Subscription>> {
+    let windows = entitlements
         .subscriptions(
             user,
             group,
@@ -140,7 +147,7 @@ async fn read(
         });
     }
     let more = plans.len() > 50;
-    let mut result = page(plans.into_values().rev().take(50));
+    let mut result: Page<_> = plans.into_values().rev().take(50).collect();
     if more {
         result.next_cursor = result.items.last().map(|p| p.id.clone());
     }
@@ -158,7 +165,7 @@ pub struct StatusChange {
  params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=StatusChange,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn set(
-    State(Subscriptions(subscriptions)): State<Subscriptions>,
+    State(subscriptions): State<storage::PgSubscriptions>,
     Admin(actor): Admin,
     Path(plan): Path<i64>,
     headers: HeaderMap,

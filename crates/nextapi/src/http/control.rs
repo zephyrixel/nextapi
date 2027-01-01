@@ -26,7 +26,6 @@ pub mod proxies;
 pub mod publication;
 pub mod settings;
 pub mod signals;
-pub(super) mod state;
 pub mod stores;
 pub mod subscriptions;
 pub mod templates;
@@ -35,7 +34,6 @@ use super::{
     common::*,
     dto::{ErrorEnvelope, OperationView, Reference},
 };
-use state::OperationResults;
 use utoipa::OpenApi;
 
 #[derive(OpenApi)]
@@ -261,7 +259,7 @@ pub struct CapabilityQuery {
     )
 )]
 pub async fn get_operation(
-    State(OperationResults(results)): State<OperationResults>,
+    State(results): State<storage::PgOperationResults>,
     User(actor): User,
     Path(id): Path<String>,
     Query(q): Query<OperationQuery>,

@@ -12,6 +12,22 @@ use serde::{Deserialize, Serialize};
 use storage::pg::oauth::Flow;
 use utoipa::ToSchema;
 
+crate::substate! {
+    Providers {
+        integrations: crate::integrations::Configured,
+        oauth: storage::PgOAuth,
+    }
+}
+
+crate::substate! {
+    AccountLink {
+        oauth: storage::PgOAuth,
+        account_bindings: storage::PgAccountBindings,
+        account_egress: storage::PgAccountEgress,
+        proxy_routes: storage::ProxyRoutes,
+    }
+}
+
 #[derive(Deserialize, ToSchema)]
 #[serde(tag = "purpose", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Start {
@@ -47,13 +63,16 @@ impl From<Error> for ErrorCode {
 #[utoipa::path(get,path="/api/v2/me/identities",operation_id="linkedIdentities",
     responses((status=200,body=[String]),(status="default",body=ErrorEnvelope)))]
 pub async fn identities(
-    State(app): State<Services>,
+    State(Providers {
+        integrations,
+        oauth,
+    }): State<Providers>,
     User(actor): User,
 ) -> Result<Json<Vec<String>>> {
-    let Some(config) = app.integrations() else {
+    let Some(config) = integrations.as_ref() else {
         return Ok(Json(Vec::new()));
     };
-    let linked = app.oauth.identity_issuers(actor.id).await?;
+    let linked = oauth.identity_issuers(actor.id).await?;
     Ok(Json(
         config
             .oauth
@@ -77,13 +96,18 @@ pub struct Destination {
     params(("provider"=String,Path),Destination),request_body=Start,
     responses((status=200,body=AuthorizationLink),(status="default",body=ErrorEnvelope)))]
 pub async fn start(
-    State(app): State<Services>,
+    State(catalog_store): State<storage::PgCatalog>,
+    State(identity): State<storage::PgIdentity>,
+    State(Providers {
+        integrations,
+        oauth,
+    }): State<Providers>,
     Path(name): Path<String>,
     headers: HeaderMap,
     Query(destination): Query<Destination>,
     Json(input): Json<Start>,
 ) -> Result<Response> {
-    let config = app.integrations().ok_or(ErrorCode::NotFound)?;
+    let config = integrations.as_ref().ok_or(ErrorCode::NotFound)?;
     let provider = config.oauth.get(&name).ok_or(ErrorCode::NotFound)?;
     if provider.direct() {
         return Err(ErrorCode::Unsatisfied);
@@ -112,17 +136,16 @@ pub async fn start(
         }
         (Start::Bind, None) => {
             let session = session_digest(&headers)?;
-            app.identity.load(&session).await?;
+            identity.load(&session).await?;
             (Some(session), None)
         }
         (Start::Account { account_id }, Some(platform)) => {
             let session = session_digest(&headers)?;
-            if !app.identity.load(&session).await?.admin {
+            if !identity.load(&session).await?.admin {
                 return Err(ErrorCode::Forbidden);
             }
             let account = id(&account_id)?;
-            if !app
-                .catalog
+            if !catalog_store
                 .accounts(Some(account.try_into()?))
                 .await?
                 .iter()
@@ -141,7 +164,7 @@ pub async fn start(
     };
     let (state, browser, verifier) = (random_value(), random_value(), random_value());
     let url = provider.authorize(&state, &verifier).into();
-    app.oauth
+    oauth
         .start_flow(
             &digest(&state),
             &digest(&browser),
@@ -159,14 +182,14 @@ pub async fn start(
             },
         )
         .await?;
-    let secure = if app.origin.starts_with("https:") {
+    let secure = if config.origin.starts_with("https:") {
         "; Secure"
     } else {
         ""
     };
     let path = provider
         .callback()
-        .strip_prefix(&app.origin)
+        .strip_prefix(&config.origin)
         .ok_or(ErrorCode::Unavailable)?;
     let cookie =
         format!("flow={browser}; HttpOnly; SameSite=Lax; Path={path}; Max-Age=600{secure}");
@@ -174,15 +197,22 @@ pub async fn start(
 }
 
 pub async fn callback(
-    State(app): State<Services>,
+    State(factors): State<storage::PgFactors>,
+    State(issuer): State<super::control::identity::Issuer>,
+    State(AccountLink {
+        oauth,
+        account_bindings,
+        account_egress,
+        proxy_routes,
+    }): State<AccountLink>,
     Path(name): Path<String>,
     headers: HeaderMap,
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     Query(query): Query<Callback>,
 ) -> Result<Response> {
-    let config = app.integrations().ok_or(ErrorCode::NotFound)?;
+    let config = issuer.integrations.as_ref().ok_or(ErrorCode::NotFound)?;
     let provider = config.oauth.get(&name).ok_or(ErrorCode::NotFound)?;
-    if provider.callback().strip_prefix(&app.origin) != Some(uri.path()) {
+    if provider.callback().strip_prefix(&issuer.origin) != Some(uri.path()) {
         return Err(ErrorCode::NotFound);
     }
     let browser = cookie(&headers, "flow")?.ok_or(ErrorCode::Unauthenticated)?;
@@ -191,8 +221,7 @@ pub async fn callback(
         .and_then(|h| h.to_str().ok())
         .is_some_and(|s| s.contains("text/html"));
     let namespace = provider.namespace();
-    let mut flow = app
-        .oauth
+    let mut flow = oauth
         .take_flow(
             &digest(&query.state),
             &digest(browser),
@@ -211,7 +240,7 @@ pub async fn callback(
         {
             return Err(ErrorCode::Unauthenticated);
         }
-        let actor = app.identity.load(session).await?;
+        let actor = issuer.identity.load(session).await?;
         if flow.account_id.is_some() && !actor.admin {
             return Err(ErrorCode::Forbidden);
         }
@@ -229,9 +258,9 @@ pub async fn callback(
     let provider = if let Some(account) = flow.account_id {
         routed = config
             .routed(
-                &app.proxy_routes,
+                &proxy_routes,
                 provider,
-                &app.account_egress.egress(account.try_into()?).await?,
+                &account_egress.egress(account.try_into()?).await?,
             )
             .await?
             .0;
@@ -248,7 +277,7 @@ pub async fn callback(
             context.as_bytes(),
             serde_json::to_vec(&tokens).map_err(|_| ErrorCode::Unavailable)?,
         )?;
-        app.account_bindings
+        account_bindings
             .authorize_account(
                 &session,
                 platform,
@@ -264,7 +293,7 @@ pub async fn callback(
         let subject = external.subject;
         let display = external.display;
         if let Some(session) = flow.session_digest {
-            app.oauth
+            oauth
                 .bind_identity(
                     &session,
                     &namespace,
@@ -287,8 +316,7 @@ pub async fn callback(
             {
                 return Err(ErrorCode::Forbidden);
             }
-            let (user, revision, generation) = app
-                .oauth
+            let (user, revision, generation) = oauth
                 .external_login(
                     &namespace,
                     &subject,
@@ -299,14 +327,20 @@ pub async fn callback(
                 )
                 .await?;
             if let Some(rev) = config.publication.revision() {
-                app.members.login_consent(user, &rev).await?;
+                issuer.members.login_consent(user, &rev).await?;
             }
-            if let Some(challenge) =
-                super::control::factors::challenge(&app, user, generation, browser_return).await?
+            if let Some(challenge) = super::control::factors::challenge(
+                &factors,
+                &issuer.origin,
+                user,
+                generation,
+                browser_return,
+            )
+            .await?
             {
                 return Ok(challenge);
             }
-            identity::issue(&app, user, revision, None, Some(generation)).await?
+            identity::issue(&issuer, user, revision, None, Some(generation)).await?
         }
     };
     if browser_return {

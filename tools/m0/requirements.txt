@@ -3,5 +3,3 @@ aiosmtpd
 cryptography
 psycopg[binary]
 redis
-tree-sitter
-tree-sitter-rust

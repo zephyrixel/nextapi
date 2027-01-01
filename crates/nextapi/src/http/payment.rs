@@ -7,10 +7,11 @@ use super::{common::*, dto::ErrorCode};
 
 #[cfg(feature = "fixtures")]
 pub async fn receive(
-    State(app): State<Services>,
+    State(simulator): State<Option<std::sync::Arc<payments::simulated::Simulated>>>,
+    State(payments): State<storage::PgPayments>,
     Json(notice): Json<super::dto::SimulatedNotice>,
 ) -> Result<StatusCode> {
-    let crate::Deployment::Fixtures { rail, .. } = &app.deployment else {
+    let Some(rail) = simulator else {
         return Err(ErrorCode::NotFound);
     };
     let order = core_types::OrderId::try_from(id(&notice.order_id)?)
@@ -24,16 +25,16 @@ pub async fn receive(
     if notice.currency != "USD" || !rail.verify_notice(payment, &notice.proof) {
         return Err(ErrorCode::Forbidden);
     }
-    ConfirmPayment::capture(&app.payments, payment).await?;
+    ConfirmPayment::capture(&payments, payment).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub fn rails(app: &Services) -> Option<&[Rail]> {
-    app.integrations().map(|c| c.rails.as_ref())
+pub fn rails(integrations: &crate::integrations::Configured) -> Option<&[Rail]> {
+    integrations.as_ref().map(|c| c.rails.as_ref())
 }
 
 pub fn seal(
-    app: &Services,
+    integrations: &crate::integrations::Configured,
     id: core_types::OrderId,
     action: commerce::CheckoutAction,
 ) -> Option<Vec<u8>> {
@@ -53,7 +54,8 @@ pub fn seal(
         },
     };
     let context = format!("checkout/{}", id.get());
-    app.integrations()?
+    integrations
+        .as_ref()?
         .seal(context.as_bytes(), serde_json::to_vec(&action).ok()?)
         .ok()
 }
@@ -65,14 +67,15 @@ pub struct Callback {
 }
 
 pub async fn notify(
-    State(app): State<Services>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(payments): State<storage::PgPayments>,
     Path(callback): Path<Callback>,
     http: Method,
     RawQuery(raw): RawQuery,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
-    let config = app.integrations().ok_or(ErrorCode::NotFound)?;
+    let config = integrations.as_ref().ok_or(ErrorCode::NotFound)?;
     let method = match http {
         Method::GET => NoticeMethod::Get,
         Method::POST => NoticeMethod::Post,
@@ -88,7 +91,7 @@ pub async fn notify(
         body: body.as_ref().into(),
     };
     let reply = ConfirmPayment::notify(
-        &app.payments,
+        &payments,
         &config.rails,
         &callback.method,
         callback.revision,
@@ -108,25 +111,27 @@ use super::{dto::ErrorEnvelope, federation::AuthorizationLink};
 #[utoipa::path(post,path="/api/v2/orders/{id}/wechat",operation_id="authorizePayment",
     params(("id"=String,Path)),responses((status=200,body=AuthorizationLink),(status="default",body=ErrorEnvelope)))]
 pub async fn wechat_start(
-    State(app): State<Services>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(orders): State<storage::PgOrders>,
+    State(site_origin): State<String>,
+    State(payments): State<storage::PgPayments>,
     User(actor): User,
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    app.orders.order(actor.id, id).await?;
-    let checkout = app
-        .payments
-        .checkout(id)
-        .await?
-        .ok_or(ErrorCode::NotFound)?;
-    let rail = commerce::original(rails(&app).ok_or(ErrorCode::NotFound)?, &checkout.quote)
-        .map_err(storage::StorageError::from)?;
+    orders.order(actor.id, id).await?;
+    let checkout = payments.checkout(id).await?.ok_or(ErrorCode::NotFound)?;
+    let rail = commerce::original(
+        rails(&integrations).ok_or(ErrorCode::NotFound)?,
+        &checkout.quote,
+    )
+    .map_err(storage::StorageError::from)?;
     let state = random_value();
     let browser = random_value();
     let url = rail
         .wechat_url(&state)
         .map_err(|_| ErrorCode::Unsatisfied)?;
-    app.payments
+    payments
         .begin_wechat(
             id,
             &session_digest(&headers)?,
@@ -134,7 +139,7 @@ pub async fn wechat_start(
             &digest(&browser),
         )
         .await?;
-    let secure = if app.origin.starts_with("https:") {
+    let secure = if site_origin.starts_with("https:") {
         "; Secure"
     } else {
         ""
@@ -146,18 +151,20 @@ pub async fn wechat_start(
 }
 
 pub async fn wechat_callback(
-    State(app): State<Services>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(identity): State<storage::PgIdentity>,
+    State(orders): State<storage::PgOrders>,
+    State(payments): State<storage::PgPayments>,
     headers: HeaderMap,
     Query(query): Query<super::federation::Callback>,
 ) -> Result<Response> {
     let browser = cookie(&headers, "payment_flow")?.ok_or(ErrorCode::Unauthenticated)?;
     let current = cookie(&headers, "session")?.map(digest);
-    let (id, session) = app
-        .payments
+    let (id, session) = payments
         .take_wechat(&digest(query.state), &digest(browser), current.as_deref())
         .await?;
-    let actor = app.identity.load(&session).await?;
-    app.orders.order(actor.id, id).await?;
+    let actor = identity.load(&session).await?;
+    orders.order(actor.id, id).await?;
     let redirect = axum::response::Redirect::to(&format!("/checkout/{id}"));
     let Some(code) = query
         .code
@@ -165,20 +172,19 @@ pub async fn wechat_callback(
     else {
         return Ok(redirect.into_response());
     };
-    let checkout = app
-        .payments
-        .checkout(id)
-        .await?
-        .ok_or(ErrorCode::NotFound)?;
-    let rail = commerce::original(rails(&app).ok_or(ErrorCode::NotFound)?, &checkout.quote)
-        .map_err(storage::StorageError::from)?;
+    let checkout = payments.checkout(id).await?.ok_or(ErrorCode::NotFound)?;
+    let rail = commerce::original(
+        rails(&integrations).ok_or(ErrorCode::NotFound)?,
+        &checkout.quote,
+    )
+    .map_err(storage::StorageError::from)?;
     PlaceOrder::prepay(
-        &app.orders,
+        &orders,
         rail,
         id.try_into()?,
         &code,
         &session,
-        |id, action| seal(&app, id, action),
+        |id, action| seal(&integrations, id, action),
     )
     .await?;
     Ok(redirect.into_response())

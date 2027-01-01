@@ -1,4 +1,3 @@
-use super::state::{AffiliateRules, Candidates, Payouts, Pricing, ProfileFields, Tariffs};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope, Money},
@@ -38,19 +37,17 @@ pub struct AffiliateQuery {
 #[utoipa::path(get,path="/api/v2/me/referrals",operation_id="myReferrals",params(AffiliateQuery),
  responses((status=200,body=ReferralView),(status="default",body=ErrorEnvelope)))]
 pub async fn mine(
-    State(app): State<Services>,
+    State(affiliates): State<storage::PgAffiliates>,
     User(actor): User,
     Query(q): Query<AffiliateQuery>,
 ) -> Result<Json<ReferralView>> {
     let user: UserId = actor.id.try_into()?;
-    let summary = app
-        .affiliates
+    let summary = affiliates
         .affiliates(Some(user), None, "")
         .await?
         .pop()
         .ok_or(ErrorCode::NotFound)?;
-    let history = app
-        .affiliates
+    let history = affiliates
         .earnings(user, q.cursor.as_deref().map(id).transpose()?)
         .await?;
     Ok(Json(ReferralView { summary, history }))
@@ -59,7 +56,7 @@ pub async fn mine(
 #[utoipa::path(post,path="/api/v2/me/referrals",operation_id="transferRebate",params(("Idempotency-Key"=String,Header)),request_body=Money,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn transfer(
-    State(Payouts(payouts)): State<Payouts>,
+    State(payouts): State<storage::PgPayouts>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<Money>,
@@ -76,13 +73,13 @@ pub async fn transfer(
 #[utoipa::path(get,path="/api/v2/admin/affiliates",operation_id="affiliates",params(AffiliateQuery),
  responses((status=200,body=[Affiliate]),(status="default",body=ErrorEnvelope)))]
 pub async fn list(
-    State(app): State<Services>,
+    State(affiliates): State<storage::PgAffiliates>,
     User(actor): User,
     Query(q): Query<AffiliateQuery>,
 ) -> Result<Json<Vec<Affiliate>>> {
     actor.require("affiliates")?;
     Ok(Json(
-        app.affiliates
+        affiliates
             .affiliates(
                 None,
                 q.cursor
@@ -107,7 +104,7 @@ pub struct RuleChanges {
 #[utoipa::path(put,path="/api/v2/admin/affiliates",operation_id="setAffiliates",params(("Idempotency-Key"=String,Header)),request_body=RuleChanges,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn rules(
-    State(AffiliateRules(rules)): State<AffiliateRules>,
+    State(rules): State<storage::PgAffiliateRules>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<RuleChanges>,
@@ -133,7 +130,7 @@ pub struct Payout {
 #[utoipa::path(post,path="/api/v2/admin/affiliates/payout",operation_id="recordPayout",params(("Idempotency-Key"=String,Header)),request_body=Payout,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn payout(
-    State(Payouts(payouts)): State<Payouts>,
+    State(payouts): State<storage::PgPayouts>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<Payout>,
@@ -169,20 +166,20 @@ pub struct Profiles {
 #[utoipa::path(get,path="/api/v2/admin/profiles",operation_id="profiles",params(("users"=Option<String>,Query)),
  responses((status=200,body=Profiles),(status="default",body=ErrorEnvelope)))]
 pub async fn profiles(
-    State(app): State<Services>,
+    State(profile_fields): State<storage::PgProfileFields>,
     User(actor): User,
     Query(q): Query<ProfileQuery>,
 ) -> Result<Json<Profiles>> {
     actor.require("profiles")?;
     let values = if let Some(users) = q.users {
-        app.profile_fields
+        profile_fields
             .attributes(&users.split(',').map(id).collect::<Result<Vec<_>>>()?)
             .await?
     } else {
         vec![]
     };
     Ok(Json(Profiles {
-        fields: app.profile_fields.fields().await?,
+        fields: profile_fields.fields().await?,
         values,
     }))
 }
@@ -194,7 +191,7 @@ pub struct ProfileQuery {
 #[utoipa::path(put,path="/api/v2/admin/profiles",operation_id="saveProfiles",params(("Idempotency-Key"=String,Header)),request_body=Profiles,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn save_profiles(
-    State(ProfileFields(profiles)): State<ProfileFields>,
+    State(profiles): State<storage::PgProfileFields>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<Profiles>,
@@ -218,7 +215,7 @@ pub struct MatchQuery {
 #[utoipa::path(get,path="/api/v2/admin/candidates",operation_id="scopedCandidates",params(MatchQuery),
  responses((status=200,body=[ScopedCandidate]),(status="default",body=ErrorEnvelope)))]
 pub async fn candidates(
-    State(Candidates(candidates)): State<Candidates>,
+    State(candidates): State<storage::PgCandidates>,
     User(actor): User,
     Query(q): Query<MatchQuery>,
 ) -> Result<Json<Vec<ScopedCandidate>>> {
@@ -233,7 +230,7 @@ use storage::pg::tariffs::Tariff;
 #[utoipa::path(get,path="/api/v2/admin/groups/{id}/tariff",operation_id="getTariff",params(("id"=String,Path)),
  responses((status=200,body=Tariff),(status="default",body=ErrorEnvelope)))]
 pub async fn tariff(
-    State(Tariffs(tariffs)): State<Tariffs>,
+    State(tariffs): State<storage::PgTariffs>,
     Admin(_): Admin,
     Path(group): Path<String>,
 ) -> Result<Json<Tariff>> {
@@ -242,7 +239,7 @@ pub async fn tariff(
 #[utoipa::path(put,path="/api/v2/admin/groups/{id}/tariff",operation_id="saveTariff",params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=Tariff,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn change_tariff(
-    State(Pricing(pricing)): State<Pricing>,
+    State(pricing): State<storage::PgPricing>,
     Admin(actor): Admin,
     Path(group): Path<String>,
     h: HeaderMap,

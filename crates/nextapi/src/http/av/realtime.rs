@@ -1,6 +1,7 @@
 //! Realtime is metered in connected seconds. Neither peer can terminate the
 //! accounting task by closing the WebSocket or by repeating a final event.
 use super::*;
+use crate::http::inference::LiveCalls;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use futures_util::{SinkExt, StreamExt};
 use tokio::time::{Duration, Instant, interval, timeout};
@@ -22,25 +23,32 @@ pub(super) struct Session {
 }
 
 pub(super) async fn connect(
-    State(app): State<Services>,
+    State(LiveCalls {
+        engine,
+        gate,
+        tasks,
+        shutdown,
+    }): State<LiveCalls>,
+    State(launch): State<MediaLaunch>,
     headers: HeaderMap,
     auth: Credential,
     ws: WebSocketUpgrade,
     Query(options): Query<Session>,
 ) -> Result<Response> {
-    let i = auth.authenticate(&app, "realtime", 10).await?;
-    if uses_grok(&app, &i).await? {
+    let i = auth.authenticate(&gate, "realtime", 10).await?;
+    if uses_grok(&launch.catalog, &i).await? {
         if options.seconds.is_some() {
             return Err(ErrorCode::InvalidInput);
         }
-        return crate::http::inference::grok::voice(app, auth, i, options.model, ws).await;
+        return crate::http::inference::grok::voice(engine, tasks, auth, i, options.model, ws)
+            .await;
     }
     let seconds = options.seconds.unwrap_or(300);
     if !(1..=1800).contains(&seconds) {
         return Err(ErrorCode::InvalidInput);
     }
     let cmd = invocation_command(&i, &headers, "realtime", None, &(i.grant.get(), &options))?;
-    let task = app.tasks.token();
+    let task = tasks.token();
     Ok(ws
         .max_message_size(LIMIT)
         .max_frame_size(LIMIT)
@@ -57,7 +65,7 @@ pub(super) async fn connect(
             let Ok(Intent {
                 dispatch: Some((job, client)),
                 ..
-            }) = begin(&app, &i, cmd, req).await
+            }) = begin(&launch, &i, cmd, req).await
             else {
                 return;
             };
@@ -65,23 +73,27 @@ pub(super) async fn connect(
             let mut remote = match upstream(&client, &job.upstream).await {
                 Ok(stream) => stream,
                 Err(err) => {
-                    let _ = failed(&app, job.id, err).await;
+                    let _ = failed(&launch.media_jobs, job.id, err).await;
                     return;
                 }
             };
             let start = Instant::now();
             let limit = Duration::from_secs(u64::from(seconds));
-            let _ = timeout(limit, relay(&app, &i, &mut socket, &mut remote)).await;
+            let _ = timeout(
+                limit,
+                relay(&launch.media_jobs, &shutdown, &i, &mut socket, &mut remote),
+            )
+            .await;
             drop(remote);
             let nanos = start.elapsed().min(limit).as_nanos() as u64;
             let Some(elapsed) = job.meter.duration(nanos, 1_000_000_000) else {
-                let _ = app
+                let _ = launch
                     .media_jobs
                     .finish_media(claim, ResultData::Unknown)
                     .await;
                 return;
             };
-            if app
+            if launch
                 .media_jobs
                 .finish_media(claim, ResultData::Session(elapsed.max(1)))
                 .await
@@ -147,12 +159,18 @@ fn input(raw: &str) -> Option<Value> {
         _ => return None,
     })
 }
-async fn relay(app: &Services, i: &Invocation, local: &mut WebSocket, remote: &mut Remote) {
+async fn relay(
+    jobs: &storage::PgMediaJobs,
+    shutdown: &tokio_util::sync::CancellationToken,
+    i: &Invocation,
+    local: &mut WebSocket,
+    remote: &mut Remote,
+) {
     let mut check = interval(Duration::from_secs(15));
     loop {
         tokio::select! {
-            _=app.shutdown.cancelled()=>break,
-            _=check.tick()=>if app.media_jobs.media_job(i.id.get()).await.is_err(){break},
+            _=shutdown.cancelled()=>break,
+            _=check.tick()=>if jobs.media_job(i.id.get()).await.is_err(){break},
             msg=local.recv()=>match msg{
                 Some(Ok(Message::Text(raw)))=>{
                     let Some(event)=input(raw.as_str()) else{break};

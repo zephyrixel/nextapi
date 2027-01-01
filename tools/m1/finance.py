@@ -88,6 +88,10 @@ async def scoped_checks(admin, clerk, login, owner, account, db):
 
 async def refunds(admin, member, db, owner):
     order, = db.execute("select id from orders where owner_id=%s", (owner,)).fetchone()
+    detail = await member.api(f"orders/{order}")
+    listed, = (await admin.api("admin/orders"))["items"]
+    assert listed["id"] == detail["id"] == str(order)
+    assert listed["status"] == detail["status"] == "paid"
 
     async def request(minor,status=201):
         refund=await member.api(f"orders/{order}/refund-requests",

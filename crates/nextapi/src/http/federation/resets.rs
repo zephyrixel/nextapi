@@ -10,6 +10,14 @@ use serde::{Deserialize, Serialize};
 use storage::pg::resets::ResetAuthorization;
 use utoipa::ToSchema;
 
+crate::substate! {
+    Offers {
+        account_egress: storage::PgAccountEgress,
+        integrations: crate::integrations::Configured,
+        proxy_routes: storage::ProxyRoutes,
+        resets: storage::PgResets,
+    }
+}
 #[derive(Serialize, ToSchema)]
 pub struct ResetOffer {
     remaining: u32,
@@ -36,9 +44,9 @@ struct Offer {
 }
 
 impl Offer {
-    async fn fetch(app: &Services, id: i64) -> Result<Self> {
-        let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
-        let authorization = app.resets.reset_authorization(id).await?;
+    async fn fetch(offers: &Offers, id: i64) -> Result<Self> {
+        let config = offers.integrations.as_ref().ok_or(ErrorCode::Unsatisfied)?;
+        let authorization = offers.resets.reset_authorization(id).await?;
         let auth = &authorization.auth;
         let source = config
             .oauth
@@ -47,9 +55,10 @@ impl Offer {
         let tokens = config.tokens(id, source, auth.sealed.clone())?;
         let (provider, _) = config
             .routed(
-                &app.proxy_routes,
+                &offers.proxy_routes,
                 source,
-                &app.account_egress
+                &offers
+                    .account_egress
                     .egress(id.try_into().map_err(|_| ErrorCode::NotFound)?)
                     .await?,
             )
@@ -74,11 +83,11 @@ impl Offer {
 #[utoipa::path(get,path="/api/v2/admin/accounts/{id}/reset-credit",operation_id="getResetCredit",
 params(("id"=String,Path)),responses((status=200,body=ResetOffer),(status="default",body=ErrorEnvelope)))]
 pub async fn get(
-    State(app): State<Services>,
+    State(offers): State<Offers>,
     Admin(_): Admin,
     Path(id): Path<i64>,
 ) -> Result<Json<ResetOffer>> {
-    let offer = Offer::fetch(&app, id).await?;
+    let offer = Offer::fetch(&offers, id).await?;
     Ok(Json(ResetOffer {
         ticket: offer.ticket(),
         remaining: offer.credit.map_or(0, |c| c.remaining),
@@ -89,7 +98,8 @@ pub async fn get(
 params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=ResetConfirmation,
 responses((status=200,body=ResetResult),(status="default",body=ErrorEnvelope)))]
 pub async fn redeem(
-    State(app): State<Services>,
+    State(offers): State<Offers>,
+    State(operation_results): State<storage::PgOperationResults>,
     Admin(actor): Admin,
     Path(account): Path<i64>,
     headers: HeaderMap,
@@ -99,17 +109,17 @@ pub async fn redeem(
         return Err(ErrorCode::InvalidInput);
     }
     let cmd = command(&actor, &headers, "redeem_reset", None, &(account, &body))?;
-    if let Some(id) = app.operation_results.replay_admin(&cmd).await? {
+    if let Some(id) = operation_results.replay_admin(&cmd).await? {
         return Ok(Json(ResetResult {
-            outcome: app.resets.reset_outcome(id).await?,
+            outcome: offers.resets.reset_outcome(id).await?,
         }));
     }
-    let offer = Offer::fetch(&app, account).await?;
+    let offer = Offer::fetch(&offers, account).await?;
     if offer.ticket().as_ref() != Some(&body.ticket) {
         return Err(ErrorCode::Conflict);
     }
     let credit = offer.credit.ok_or(ErrorCode::Conflict)?;
-    let (id, fresh) = app
+    let (id, fresh) = offers
         .resets
         .claim_reset(cmd, &offer.authorization.auth, &body.ticket)
         .await?;
@@ -119,9 +129,9 @@ pub async fn redeem(
             .redeem(&offer.tokens, credit, &body.ticket)
             .await
             .unwrap_or("review");
-        app.resets.finish_reset(id, outcome).await?;
+        offers.resets.finish_reset(id, outcome).await?;
     }
     Ok(Json(ResetResult {
-        outcome: app.resets.reset_outcome(id).await?,
+        outcome: offers.resets.reset_outcome(id).await?,
     }))
 }

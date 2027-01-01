@@ -1,6 +1,28 @@
 //! Raw inputs live only in this bounded check. No prompt, detector response
 //! or keyword is included in a persisted event or client-facing error.
-use crate::{Services, http::dto::ErrorCode};
+use crate::http::dto::ErrorCode;
+
+crate::substate! {
+    Detectors {
+        integrations: crate::integrations::Configured,
+        moderation_store: storage::PgModeration,
+        moderation: crate::composition::DetectorLimit,
+    }
+}
+
+crate::substate! {
+    Inspection {
+        detectors: Detectors,
+        tasks: tokio_util::task::TaskTracker,
+    }
+}
+
+crate::substate! {
+    DetectorProbe {
+        detectors: Detectors,
+        waiting: std::sync::Arc<storage::RedisWaitRoom>,
+    }
+}
 type Result<T, E = ErrorCode> = std::result::Result<T, E>;
 use gateway::chat::Invocation;
 use gateway::moderation::{
@@ -133,20 +155,28 @@ impl Detector {
     }
 }
 
-pub fn detector<'a>(app: &'a Services, name: &str) -> Result<&'a Detector> {
-    app.integrations()
+pub fn detector<'a>(
+    integrations: &'a crate::integrations::Configured,
+    name: &str,
+) -> Result<&'a Detector> {
+    integrations
+        .as_ref()
         .and_then(|c| c.detectors.get(name))
         .ok_or(ErrorCode::Unsatisfied)
 }
 pub fn word_context(group: i64) -> String {
     format!("moderation/{group}")
 }
-pub fn words(app: &Services, group: i64, bytes: &mut Option<Vec<u8>>) -> Result<Vec<String>> {
+pub fn words(
+    integrations: &crate::integrations::Configured,
+    group: i64,
+    bytes: &mut Option<Vec<u8>>,
+) -> Result<Vec<String>> {
     let Some(bytes) = bytes else {
         return Ok(vec![]);
     };
-    let plain = app
-        .integrations()
+    let plain = integrations
+        .as_ref()
         .ok_or(ErrorCode::Unavailable)?
         .open(word_context(group).as_bytes(), bytes)
         .map_err(|_| ErrorCode::Unavailable)?;
@@ -159,8 +189,8 @@ struct Scan {
     revision: i64,
 }
 impl Scan {
-    async fn record(&self, app: &Services, event: Event) -> Result<()> {
-        app.moderation_store
+    async fn record(&self, moderation_store: &storage::PgModeration, event: Event) -> Result<()> {
+        moderation_store
             .record_decision(
                 &self.invocation,
                 self.revision,
@@ -173,12 +203,11 @@ impl Scan {
 }
 
 pub async fn provider_refusal(
-    app: &Services,
+    moderation_store: &storage::PgModeration,
     i: &Invocation,
     session: Option<&[u8]>,
 ) -> Result<()> {
-    if let Some(g) = app
-        .moderation_store
+    if let Some(g) = moderation_store
         .guard(i.group.get(), i.user.get(), session)
         .await?
         && let Some(event) = g.policy.policy()?.refusal(Subject {
@@ -197,19 +226,20 @@ pub async fn provider_refusal(
                 .parse()
                 .map_err(|_| ErrorCode::InvalidInput)?,
         };
-        subject.record(app, event).await?;
+        subject.record(moderation_store, event).await?;
     }
     Ok(())
 }
 
 pub async fn inspect(
-    app: &Services,
+    inspection: &Inspection,
     i: &Invocation,
     session: Option<&[u8]>,
     account: Option<i64>,
     material: Material<'_>,
 ) -> Result<()> {
-    let Some(mut guard) = app
+    let Some(mut guard) = inspection
+        .detectors
         .moderation_store
         .guard(i.group.get(), i.user.get(), session)
         .await?
@@ -239,12 +269,25 @@ pub async fn inspect(
             .parse()
             .map_err(|_| ErrorCode::InvalidInput)?,
     };
-    let Ok(permit) = app.moderation.clone().try_acquire_owned() else {
-        return subject.finish(app, policy.overload()).await;
+    let Ok(permit) = inspection
+        .detectors
+        .moderation
+        .0
+        .clone()
+        .try_acquire_owned()
+    else {
+        return subject
+            .finish(&inspection.detectors.moderation_store, policy.overload())
+            .await;
     };
     let (text, image) = material.extract(guard.policy.recent_turns as usize);
-    let words = words(app, i.group.get(), &mut guard.sealed)?;
-    let service = app.clone();
+    let words = words(
+        &inspection.detectors.integrations,
+        i.group.get(),
+        &mut guard.sealed,
+    )?;
+    let integrations = inspection.detectors.integrations.clone();
+    let store = inspection.detectors.moderation_store.clone();
     let task = async move {
         let _permit = permit;
         let detector_name = guard.policy.detector.as_deref();
@@ -254,10 +297,11 @@ pub async fn inspect(
             image: image.as_deref(),
             words: &words,
         };
-        let context = &service;
+
+        let config = &integrations;
         let assessment = policy
             .inspect(input, detector_name.is_some(), |sample| async move {
-                let target = detector(context, detector_name.ok_or(Unavailable::Unsupported)?)
+                let target = detector(config, detector_name.ok_or(Unavailable::Unsupported)?)
                     .map_err(|_| Unavailable::Unsupported)?;
                 let (text, image) = match sample {
                     Sample::Text(text) => (text, None),
@@ -272,10 +316,10 @@ pub async fn inspect(
                     })
             })
             .await;
-        subject.finish(&service, assessment).await
+        subject.finish(&store, assessment).await
     };
     if background {
-        app.tasks.spawn(async move {
+        inspection.tasks.spawn(async move {
             let _ = task.await;
         });
         Ok(())
@@ -285,9 +329,13 @@ pub async fn inspect(
 }
 
 impl Scan {
-    async fn finish(&self, app: &Services, result: Assessment) -> Result<()> {
+    async fn finish(
+        &self,
+        moderation_store: &storage::PgModeration,
+        result: Assessment,
+    ) -> Result<()> {
         for event in result.events {
-            self.record(app, event).await?;
+            self.record(moderation_store, event).await?;
         }
         use ModerationDecision::*;
         match result.decision {
@@ -303,19 +351,24 @@ impl Scan {
 pub fn queue() -> Arc<Semaphore> {
     Arc::new(Semaphore::new(16))
 }
-pub async fn check(app: &Services, actor: i64, name: &str, model: &str) -> Result<i32> {
-    app.waiting
+pub async fn check(probe: &DetectorProbe, actor: i64, name: &str, model: &str) -> Result<i32> {
+    probe
+        .waiting
         .throttle_subject("moderation_test", actor, 5)
         .await?;
-    let _permit = app
+    let _permit = probe
+        .detectors
         .moderation
+        .0
         .try_acquire()
         .map_err(|_| ErrorCode::Capacity)?;
-    let target = detector(app, name)?;
+    let target = detector(&probe.detectors.integrations, name)?;
     let result = target
         .detect(model, "Service availability check", None)
         .await;
-    app.moderation_store
+    probe
+        .detectors
+        .moderation_store
         .checked_detector(actor, name, result.is_ok())
         .await?;
     result
@@ -332,22 +385,27 @@ impl From<InvalidPolicy> for ErrorCode {
 }
 
 pub async fn publish(
-    app: &Services,
+    probe: &DetectorProbe,
+    operation_results: &storage::PgOperationResults,
     actor: &access::identity::Actor,
     cmd: Command,
     mut p: ModerationPolicy,
     replace: Option<Vec<String>>,
     remove: Option<u32>,
 ) -> Result<i64> {
-    if let Some(result) = app.operation_results.replay_admin(&cmd).await? {
+    if let Some(result) = operation_results.replay_admin(&cmd).await? {
         return Ok(result);
     }
     let policy = p.policy()?;
     let group = policy.group.get();
-    let mut current = app.moderation_store.guard(group, actor.id, None).await?;
+    let mut current = probe
+        .detectors
+        .moderation_store
+        .guard(group, actor.id, None)
+        .await?;
     let before = if remove.is_some() {
         words(
-            app,
+            &probe.detectors.integrations,
             group,
             &mut current.as_mut().ok_or(ErrorCode::NotFound)?.sealed,
         )?
@@ -365,11 +423,11 @@ pub async fn publish(
         _ => return Err(ErrorCode::InvalidInput),
     };
     let images = target
-        .map(|(name, _)| detector(app, name).map(Detector::images))
+        .map(|(name, _)| detector(&probe.detectors.integrations, name).map(Detector::images))
         .transpose()?;
     policy.validate(p.keyword_count as usize, images)?;
     if let Some((name, model)) = target {
-        check(app, actor.id, name, model).await?;
+        check(probe, actor.id, name, model).await?;
     }
     let data = match edit {
         None => None,
@@ -377,25 +435,34 @@ pub async fn publish(
         Some(list) => {
             let plain = serde_json::to_vec(&list).map_err(|_| ErrorCode::InvalidInput)?;
             Some(
-                app.integrations()
+                probe
+                    .detectors
+                    .integrations
+                    .as_ref()
                     .ok_or(ErrorCode::Unavailable)?
                     .seal(word_context(group).as_bytes(), plain)?,
             )
         }
     };
-    Ok(app
+    Ok(probe
+        .detectors
         .moderation_store
         .publish_guard(cmd, group, p, policy.excluded, data)
         .await?)
 }
 
-pub async fn preview(app: &Services, actor: i64, group: i64, sample: &str) -> Result<Vec<u32>> {
-    let mut g = app
-        .moderation_store
+pub async fn preview(
+    moderation_store: &storage::PgModeration,
+    integrations: &crate::integrations::Configured,
+    actor: i64,
+    group: i64,
+    sample: &str,
+) -> Result<Vec<u32>> {
+    let mut g = moderation_store
         .guard(group, actor, None)
         .await?
         .ok_or(ErrorCode::NotFound)?;
-    let list = words(app, group, &mut g.sealed)?;
+    let list = words(integrations, group, &mut g.sealed)?;
     Ok(gateway::moderation::matches(sample, &list).collect())
 }
 

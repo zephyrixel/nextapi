@@ -15,7 +15,8 @@ pub struct QueryBody {
 }
 
 pub async fn search(
-    State(app): State<Services>,
+    State(engine): State<crate::invoke::Inference>,
+    State(gate): State<InvocationAccess>,
     headers: HeaderMap,
     material: Credential,
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
@@ -41,11 +42,12 @@ pub async fn search(
     );
     a.limit = limit;
     a.proxy = q.connector;
-    run(app, headers, material, a.input()).await
+    run(engine, gate, headers, material, a.input()).await
 }
 
 pub async fn alpha(
-    State(app): State<Services>,
+    State(engine): State<crate::invoke::Inference>,
+    State(gate): State<InvocationAccess>,
     headers: HeaderMap,
     material: Credential,
     Json(body): Json<Value>,
@@ -76,7 +78,8 @@ pub async fn alpha(
         return Err(ErrorCode::InvalidInput);
     }
     run(
-        app,
+        engine,
+        gate,
         headers,
         material,
         Action::new(Kind::Search(Search::Alpha), model, body).input(),
@@ -126,28 +129,28 @@ impl Native {
 }
 
 pub async fn connector(
-    State(app): State<Services>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(search): State<storage::PgSearch>,
+    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
     Admin(actor): Admin,
     Path((provider, group)): Path<(String, i64)>,
     method: axum::http::Method,
     headers: HeaderMap,
 ) -> Result<Json<Value>> {
-    let config = app.integrations().ok_or(ErrorCode::NotFound)?;
+    let config = integrations.as_ref().ok_or(ErrorCode::NotFound)?;
     let client = config.oauth.get(&provider).ok_or(ErrorCode::NotFound)?;
     let quota = client.search_quota(group).ok_or(ErrorCode::Forbidden)?;
     if method == axum::http::Method::POST {
-        app.waiting
-            .throttle_subject("discovery", actor.id, 10)
-            .await?;
+        waiting.throttle_subject("discovery", actor.id, 10).await?;
         client
             .test_search()
             .await
             .map_err(|_| ErrorCode::Upstream)?;
     } else if method == axum::http::Method::DELETE {
         let cmd = command(&actor, &headers, "reset_search", Some(group), &provider)?;
-        app.search.reset_search(cmd, &provider, group).await?;
+        search.reset_search(cmd, &provider, group).await?;
     }
-    let used = app.search.search_used(&provider, group).await?;
+    let used = search.search_used(&provider, group).await?;
     Ok(Json(
         json!({"provider":provider,"group_id":group.to_string(),"quota":quota,"used":used}),
     ))

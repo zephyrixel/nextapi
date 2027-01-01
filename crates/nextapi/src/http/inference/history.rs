@@ -14,7 +14,8 @@ pub struct Compact {
 }
 
 pub async fn compact(
-    State(app): State<Services>,
+    State(engine): State<crate::invoke::Inference>,
+    State(gate): State<InvocationAccess>,
     headers: HeaderMap,
     material: Credential,
     Json(body): Json<Compact>,
@@ -30,7 +31,8 @@ pub async fn compact(
     chat.native.compact = true;
     chat.native.retain = true;
     run(
-        app,
+        engine,
+        gate,
         headers,
         material,
         Input::Conversation(chat, Format::Responses),

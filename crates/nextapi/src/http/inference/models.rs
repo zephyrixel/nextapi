@@ -3,34 +3,43 @@ use crate::routing;
 use axum::extract::OriginalUri;
 use serde_json::{Value, json};
 
+crate::substate! {
+    Discovery {
+        access: InvocationAccess,
+        catalog: storage::PgCatalog,
+        model_routes: crate::routing::ModelRoutes,
+    }
+}
 pub async fn list(
-    State(app): State<Services>,
+    State(models): State<Discovery>,
     material: Credential,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
 ) -> Result<Response> {
-    discovery(app, material, headers, uri.path(), None).await
+    discovery(models, material, headers, uri.path(), None).await
 }
 
 pub async fn get(
-    State(app): State<Services>,
+    State(models): State<Discovery>,
     material: Credential,
     headers: HeaderMap,
     Path(name): Path<String>,
     OriginalUri(uri): OriginalUri,
 ) -> Result<Response> {
-    discovery(app, material, headers, uri.path(), Some(name)).await
+    discovery(models, material, headers, uri.path(), Some(name)).await
 }
 
 async fn discovery(
-    app: Services,
+    models: Discovery,
     material: Credential,
     headers: HeaderMap,
     path: &str,
     name: Option<String>,
 ) -> Result<Response> {
-    let invocation = material.authenticate(&app, "discovery", 300).await?;
-    let models = app
+    let invocation = material
+        .authenticate(&models.access, "discovery", 300)
+        .await?;
+    let rows = models
         .catalog
         .models(
             invocation.user.get(),
@@ -58,7 +67,7 @@ async fn discovery(
         &["chat", "responses", "messages", "embeddings", "systemone"]
     };
     let mut data = Vec::new();
-    for row in models {
+    for row in rows {
         if !row.billable
             || name
                 .as_ref()
@@ -70,7 +79,8 @@ async fn discovery(
             .iter()
             .copied()
             .filter(|operation| {
-                app.model_routes
+                models
+                    .model_routes
                     .discover(&row, operation, material.dedicated)
                     .is_some()
             })
@@ -80,7 +90,7 @@ async fn discovery(
                 supported.push("countTokens");
             }
             if codex
-                && matches!(app.model_routes.discover(&row,"responses", material.dedicated),
+                && matches!(models.model_routes.discover(&row,"responses", material.dedicated),
                 Some(routing::Route::Remote{model,..}) if model.pinned)
             {
                 pinned.push(row.model.clone());
@@ -136,7 +146,8 @@ async fn discovery(
 
 /// An explicit local estimate never falls back silently from an upstream failure.
 pub async fn count(
-    State(app): State<Services>,
+    State(engine): State<crate::invoke::Inference>,
+    State(gate): State<InvocationAccess>,
     material: Credential,
     headers: HeaderMap,
     Json(request): Json<wire::chat::CountRequest>,
@@ -148,7 +159,8 @@ pub async fn count(
         Some(_) => return Err(ErrorCode::InvalidInput),
     };
     let count = count_input(
-        app,
+        engine,
+        gate,
         material,
         Input::Conversation(chat, Format::Messages),
         local,
@@ -161,13 +173,15 @@ pub async fn count(
 }
 
 pub async fn response_tokens(
-    State(app): State<Services>,
+    State(engine): State<crate::invoke::Inference>,
+    State(gate): State<InvocationAccess>,
     material: Credential,
     Json(request): Json<ResponsesRequest>,
 ) -> Result<Json<Value>> {
     let chat = request.into_chat().ok_or(ErrorCode::InvalidInput)?;
     let count = count_input(
-        app,
+        engine,
+        gate,
         material,
         Input::Conversation(chat, Format::Responses),
         false,
@@ -179,16 +193,18 @@ pub async fn response_tokens(
 }
 
 pub async fn embed(
-    State(app): State<Services>,
+    State(engine): State<crate::invoke::Inference>,
+    State(gate): State<InvocationAccess>,
     material: Credential,
     headers: HeaderMap,
     Json(request): Json<wire::native::Embeddings>,
 ) -> Result<Response> {
-    run(app, headers, material, Input::Embeddings(request)).await
+    run(engine, gate, headers, material, Input::Embeddings(request)).await
 }
 
 pub async fn generate(
-    State(app): State<Services>,
+    State(engine): State<crate::invoke::Inference>,
+    State(gate): State<InvocationAccess>,
     material: Credential,
     headers: HeaderMap,
     Path(path): Path<String>,
@@ -210,14 +226,15 @@ pub async fn generate(
         stream,
     };
     if action == "countTokens" {
-        let count = count_input(app, material, input, false).await?;
+        let count = count_input(engine, gate, material, input, false).await?;
         return Ok(Json(json!({"totalTokens":count})).into_response());
     }
-    run(app, headers, material, input).await
+    run(engine, gate, headers, material, input).await
 }
 
 async fn count_input(
-    app: Services,
+    engine: crate::invoke::Inference,
+    gate: InvocationAccess,
     material: Credential,
     input: Input,
     local: bool,
@@ -239,9 +256,9 @@ async fn count_input(
     {
         return Err(ErrorCode::InvalidInput);
     }
-    let invocation = material.authenticate(&app, "count", 60).await?;
+    let invocation = material.authenticate(&gate, "count", 60).await?;
     material
-        .request(&app, input)
+        .request(&engine, input)
         .count(material.command(invocation), local)
         .await
 }

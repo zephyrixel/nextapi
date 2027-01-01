@@ -1,5 +1,4 @@
 //! Authorization leases, manual probes and scheduled refreshes.
-use crate::http::control::state::{AccountBindings, AccountReports, Catalog};
 use crate::{
     http::{
         common::*,
@@ -7,12 +6,10 @@ use crate::{
     },
     integrations::Integrations,
 };
-use axum::extract::FromRef;
 use chrono::{Duration, Utc};
 use core_types::AccountId;
 use providers::oauth::Error;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use storage::pg::oauth::Authorization;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use utoipa::ToSchema;
@@ -40,7 +37,7 @@ pub struct ModelPause {
 #[utoipa::path(get,path="/api/v2/admin/accounts/{id}/authorization",operation_id="authorizationStatus",
     params(("id"=String,Path)),responses((status=200,body=AuthorizationStatus),(status="default",body=ErrorEnvelope)))]
 pub async fn status(
-    State(AccountReports(reports)): State<AccountReports>,
+    State(reports): State<storage::PgAccountReports>,
     Admin(_): Admin,
     Path(id): Path<i64>,
 ) -> Result<Json<AuthorizationStatus>> {
@@ -64,39 +61,20 @@ pub async fn status(
     }))
 }
 
-#[derive(Clone)]
-pub struct Outbound {
-    config: Option<Arc<Integrations>>,
-    egress: storage::PgAccountEgress,
-    routes: storage::ProxyRoutes,
-}
-
-impl FromRef<Services> for Outbound {
-    fn from_ref(app: &Services) -> Self {
-        Self {
-            config: app.integrations().cloned(),
-            egress: app.account_egress.clone(),
-            routes: app.proxy_routes.clone(),
-        }
+crate::substate! {
+    Outbound {
+        config: crate::integrations::Configured,
+        egress: storage::PgAccountEgress,
+        routes: storage::ProxyRoutes,
     }
 }
 
-#[derive(Clone)]
-pub struct Checks {
-    outbound: Outbound,
-    checks: storage::PgAccountChecks,
-    shutdown: CancellationToken,
-    tasks: TaskTracker,
-}
-
-impl FromRef<Services> for Checks {
-    fn from_ref(app: &Services) -> Self {
-        Self {
-            outbound: Outbound::from_ref(app),
-            checks: app.account_checks.clone(),
-            shutdown: app.shutdown.clone(),
-            tasks: app.tasks.clone(),
-        }
+crate::substate! {
+    Checks {
+        outbound: Outbound,
+        checks: storage::PgAccountChecks,
+        shutdown: CancellationToken,
+        tasks: TaskTracker,
     }
 }
 
@@ -179,7 +157,7 @@ pub async fn refresh_batch(
 #[utoipa::path(delete,path="/api/v2/admin/accounts/{id}/authorization",operation_id="disconnectAccount",
     params(("id"=String,Path)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn disconnect(
-    State(AccountBindings(bindings)): State<AccountBindings>,
+    State(bindings): State<storage::PgAccountBindings>,
     Admin(actor): Admin,
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
@@ -366,8 +344,8 @@ pub struct Binding {
 /// The same account, session, revision and egress fences as an OAuth callback.
 /// Validate the new material before replacing a functioning authorization.
 pub async fn bind_direct(
-    State(AccountBindings(bindings)): State<AccountBindings>,
-    State(Catalog(catalog)): State<Catalog>,
+    State(bindings): State<storage::PgAccountBindings>,
+    State(catalog): State<storage::PgCatalog>,
     State(outbound): State<Outbound>,
     Admin(_): Admin,
     Path(id): Path<i64>,

@@ -1,6 +1,7 @@
 //! Exercise the real runtime with an in-process supplier and no HTTP listener.
 use super::*;
 use crate::Deployment;
+use axum::extract::FromRef;
 use sqlx::PgPool;
 use std::net::Ipv4Addr;
 use storage::{PgStorage, RedisWaitRoom};
@@ -38,12 +39,14 @@ async fn invoke_without_http() -> Result<(), Box<dyn std::error::Error>> {
         .bind(material.as_slice()).execute(&db).await?;
     let deployment = Deployment::Fixtures {
         models: providers::simulated::SimulatedConnector::local((Ipv4Addr::LOCALHOST, 0).into())?,
-        rail: Box::new(payments::simulated::Simulated::new(&material)),
+        rail: std::sync::Arc::new(payments::simulated::Simulated::new(&material)),
     };
-    let app = crate::cli::application(storage, waiting, deployment, String::new());
+    let (services, _) =
+        crate::composition::application(storage, waiting, deployment, String::new());
+    let admission = storage::PgAdmission::from_ref(&services);
+    let inference = Inference::from_ref(&services);
     for interrupt in [false, true] {
-        let invocation = app
-            .admission
+        let invocation = admission
             .authenticate(&material, Ipv4Addr::LOCALHOST.into(), false)
             .await?;
         let mut command = Invoke {
@@ -56,11 +59,7 @@ async fn invoke_without_http() -> Result<(), Box<dyn std::error::Error>> {
             r#"{"model":"chat","messages":[{"role":"user","content":"test"}]}"#,
         )?;
         chat.stream = interrupt;
-        let request = Request {
-            app: &app,
-            input: Input::Conversation(chat, Format::Chat),
-            intent: Intent::default(),
-        };
+        let request = inference.request(Input::Conversation(chat, Format::Chat), Intent::default());
         assert!(
             command
                 .fallback(&request, async { panic!("declared model") })

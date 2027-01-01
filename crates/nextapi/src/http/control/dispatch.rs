@@ -1,4 +1,3 @@
-use super::state::{Models, Pricing, Routing, RoutingAdmin};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
@@ -32,7 +31,7 @@ pub struct DispatchView {
 #[utoipa::path(get,path="/api/v2/admin/groups/{id}/dispatch",operation_id="getDispatch",params(("id"=String,Path)),
  responses((status=200,body=DispatchView),(status="default",body=ErrorEnvelope)))]
 pub async fn get(
-    State(Routing(routing)): State<Routing>,
+    State(routing): State<storage::PgRouting>,
     Admin(_): Admin,
     Path(group): Path<i64>,
 ) -> Result<Json<DispatchView>> {
@@ -62,8 +61,8 @@ pub async fn get(
 #[utoipa::path(put,path="/api/v2/admin/groups/{id}/dispatch",operation_id="setDispatch",params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=DispatchView,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn set(
-    State(RoutingAdmin(routing)): State<RoutingAdmin>,
-    State(Models(model_routes)): State<Models>,
+    State(routing): State<storage::PgRoutingAdmin>,
+    State(model_routes): State<crate::routing::ModelRoutes>,
     Admin(actor): Admin,
     Path(group): Path<i64>,
     headers: HeaderMap,
@@ -144,7 +143,7 @@ pub struct MemberFactors {
 #[utoipa::path(put,path="/api/v2/admin/groups/{id}/factors",operation_id="setMemberFactors",params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=MemberFactors,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn factors(
-    State(Pricing(pricing)): State<Pricing>,
+    State(pricing): State<storage::PgPricing>,
     Admin(actor): Admin,
     Path(group): Path<i64>,
     headers: HeaderMap,
@@ -168,6 +167,9 @@ pub async fn factors(
 
 #[utoipa::path(post,path="/api/v2/admin/candidates/rebuild",operation_id="rebuildCandidates",
  responses((status=200,content_type="application/json",body=i64),(status="default",body=ErrorEnvelope)))]
-pub async fn rebuild(State(app): State<Services>, Admin(_): Admin) -> Result<Json<i64>> {
-    Ok(Json(app.dispatch.refresh_candidates(true).await?))
+pub async fn rebuild(
+    State(dispatch): State<storage::PgDispatch>,
+    Admin(_): Admin,
+) -> Result<Json<i64>> {
+    Ok(Json(dispatch.refresh_candidates(true).await?))
 }

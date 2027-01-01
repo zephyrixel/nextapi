@@ -1,10 +1,17 @@
 use super::ListQuery;
-use super::state::Delegations;
 use crate::http::common::*;
 use crate::http::dto::*;
 use access::Actor;
 use storage::pg::identity::{Grant, GrantChange, NewGrant, Permissions};
 
+crate::substate! {
+    Issuer {
+        identity: storage::PgIdentity,
+        members: storage::PgMembers,
+        integrations: crate::integrations::Configured,
+        origin: String,
+    }
+}
 #[utoipa::path(
     get, path = "/api/v2/public/site", operation_id = "publicSite",
     responses(
@@ -12,16 +19,21 @@ use storage::pg::identity::{Grant, GrantChange, NewGrant, Permissions};
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn public_site(State(app): State<Services>) -> Result<Response> {
-    let row = app.control.settings("site", None).await?;
+pub async fn public_site(
+    State(control): State<storage::PgControl>,
+    State(integrations): State<crate::integrations::Configured>,
+) -> Result<Response> {
+    let row = control.settings("site", None).await?;
     let rev = row.revision.to_string();
     Ok(tagged(
         &rev,
         Site {
             title: row.title.ok_or(ErrorCode::Unavailable)?,
-            registration_open: !app.integrations().is_some_and(|c| c.publication.admin_only)
-                && app
-                    .integrations()
+            registration_open: !integrations
+                .as_ref()
+                .is_some_and(|c| c.publication.admin_only)
+                && integrations
+                    .as_ref()
                     .and_then(|i| i.email.as_ref())
                     .is_some_and(|m| m.config.registration_open),
             supported_locales: vec!["zh".into(), "en".into()],
@@ -50,11 +62,15 @@ pub async fn current_user(User(actor): User) -> Response {
     )
 )]
 pub async fn create_session(
-    State(app): State<Services>,
+    State(factors): State<storage::PgFactors>,
+    State(outbox): State<super::accounts::Outbox>,
+    State(issuer): State<Issuer>,
+    State(login_budget): State<crate::composition::LoginBudget>,
+    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
     headers: HeaderMap,
     Json(input): Json<SessionRequest>,
 ) -> Result<Response> {
-    if let Some(cfg) = app.integrations() {
+    if let Some(cfg) = outbox.integrations.as_ref() {
         cfg.publication.check(input.terms_revision.as_deref())?
     }
     if input.name.trim().is_empty()
@@ -63,24 +79,24 @@ pub async fn create_session(
     {
         return Err(ErrorCode::Unauthenticated);
     }
-    let permit = app
-        .login_budget
+    let permit = login_budget
+        .0
         .clone()
         .try_acquire_owned()
         .map_err(|_| ErrorCode::RateLimited)?;
-    let mailer = app.integrations().and_then(|i| i.email.as_ref());
-    let login = match app.identity.login(&input.name).await {
+    let mailer = outbox.integrations.as_ref().and_then(|i| i.email.as_ref());
+    let login = match issuer.identity.login(&input.name).await {
         Err(storage::StorageError::Authentication)
             if mailer.is_some() && input.name.contains('@') =>
         {
             let canonical = mailer
                 .and_then(|m| m.address(&input.name))
                 .ok_or(ErrorCode::Unauthenticated)?;
-            app.identity.login(&canonical).await?
+            issuer.identity.login(&canonical).await?
         }
         result => result?,
     };
-    app.waiting.throttle_subject("login", login.id, 20).await?;
+    waiting.throttle_subject("login", login.id, 20).await?;
     if !tokio::task::spawn_blocking(move || {
         let _permit = permit;
         crate::bootstrap::verify(&input.password, &login.verifier)
@@ -91,10 +107,16 @@ pub async fn create_session(
         return Err(ErrorCode::Unauthenticated);
     }
     if let Some(revision) = input.terms_revision.as_deref() {
-        app.members.login_consent(login.id, revision).await?;
+        issuer.members.login_consent(login.id, revision).await?;
     }
-    if let Some(response) =
-        super::factors::challenge(&app, login.id, login.password_generation, false).await?
+    if let Some(response) = super::factors::challenge(
+        &factors,
+        &outbox.origin,
+        login.id,
+        login.password_generation,
+        false,
+    )
+    .await?
     {
         return Ok(response);
     }
@@ -103,7 +125,7 @@ pub async fn create_session(
     {
         let flow_id = random_value();
         super::accounts::queue(
-            &app,
+            &outbox,
             "login",
             &address,
             Some(login.password_generation),
@@ -114,7 +136,7 @@ pub async fn create_session(
         return Ok((StatusCode::CREATED, Json(SessionResult::Verify { flow_id })).into_response());
     }
     issue(
-        &app,
+        &issuer,
         login.id,
         login.revision,
         None,
@@ -131,12 +153,12 @@ pub async fn create_session(
     )
 )]
 pub async fn refresh_session(
-    State(app): State<Services>,
+    State(issuer): State<Issuer>,
     User(actor): User,
     headers: HeaderMap,
 ) -> Result<Response> {
     issue(
-        &app,
+        &issuer,
         actor.id,
         actor.revision,
         Some(session_digest(&headers)?),
@@ -153,14 +175,15 @@ pub async fn refresh_session(
     )
 )]
 pub async fn end_session(
-    State(app): State<Services>,
+    State(identity): State<storage::PgIdentity>,
+    State(site_origin): State<String>,
     User(_): User,
     headers: HeaderMap,
 ) -> Result<Response> {
-    app.identity.logout(&session_digest(&headers)?).await?;
+    identity.logout(&session_digest(&headers)?).await?;
     Ok((
         StatusCode::NO_CONTENT,
-        [("set-cookie", cookie("", 0, &app.origin))],
+        [("set-cookie", cookie("", 0, &site_origin))],
     )
         .into_response())
 }
@@ -174,16 +197,19 @@ pub async fn end_session(
     )
 )]
 pub async fn list_keys(
-    State(app): State<Services>,
+    State(identity): State<storage::PgIdentity>,
     User(actor): User,
 ) -> Result<Json<Page<KeyView>>> {
-    Ok(page(
-        app.identity
-            .keys(actor.id, None)
-            .await?
-            .into_iter()
-            .map(view),
-    ))
+    Ok(Json(key_page(&identity, actor.id).await?))
+}
+
+pub(crate) async fn key_page(identity: &storage::PgIdentity, user: i64) -> Result<Page<KeyView>> {
+    Ok(identity
+        .keys(user, None)
+        .await?
+        .into_iter()
+        .map(view)
+        .collect())
 }
 
 #[utoipa::path(
@@ -197,33 +223,42 @@ pub async fn list_keys(
     )
 )]
 pub async fn create_key(
-    State(app): State<Services>,
+    State(identity): State<storage::PgIdentity>,
+    State(routing): State<storage::PgRouting>,
     User(actor): User,
     headers: HeaderMap,
     Json(body): Json<KeyCreate>,
 ) -> Result<(StatusCode, Json<KeyCreated>)> {
     Ok((
         StatusCode::CREATED,
-        Json(issue_key(&app, WriteRequest::console(&actor, &headers), body).await?),
+        Json(
+            issue_key(
+                &identity,
+                &routing,
+                WriteRequest::console(&actor, &headers),
+                body,
+            )
+            .await?,
+        ),
     ))
 }
 
 pub(crate) async fn issue_key(
-    app: &Services,
+    identity: &storage::PgIdentity,
+    routing: &storage::PgRouting,
     write: WriteRequest<'_>,
     body: KeyCreate,
 ) -> Result<KeyCreated> {
     let actor = write.actor;
     let cmd = write.command("create_key", None, &body)?;
     let group = if body.group_ids.is_empty() {
-        app.routing.default_group(actor.id).await?
+        routing.default_group(actor.id).await?
     } else {
         member(actor, &body.group_ids)?
     };
     let expiry = body.expires_at.as_deref().map(instant).transpose()?;
     let delivery = random_value();
-    let (id, fresh) = app
-        .identity
+    let (id, fresh) = identity
         .create_key(
             cmd,
             NewGrant {
@@ -236,7 +271,7 @@ pub(crate) async fn issue_key(
             &digest(&delivery),
         )
         .await?;
-    let identity = read(app, actor.id, id).await?;
+    let identity = read(identity, actor.id, id).await?;
     Ok(KeyCreated {
         identity,
         delivery: fresh.then_some(delivery),
@@ -252,11 +287,11 @@ pub(crate) async fn issue_key(
     )
 )]
 pub async fn get_key(
-    State(app): State<Services>,
+    State(identity): State<storage::PgIdentity>,
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<Response> {
-    let key = read(&app, actor.id, id).await?;
+    let key = read(&identity, actor.id, id).await?;
     Ok(tagged(&key.revision, &key))
 }
 
@@ -273,18 +308,18 @@ pub async fn get_key(
     )
 )]
 pub async fn update_key(
-    State(app): State<Services>,
+    State(identity): State<storage::PgIdentity>,
     User(actor): User,
     Path(id): Path<i64>,
     headers: HeaderMap,
     Json(body): Json<KeyPatch>,
 ) -> Result<Response> {
-    let view = edit_key(&app, WriteRequest::console(&actor, &headers), id, body).await?;
+    let view = edit_key(&identity, WriteRequest::console(&actor, &headers), id, body).await?;
     Ok(tagged(&view.revision, &view))
 }
 
 pub(crate) async fn edit_key(
-    app: &Services,
+    identity: &storage::PgIdentity,
     write: WriteRequest<'_>,
     id: i64,
     body: KeyPatch,
@@ -316,8 +351,8 @@ pub(crate) async fn edit_key(
         expiry,
         revoke: false,
     };
-    app.identity.change_key(cmd, expected, change).await?;
-    let key = read(app, actor.id, id).await?;
+    identity.change_key(cmd, expected, change).await?;
+    let key = read(identity, actor.id, id).await?;
     Ok(key)
 }
 
@@ -333,16 +368,20 @@ pub(crate) async fn edit_key(
     )
 )]
 pub async fn revoke_key(
-    State(app): State<Services>,
+    State(identity): State<storage::PgIdentity>,
     User(actor): User,
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> Result<StatusCode> {
-    remove_key(&app, WriteRequest::console(&actor, &headers), id).await?;
+    remove_key(&identity, WriteRequest::console(&actor, &headers), id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(crate) async fn remove_key(app: &Services, write: WriteRequest<'_>, id: i64) -> Result<()> {
+pub(crate) async fn remove_key(
+    identity: &storage::PgIdentity,
+    write: WriteRequest<'_>,
+    id: i64,
+) -> Result<()> {
     let expected = write.revision()?;
     let cmd = write.command("revoke_key", Some(id), &())?;
     let change = GrantChange {
@@ -354,11 +393,11 @@ pub(crate) async fn remove_key(app: &Services, write: WriteRequest<'_>, id: i64)
         quota: None,
         revoke: true,
     };
-    app.identity.change_key(cmd, expected, change).await?;
+    identity.change_key(cmd, expected, change).await?;
     Ok(())
 }
 
-fn me(actor: Actor) -> Me {
+pub(crate) fn me(actor: Actor) -> Me {
     Me {
         avatar: actor.avatar,
         id: actor.id.to_string(),
@@ -390,19 +429,22 @@ fn cookie(value: &str, age: u32, origin: &str) -> String {
     format!("session={value}; HttpOnly; SameSite=Strict; Path=/api/v2; Max-Age={age}{secure}")
 }
 pub(crate) async fn issue(
-    app: &Services,
+    issuer: &Issuer,
     user: i64,
     revision: i64,
     old: Option<Vec<u8>>,
     generation: Option<i64>,
 ) -> Result<Response> {
-    if app.integrations().is_some_and(|c| c.publication.admin_only)
-        && !app.members.is_admin(user.try_into()?).await?
+    if issuer
+        .integrations
+        .as_ref()
+        .is_some_and(|c| c.publication.admin_only)
+        && !issuer.members.is_admin(user.try_into()?).await?
     {
         return Err(ErrorCode::Forbidden);
     }
     let value = random_value();
-    let actor = app
+    let actor = issuer
         .identity
         .issue(user, revision, &digest(&value), old.as_deref(), generation)
         .await?;
@@ -413,7 +455,7 @@ pub(crate) async fn issue(
     };
     Ok((
         status,
-        [("set-cookie", cookie(&value, 28800, &app.origin))],
+        [("set-cookie", cookie(&value, 28800, &issuer.origin))],
         Json(SessionResult::Authenticated {
             user: Box::new(me(actor)),
         }),
@@ -463,8 +505,8 @@ fn view(key: Grant) -> KeyView {
         revision: key.revision.to_string(),
     }
 }
-async fn read(app: &Services, user: i64, id: i64) -> Result<KeyView> {
-    app.identity
+pub(crate) async fn read(identity: &storage::PgIdentity, user: i64, id: i64) -> Result<KeyView> {
+    identity
         .keys(user, Some(id))
         .await?
         .pop()
@@ -476,7 +518,7 @@ async fn read(app: &Services, user: i64, id: i64) -> Result<KeyView> {
  params(("id"=String,Path),("Idempotency-Key"=String,Header),("If-Match"=String,Header)),
  request_body=Delegation,responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn set_permissions(
-    State(Delegations(delegations)): State<Delegations>,
+    State(delegations): State<storage::PgDelegations>,
     Admin(actor): Admin,
     Path(id): Path<i64>,
     headers: HeaderMap,

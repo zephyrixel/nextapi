@@ -5,16 +5,16 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use tokio::time::{Duration, sleep, timeout};
 
 pub(super) async fn upload(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(downloads): State<crate::composition::Downloads>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(jobs): State<storage::PgMediaJobs>,
     headers: HeaderMap,
     auth: Credential,
     mut form: Multipart,
 ) -> Result<Json<Value>> {
-    let i = auth.authenticate(&app, "video_upload", 12).await?;
-    let _permit = app
-        .downloads
-        .try_acquire()
-        .map_err(|_| ErrorCode::Capacity)?;
+    let i = auth.authenticate(&gate, "video_upload", 12).await?;
+    let _permit = downloads.0.try_acquire().map_err(|_| ErrorCode::Capacity)?;
     let mut purpose = None;
     let mut file = None;
     timeout(Duration::from_secs(60), async {
@@ -56,51 +56,57 @@ pub(super) async fn upload(
         &(i.grant.get(), digest(&data)),
     )?;
     cmd.target = Some(i.id.get());
-    let sealed = app
-        .integrations()
+    let sealed = integrations
+        .as_ref()
         .ok_or(ErrorCode::Unsatisfied)?
         .seal(format!("video/{}", i.id.get()).as_bytes(), data.to_vec())?;
-    let task = app.media_jobs.stage_video(cmd, &i, sealed).await?;
+    let task = jobs.stage_video(cmd, &i, sealed).await?;
     Ok(Json(
         json!({"id":task.to_string(),"object":"file","purpose":"user_data","bytes":data.len()}),
     ))
 }
 
 pub(super) async fn delete_file(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(jobs): State<storage::PgMediaJobs>,
     auth: Credential,
     Path(key): Path<i64>,
 ) -> Result<Json<Value>> {
-    let i = auth.authenticate(&app, "video_upload", 12).await?;
-    app.media_jobs.delete_video(&i, key).await?;
+    let i = auth.authenticate(&gate, "video_upload", 12).await?;
+    jobs.delete_video(&i, key).await?;
     Ok(Json(json!({"id":key.to_string(),"deleted":true})))
 }
 
-async fn staged(app: &Services, i: &Invocation, key: i64) -> Result<Vec<u8>> {
-    let mut data = app.media_jobs.video_file(i, key).await?;
-    Ok(app
-        .integrations()
+async fn staged(
+    integrations: &crate::integrations::Configured,
+    jobs: &storage::PgMediaJobs,
+    i: &Invocation,
+    key: i64,
+) -> Result<Vec<u8>> {
+    let mut data = jobs.video_file(i, key).await?;
+    Ok(integrations
+        .as_ref()
         .ok_or(ErrorCode::Unsatisfied)?
         .open(format!("video/{key}").as_bytes(), &mut data)?
         .to_vec())
 }
 
 pub(super) async fn file(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(jobs): State<storage::PgMediaJobs>,
+    State(downloads): State<crate::composition::Downloads>,
     auth: Credential,
     Path(key): Path<i64>,
 ) -> Result<Response> {
-    let i = auth.authenticate(&app, "video_read", 60).await?;
-    let _permit = app
-        .downloads
-        .try_acquire()
-        .map_err(|_| ErrorCode::Capacity)?;
+    let i = auth.authenticate(&gate, "video_read", 60).await?;
+    let _permit = downloads.0.try_acquire().map_err(|_| ErrorCode::Capacity)?;
     Ok((
         [
             ("content-type", "video/mp4"),
             ("cache-control", "private, no-store"),
         ],
-        staged(&app, &i, key).await?,
+        staged(&integrations, &jobs, &i, key).await?,
     )
         .into_response())
 }
@@ -170,16 +176,19 @@ impl Video {
 }
 
 pub(super) async fn create(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(streaming): State<MediaStream>,
     headers: HeaderMap,
     OriginalUri(uri): OriginalUri,
     auth: Credential,
     Json(body): Json<Value>,
 ) -> Result<Response> {
-    let i = auth.authenticate(&app, "videos", 30).await?;
-    if uri.path().ends_with("/videos/generations") && uses_grok(&app, &i).await? {
+    let i = auth.authenticate(&gate, "videos", 30).await?;
+    if uri.path().ends_with("/videos/generations")
+        && uses_grok(&streaming.launch.catalog, &i).await?
+    {
         let request = serde_json::from_value(body).map_err(|_| ErrorCode::InvalidInput)?;
-        return grok_video(&app, &i, headers, request).await;
+        return grok_video(&streaming, &i, headers, request).await;
     }
     let body: Video = serde_json::from_value(body).map_err(|_| ErrorCode::InvalidInput)?;
     let op = match uri.path().rsplit('/').next() {
@@ -196,8 +205,9 @@ pub(super) async fn create(
         None,
         &(i.grant.get(), op, &body),
     )?;
-    let _permit = app
+    let _permit = streaming
         .downloads
+        .0
         .try_acquire()
         .map_err(|_| ErrorCode::Capacity)?;
     let ark = op == "seedance";
@@ -212,7 +222,13 @@ pub(super) async fn create(
         json!({"prompt":prompt})
     };
     if let Some(file) = body.file_id {
-        let bytes = staged(&app, &i, id(&file)?).await?;
+        let bytes = staged(
+            &streaming.launch.outbound.integrations,
+            &streaming.launch.media_jobs,
+            &i,
+            id(&file)?,
+        )
+        .await?;
         if op == "edits" {
             duration = media::video_duration(&bytes)
                 .and_then(|fact| gateway::meter::media_units(meter, fact))
@@ -232,7 +248,7 @@ pub(super) async fn create(
         }
     }
     let intent = begin(
-        &app,
+        &streaming.launch,
         &i,
         cmd,
         Request {
@@ -247,9 +263,20 @@ pub(super) async fn create(
     .await?;
     let task = intent.id;
     if let Some((job, client)) = intent.dispatch {
-        submit(&app, &job, client, input).await?;
+        submit(
+            &streaming.launch.outbound.integrations,
+            &streaming.launch.media_jobs,
+            &job,
+            client,
+            input,
+        )
+        .await?;
     }
-    let record = app.media_jobs.artifact(&i, task, false).await?;
+    let record = streaming
+        .launch
+        .media_jobs
+        .artifact(&i, task, false)
+        .await?;
     Ok((StatusCode::ACCEPTED, Json(metadata(task, record))).into_response())
 }
 
@@ -262,7 +289,7 @@ struct GrokVideo {
 }
 
 async fn grok_video(
-    app: &Services,
+    streaming: &MediaStream,
     i: &Invocation,
     mut headers: HeaderMap,
     body: GrokVideo,
@@ -284,7 +311,7 @@ async fn grok_video(
         .duration(u64::from(body.duration), 1)
         .ok_or(ErrorCode::InvalidInput)?;
     let intent = begin(
-        app,
+        &streaming.launch,
         i,
         cmd,
         Request {
@@ -300,14 +327,31 @@ async fn grok_video(
     let id = intent.id;
     if let Some((job, client)) = intent.dispatch {
         let input = json!({"duration":body.duration,"prompt":body.prompt});
-        submit(app, &job, client, input).await?;
+        submit(
+            &streaming.launch.outbound.integrations,
+            &streaming.launch.media_jobs,
+            &job,
+            client,
+            input,
+        )
+        .await?;
     }
     let wait = headers.get("prefer").is_none_or(|v| v != "respond-async");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
     loop {
-        let artifact = app.media_jobs.artifact(i, id, false).await?;
+        let artifact = streaming.launch.media_jobs.artifact(i, id, false).await?;
         match artifact.state.as_str() {
-            "settled" => return download(app, i, id, "videos").await,
+            "settled" => {
+                return download(
+                    &streaming.launch.media_jobs,
+                    &streaming.launch.outbound.integrations,
+                    &streaming.downloads,
+                    i,
+                    id,
+                    "videos",
+                )
+                .await;
+            }
             "running" if wait && tokio::time::Instant::now() < deadline => {
                 sleep(Duration::from_millis(300)).await
             }
@@ -319,10 +363,16 @@ async fn grok_video(
     }
 }
 
-async fn submit(app: &Services, job: &Job, client: Client, input: Value) -> Result<()> {
-    let config = app.integrations().ok_or(ErrorCode::Unavailable)?;
+async fn submit(
+    integrations: &crate::integrations::Configured,
+    jobs: &storage::PgMediaJobs,
+    job: &Job,
+    client: Client,
+    input: Value,
+) -> Result<()> {
+    let config = integrations.as_ref().ok_or(ErrorCode::Unavailable)?;
     let send = crate::media::video::submit(config, job, client, input);
-    if gateway::MediaJobs::submit_video(&app.media_jobs, job.id.try_into()?, send).await? {
+    if gateway::MediaJobs::submit_video(jobs, job.id.try_into()?, send).await? {
         Ok(())
     } else {
         Err(ErrorCode::Upstream)
@@ -362,44 +412,58 @@ fn operation(path: &str) -> &'static str {
 }
 
 pub(super) async fn status(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(jobs): State<storage::PgMediaJobs>,
     auth: Credential,
     OriginalUri(uri): OriginalUri,
     Path(key): Path<i64>,
 ) -> Result<Json<Value>> {
-    let i = auth.authenticate(&app, "video_status", 240).await?;
-    let a = app.media_jobs.artifact(&i, key, false).await?;
+    let i = auth.authenticate(&gate, "video_status", 240).await?;
+    let a = jobs.artifact(&i, key, false).await?;
     if capability(&a.operation) != operation(uri.path()) {
         return Err(ErrorCode::NotFound);
     }
     Ok(Json(metadata(key, a)))
 }
 pub(super) async fn content(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(jobs): State<storage::PgMediaJobs>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(downloads): State<crate::composition::Downloads>,
     auth: Credential,
     OriginalUri(uri): OriginalUri,
     Path(key): Path<i64>,
 ) -> Result<Response> {
-    let i = auth.authenticate(&app, "video_read", 60).await?;
-    download(&app, &i, key, operation(uri.path())).await
+    let i = auth.authenticate(&gate, "video_read", 60).await?;
+    download(
+        &jobs,
+        &integrations,
+        &downloads,
+        &i,
+        key,
+        operation(uri.path()),
+    )
+    .await
 }
 pub(super) async fn cancel(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(outbound): State<MediaClient>,
+    State(jobs): State<storage::PgMediaJobs>,
     auth: Credential,
     Path(key): Path<i64>,
 ) -> Result<StatusCode> {
-    let i = auth.authenticate(&app, "seedance", 30).await?;
-    let a = app.media_jobs.artifact(&i, key, false).await?;
+    let i = auth.authenticate(&gate, "seedance", 30).await?;
+    let a = jobs.artifact(&i, key, false).await?;
     if a.operation != "seedance" {
         return Err(ErrorCode::NotFound);
     }
     if a.state == "released" {
         return Ok(StatusCode::NO_CONTENT);
     }
-    let mut job = app.media_jobs.media_job(key).await?;
+    let mut job = jobs.media_job(key).await?;
     let handle = job.remote_id.as_deref().ok_or(ErrorCode::Conflict)?;
     let c = client(
-        &app,
+        &outbound,
         &mut job.access,
         &job.model,
         "seedance",
@@ -413,8 +477,7 @@ pub(super) async fn cancel(
         .await
         .map_err(|_| ErrorCode::Upstream)?;
     if reply.status() == StatusCode::NO_CONTENT {
-        app.media_jobs
-            .finish_media(job.poll_claim()?, ResultData::Cancelled)
+        jobs.finish_media(job.poll_claim()?, ResultData::Cancelled)
             .await?;
     }
     Ok(reply.status())
@@ -445,12 +508,13 @@ enum Input {
 }
 
 pub(in crate::http) async fn read(
-    app: &Services,
+    streaming: &MediaStream,
+    gate: &super::super::inference::InvocationAccess,
     headers: &HeaderMap,
     auth: Credential,
     input: Read,
 ) -> Result<Response> {
-    let i = auth.authenticate(app, "video_read", 30).await?;
+    let i = auth.authenticate(gate, "video_read", 30).await?;
     let [turn] = input.input.as_slice() else {
         return Err(ErrorCode::InvalidInput);
     };
@@ -468,14 +532,21 @@ pub(in crate::http) async fn read(
     let prompt = prompt
         .filter(|s| !s.trim().is_empty() && s.len() <= 8192)
         .ok_or(ErrorCode::InvalidInput)?;
-    let _slot = app
+    let _slot = streaming
         .downloads
+        .0
         .try_acquire()
         .map_err(|_| ErrorCode::Capacity)?;
-    let bytes = staged(app, &i, file.ok_or(ErrorCode::InvalidInput)?).await?;
+    let bytes = staged(
+        &streaming.launch.outbound.integrations,
+        &streaming.launch.media_jobs,
+        &i,
+        file.ok_or(ErrorCode::InvalidInput)?,
+    )
+    .await?;
     let cmd = invocation_command(&i, headers, "video_read", None, &(i.grant.get(), &input))?;
     let intent = begin(
-        app,
+        &streaming.launch,
         &i,
         cmd,
         Request {
@@ -514,17 +585,30 @@ pub(in crate::http) async fn read(
         }.await;
         match result {
             Ok((usage, data)) => {
-                let sealed = app
-                    .integrations()
+                let sealed = streaming
+                    .launch
+                    .outbound
+                    .integrations
+                    .as_ref()
                     .ok_or(ErrorCode::Unavailable)?
                     .seal(format!("media/{}", job.id).as_bytes(), data)?;
-                app.media_jobs
+                streaming
+                    .launch
+                    .media_jobs
                     .finish_media(job.poll_claim()?, ResultData::Response { usage, sealed })
                     .await?;
             }
-            Err(error) => failed(app, job.id, error).await?,
+            Err(error) => failed(&streaming.launch.media_jobs, job.id, error).await?,
         }
     }
     drop(_slot);
-    download(app, &i, intent.id, "video_read").await
+    download(
+        &streaming.launch.media_jobs,
+        &streaming.launch.outbound.integrations,
+        &streaming.downloads,
+        &i,
+        intent.id,
+        "video_read",
+    )
+    .await
 }

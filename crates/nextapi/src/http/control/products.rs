@@ -21,14 +21,15 @@ pub struct ProductChange {
 #[utoipa::path(put,path="/api/v2/admin/products",operation_id="publishProduct",request_body=ProductChange,
  params(("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn publish(
-    State(app): State<Services>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(payments): State<storage::PgPayments>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(body): Json<ProductChange>,
 ) -> Result<StatusCode> {
     let cmd = command(&actor, &h, "publish_product", None, &body)?;
-    let rail = app
-        .integrations()
+    let rail = integrations
+        .as_ref()
         .and_then(|c| {
             c.rails.iter().find(|r| {
                 r.method == body.method && r.product.id == body.product_id && r.instance.accepts_new
@@ -47,7 +48,7 @@ pub async fn publish(
     {
         return Err(ErrorCode::InvalidInput);
     }
-    app.payments
+    payments
         .publish_product(
             cmd,
             Publication {
@@ -72,11 +73,12 @@ pub async fn publish(
 #[utoipa::path(get,path="/api/v2/admin/products",operation_id="listProducts",
  responses((status=200,body=[ProductChange]),(status="default",body=ErrorEnvelope)))]
 pub async fn list(
-    State(app): State<Services>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(payments): State<storage::PgPayments>,
     Admin(_): Admin,
 ) -> Result<Json<Vec<ProductChange>>> {
-    let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
-    let publications = app.payments.publications().await?;
+    let config = integrations.as_ref().ok_or(ErrorCode::Unsatisfied)?;
+    let publications = payments.publications().await?;
     let mut products = std::collections::BTreeMap::new();
     for r in config.rails.iter().filter(|r| r.instance.accepts_new) {
         let p = publications

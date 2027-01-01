@@ -9,7 +9,7 @@ fn context(kind: &str, call: i64) -> String {
 }
 
 pub(super) async fn resolve(
-    app: &Services,
+    app: &Dependencies,
     i: &chat::Invocation,
     input: &mut Input,
 ) -> Result<Option<Binding>> {

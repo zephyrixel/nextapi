@@ -1,4 +1,3 @@
-use crate::Services;
 use std::sync::OnceLock;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
@@ -44,7 +43,18 @@ pub fn record(id: u64, status: u16, start: Instant) {
     }
 }
 
-pub async fn maintain(app: Services) {
+pub struct Maintenance {
+    pub operations: storage::PgOperations,
+    pub media_jobs: storage::PgMediaJobs,
+    pub audit: storage::PgAudit,
+    pub moderation_store: storage::PgModeration,
+    pub telemetry: storage::PgTelemetry,
+    pub rejections: std::sync::Arc<crate::http::Rejections>,
+    pub integrations: crate::integrations::Configured,
+    pub shutdown: tokio_util::sync::CancellationToken,
+}
+
+pub async fn maintain(app: Maintenance) {
     let mut reported = [0; 4];
     let mut tick = tokio::time::interval(Duration::from_secs(10));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -75,9 +85,9 @@ pub async fn maintain(app: Services) {
         if app.telemetry.maintain_minutes().await.is_err() {
             eprintln!("minute aggregation failed")
         }
-        if let Some(mailer) = app.integrations().and_then(|i| i.email.as_ref())
+        if let Some(mailer) = app.integrations.as_ref().and_then(|i| i.email.as_ref())
             && (app.operations.schedule_reports().await.is_err()
-                || mailer.deliver_notices(&app).await.is_err())
+                || mailer.deliver_notices(&app.operations).await.is_err())
         {
             eprintln!("report processing failed")
         }

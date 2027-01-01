@@ -17,8 +17,8 @@ pub fn routes() -> Router<Services> {
         .route("/passkeys/login", post(login))
         .route("/passkeys/finish", post(authenticate))
 }
-fn site(app: &Services) -> Result<(Webauthn, String)> {
-    let origin = url::Url::parse(&app.origin).map_err(|_| ErrorCode::Unavailable)?;
+fn site(site_origin: &str) -> Result<(Webauthn, String)> {
+    let origin = url::Url::parse(site_origin).map_err(|_| ErrorCode::Unavailable)?;
     let rp = origin.domain().ok_or(ErrorCode::Unsatisfied)?;
     if origin.scheme() != "https" && rp != "localhost" {
         return Err(ErrorCode::Unsatisfied);
@@ -28,12 +28,20 @@ fn site(app: &Services) -> Result<(Webauthn, String)> {
         .map_err(|_| ErrorCode::Unsatisfied)?;
     Ok((auth, rp.into()))
 }
-async fn list(State(app): State<Services>, User(actor): User) -> Result<Json<Vec<Value>>> {
-    let (_, rp) = site(&app)?;
-    Ok(Json(app.presence.devices(actor.id).await?.into_iter().map(|d|json!({"id":d.id.to_string(),"name":d.name,"rp":d.rp,"matches_site":d.rp==rp,"used_at":d.used_at})).collect()))
+async fn list(
+    State(site_origin): State<String>,
+    State(presence): State<storage::PgPresence>,
+    User(actor): User,
+) -> Result<Json<Vec<Value>>> {
+    let (_, rp) = site(&site_origin)?;
+    Ok(Json(presence.devices(actor.id).await?.into_iter().map(|d|json!({"id":d.id.to_string(),"name":d.name,"rp":d.rp,"matches_site":d.rp==rp,"used_at":d.used_at})).collect()))
 }
-async fn devices(app: &Services, user: i64, rp: &str) -> Result<Vec<(Device, Passkey)>> {
-    app.presence
+async fn devices(
+    presence: &storage::PgPresence,
+    user: i64,
+    rp: &str,
+) -> Result<Vec<(Device, Passkey)>> {
+    presence
         .devices(user)
         .await?
         .into_iter()
@@ -46,17 +54,18 @@ async fn devices(app: &Services, user: i64, rp: &str) -> Result<Vec<(Device, Pas
         .collect()
 }
 async fn register(
-    State(app): State<Services>,
+    State(verification): State<super::factors::Verification>,
+    State(site_origin): State<String>,
+    State(presence): State<storage::PgPresence>,
     User(actor): User,
     h: HeaderMap,
 ) -> Result<Json<Value>> {
-    super::factors::sensitive(&app, actor.id, &h).await?;
-    let (auth, rp) = site(&app)?;
-    let handle = app
-        .presence
+    super::factors::sensitive(&verification, actor.id, &h).await?;
+    let (auth, rp) = site(&site_origin)?;
+    let handle = presence
         .passkey_handle(actor.id, &rand::random::<[u8; 16]>())
         .await?;
-    let exclude = devices(&app, actor.id, &rp)
+    let exclude = devices(&presence, actor.id, &rp)
         .await?
         .into_iter()
         .map(|(_, k)| k.cred_id().clone())
@@ -70,10 +79,10 @@ async fn register(
         )
         .map_err(|_| ErrorCode::Unavailable)?;
     let flow = random_value();
-    app.presence
+    presence
         .start_ceremony(
             &digest(&flow),
-            &app.origin,
+            &site_origin,
             Some(&session_digest(&h)?),
             Ceremony {
                 user_id: actor.id,
@@ -93,24 +102,24 @@ struct Enrollment {
     credential: RegisterPublicKeyCredential,
 }
 async fn enroll(
-    State(app): State<Services>,
+    State(site_origin): State<String>,
+    State(presence): State<storage::PgPresence>,
     User(actor): User,
     h: HeaderMap,
     Json(b): Json<Enrollment>,
 ) -> Result<StatusCode> {
-    let c = app
-        .presence
-        .take_ceremony(&digest(b.flow), &app.origin, Some(&session_digest(&h)?))
+    let c = presence
+        .take_ceremony(&digest(b.flow), &site_origin, Some(&session_digest(&h)?))
         .await?;
     if c.user_id != actor.id {
         return Err(ErrorCode::Forbidden);
     }
-    let (auth, rp) = site(&app)?;
+    let (auth, rp) = site(&site_origin)?;
     let state = serde_json::from_value(c.state).map_err(|_| ErrorCode::Unavailable)?;
     let key = auth
         .finish_passkey_registration(&b.credential, &state)
         .map_err(|_| ErrorCode::Forbidden)?;
-    app.presence
+    presence
         .register_device(
             actor.id,
             &session_digest(&h)?,
@@ -128,14 +137,21 @@ struct Login {
     name: String,
     terms_revision: Option<String>,
 }
-async fn login(State(app): State<Services>, Json(b): Json<Login>) -> Result<Json<Value>> {
-    if let Some(cfg) = app.integrations() {
+async fn login(
+    State(site_origin): State<String>,
+    State(presence): State<storage::PgPresence>,
+    State(identity): State<storage::PgIdentity>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
+    Json(b): Json<Login>,
+) -> Result<Json<Value>> {
+    if let Some(cfg) = integrations.as_ref() {
         cfg.publication.check(b.terms_revision.as_deref())?;
     }
-    let user = app.identity.login(&b.name).await?;
-    app.waiting.throttle_subject("passkey", user.id, 20).await?;
-    let (auth, rp) = site(&app)?;
-    let keys: Vec<_> = devices(&app, user.id, &rp)
+    let user = identity.login(&b.name).await?;
+    waiting.throttle_subject("passkey", user.id, 20).await?;
+    let (auth, rp) = site(&site_origin)?;
+    let keys: Vec<_> = devices(&presence, user.id, &rp)
         .await?
         .into_iter()
         .map(|(_, k)| k)
@@ -147,10 +163,10 @@ async fn login(State(app): State<Services>, Json(b): Json<Login>) -> Result<Json
         .start_passkey_authentication(&keys)
         .map_err(|_| ErrorCode::Unauthenticated)?;
     let flow = random_value();
-    app.presence
+    presence
         .start_ceremony(
             &digest(&flow),
-            &app.origin,
+            &site_origin,
             None,
             Ceremony {
                 user_id: user.id,
@@ -168,21 +184,25 @@ struct Assertion {
     flow: String,
     credential: PublicKeyCredential,
 }
-async fn authenticate(State(app): State<Services>, Json(b): Json<Assertion>) -> Result<Response> {
-    let c = app
-        .presence
-        .take_ceremony(&digest(b.flow), &app.origin, None)
+async fn authenticate(
+    State(presence): State<storage::PgPresence>,
+    State(factors): State<storage::PgFactors>,
+    State(issuer): State<super::identity::Issuer>,
+    Json(b): Json<Assertion>,
+) -> Result<Response> {
+    let c = presence
+        .take_ceremony(&digest(b.flow), &issuer.origin, None)
         .await?;
-    let (auth, rp) = site(&app)?;
+    let (auth, rp) = site(&issuer.origin)?;
     let (state, terms): (PasskeyAuthentication, Option<String>) =
         serde_json::from_value(c.state).map_err(|_| ErrorCode::Unavailable)?;
-    if let Some(config) = app.integrations() {
+    if let Some(config) = issuer.integrations.as_ref() {
         config.publication.check(terms.as_deref())?;
     }
     let result = auth
         .finish_passkey_authentication(&b.credential, &state)
         .map_err(|_| ErrorCode::Unauthenticated)?;
-    let (device, mut key) = devices(&app, c.user_id, &rp)
+    let (device, mut key) = devices(&presence, c.user_id, &rp)
         .await?
         .into_iter()
         .find(|(_, k)| k.cred_id() == result.cred_id())
@@ -190,7 +210,7 @@ async fn authenticate(State(app): State<Services>, Json(b): Json<Assertion>) -> 
     if !result.user_verified() || key.update_credential(&result).is_none() {
         return Err(ErrorCode::Unauthenticated);
     }
-    app.presence
+    presence
         .used_device(
             c.user_id,
             &device,
@@ -200,32 +220,34 @@ async fn authenticate(State(app): State<Services>, Json(b): Json<Assertion>) -> 
         )
         .await?;
     if let Some(terms) = terms {
-        app.members.login_consent(c.user_id, &terms).await?;
+        issuer.members.login_consent(c.user_id, &terms).await?;
     }
-    if let Some(challenge) = super::factors::challenge(&app, c.user_id, c.generation, false).await?
+    if let Some(challenge) =
+        super::factors::challenge(&factors, &issuer.origin, c.user_id, c.generation, false).await?
     {
         return Ok(challenge);
     }
-    super::identity::issue(&app, c.user_id, c.revision, None, Some(c.generation)).await
+    super::identity::issue(&issuer, c.user_id, c.revision, None, Some(c.generation)).await
 }
 async fn rename(
-    State(app): State<Services>,
+    State(presence): State<storage::PgPresence>,
     User(actor): User,
     Path(id): Path<i64>,
     Json(name): Json<String>,
 ) -> Result<StatusCode> {
-    app.presence
+    presence
         .edit_device(actor.id, id, Some(text(name)?))
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn remove(
-    State(app): State<Services>,
+    State(verification): State<super::factors::Verification>,
+    State(presence): State<storage::PgPresence>,
     User(actor): User,
     h: HeaderMap,
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
-    super::factors::sensitive(&app, actor.id, &h).await?;
-    app.presence.edit_device(actor.id, id, None).await?;
+    super::factors::sensitive(&verification, actor.id, &h).await?;
+    presence.edit_device(actor.id, id, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -2,18 +2,16 @@ use super::ListQuery;
 use crate::http::common::*;
 use crate::http::dto::*;
 use crate::http::payment;
-use axum::extract::FromRef;
 use commerce::{ConfirmPayment, PlaceOrder, ProcessRefund};
 use storage::PgAdjustments;
 
-pub struct Adjustments(PgAdjustments);
-
-impl FromRef<Services> for Adjustments {
-    fn from_ref(app: &Services) -> Self {
-        Self(app.adjustments.clone())
+crate::substate! {
+    Checkout {
+        orders: storage::PgOrders,
+        payments: storage::PgPayments,
+        integrations: crate::integrations::Configured,
     }
 }
-
 #[utoipa::path(
     post, path = "/api/v2/orders", operation_id = "createOrder",
     params(("Idempotency-Key" = String, Header)),
@@ -26,7 +24,7 @@ impl FromRef<Services> for Adjustments {
     )
 )]
 pub async fn create_order(
-    State(app): State<Services>,
+    State(checkout): State<Checkout>,
     User(actor): User,
     headers: HeaderMap,
     Json(body): Json<OrderCreate>,
@@ -42,16 +40,16 @@ pub async fn create_order(
         product_revision: &body.product_revision,
     };
     let id = PlaceOrder::execute(
-        &app.orders,
+        &checkout.orders,
         op,
         place,
-        payment::rails(&app),
-        |id, action| payment::seal(&app, id, action),
+        payment::rails(&checkout.integrations),
+        |id, action| payment::seal(&checkout.integrations, id, action),
     )
     .await?
     .get();
-    let view = read_order(&app, actor.id, id).await?;
-    let status = if app.integrations().is_some()
+    let view = read_order(&checkout, actor.id, id).await?;
+    let status = if checkout.integrations.as_ref().is_some()
         && matches!(view.next_action, Some(CheckoutAction::Pending))
     {
         StatusCode::ACCEPTED
@@ -70,11 +68,11 @@ pub async fn create_order(
     )
 )]
 pub async fn get_order(
-    State(app): State<Services>,
+    State(checkout): State<Checkout>,
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<Response> {
-    let view = read_order(&app, actor.id, id).await?;
+    let view = read_order(&checkout, actor.id, id).await?;
     Ok(tagged(&view.revision, &view))
 }
 
@@ -89,7 +87,7 @@ pub async fn get_order(
     )
 )]
 pub async fn adjust_balance(
-    State(Adjustments(adjustments)): State<Adjustments>,
+    State(adjustments): State<storage::PgAdjustments>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<Adjustment>,
@@ -134,7 +132,7 @@ pub(crate) async fn adjust(
     )
 )]
 pub async fn request_refund(
-    State(app): State<Services>,
+    State(refunds): State<storage::PgRefunds>,
     User(actor): User,
     Path(order): Path<i64>,
     headers: HeaderMap,
@@ -145,7 +143,7 @@ pub async fn request_refund(
     }
     let cmd = command(&actor, &headers, "refund_request", None, &(order, &body))?;
     let row = ProcessRefund::request(
-        &app.refunds,
+        &refunds,
         cmd,
         commerce::RefundApplication {
             order: order.try_into()?,
@@ -175,7 +173,9 @@ pub async fn request_refund(
     )
 )]
 pub async fn approve_refund(
-    State(app): State<Services>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(refunds): State<storage::PgRefunds>,
+    State(tasks): State<tokio_util::task::TaskTracker>,
     User(actor): User,
     headers: HeaderMap,
     Json(body): Json<RefundApproval>,
@@ -187,11 +187,11 @@ pub async fn approve_refund(
         request: id(&body.request_id)?.try_into()?,
         reason: text(body.reason)?,
     };
-    let row = ProcessRefund::approve(&app.refunds, cmd, approval, |action| {
-        if let Some(c) = app.integrations() {
+    let row = ProcessRefund::approve(&refunds, cmd, approval, |action| {
+        if let Some(c) = integrations.as_ref() {
             let rails = c.rails.clone();
-            let refunds = app.refunds.clone();
-            app.tasks.spawn(async move {
+            let refunds = refunds.clone();
+            tasks.spawn(async move {
                 let _ = ProcessRefund::execute(&refunds, &rails, action).await;
             });
         }
@@ -217,13 +217,13 @@ pub async fn approve_refund(
     )
 )]
 pub async fn retry_fulfillment(
-    State(app): State<Services>,
+    State(orders): State<storage::PgOrders>,
     Admin(actor): Admin,
     Path(order): Path<i64>,
     headers: HeaderMap,
 ) -> Result<(StatusCode, Json<Reference>)> {
     let cmd = command(&actor, &headers, "fulfill", None, &order)?;
-    let result = app.orders.restore_fulfillment(cmd, order).await?;
+    let result = orders.restore_fulfillment(cmd, order).await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(Reference {
@@ -242,7 +242,7 @@ pub async fn retry_fulfillment(
     )
 )]
 pub async fn list_admin_orders(
-    State(app): State<Services>,
+    State(orders): State<storage::PgOrders>,
     User(actor): User,
     Query(mut q): Query<ListQuery>,
 ) -> Result<Json<Page<OrderView>>> {
@@ -275,8 +275,7 @@ pub async fn list_admin_orders(
     } else {
         (chrono::Utc::now(), None)
     };
-    let mut rows = app
-        .orders
+    let mut rows = orders
         .orders(
             &actor,
             (before, at),
@@ -299,11 +298,11 @@ pub async fn list_admin_orders(
     }))
 }
 
-async fn read_order(app: &Services, owner: i64, id: i64) -> Result<OrderView> {
-    let mut view = order(app.orders.order(owner, id).await?, chrono::Utc::now());
+async fn read_order(checkout: &Checkout, owner: i64, id: i64) -> Result<OrderView> {
+    let mut view = order(checkout.orders.order(owner, id).await?, chrono::Utc::now());
     if view.next_action.is_some()
-        && let Some(c) = app.integrations()
-        && let Some(checkout) = app.payments.checkout(id).await?
+        && let Some(c) = checkout.integrations.as_ref()
+        && let Some(checkout) = checkout.payments.checkout(id).await?
     {
         if let Some(mut sealed) = checkout.sealed_action {
             let context = format!("checkout/{id}");
@@ -350,39 +349,40 @@ fn order(o: storage::read::Order, observed_at: chrono::DateTime<chrono::Utc>) ->
 #[utoipa::path(post,path="/api/v2/orders/{id}/cancel",operation_id="cancelOrder",params(("id"=String,Path)),
  responses((status=200,body=OrderView),(status="default",body=ErrorEnvelope)))]
 pub async fn cancel_order(
-    State(app): State<Services>,
+    State(checkout): State<Checkout>,
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<Json<OrderView>> {
-    app.orders.cancel_order(actor.id, id).await?;
-    Ok(Json(read_order(&app, actor.id, id).await?))
+    checkout.orders.cancel_order(actor.id, id).await?;
+    Ok(Json(read_order(&checkout, actor.id, id).await?))
 }
 #[utoipa::path(post,path="/api/v2/orders/{id}/confirm",operation_id="confirmOrder",params(("id"=String,Path)),
  responses((status=200,body=OrderView),(status="default",body=ErrorEnvelope)))]
 pub async fn confirm_order(
-    State(app): State<Services>,
+    State(checkout): State<Checkout>,
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<Json<OrderView>> {
     ConfirmPayment::query(
-        &app.payments,
-        payment::rails(&app),
+        &checkout.payments,
+        payment::rails(&checkout.integrations),
         actor.id.try_into()?,
         id.try_into()?,
     )
     .await?;
-    Ok(Json(read_order(&app, actor.id, id).await?))
+    Ok(Json(read_order(&checkout, actor.id, id).await?))
 }
 #[cfg(feature = "fixtures")]
 pub async fn simulate_notice(
-    State(app): State<Services>,
+    State(simulator): State<Option<std::sync::Arc<payments::simulated::Simulated>>>,
+    State(payments): State<storage::PgPayments>,
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<Json<SimulatedNotice>> {
-    let crate::Deployment::Fixtures { rail, .. } = &app.deployment else {
+    let Some(rail) = simulator else {
         return Err(ErrorCode::NotFound);
     };
-    let payment = app.payments.simulate_capture(actor.id, id).await?;
+    let payment = payments.simulate_capture(actor.id, id).await?;
     let proof = rail.issue_notice(payment);
     Ok(Json(SimulatedNotice {
         order_id: id.to_string(),
@@ -394,8 +394,11 @@ pub async fn simulate_notice(
     }))
 }
 #[utoipa::path(get,path="/api/v2/wallet",operation_id="getWallet",responses((status=200,body=WalletView),(status="default",body=ErrorEnvelope)))]
-pub async fn wallet(State(app): State<Services>, User(actor): User) -> Result<Json<WalletView>> {
-    let w = app.ledger.wallet(actor.id.try_into()?).await?;
+pub async fn wallet(
+    State(ledger): State<storage::PgLedger>,
+    User(actor): User,
+) -> Result<Json<WalletView>> {
+    let w = ledger.wallet(actor.id.try_into()?).await?;
     Ok(Json(WalletView {
         booked: w.booked,
         held: w.held,
@@ -414,14 +417,14 @@ pub struct PendingRefund {
 #[utoipa::path(get,path="/api/v2/admin/orders/{id}/refunds",operation_id="pendingRefunds",
 params(("id"=String,Path)),responses((status=200,body=Vec<PendingRefund>),(status="default",body=ErrorEnvelope)))]
 pub async fn pending_refunds(
-    State(app): State<Services>,
+    State(refunds): State<storage::PgRefunds>,
     User(actor): User,
     Path(order): Path<i64>,
 ) -> Result<Json<Vec<PendingRefund>>> {
     actor.require("read_orders")?;
     actor.require("approve_refund")?;
     Ok(Json(
-        app.refunds
+        refunds
             .pending_refunds(&actor, order)
             .await?
             .into_iter()

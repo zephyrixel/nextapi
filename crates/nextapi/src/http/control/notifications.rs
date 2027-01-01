@@ -15,22 +15,24 @@ pub fn routes() -> Router<Services> {
         .route("/notifications/unsubscribe", get(confirm).post(unsubscribe))
 }
 async fn organizations(
-    State(app): State<Services>,
+    State(presence): State<storage::PgPresence>,
     User(actor): User,
     h: HeaderMap,
 ) -> Result<Json<Value>> {
-    let organizations = app.presence.organizations(actor.id).await?;
+    let organizations = presence.organizations(actor.id).await?;
     let complete = !organizations.is_empty()
-        && app
-            .presence
+        && presence
             .can_complete_email(&session_digest(&h)?, actor.id)
             .await?;
     Ok(Json(
         serde_json::json!({"organizations":organizations,"complete_email":complete}),
     ))
 }
-async fn list(State(app): State<Services>, User(actor): User) -> Result<Json<Vec<Value>>> {
-    Ok(Json(app.presence.mailboxes(actor.id).await?))
+async fn list(
+    State(presence): State<storage::PgPresence>,
+    User(actor): User,
+) -> Result<Json<Vec<Value>>> {
+    Ok(Json(presence.mailboxes(actor.id).await?))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,13 +41,16 @@ struct Verification {
     code: Option<String>,
 }
 async fn verify(
-    State(app): State<Services>,
+    State(outbox): State<super::accounts::Outbox>,
+    State(presence): State<storage::PgPresence>,
+    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
     User(actor): User,
     h: HeaderMap,
     Json(b): Json<Verification>,
 ) -> Result<StatusCode> {
-    let mailer = app
-        .integrations()
+    let mailer = outbox
+        .integrations
+        .as_ref()
         .and_then(|c| c.email.as_ref())
         .ok_or(ErrorCode::Unsatisfied)?;
     let address = mailer
@@ -53,13 +58,13 @@ async fn verify(
         .filter(|s| mailer.accepts_domain(s))
         .ok_or(ErrorCode::InvalidInput)?;
     if let Some(code) = b.code {
-        app.presence
+        presence
             .verify_mailbox(actor.id, &address, &digest(format!("{}/{code}", actor.id)))
             .await?;
     } else {
-        app.waiting.throttle_subject("mailbox", actor.id, 5).await?;
+        waiting.throttle_subject("mailbox", actor.id, 5).await?;
         super::accounts::queue(
-            &app,
+            &outbox,
             "notify",
             &address,
             Some(actor.password_generation),
@@ -71,22 +76,20 @@ async fn verify(
     Ok(StatusCode::NO_CONTENT)
 }
 async fn change(
-    State(app): State<Services>,
+    State(presence): State<storage::PgPresence>,
     User(actor): User,
     Path(id): Path<i64>,
     Json(enabled): Json<bool>,
 ) -> Result<StatusCode> {
-    app.presence
-        .change_mailbox(actor.id, id, Some(enabled))
-        .await?;
+    presence.change_mailbox(actor.id, id, Some(enabled)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn remove(
-    State(app): State<Services>,
+    State(presence): State<storage::PgPresence>,
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
-    app.presence.change_mailbox(actor.id, id, None).await?;
+    presence.change_mailbox(actor.id, id, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[derive(Deserialize)]
@@ -99,17 +102,18 @@ async fn confirm() -> axum::response::Html<&'static str> {
     )
 }
 async fn unsubscribe(
-    State(app): State<Services>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(presence): State<storage::PgPresence>,
     Query(link): Query<Link>,
 ) -> Result<&'static str> {
     let mut proof = URL_SAFE_NO_PAD
         .decode(link.proof)
         .map_err(|_| ErrorCode::InvalidInput)?;
-    let bytes = app
-        .integrations()
+    let bytes = integrations
+        .as_ref()
         .ok_or(ErrorCode::Unavailable)?
         .open(b"unsubscribe", &mut proof)?;
     let (id, at) = serde_json::from_slice(bytes).map_err(|_| ErrorCode::InvalidInput)?;
-    app.presence.unsubscribe(id, at).await?;
+    presence.unsubscribe(id, at).await?;
     Ok("已退订")
 }

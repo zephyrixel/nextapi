@@ -1,4 +1,3 @@
-use super::state::{Monitoring, SignalCommands, UserSignals};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
@@ -16,7 +15,7 @@ pub struct InboxItem {
 #[utoipa::path(get,path="/api/v2/inbox",operation_id="inbox",
  responses((status=200,body=[InboxItem]),(status="default",body=ErrorEnvelope)))]
 pub async fn inbox(
-    State(UserSignals(signals)): State<UserSignals>,
+    State(signals): State<storage::PgUserSignals>,
     User(actor): User,
 ) -> Result<Json<Vec<InboxItem>>> {
     Ok(Json(
@@ -46,7 +45,7 @@ pub struct AvailabilityView {
 #[utoipa::path(get,path="/api/v2/availability",operation_id="availability",
  responses((status=200,body=[AvailabilityView]),(status="default",body=ErrorEnvelope)))]
 pub async fn availability(
-    State(UserSignals(signals)): State<UserSignals>,
+    State(signals): State<storage::PgUserSignals>,
     User(actor): User,
 ) -> Result<Json<Vec<AvailabilityView>>> {
     let cutoff = chrono::Utc::now() - chrono::Duration::minutes(10);
@@ -117,7 +116,7 @@ pub struct Fault {
 #[utoipa::path(get,path="/api/v2/admin/traffic",operation_id="traffic",params(TrafficQuery),
  responses((status=200,body=TrafficView),(status="default",body=ErrorEnvelope)))]
 pub async fn traffic(
-    State(Monitoring(monitoring)): State<Monitoring>,
+    State(monitoring): State<storage::PgMonitoring>,
     Admin(_): Admin,
     Query(q): Query<TrafficQuery>,
 ) -> Result<Json<TrafficView>> {
@@ -202,7 +201,7 @@ pub struct Alerts {
 #[utoipa::path(get,path="/api/v2/admin/alerts",operation_id="listAlerts",
  responses((status=200,body=Alerts),(status="default",body=ErrorEnvelope)))]
 pub async fn alerts(
-    State(Monitoring(monitoring)): State<Monitoring>,
+    State(monitoring): State<storage::PgMonitoring>,
     Admin(_): Admin,
 ) -> Result<Json<Alerts>> {
     let (rules, events) = monitoring.alerts().await?;
@@ -233,7 +232,7 @@ pub async fn alerts(
 #[utoipa::path(put,path="/api/v2/admin/alerts",operation_id="setAlert",request_body=AlertRule,params(("Idempotency-Key"=String,Header)),
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn set(
-    State(SignalCommands(signals)): State<SignalCommands>,
+    State(signals): State<storage::PgSignals>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(rule): Json<AlertRule>,
@@ -273,7 +272,7 @@ pub enum AlertAction {
 #[utoipa::path(post,path="/api/v2/admin/alerts/{id}",operation_id="acknowledgeAlert",request_body=AlertAction,params(("id"=String,Path),("Idempotency-Key"=String,Header)),
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn acknowledge(
-    State(SignalCommands(signals)): State<SignalCommands>,
+    State(signals): State<storage::PgSignals>,
     Admin(actor): Admin,
     Path(target): Path<i64>,
     headers: HeaderMap,
@@ -300,7 +299,7 @@ pub struct UserFailure {
 #[utoipa::path(get,path="/api/v2/me/errors",operation_id="userFailures",
     responses((status=200,body=[UserFailure]),(status="default",body=ErrorEnvelope)))]
 pub async fn failures(
-    State(UserSignals(signals)): State<UserSignals>,
+    State(signals): State<storage::PgUserSignals>,
     User(actor): User,
 ) -> Result<Json<Vec<UserFailure>>> {
     let rows = signals.user_failures(actor.id.try_into()?, None).await?;
@@ -310,7 +309,7 @@ pub async fn failures(
 #[utoipa::path(get,path="/api/v2/me/errors/{id}",operation_id="myFailure",params(("id"=String,Path)),
     responses((status=200,body=UserFailure),(status="default",body=ErrorEnvelope)))]
 pub async fn failure(
-    State(UserSignals(signals)): State<UserSignals>,
+    State(signals): State<storage::PgUserSignals>,
     User(actor): User,
     Path(key): Path<i64>,
 ) -> Result<Json<UserFailure>> {

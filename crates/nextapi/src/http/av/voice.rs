@@ -1,15 +1,21 @@
 use super::*;
 use storage::pg::voices::Voice;
 
-async fn load(app: &Services, i: &Invocation, key: i64) -> Result<Voice> {
-    app.voices
+crate::substate! {
+    VoiceService {
+        outbound: MediaClient,
+        voices: storage::PgVoices,
+    }
+}
+async fn load(voices: &storage::PgVoices, i: &Invocation, key: i64) -> Result<Voice> {
+    voices
         .voices(i, Some(key))
         .await?
         .pop()
         .ok_or(ErrorCode::NotFound)
 }
-pub(super) async fn ready(app: &Services, i: &Invocation, key: i64) -> Result<Voice> {
-    let v = load(app, i, key).await?;
+pub(super) async fn ready(voices: &storage::PgVoices, i: &Invocation, key: i64) -> Result<Voice> {
+    let v = load(voices, i, key).await?;
     if v.state != "ready" || v.remote_id.is_none() {
         return Err(ErrorCode::Conflict);
     }
@@ -17,36 +23,37 @@ pub(super) async fn ready(app: &Services, i: &Invocation, key: i64) -> Result<Vo
 }
 
 pub(super) async fn list(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(voices): State<storage::PgVoices>,
     auth: Credential,
 ) -> Result<Json<Vec<Voice>>> {
-    let i = auth.authenticate(&app, "voices", 60).await?;
-    Ok(Json(app.voices.voices(&i, None).await?))
+    let i = auth.authenticate(&gate, "voices", 60).await?;
+    Ok(Json(voices.voices(&i, None).await?))
 }
 pub(super) async fn detail(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(voices): State<storage::PgVoices>,
     auth: Credential,
     Path(key): Path<i64>,
 ) -> Result<Json<Voice>> {
-    let i = auth.authenticate(&app, "voices", 60).await?;
-    Ok(Json(load(&app, &i, key).await?))
+    let i = auth.authenticate(&gate, "voices", 60).await?;
+    Ok(Json(load(&voices, &i, key).await?))
 }
-async fn connect(app: &Services, i: &Invocation, key: i64, model: &str) -> Result<Client> {
-    let mut access = app.voices.voice_access(i, key).await?;
-    client(app, &mut access, model, "voices", None).await
+async fn connect(voices: &VoiceService, i: &Invocation, key: i64, model: &str) -> Result<Client> {
+    let mut access = voices.voices.voice_access(i, key).await?;
+    client(&voices.outbound, &mut access, model, "voices", None).await
 }
 pub(super) async fn preview(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(voices): State<VoiceService>,
+    State(downloads): State<crate::composition::Downloads>,
     auth: Credential,
     Path(key): Path<i64>,
 ) -> Result<Response> {
-    let i = auth.authenticate(&app, "voices", 30).await?;
-    let _permit = app
-        .downloads
-        .try_acquire()
-        .map_err(|_| ErrorCode::Capacity)?;
-    let v = ready(&app, &i, key).await?;
-    let c = connect(&app, &i, key, &v.model).await?;
+    let i = auth.authenticate(&gate, "voices", 30).await?;
+    let _permit = downloads.0.try_acquire().map_err(|_| ErrorCode::Capacity)?;
+    let v = ready(&voices.voices, &i, key).await?;
+    let c = connect(&voices, &i, key, &v.model).await?;
     let remote = v.remote_id.ok_or(ErrorCode::Conflict)?;
     let req = c
         .request(Method::GET, &format!("/v1/custom-voices/{remote}/audio"))
@@ -73,7 +80,7 @@ fn validate(name: &str) -> Result<()> {
 }
 
 async fn finish(
-    app: &Services,
+    voices: &storage::PgVoices,
     key: i64,
     revision: i64,
     name: Option<&str>,
@@ -84,7 +91,7 @@ async fn finish(
         Err(Failure::Unknown) => "review",
         Err(_) => "failed",
     };
-    app.voices
+    voices
         .voice_result(
             key,
             revision,
@@ -97,21 +104,22 @@ async fn finish(
 }
 
 pub(super) async fn create(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(voices): State<VoiceService>,
+    State(downloads): State<crate::composition::Downloads>,
     headers: HeaderMap,
     auth: Credential,
     form: Multipart,
 ) -> Result<Json<Voice>> {
-    let i = auth.authenticate(&app, "voices", 12).await?;
-    let _permit = app
-        .downloads
-        .try_acquire()
-        .map_err(|_| ErrorCode::Capacity)?;
+    let i = auth.authenticate(&gate, "voices", 12).await?;
+    let _permit = downloads.0.try_acquire().map_err(|_| ErrorCode::Capacity)?;
     let audio = audio::Sample::parse(form).await?;
     let name = audio.name.as_deref().ok_or(ErrorCode::InvalidInput)?;
     validate(name)?;
-    let (provider, _) = app
-        .integrations()
+    let (provider, _) = voices
+        .outbound
+        .integrations
+        .as_ref()
         .and_then(|c| {
             c.oauth
                 .iter()
@@ -125,13 +133,13 @@ pub(super) async fn create(
         None,
         &(i.grant.get(), name, &audio.model, digest(&audio.bytes)),
     )?;
-    let (key, fresh) = app
+    let (key, fresh) = voices
         .voices
         .create_voice(cmd, &i, &audio.model, name, provider)
         .await?;
     if fresh {
         let result = async {
-            let c = connect(&app, &i, key, &audio.model)
+            let c = connect(&voices, &i, key, &audio.model)
                 .await
                 .map_err(|_| Failure::NotSent)?;
             let form = audio.form("audio").map_err(|_| Failure::NotSent)?;
@@ -144,9 +152,9 @@ pub(super) async fn create(
             Ok(Some(remote.to_owned()))
         }
         .await;
-        finish(&app, key, 1, None, result).await?;
+        finish(&voices.voices, key, 1, None, result).await?;
     }
-    Ok(Json(load(&app, &i, key).await?))
+    Ok(Json(load(&voices.voices, &i, key).await?))
 }
 
 #[derive(Deserialize)]
@@ -155,29 +163,31 @@ pub(super) struct Rename {
     name: String,
 }
 pub(super) async fn edit(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(voices): State<VoiceService>,
     headers: HeaderMap,
     auth: Credential,
     Path(key): Path<i64>,
     Json(body): Json<Rename>,
 ) -> Result<Json<Voice>> {
     validate(&body.name)?;
-    let i = auth.authenticate(&app, "voices", 30).await?;
-    change(&app, &headers, &i, key, Some(&body.name)).await?;
-    Ok(Json(load(&app, &i, key).await?))
+    let i = auth.authenticate(&gate, "voices", 30).await?;
+    change(&voices, &headers, &i, key, Some(&body.name)).await?;
+    Ok(Json(load(&voices.voices, &i, key).await?))
 }
 pub(super) async fn delete(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(voices): State<VoiceService>,
     headers: HeaderMap,
     auth: Credential,
     Path(key): Path<i64>,
 ) -> Result<StatusCode> {
-    let i = auth.authenticate(&app, "voices", 30).await?;
-    change(&app, &headers, &i, key, None).await?;
+    let i = auth.authenticate(&gate, "voices", 30).await?;
+    change(&voices, &headers, &i, key, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn change(
-    app: &Services,
+    voices: &VoiceService,
     headers: &HeaderMap,
     i: &Invocation,
     key: i64,
@@ -189,9 +199,9 @@ async fn change(
         "delete_voice"
     };
     let cmd = invocation_command(i, headers, op, Some(key), &(i.grant.get(), name))?;
-    let v = ready(app, i, key).await?;
+    let v = ready(&voices.voices, i, key).await?;
     let revision = id(&v.revision)?;
-    if !app
+    if !voices
         .voices
         .change_voice(cmd, i, revision, name.is_none())
         .await?
@@ -199,7 +209,7 @@ async fn change(
         return Ok(());
     }
     let result = async {
-        let c = connect(app, i, key, &v.model)
+        let c = connect(voices, i, key, &v.model)
             .await
             .map_err(|_| Failure::NotSent)?;
         let path = format!("/v1/custom-voices/{}", v.remote_id.ok_or(Failure::NotSent)?);
@@ -213,5 +223,5 @@ async fn change(
         Ok(None)
     }
     .await;
-    finish(app, key, revision + 1, name, result).await
+    finish(&voices.voices, key, revision + 1, name, result).await
 }

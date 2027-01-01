@@ -89,19 +89,13 @@ enum Delivery { Unsent, HeadersOnly, Bound(AttemptId), Ended }
 enum RetryDecision { Started(LaunchPermit), Waiting(WaitPlan) }
 enum MeterMode { Cumulative, Delta }
 
-// 接口草图。Runs 由 PgStore 实现，Connector 由连接器目录的具体适配器实现。
-trait Runs {
-    async fn admit(&self, cmd: Admission) -> Result<Admitted, AdmitError>;
-    async fn begin_retry(&self, cmd: Retry) -> Result<RetryDecision, RetryError>;
-    async fn renew(&self, owned: LeaseSet) -> Result<Deadline, LeaseError>;
-    async fn finish(&self, cmd: Finish) -> Result<Receipt, FinishError>;
-}
+// 连接器接口草图。
 trait Connector {
     async fn open(&self, target: Target, input: Prepared) -> Result<Exchange, Failure>;
 }
 ~~~
 
-- `admit` 一次写齐调用、预留、用户与账号槽、RPM 和首次尝试。`begin_retry` 在同一事务关闭确认可重放的旧尝试并换槽，或仅关闭旧尝试并返回等待计划。`RetryDecision` 区分已换号与等待两种提交结果。首次和换号成功时才向事务发起者交付一次性的 `LaunchPermit`。`finish` 原子结算或转待核对并归还槽。等待、续租和工作领取各自有期限，SQL 事务和行锁始终留在 storage 内部。
+- `gateway::Invoke` 通过实际运行端口驱动调用。准入和换号交给 `PgAdmission`，提交确认后才发放许可。续租、输出绑定、收尾和恢复分别交给 `PgLeases`、`PgOutputBinding`、`PgSettlement` 和 `PgRecovery`。
 - gateway 内部的 `dispatch(permit, input)` 消费启动许可后才调用 `Connector::open`，许可不跨出网关边界。`Exchange` 为有界响应流或已接受的任务句柄，失败携带受理证据、分类、可见错误及重试提示。入站 `nextapi` 调 wire，出站 providers 调 wire。gateway 读写语义事件，`Sink` 回报提交阶段。`MeterObservation` 在 gateway 显式转换为 ledger 单位并核对完整性，禁止 ledger 解析供应商字段。
 - `nextapi` 注入具体 PostgreSQL / Redis 句柄、时钟、连接器目录和取消源。模型连接材料由适配侧按账号及版本临用加载，目录和候选只带引用。刷新按共享身份在库内认领，提交检查原版本，失效立即停止新外呼。支付端口以原实例为准。每种后端只有一个实现时用静态分派。异步 trait 由泛型或枚举分派，跨任务的 future 明确要求 Send，原生异步方法不直接用于动态分派。
 - 跨表原子命令放在发起方，如 gateway 的准入、commerce 的履约。storage 锁定并读取后调用领域纯函数，按返回计划写入。`pool` 和 `ledger` 互不导入。`gateway` 不导入 wire、providers、payments 或 storage。storage 与两类适配器互不导入。管理列表直接查受权限约束的投影。

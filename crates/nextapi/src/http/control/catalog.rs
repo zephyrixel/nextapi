@@ -1,6 +1,5 @@
 use super::CapabilityQuery;
 use super::ListQuery;
-use super::state::{AccountBatches, Catalog, CatalogAdmin, Models, Waiting};
 use crate::http::common::*;
 use crate::http::dto::*;
 use gateway::invoke::Route as _;
@@ -140,8 +139,8 @@ pub(crate) fn profiles(operation: &str) -> Result<&'static [InputProfile]> {
     )
 )]
 pub async fn capabilities(
-    State(Catalog(catalog)): State<Catalog>,
-    State(Models(model_routes)): State<Models>,
+    State(catalog): State<storage::PgCatalog>,
+    State(model_routes): State<crate::routing::ModelRoutes>,
     User(actor): User,
     Query(query): Query<CapabilityQuery>,
 ) -> Result<Response> {
@@ -222,7 +221,7 @@ pub async fn capabilities(
     )
 )]
 pub async fn list_groups(
-    State(Catalog(catalog)): State<Catalog>,
+    State(catalog): State<storage::PgCatalog>,
     Admin(_): Admin,
 ) -> Result<Json<Page<GroupView>>> {
     Ok(Json(group_page(&catalog).await?))
@@ -243,9 +242,9 @@ pub(crate) async fn group_page(catalog: &storage::PgCatalog) -> Result<Page<Grou
     )
 )]
 pub async fn create_group(
-    State(Catalog(catalog)): State<Catalog>,
-    State(CatalogAdmin(admin)): State<CatalogAdmin>,
-    State(Models(model_routes)): State<Models>,
+    State(catalog): State<storage::PgCatalog>,
+    State(admin): State<storage::PgCatalogAdmin>,
+    State(model_routes): State<crate::routing::ModelRoutes>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<GroupCreate>,
@@ -336,7 +335,7 @@ pub(crate) async fn group_view(
     )
 )]
 pub async fn list_accounts(
-    State(Catalog(catalog)): State<Catalog>,
+    State(catalog): State<storage::PgCatalog>,
     Admin(_): Admin,
 ) -> Result<Json<Page<AccountView>>> {
     Ok(Json(account_page(&catalog).await?))
@@ -362,9 +361,9 @@ pub(crate) async fn account_page(catalog: &storage::PgCatalog) -> Result<Page<Ac
     )
 )]
 pub async fn create_account(
-    State(Catalog(catalog)): State<Catalog>,
-    State(CatalogAdmin(admin)): State<CatalogAdmin>,
-    State(Models(model_routes)): State<Models>,
+    State(catalog): State<storage::PgCatalog>,
+    State(admin): State<storage::PgCatalogAdmin>,
+    State(model_routes): State<crate::routing::ModelRoutes>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<AccountCreate>,
@@ -415,9 +414,9 @@ pub async fn create_account(
     )
 )]
 pub async fn update_account(
-    State(Catalog(catalog)): State<Catalog>,
-    State(CatalogAdmin(admin)): State<CatalogAdmin>,
-    State(Waiting(waiting)): State<Waiting>,
+    State(catalog): State<storage::PgCatalog>,
+    State(admin): State<storage::PgCatalogAdmin>,
+    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
     Admin(actor): Admin,
     Path(id): Path<i64>,
     headers: HeaderMap,
@@ -476,7 +475,7 @@ pub(crate) async fn edit_account(
     )
 )]
 pub async fn preview_accounts(
-    State(AccountBatches(batches)): State<AccountBatches>,
+    State(batches): State<storage::PgAccountBatches>,
     User(actor): User,
     Json(body): Json<BatchPreviewRequest>,
 ) -> Result<Json<BatchPreview>> {
@@ -528,8 +527,8 @@ fn scheduling(patch: AccountPatch) -> Result<Scheduling> {
     )
 )]
 pub async fn change_accounts(
-    State(AccountBatches(batches)): State<AccountBatches>,
-    State(Waiting(waiting)): State<Waiting>,
+    State(batches): State<storage::PgAccountBatches>,
+    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
     User(actor): User,
     headers: HeaderMap,
     Json(body): Json<BatchCommand>,
@@ -617,7 +616,7 @@ pub(crate) async fn account_view(
 #[utoipa::path(get,path="/api/v2/admin/accounts/{id}",operation_id="getAccount",params(("id"=String,Path)),
  responses((status=200,body=AccountView),(status="default",body=ErrorEnvelope)))]
 pub async fn get_account(
-    State(Catalog(catalog)): State<Catalog>,
+    State(catalog): State<storage::PgCatalog>,
     Admin(_): Admin,
     Path(id): Path<i64>,
 ) -> Result<Response> {

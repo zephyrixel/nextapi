@@ -17,7 +17,7 @@ pub use pg::{
     PgPersonalProfile, PgPresence, PgPricing, PgProfileFields, PgPromotions, PgProviderObjects,
     PgProxies, PgRebuild, PgReconciliation, PgRecovery, PgRedemptions, PgRefunds, PgResets,
     PgResourceInventory, PgReview, PgRouting, PgRoutingAdmin, PgSearch, PgSettlement, PgSignals,
-    PgStorage, PgStore, PgSubscriptions, PgTariffs, PgTelemetry, PgTrafficReports, PgUsage,
-    PgUserSignals, PgVoices, PgVoucherAdmin, PgWork, ProxyRoutes, StorageError,
+    PgStorage, PgSubscriptions, PgTariffs, PgTelemetry, PgTrafficReports, PgUsage, PgUserSignals,
+    PgVoices, PgVoucherAdmin, PgWork, ProxyRoutes, StorageError,
 };
 pub use redis::RedisWaitRoom;

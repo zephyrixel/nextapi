@@ -1,4 +1,3 @@
-use super::state::{LoginBudget, MemberAdmin};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope, Reference},
@@ -16,8 +15,8 @@ pub struct NewMember {
 #[utoipa::path(post,path="/api/v2/admin/users",operation_id="createMember",request_body=NewMember,
  params(("Idempotency-Key"=String,Header)),responses((status=201,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn create(
-    State(MemberAdmin(members)): State<MemberAdmin>,
-    State(LoginBudget(budget)): State<LoginBudget>,
+    State(members): State<storage::PgMemberAdmin>,
+    State(crate::composition::LoginBudget(budget)): State<crate::composition::LoginBudget>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(input): Json<NewMember>,
@@ -55,7 +54,7 @@ pub struct MemberBatch {
 #[utoipa::path(put,path="/api/v2/admin/users/batch",operation_id="changeMembers",request_body=MemberBatch,
  params(("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn change(
-    State(MemberAdmin(members)): State<MemberAdmin>,
+    State(members): State<storage::PgMemberAdmin>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(input): Json<MemberBatch>,
@@ -102,7 +101,7 @@ pub(crate) async fn edit_members(
 #[utoipa::path(patch,path="/api/v2/admin/users/{id}",operation_id="renameMember",request_body=String,
  params(("id"=String,Path),("If-Match"=String,Header),("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn rename(
-    State(MemberAdmin(members)): State<MemberAdmin>,
+    State(members): State<storage::PgMemberAdmin>,
     Admin(actor): Admin,
     h: HeaderMap,
     Path(key): Path<i64>,
@@ -132,7 +131,7 @@ pub(crate) async fn rename_member(
 #[utoipa::path(delete,path="/api/v2/admin/users/{id}",operation_id="deleteMember",
  params(("id"=String,Path),("If-Match"=String,Header),("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn delete(
-    State(MemberAdmin(members)): State<MemberAdmin>,
+    State(members): State<storage::PgMemberAdmin>,
     Admin(actor): Admin,
     h: HeaderMap,
     Path(key): Path<i64>,
@@ -145,9 +144,9 @@ pub async fn delete(
 #[utoipa::path(get,path="/api/v2/admin/users/{id}/identities",operation_id="memberIdentities",
  params(("id"=String,Path)),responses((status=200,body=[String]),(status="default",body=ErrorEnvelope)))]
 pub async fn identities(
-    State(app): State<Services>,
+    State(oauth): State<storage::PgOAuth>,
     Admin(_): Admin,
     Path(key): Path<i64>,
 ) -> Result<Json<Vec<String>>> {
-    Ok(Json(app.oauth.identity_issuers(key).await?))
+    Ok(Json(oauth.identity_issuers(key).await?))
 }

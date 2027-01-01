@@ -43,10 +43,13 @@ pub struct PaymentOption {
 
 #[utoipa::path(get,path="/api/v2/public/integrations",operation_id="integrationOptions",
     responses((status=200,body=IntegrationOptions),(status="default",body=ErrorEnvelope)))]
-pub async fn list(State(app): State<Services>) -> Result<Json<IntegrationOptions>> {
+pub async fn list(
+    State(integrations): State<crate::integrations::Configured>,
+    State(payments): State<storage::PgPayments>,
+) -> Result<Json<IntegrationOptions>> {
     let mut providers = Vec::new();
     let mut methods = Vec::new();
-    if let Some(config) = app.integrations() {
+    if let Some(config) = integrations.as_ref() {
         for (name, provider) in config.oauth.iter() {
             if provider.direct() || config.publication.admin_only && provider.upstream().is_none() {
                 continue;
@@ -65,9 +68,9 @@ pub async fn list(State(app): State<Services>) -> Result<Json<IntegrationOptions
                         })),
             })
         }
-        let publications = app.payments.publications().await?;
+        let publications = payments.publications().await?;
         let mut published = std::collections::BTreeSet::new();
-        let enabled = !config.rails.is_empty() && app.payments.billing_enabled().await?;
+        let enabled = !config.rails.is_empty() && payments.billing_enabled().await?;
         for rail in config
             .rails
             .iter()
@@ -101,8 +104,8 @@ pub async fn list(State(app): State<Services>) -> Result<Json<IntegrationOptions
             })
         }
     }
-    let mailer = app
-        .integrations()
+    let mailer = integrations
+        .as_ref()
         .filter(|i| !i.publication.admin_only)
         .and_then(|i| i.email.as_ref())
         .filter(|m| m.config.registration_open);
@@ -114,9 +117,9 @@ pub async fn list(State(app): State<Services>) -> Result<Json<IntegrationOptions
         turnstile_site_key: mailer
             .and_then(|m| m.config.turnstile.as_ref())
             .map(|t| t.site_key.clone()),
-        enabled: app.integrations().is_some(),
+        enabled: integrations.as_ref().is_some(),
         email_registration: mailer.is_some(),
-        email_recovery: app.integrations().is_some_and(|i| i.email.is_some()),
+        email_recovery: integrations.as_ref().is_some_and(|i| i.email.is_some()),
         providers,
         methods,
     }))

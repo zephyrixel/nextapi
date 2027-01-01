@@ -1,26 +1,16 @@
-use super::state::{ProxyCommands, ResourceInventory};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
 };
 use crate::integrations::Integrations;
-use axum::extract::FromRef;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use storage::pg::proxies::Route;
 use utoipa::ToSchema;
 
-pub struct ProxyPolicy {
-    config: Option<Arc<Integrations>>,
-    routes: storage::ProxyRoutes,
-}
-
-impl FromRef<Services> for ProxyPolicy {
-    fn from_ref(app: &Services) -> Self {
-        Self {
-            config: app.integrations().cloned(),
-            routes: app.proxy_routes.clone(),
-        }
+crate::substate! {
+    ProxyPolicy {
+        config: crate::integrations::Configured,
+        routes: storage::ProxyRoutes,
     }
 }
 
@@ -109,7 +99,7 @@ pub struct ProxyDirectory {
 #[utoipa::path(get,path="/api/v2/admin/proxies",operation_id="proxyDirectory",
  responses((status=200,body=ProxyDirectory),(status="default",body=ErrorEnvelope)))]
 pub async fn list(
-    State(ResourceInventory(inventory)): State<ResourceInventory>,
+    State(inventory): State<storage::PgResourceInventory>,
     State(policy): State<ProxyPolicy>,
     Admin(_): Admin,
 ) -> Result<Json<ProxyDirectory>> {
@@ -150,7 +140,7 @@ pub async fn list(
 #[utoipa::path(put,path="/api/v2/admin/proxies",operation_id="saveProxy",request_body=ProxyRoute,
  params(("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn save(
-    State(ProxyCommands(proxies)): State<ProxyCommands>,
+    State(proxies): State<storage::PgProxies>,
     State(policy): State<ProxyPolicy>,
     Admin(actor): Admin,
     h: HeaderMap,
@@ -189,7 +179,7 @@ pub async fn save(
 #[utoipa::path(delete,path="/api/v2/admin/proxies/{id}",operation_id="removeProxy",params(("id"=String,Path),
  ("Idempotency-Key"=String,Header),("If-Match"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn remove(
-    State(ProxyCommands(proxies)): State<ProxyCommands>,
+    State(proxies): State<storage::PgProxies>,
     Admin(actor): Admin,
     h: HeaderMap,
     Path(key): Path<i64>,
@@ -201,7 +191,7 @@ pub async fn remove(
 #[utoipa::path(post,path="/api/v2/admin/accounts/{id}/clear-limit",operation_id="clearModelLimit",request_body=String,
  params(("id"=String,Path),("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn clear(
-    State(ProxyCommands(proxies)): State<ProxyCommands>,
+    State(proxies): State<storage::PgProxies>,
     Admin(actor): Admin,
     h: HeaderMap,
     Path(key): Path<i64>,

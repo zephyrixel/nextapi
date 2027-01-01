@@ -25,6 +25,7 @@ pub struct Order {
 ///     orders.confirm(payment).await.unwrap();
 /// }
 /// ```
+#[derive(Clone)]
 pub struct PgOrders {
     pub(super) ordinary: PgPool,
 }

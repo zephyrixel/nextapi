@@ -38,7 +38,7 @@ pub struct AuditQuery {
 #[utoipa::path(get,path="/api/v2/admin/audit",operation_id="listAudit",
     params(AuditQuery),responses((status=200,body=Page<AuditEvent>),(status="default",body=ErrorEnvelope)))]
 pub async fn list(
-    State(app): State<Services>,
+    State(audit): State<storage::PgAudit>,
     Admin(_): Admin,
     Query(query): Query<AuditQuery>,
 ) -> Result<Json<Page<AuditEvent>>> {
@@ -47,8 +47,7 @@ pub async fn list(
         return Err(ErrorCode::InvalidInput);
     }
     let before = query.before.as_deref().map(id).transpose()?;
-    let mut items = app
-        .audit
+    let mut items = audit
         .audit_entries(before, None, i64::from(limit) + 1)
         .await?;
     let next_cursor = if items.len() > usize::from(limit) {
@@ -67,12 +66,11 @@ pub async fn list(
 #[utoipa::path(get,path="/api/v2/admin/audit/{id}",operation_id="getAudit",
     params(("id"=String,Path)),responses((status=200,body=AuditEvent),(status="default",body=ErrorEnvelope)))]
 pub async fn get(
-    State(app): State<Services>,
+    State(audit): State<storage::PgAudit>,
     Admin(_): Admin,
     Path(key): Path<String>,
 ) -> Result<Json<AuditEvent>> {
-    let event = app
-        .audit
+    let event = audit
         .audit_entries(None, Some(id(&key)?), 1)
         .await?
         .pop()
@@ -82,21 +80,24 @@ pub async fn get(
 
 #[utoipa::path(get,path="/api/v2/admin/audit/retention",operation_id="auditPolicy",
     responses((status=200,body=AuditPolicy),(status="default",body=ErrorEnvelope)))]
-pub async fn policy(State(app): State<Services>, Admin(_): Admin) -> Result<Json<AuditPolicy>> {
-    Ok(Json(app.audit.audit_policy().await?))
+pub async fn policy(
+    State(audit): State<storage::PgAudit>,
+    Admin(_): Admin,
+) -> Result<Json<AuditPolicy>> {
+    Ok(Json(audit.audit_policy().await?))
 }
 
 #[utoipa::path(put,path="/api/v2/admin/audit/retention",operation_id="saveAuditPolicy",
     params(("Idempotency-Key"=String,Header)),request_body=AuditPolicy,
     responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn update_policy(
-    State(app): State<Services>,
+    State(audit): State<storage::PgAudit>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(body): Json<AuditPolicy>,
 ) -> Result<Json<String>> {
     let cmd = command(&actor, &h, "audit_retention", None, &body)?;
-    let id = app.audit.save_audit_policy(cmd, body).await?;
+    let id = audit.save_audit_policy(cmd, body).await?;
     Ok(Json(id.to_string()))
 }
 
@@ -113,8 +114,9 @@ pub struct Confirmation {
     revision: String,
 }
 
-fn notice(app: &Services) -> Result<&str> {
-    app.integrations()
+fn notice(integrations: &crate::integrations::Configured) -> Result<&str> {
+    integrations
+        .as_ref()
         .and_then(|config| config.compliance_notice.as_deref())
         .ok_or(ErrorCode::NotFound)
 }
@@ -122,12 +124,13 @@ fn notice(app: &Services) -> Result<&str> {
 #[utoipa::path(get,path="/api/v2/admin/compliance",operation_id="getCompliance",
     responses((status=200,body=Compliance),(status="default",body=ErrorEnvelope)))]
 pub async fn compliance(
-    State(app): State<Services>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(audit): State<storage::PgAudit>,
     Admin(actor): Admin,
 ) -> Result<Json<Compliance>> {
-    let notice = notice(&app)?;
+    let notice = notice(&integrations)?;
     let revision = digest(notice);
-    let confirmed = app.audit.confirmation(actor.id, &revision).await?;
+    let confirmed = audit.confirmation(actor.id, &revision).await?;
     Ok(Json(Compliance {
         notice: notice.to_owned(),
         revision: hex::encode(revision),
@@ -138,14 +141,15 @@ pub async fn compliance(
 #[utoipa::path(post,path="/api/v2/admin/compliance",operation_id="confirmCompliance",
     request_body=Confirmation,responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn confirm(
-    State(app): State<Services>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(audit): State<storage::PgAudit>,
     Admin(actor): Admin,
     Json(body): Json<Confirmation>,
 ) -> Result<StatusCode> {
-    let revision = digest(notice(&app)?);
+    let revision = digest(notice(&integrations)?);
     if body.revision != hex::encode(&revision) {
         return Err(ErrorCode::RevisionMismatch);
     }
-    app.audit.confirm_notice(&actor, &revision).await?;
+    audit.confirm_notice(&actor, &revision).await?;
     Ok(StatusCode::NO_CONTENT)
 }

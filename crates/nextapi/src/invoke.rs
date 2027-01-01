@@ -5,7 +5,6 @@ mod relay;
 mod wait;
 
 use crate::{
-    Services,
     http::dto::ErrorCode,
     routing::{Route, Target},
 };
@@ -131,11 +130,62 @@ impl From<WaitError> for DeliveryError {
 
 type Delivery = Result<Vec<u8>, DeliveryError>;
 
+#[derive(Clone)]
+pub(crate) struct Inference(std::sync::Arc<Dependencies>);
+
+impl Inference {
+    pub(crate) fn new(dependencies: Dependencies) -> Self {
+        Self(std::sync::Arc::new(dependencies))
+    }
+
+    pub(crate) fn request(&self, input: Input, intent: Intent) -> Request<'_> {
+        Request {
+            app: &self.0,
+            input,
+            intent,
+        }
+    }
+}
+
+pub(crate) struct Dependencies {
+    pub deployment: crate::Deployment,
+    pub admission: storage::PgAdmission,
+    pub catalog: storage::PgCatalog,
+    pub dispatch: storage::PgDispatch,
+    pub account_checks: storage::PgAccountChecks,
+    pub inference_access: storage::PgInferenceAccess,
+    pub proxy_routes: storage::ProxyRoutes,
+    pub provider_objects: storage::PgProviderObjects,
+    pub search: storage::PgSearch,
+    pub leases: storage::PgLeases,
+    pub output_binding: storage::PgOutputBinding,
+    pub settlement: storage::PgSettlement,
+    pub model_routes: crate::routing::ModelRoutes,
+    pub waiting: std::sync::Arc<storage::RedisWaitRoom>,
+    pub tasks: tokio_util::task::TaskTracker,
+    pub shutdown: tokio_util::sync::CancellationToken,
+    #[cfg(feature = "fixtures")]
+    pub hold_changes: storage::PgHoldChanges,
+    pub lanes: AdmissionLanes,
+    pub admission_budget: std::sync::Arc<tokio::sync::Semaphore>,
+    pub inspection: crate::moderation::Inspection,
+}
+
+impl Dependencies {
+    fn integrations(&self) -> Option<&std::sync::Arc<crate::integrations::Integrations>> {
+        match &self.deployment {
+            crate::Deployment::Integration(config) => Some(config),
+            #[cfg(feature = "fixtures")]
+            crate::Deployment::Fixtures { .. } => None,
+        }
+    }
+}
+
 struct Call {
     object: OnceLock<storage::pg::provider_objects::Change>,
     audio: Option<tokio::sync::Mutex<mpsc::Receiver<String>>>,
     history: OnceLock<Vec<u8>>,
-    app: Services,
+    app: std::sync::Arc<Dependencies>,
     plan: Plan,
     input: Input,
     target: Targets<Target>,
@@ -145,7 +195,7 @@ struct Call {
 }
 
 pub(crate) struct Request<'a> {
-    pub app: &'a Services,
+    app: &'a std::sync::Arc<Dependencies>,
     pub input: Input,
     pub intent: Intent,
 }
@@ -411,7 +461,7 @@ impl Request<'_> {
 impl Runtime for Call {
     async fn refusal(&self) {
         let _ = crate::moderation::provider_refusal(
-            &self.app,
+            &self.app.inspection.detectors.moderation_store,
             self.plan.invocation(),
             self.plan.affinity(),
         )

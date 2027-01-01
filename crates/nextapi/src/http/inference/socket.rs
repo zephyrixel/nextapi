@@ -12,35 +12,40 @@ enum Session {
 }
 
 pub async fn responses(
-    State(app): State<Services>,
+    State(calls): State<LiveCalls>,
     material: Credential,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
-    upgrade(app, material, ws, Session::Responses).await
+    upgrade(calls, material, ws, Session::Responses).await
 }
 
 pub async fn live(
-    State(app): State<Services>,
+    State(calls): State<LiveCalls>,
     material: Credential,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
-    upgrade(app, material, ws, Session::Live(LiveSession::default())).await
+    upgrade(calls, material, ws, Session::Live(LiveSession::default())).await
 }
 
 async fn upgrade(
-    app: Services,
+    LiveCalls {
+        engine,
+        gate,
+        tasks,
+        shutdown,
+    }: LiveCalls,
     material: Credential,
     ws: WebSocketUpgrade,
     mode: Session,
 ) -> Result<Response> {
-    material.authenticate(&app, "socket", 60).await?;
-    let pending = app.tasks.token();
+    material.authenticate(&gate, "socket", 60).await?;
+    let pending = tasks.token();
     Ok(ws
         .max_message_size(256 * 1024)
         .max_frame_size(256 * 1024)
         .on_upgrade(move |socket| async move {
             let _pending = pending;
-            let _ = serve(socket, mode, app, material).await;
+            let _ = serve(socket, mode, engine, gate, shutdown, material).await;
         }))
 }
 
@@ -86,13 +91,15 @@ async fn send(socket: &mut WebSocket, text: String) -> Result<()> {
 async fn serve(
     mut socket: WebSocket,
     mut mode: Session,
-    app: Services,
+    engine: crate::invoke::Inference,
+    gate: InvocationAccess,
+    shutdown: tokio_util::sync::CancellationToken,
     material: Credential,
 ) -> Result<()> {
     loop {
         let next = tokio::select! {
             biased;
-            _ = app.shutdown.cancelled() => {
+            _ = shutdown.cancelled() => {
                 let close = CloseFrame { code: close_code::AWAY, reason: "shutdown".into() };
                 let _ = timeout(Duration::from_secs(2), socket.send(Message::Close(Some(close)))).await;
                 break;
@@ -103,7 +110,9 @@ async fn serve(
         match message {
             Message::Ping(_) | Message::Pong(_) => continue,
             Message::Text(text) => {
-                if let Err(error) = exchange(&mut socket, &mut mode, &app, &material, &text).await {
+                if let Err(error) =
+                    exchange(&mut socket, &mut mode, &engine, &gate, &material, &text).await
+                {
                     send(
                         &mut socket,
                         json!({"type":"error","error":{"code":error}}).to_string(),
@@ -120,7 +129,8 @@ async fn serve(
 async fn exchange(
     socket: &mut WebSocket,
     mode: &mut Session,
-    app: &Services,
+    engine: &crate::invoke::Inference,
+    gate: &InvocationAccess,
     material: &Credential,
     raw: &str,
 ) -> Result<()> {
@@ -136,10 +146,10 @@ async fn exchange(
     };
     let mut history =
         (format == Format::Live && !chat.tools.is_empty()).then(|| chat.messages.clone());
-    let mut command = material.command(material.authenticate(app, "inference", 3000).await?);
+    let mut command = material.command(material.authenticate(gate, "inference", 3000).await?);
     command.turn = Some(digest(format!("{key}/{id}")));
     let (_, mut rx) = material
-        .request(app, Input::Conversation(chat, format))
+        .request(engine, Input::Conversation(chat, format))
         .start(command, false, None)?;
     while let Some(frame) = rx.recv().await {
         let bytes = frame.map_err(|failure| failure.code)?;

@@ -76,14 +76,13 @@ impl PaymentRail for Rail {
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn payment_and_refund_replay() -> TestResult {
     let PgStorage {
-        store,
         identity,
         orders,
         payments,
         refunds,
         ..
     } = setup("checkout").await?;
-    let db = &store.ordinary;
+    let db = &orders.ordinary;
     let user = identity.login("member").await?;
     let buyer = identity
         .issue(user.id, user.revision, b"buyer", None, None)

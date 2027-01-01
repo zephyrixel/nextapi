@@ -1,4 +1,3 @@
-use super::state::{MemberAdmin, Overview};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope, Page},
@@ -126,7 +125,7 @@ pub enum RateChange {
 #[utoipa::path(get,path="/api/v2/me/overview",operation_id="getWorkspace",
     responses((status=200,body=Workspace),(status="default",body=ErrorEnvelope)))]
 pub async fn workspace(
-    State(Overview(overview)): State<Overview>,
+    State(overview): State<storage::PgOverview>,
     User(actor): User,
 ) -> Result<Json<Workspace>> {
     Ok(Json(workspace_view(&overview, actor.id.try_into()?).await?))
@@ -160,7 +159,7 @@ pub(crate) async fn workspace_view(overview: &PgOverview, user: UserId) -> Resul
 #[utoipa::path(get,path="/api/v2/admin/overview",operation_id="getOperations",
     responses((status=200,body=Operations),(status="default",body=ErrorEnvelope)))]
 pub async fn operations(
-    State(Overview(overview)): State<Overview>,
+    State(overview): State<storage::PgOverview>,
     Admin(_): Admin,
 ) -> Result<Json<Operations>> {
     Ok(Json(operations_view(&overview).await?))
@@ -192,7 +191,7 @@ pub(crate) async fn operations_view(overview: &PgOverview) -> Result<Operations>
 #[utoipa::path(get,path="/api/v2/admin/users",operation_id="searchUsers",params(SearchUsers),
     responses((status=200,body=Page<UserRow>),(status="default",body=ErrorEnvelope)))]
 pub async fn users(
-    State(Overview(overview)): State<Overview>,
+    State(overview): State<storage::PgOverview>,
     Admin(_): Admin,
     Query(query): Query<SearchUsers>,
 ) -> Result<Json<Page<UserRow>>> {
@@ -235,7 +234,7 @@ pub(crate) async fn user_page(overview: &PgOverview, query: SearchUsers) -> Resu
     params(("id"=String,Path),("Idempotency-Key"=String,Header),("If-Match"=String,Header)),
     responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn set_status(
-    State(MemberAdmin(members)): State<MemberAdmin>,
+    State(members): State<storage::PgMemberAdmin>,
     Admin(actor): Admin,
     Path(user): Path<i64>,
     headers: HeaderMap,
@@ -267,7 +266,7 @@ pub(crate) async fn set_member_status(
     params(("id"=String,Path),("group"=String,Path),("Idempotency-Key"=String,Header)),
     responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn set_rpm(
-    State(MemberAdmin(members)): State<MemberAdmin>,
+    State(members): State<storage::PgMemberAdmin>,
     Admin(actor): Admin,
     Path((user, group)): Path<(i64, i64)>,
     headers: HeaderMap,
@@ -312,7 +311,7 @@ pub struct Accounts {
 #[utoipa::path(get,path="/api/v2/admin/accounts/activity",operation_id="accountActivity",
     params(("ids"=String,Query)),responses((status=200,body=Vec<AccountActivity>),(status="default",body=ErrorEnvelope)))]
 pub async fn activity(
-    State(Overview(overview)): State<Overview>,
+    State(overview): State<storage::PgOverview>,
     Admin(_): Admin,
     Query(q): Query<Accounts>,
 ) -> Result<Json<Vec<AccountActivity>>> {

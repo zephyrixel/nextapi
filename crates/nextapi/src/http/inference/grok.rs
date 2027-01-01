@@ -13,18 +13,18 @@ pub struct Policy {
 }
 
 pub async fn policy(
-    State(app): State<Services>,
+    State(grok): State<storage::PgGrok>,
     Admin(_): Admin,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>> {
-    let p = app.grok.grok_policy(id).await?;
+    let p = grok.grok_policy(id).await?;
     Ok(Json(
         json!({"media":p.media,"team":p.team,"free_calls":p.free_calls,"used":p.used,"reset_at":p.reset_at}),
     ))
 }
 
 pub async fn set_policy(
-    State(app): State<Services>,
+    State(grok): State<storage::PgGrok>,
     Admin(actor): Admin,
     Path(id): Path<i64>,
     headers: HeaderMap,
@@ -38,8 +38,7 @@ pub async fn set_policy(
         return Err(ErrorCode::InvalidInput);
     }
     let cmd = command(&actor, &headers, "grok_policy", Some(id), &p)?;
-    app.grok
-        .set_grok_policy(cmd, p.media, p.team.map(digest), p.free_calls, p.reset)
+    grok.set_grok_policy(cmd, p.media, p.team.map(digest), p.free_calls, p.reset)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -51,7 +50,7 @@ use axum::extract::{
 use wire::native::action::{Action, Kind};
 
 pub async fn speech(
-    app: Services,
+    engine: crate::invoke::Inference,
     material: Credential,
     headers: HeaderMap,
     invocation: chat::Invocation,
@@ -66,7 +65,7 @@ pub async fn speech(
         body["language"] = lang.into()
     }
     run_authenticated(
-        app,
+        engine,
         headers,
         material,
         invocation,
@@ -76,7 +75,7 @@ pub async fn speech(
 }
 
 pub async fn transcription(
-    app: Services,
+    engine: crate::invoke::Inference,
     material: Credential,
     invocation: chat::Invocation,
     headers: HeaderMap,
@@ -111,22 +110,23 @@ pub async fn transcription(
         json!({"language":language}),
     );
     a.file = Some(file.ok_or(ErrorCode::InvalidInput)?);
-    run_authenticated(app, headers, material, invocation, a.input()).await
+    run_authenticated(engine, headers, material, invocation, a.input()).await
 }
 
 pub async fn voice(
-    app: Services,
+    engine: crate::invoke::Inference,
+    tasks: tokio_util::task::TaskTracker,
     material: Credential,
     invocation: chat::Invocation,
     model: String,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
-    let pending = app.tasks.token();
+    let pending = tasks.token();
     Ok(ws.max_message_size(256*1024).max_frame_size(256*1024).on_upgrade(move|mut socket| async move{
         let _pending=pending;
         let (tx,rx)=mpsc::channel(8);
         let input=Action::new(Kind::Realtime,model,json!({})).input();
-        let Ok((_,mut replies))=material.request(&app, input).start(material.command(invocation),false,Some(rx)) else{return};
+        let Ok((_,mut replies))=material.request(&engine, input).start(material.command(invocation),false,Some(rx)) else{return};
         loop {
             tokio::select! {
                 received=socket.recv()=>match received{

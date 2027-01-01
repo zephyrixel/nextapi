@@ -1,23 +1,34 @@
-use crate::Services;
 use axum::{extract::State, http::StatusCode};
 use std::time::Duration;
 
-pub async fn ready(State(app): State<Services>) -> StatusCode {
-    // Acquiring a pooled connection has a deadline. An already connected
-    // socket can stall indefinitely, so bound the whole dependency probe.
-    let dependencies =
-        async { app.health.ping().await.is_ok() && app.waiting.ping().await.is_ok() };
-    if !app.shutdown.is_cancelled()
-        && tokio::time::timeout(Duration::from_secs(2), dependencies)
-            .await
-            .unwrap_or(false)
-    {
-        StatusCode::OK
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE
+crate::substate! {
+    Readiness {
+        health: storage::PgHealth,
+        waiting: std::sync::Arc<storage::RedisWaitRoom>,
+        shutdown: tokio_util::sync::CancellationToken,
     }
 }
+pub async fn ready(State(app): State<Readiness>) -> StatusCode {
+    app.check().await
+}
 
+impl Readiness {
+    async fn check(&self) -> StatusCode {
+        // Acquiring a pooled connection has a deadline. An already connected
+        // socket can stall indefinitely, so bound the whole dependency probe.
+        let dependencies =
+            async { self.health.ping().await.is_ok() && self.waiting.ping().await.is_ok() };
+        if !self.shutdown.is_cancelled()
+            && tokio::time::timeout(Duration::from_secs(2), dependencies)
+                .await
+                .unwrap_or(false)
+        {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+    }
+}
 use super::{common::Admin, dto::ErrorEnvelope};
 use axum::Json;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -65,13 +76,17 @@ pub struct Ingress {
 
 #[utoipa::path(get,path="/api/v2/admin/ingress",operation_id="getIngress",
     responses((status=200,body=Ingress),(status="default",body=ErrorEnvelope)))]
-pub async fn ingress(State(app): State<Services>, Admin(_): Admin) -> Json<Ingress> {
-    let r = &app.rejections;
+pub async fn ingress(
+    State(readiness): State<Readiness>,
+    State(rejections): State<std::sync::Arc<crate::http::Rejections>>,
+    Admin(_): Admin,
+) -> Json<Ingress> {
+    let r = &rejections;
     Json(Ingress {
         unauthorized: r.unauthorized.load(Relaxed),
         forbidden: r.forbidden.load(Relaxed),
         throttled: r.throttled.load(Relaxed),
         other: r.other.load(Relaxed),
-        ready: ready(State(app.clone())).await == StatusCode::OK,
+        ready: readiness.check().await == StatusCode::OK,
     })
 }

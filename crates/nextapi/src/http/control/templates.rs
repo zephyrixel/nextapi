@@ -1,4 +1,3 @@
-use super::state::{MailTemplates, SiteOrigin};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
@@ -90,9 +89,13 @@ impl MailTemplate {
             .replace("{code}", code))
     }
 }
-async fn load(app: &Services, event: &str, locale: &str) -> Result<MailTemplate> {
+async fn load(
+    mail_templates: &storage::PgMailTemplates,
+    event: &str,
+    locale: &str,
+) -> Result<MailTemplate> {
     let default = defaults(event, locale)?;
-    let Some(t) = app.mail_templates.template(event, locale).await? else {
+    let Some(t) = mail_templates.template(event, locale).await? else {
         return Ok(default);
     };
     Ok(MailTemplate {
@@ -104,25 +107,27 @@ async fn load(app: &Services, event: &str, locale: &str) -> Result<MailTemplate>
     })
 }
 pub(super) async fn render(
-    app: &Services,
+    mail_templates: &storage::PgMailTemplates,
+    site_origin: &str,
     event: &str,
     locale: &str,
     code: &str,
 ) -> Result<(String, String)> {
-    let t = load(app, event, locale).await?;
-    let text = t.render(&app.origin, code)?;
+    let t = load(mail_templates, event, locale).await?;
+    let text = t.render(site_origin, code)?;
     Ok((t.title, text))
 }
 #[utoipa::path(get,path="/api/v2/admin/templates/{event}/{locale}",operation_id="mailTemplate",params(("event"=String,Path),("locale"=String,Path)),
  responses((status=200,body=TemplateView),(status="default",body=ErrorEnvelope)))]
 pub async fn get(
-    State(app): State<Services>,
+    State(mail_templates): State<storage::PgMailTemplates>,
+    State(site_origin): State<String>,
     Admin(_): Admin,
     Path((event, locale)): Path<(String, String)>,
 ) -> Result<Json<TemplateView>> {
-    let template = load(&app, &event, &locale).await?;
+    let template = load(&mail_templates, &event, &locale).await?;
     let defaults = defaults(&event, &locale)?;
-    let preview = template.render(&app.origin, "••••••")?;
+    let preview = template.render(&site_origin, "••••••")?;
     Ok(Json(TemplateView {
         template,
         defaults,
@@ -132,12 +137,12 @@ pub async fn get(
 #[utoipa::path(post,path="/api/v2/admin/templates/preview",operation_id="previewTemplate",request_body=MailTemplate,
  responses((status=200,body=TemplateView),(status="default",body=ErrorEnvelope)))]
 pub async fn preview(
-    State(app): State<Services>,
+    State(site_origin): State<String>,
     Admin(_): Admin,
     Json(template): Json<MailTemplate>,
 ) -> Result<Json<TemplateView>> {
     let defaults = defaults(&template.event, &template.locale)?;
-    let preview = template.render(&app.origin, "••••••")?;
+    let preview = template.render(&site_origin, "••••••")?;
     Ok(Json(TemplateView {
         template,
         defaults,
@@ -147,8 +152,8 @@ pub async fn preview(
 #[utoipa::path(put,path="/api/v2/admin/templates",operation_id="saveTemplate",params(("Idempotency-Key"=String,Header)),request_body=MailTemplate,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn save(
-    State(MailTemplates(templates)): State<MailTemplates>,
-    State(SiteOrigin(origin)): State<SiteOrigin>,
+    State(templates): State<storage::PgMailTemplates>,
+    State(origin): State<String>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<MailTemplate>,
@@ -180,7 +185,7 @@ pub async fn save(
  params(("event"=String,Path),("locale"=String,Path),("Idempotency-Key"=String,Header)),request_body=RestoreTemplate,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn restore(
-    State(MailTemplates(templates)): State<MailTemplates>,
+    State(templates): State<storage::PgMailTemplates>,
     Admin(actor): Admin,
     Path((event, locale)): Path<(String, String)>,
     headers: HeaderMap,
@@ -235,15 +240,14 @@ pub struct MailProbe {
 #[utoipa::path(post,path="/api/v2/admin/mail/probe",operation_id="testSubmission",request_body=MailProbe,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn probe(
-    State(app): State<Services>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
     Admin(actor): Admin,
     Json(body): Json<MailProbe>,
 ) -> Result<StatusCode> {
-    app.waiting
-        .throttle_subject("smtp_probe", actor.id, 3)
-        .await?;
-    let smtp = app
-        .integrations()
+    waiting.throttle_subject("smtp_probe", actor.id, 3).await?;
+    let smtp = integrations
+        .as_ref()
         .and_then(|cfg| cfg.email.as_ref())
         .and_then(|mailer| mailer.config.smtp.as_ref())
         .ok_or(ErrorCode::Unsatisfied)?;

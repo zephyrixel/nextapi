@@ -13,10 +13,18 @@ use storage::read::{Call, Filter};
     )
 )]
 pub async fn list_usage(
-    State(app): State<Services>,
+    State(usage): State<storage::PgUsage>,
     User(actor): User,
-    Query(mut q): Query<ListQuery>,
+    Query(q): Query<ListQuery>,
 ) -> Result<Json<Page<CallView>>> {
+    Ok(Json(usage_page(&usage, &actor, q).await?))
+}
+
+pub(crate) async fn usage_page(
+    usage: &storage::PgUsage,
+    actor: &access::Actor,
+    mut q: ListQuery,
+) -> Result<Page<CallView>> {
     let limit = q.limit.unwrap_or(50);
     if !(1..=100).contains(&limit) {
         return Err(ErrorCode::InvalidInput);
@@ -52,7 +60,7 @@ pub async fn list_usage(
         before,
         limit: i64::from(limit) + 1,
     };
-    let mut rows = app.usage.usage(actor.id, None, filter).await?;
+    let mut rows = usage.usage(actor.id, None, filter).await?;
     let as_of = as_of.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
     let next_cursor = if rows.len() > limit as usize {
         rows.pop();
@@ -66,11 +74,11 @@ pub async fn list_usage(
     } else {
         None
     };
-    Ok(Json(Page {
+    Ok(Page {
         items: rows.into_iter().map(view).collect(),
         as_of,
         next_cursor,
-    }))
+    })
 }
 
 #[utoipa::path(
@@ -82,12 +90,11 @@ pub async fn list_usage(
     )
 )]
 pub async fn get_call(
-    State(app): State<Services>,
+    State(usage): State<storage::PgUsage>,
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<Json<CallView>> {
-    let call = app
-        .usage
+    let call = usage
         .usage(
             actor.id,
             Some(id),
@@ -111,12 +118,12 @@ pub async fn get_call(
     )
 )]
 pub async fn diagnose_call(
-    State(app): State<Services>,
+    State(usage): State<storage::PgUsage>,
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<Json<Diagnostic>> {
     actor.require("read_reviews")?;
-    let d = app.usage.diagnostic(&actor, id).await?;
+    let d = usage.diagnostic(&actor, id).await?;
     let stages = d
         .attempts
         .iter()
@@ -167,13 +174,11 @@ pub async fn diagnose_call(
     )
 )]
 pub async fn list_reviews(
-    State(app): State<Services>,
+    State(usage): State<storage::PgUsage>,
     User(actor): User,
 ) -> Result<Json<Page<Review>>> {
     actor.require("read_reviews")?;
-    Ok(page(
-        app.usage.reviews(&actor).await?.into_iter().map(review),
-    ))
+    Ok(page(usage.reviews(&actor).await?.into_iter().map(review)))
 }
 
 #[utoipa::path(
@@ -187,7 +192,8 @@ pub async fn list_reviews(
     )
 )]
 pub async fn resolve_review(
-    State(app): State<Services>,
+    State(review): State<storage::PgReview>,
+    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
     User(actor): User,
     Path(id): Path<i64>,
     headers: HeaderMap,
@@ -216,8 +222,8 @@ pub async fn resolve_review(
     };
     let evidence = serde_json::to_string(&(body.evidence_ids, body.reason))
         .map_err(|_| ErrorCode::InvalidInput)?;
-    if let Some(account) = app.review.resolve(cmd, proof, evidence).await? {
-        app.waiting.wake(account).await;
+    if let Some(account) = review.resolve(cmd, proof, evidence).await? {
+        waiting.wake(account).await;
     }
     Ok(Json(Reference {
         id: id.to_string(),

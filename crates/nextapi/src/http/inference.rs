@@ -19,6 +19,21 @@ use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use wire::chat::{Format, MessagesRequest, ResponsesRequest};
 use wire::native::Input;
 
+crate::substate! {
+    LiveCalls {
+        engine: crate::invoke::Inference,
+        gate: InvocationAccess,
+        tasks: tokio_util::task::TaskTracker,
+        shutdown: tokio_util::sync::CancellationToken,
+    }
+}
+
+crate::substate! {
+    InvocationAccess {
+        admission: storage::PgAdmission,
+        waiting: std::sync::Arc<storage::RedisWaitRoom>,
+    }
+}
 pub(crate) fn adaptation_error(error: AdaptationError) -> ErrorCode {
     match error {
         AdaptationError::Invalid | AdaptationError::ToolCollision => ErrorCode::InvalidInput,
@@ -102,25 +117,21 @@ impl Credential {
         }
     }
 
-    fn request<'a>(&self, app: &'a Services, input: Input) -> Request<'a> {
-        Request {
-            app,
-            input,
-            intent: self.intent.clone(),
-        }
+    fn request<'a>(&self, engine: &'a crate::invoke::Inference, input: Input) -> Request<'a> {
+        engine.request(input, self.intent.clone())
     }
 
     pub(super) async fn authenticate(
         &self,
-        app: &Services,
+        gate: &InvocationAccess,
         category: &'static str,
         limit: i64,
     ) -> Result<chat::Invocation> {
-        let invocation = app
+        let invocation = gate
             .admission
             .authenticate(&self.digest, self.source, self.dedicated)
             .await?;
-        app.waiting
+        gate.waiting
             .throttle_subject(category, invocation.grant.get(), limit)
             .await?;
         Ok(invocation)
@@ -128,23 +139,26 @@ impl Credential {
 }
 
 pub async fn system_one(
-    State(app): State<Services>,
+    State(engine): State<crate::invoke::Inference>,
+    State(gate): State<InvocationAccess>,
     material: Credential,
     headers: HeaderMap,
     Json(request): Json<wire::native::system_one::Request>,
 ) -> Result<Response> {
     let input = request.input().ok_or(ErrorCode::InvalidInput)?;
-    run(app, headers, material, input).await
+    run(engine, gate, headers, material, input).await
 }
 
 pub async fn infer(
-    State(app): State<Services>,
+    State(engine): State<crate::invoke::Inference>,
+    State(gate): State<InvocationAccess>,
     headers: HeaderMap,
     material: Credential,
     Json(input): Json<Chat>,
 ) -> Result<Response> {
     run(
-        app,
+        engine,
+        gate,
         headers,
         material,
         Input::Conversation(input, Format::Chat),
@@ -162,23 +176,35 @@ pub enum ResponseInput {
 }
 
 pub async fn responses(
-    State(app): State<Services>,
+    State(engine): State<crate::invoke::Inference>,
+    State(streaming): State<super::av::MediaStream>,
+    State(generation): State<super::images::api::GenerationRequest>,
     headers: HeaderMap,
     material: Credential,
     Json(input): Json<ResponseInput>,
 ) -> Result<Response> {
     let input = match input {
-        ResponseInput::Search(s) => return run(app, headers, material, s.input()?).await,
+        ResponseInput::Search(s) => {
+            return run(engine, generation.access, headers, material, s.input()?).await;
+        }
         ResponseInput::Video(input) => {
-            return super::av::video::read(&app, &headers, material, input).await;
+            return super::av::video::read(
+                &streaming,
+                &generation.access,
+                &headers,
+                material,
+                input,
+            )
+            .await;
         }
         ResponseInput::Image(tool) => {
-            return super::images::api::tool(app, headers, material, tool).await;
+            return super::images::api::tool(generation, headers, material, tool).await;
         }
         ResponseInput::Conversation(chat) => chat,
     };
     run(
-        app,
+        engine,
+        generation.access,
         headers,
         material,
         Input::Conversation(
@@ -190,13 +216,15 @@ pub async fn responses(
 }
 
 pub async fn messages(
-    State(app): State<Services>,
+    State(engine): State<crate::invoke::Inference>,
+    State(gate): State<InvocationAccess>,
     headers: HeaderMap,
     material: Credential,
     Json(input): Json<MessagesRequest>,
 ) -> Result<Response> {
     run(
-        app,
+        engine,
+        gate,
         headers,
         material,
         Input::Conversation(
@@ -208,14 +236,15 @@ pub async fn messages(
 }
 
 async fn run(
-    app: Services,
+    engine: crate::invoke::Inference,
+    gate: InvocationAccess,
     headers: HeaderMap,
     material: Credential,
     input: Input,
 ) -> Result<Response> {
     let mut material = material;
-    let mut command = material.command(material.authenticate(&app, "inference", 3000).await?);
-    let request = material.request(&app, input);
+    let mut command = material.command(material.authenticate(&gate, "inference", 3000).await?);
+    let request = material.request(&engine, input);
     let mut fallback = headers.get_all("x-nextapi-fallback-key").iter();
     if let Some(value) = fallback.next() {
         if fallback.next().is_some() || !request.input.valid() {
@@ -226,7 +255,7 @@ async fn run(
                 let mut alternate = HeaderMap::new();
                 alternate.insert("x-api-key", value.clone());
                 material.digest = grant_digest(&alternate)?;
-                material.authenticate(&app, "inference", 3000).await
+                material.authenticate(&gate, "inference", 3000).await
             })
             .await?;
     }
@@ -234,14 +263,14 @@ async fn run(
 }
 
 async fn run_authenticated(
-    app: Services,
+    engine: crate::invoke::Inference,
     headers: HeaderMap,
     material: Credential,
     invocation: chat::Invocation,
     input: Input,
 ) -> Result<Response> {
     respond(
-        material.request(&app, input),
+        material.request(&engine, input),
         material.command(invocation),
         headers.contains_key("x-nextapi-timing"),
     )
@@ -302,7 +331,8 @@ pub(super) fn grant_digest(headers: &HeaderMap) -> Result<Vec<u8>> {
 }
 
 pub async fn usage(
-    State(app): State<Services>,
+    State(usage): State<storage::PgUsage>,
+    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
     material: Credential,
     axum::extract::RawQuery(query): axum::extract::RawQuery,
 ) -> Result<Json<serde_json::Value>> {
@@ -311,11 +341,10 @@ pub async fn usage(
     if query.is_some() {
         return Err(ErrorCode::InvalidInput);
     }
-    let usage = app
-        .usage
+    let usage = usage
         .grant_usage(&material.digest, material.source, material.dedicated)
         .await?;
-    app.waiting
+    waiting
         .throttle_subject("discovery", usage.grant_id, 300)
         .await?;
     let rates: Vec<_> = usage

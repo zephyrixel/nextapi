@@ -26,6 +26,29 @@ mod realtime;
 pub(crate) mod video;
 mod voice;
 
+crate::substate! {
+    MediaClient {
+        integrations: crate::integrations::Configured,
+        proxy_routes: storage::ProxyRoutes,
+    }
+}
+
+crate::substate! {
+    MediaLaunch {
+        outbound: MediaClient,
+        catalog: storage::PgCatalog,
+        admission_budget: crate::composition::AdmissionBudget,
+        media_jobs: storage::PgMediaJobs,
+        screening: crate::moderation::Inspection,
+    }
+}
+
+crate::substate! {
+    MediaStream {
+        launch: MediaLaunch,
+        downloads: crate::composition::Downloads,
+    }
+}
 const SEEDANCE: &str = "/contents/generations/tasks";
 pub(super) fn is_media_path(path: &str) -> bool {
     [
@@ -100,15 +123,18 @@ pub(super) fn routes() -> Router<Services> {
 }
 
 async fn client(
-    app: &Services,
+    outbound: &MediaClient,
     access: &mut Access,
     alias: &str,
     operation: &str,
     upstream: Option<&str>,
 ) -> Result<Client> {
     crate::media::client(
-        app.integrations().ok_or(ErrorCode::Unsatisfied)?,
-        &app.proxy_routes,
+        outbound
+            .integrations
+            .as_ref()
+            .ok_or(ErrorCode::Unsatisfied)?,
+        &outbound.proxy_routes,
         access,
         alias,
         operation,
@@ -128,18 +154,23 @@ struct Request<'a> {
 
 type Intent = gateway::media::Launch<(Job, Client)>;
 
-async fn uses_grok(app: &Services, i: &Invocation) -> Result<bool> {
-    Ok(app
-        .catalog
+async fn uses_grok(catalog_store: &storage::PgCatalog, i: &Invocation) -> Result<bool> {
+    Ok(catalog_store
         .groups(Some(i.group))
         .await?
         .first()
         .is_some_and(|g| g.platform == "grok"))
 }
 
-async fn begin(app: &Services, i: &Invocation, mut cmd: Command, r: Request<'_>) -> Result<Intent> {
-    let _permit = app
+async fn begin(
+    launch: &MediaLaunch,
+    i: &Invocation,
+    mut cmd: Command,
+    r: Request<'_>,
+) -> Result<Intent> {
+    let _permit = launch
         .admission_budget
+        .0
         .try_acquire()
         .map_err(|_| ErrorCode::Capacity)?;
     let grok_video = r.meter == MeterSpec::VIDEO;
@@ -148,8 +179,10 @@ async fn begin(app: &Services, i: &Invocation, mut cmd: Command, r: Request<'_>)
     } else {
         capability(r.operation)
     };
-    let (provider, model) = app
-        .integrations()
+    let (provider, model) = launch
+        .outbound
+        .integrations
+        .as_ref()
         .and_then(|c| {
             c.oauth.iter().find_map(|(name, p)| {
                 p.route(r.model, op)
@@ -168,7 +201,7 @@ async fn begin(app: &Services, i: &Invocation, mut cmd: Command, r: Request<'_>)
     if bound == 0 || (!grok_video && bound > model.context_tokens) {
         return Err(ErrorCode::InvalidInput);
     }
-    let mut catalog = app
+    let mut catalog = launch
         .catalog
         .catalog_for(i.group, r.model, None, r.meter)
         .await?;
@@ -186,11 +219,14 @@ async fn begin(app: &Services, i: &Invocation, mut cmd: Command, r: Request<'_>)
             .candidates
             .retain(|a| a.get() == v.account_id);
     }
-    app.catalog.personalize(&mut catalog, i, None, None).await?;
+    launch
+        .catalog
+        .personalize(&mut catalog, i, None, None)
+        .await?;
     let plan = catalog.into_plan(i.clone(), op == "realtime", bound, None)?;
     if let Some(prompt) = r.prompt {
         moderation::inspect(
-            app,
+            &launch.screening,
             i,
             None,
             plan.candidate(None).map(|a| a.get()),
@@ -199,7 +235,7 @@ async fn begin(app: &Services, i: &Invocation, mut cmd: Command, r: Request<'_>)
         .await?;
     }
     cmd.target = Some(i.id.get());
-    let start = app.media_jobs.start_media(
+    let start = launch.media_jobs.start_media(
         cmd,
         &plan,
         provider,
@@ -207,52 +243,68 @@ async fn begin(app: &Services, i: &Invocation, mut cmd: Command, r: Request<'_>)
         r.operation,
         r.voice.map(|v| v.binding_id),
     );
-    gateway::MediaJobs::launch(&app.media_jobs, i.id, start, async |id| {
-        let mut job = app.media_jobs.media_job(id).await?;
-        let c = client(app, &mut job.access, r.model, op, Some(&job.upstream)).await?;
+    gateway::MediaJobs::launch(&launch.media_jobs, i.id, start, async |id| {
+        let mut job = launch.media_jobs.media_job(id).await?;
+        let c = client(
+            &launch.outbound,
+            &mut job.access,
+            r.model,
+            op,
+            Some(&job.upstream),
+        )
+        .await?;
         Ok((job, c))
     })
     .await
 }
 
-async fn failed(app: &Services, id: i64, error: Failure) -> Result<()> {
+async fn failed(jobs: &storage::PgMediaJobs, id: i64, error: Failure) -> Result<()> {
     let data = crate::media::failure(error).into();
-    app.media_jobs
-        .finish_media(
-            PollClaim {
-                call: id.try_into()?,
-                generation: 0,
-            },
-            data,
-        )
-        .await?;
+    jobs.finish_media(
+        PollClaim {
+            call: id.try_into()?,
+            generation: 0,
+        },
+        data,
+    )
+    .await?;
     Err(ErrorCode::Upstream)
 }
 
-async fn publish(app: &Services, job: &Job, units: u32, mime: &str, data: Vec<u8>) -> Result<()> {
-    let sealed = app
-        .integrations()
+async fn publish(
+    jobs: &storage::PgMediaJobs,
+    integrations: &crate::integrations::Configured,
+    job: &Job,
+    units: u32,
+    mime: &str,
+    data: Vec<u8>,
+) -> Result<()> {
+    let sealed = integrations
+        .as_ref()
         .ok_or(ErrorCode::Unavailable)?
         .seal(format!("media/{}", job.id).as_bytes(), data)?;
-    app.media_jobs
-        .finish_media(
-            job.poll_claim()?,
-            ResultData::Output {
-                units,
-                mime,
-                sealed,
-            },
-        )
-        .await?;
+    jobs.finish_media(
+        job.poll_claim()?,
+        ResultData::Output {
+            units,
+            mime,
+            sealed,
+        },
+    )
+    .await?;
     Ok(())
 }
 
-async fn download(app: &Services, i: &Invocation, id: i64, operation: &str) -> Result<Response> {
-    let _permit = app
-        .downloads
-        .try_acquire()
-        .map_err(|_| ErrorCode::Capacity)?;
-    let artifact = app.media_jobs.artifact(i, id, true).await?;
+async fn download(
+    jobs: &storage::PgMediaJobs,
+    integrations: &crate::integrations::Configured,
+    downloads: &crate::composition::Downloads,
+    i: &Invocation,
+    id: i64,
+    operation: &str,
+) -> Result<Response> {
+    let _permit = downloads.0.try_acquire().map_err(|_| ErrorCode::Capacity)?;
+    let artifact = jobs.artifact(i, id, true).await?;
     if capability(&artifact.operation) != operation {
         return Err(ErrorCode::NotFound);
     }
@@ -260,8 +312,8 @@ async fn download(app: &Services, i: &Invocation, id: i64, operation: &str) -> R
         return Err(ErrorCode::Conflict);
     }
     let mut sealed = artifact.sealed.ok_or(ErrorCode::NotFound)?;
-    let data = app
-        .integrations()
+    let data = integrations
+        .as_ref()
         .ok_or(ErrorCode::Unavailable)?
         .open(format!("media/{id}").as_bytes(), &mut sealed)?;
     Ok((

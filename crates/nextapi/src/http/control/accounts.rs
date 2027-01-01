@@ -1,4 +1,3 @@
-use super::state::PersonalProfile;
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope, SessionResult},
@@ -7,6 +6,14 @@ use serde::{Deserialize, Serialize};
 use storage::pg::accounts::Challenge;
 use utoipa::ToSchema;
 
+crate::substate! {
+    Outbox {
+        accounts: storage::PgAccounts,
+        integrations: crate::integrations::Configured,
+        mail_templates: storage::PgMailTemplates,
+        origin: String,
+    }
+}
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Purpose {
@@ -59,18 +66,19 @@ pub struct Profile {
 }
 
 pub(super) async fn queue(
-    app: &Services,
+    outbox: &Outbox,
     purpose: &'static str,
     address: &str,
     generation: Option<i64>,
     flow: &str,
     locale: &str,
 ) -> Result<()> {
-    let config = app.integrations().ok_or(ErrorCode::Unsatisfied)?;
+    let config = outbox.integrations.as_ref().ok_or(ErrorCode::Unsatisfied)?;
     let mailer = config.email.as_ref().ok_or(ErrorCode::Unsatisfied)?;
     let code = random_value();
     let (title, message) = super::templates::render(
-        app,
+        &outbox.mail_templates,
+        &outbox.origin,
         if matches!(purpose, "bind" | "notify") {
             "register"
         } else {
@@ -89,7 +97,8 @@ pub(super) async fn queue(
         &digest,
         serde_json::to_vec(&body).map_err(|_| ErrorCode::Unavailable)?,
     )?;
-    app.accounts
+    outbox
+        .accounts
         .challenge(Challenge {
             user: if matches!(purpose, "bind" | "notify") {
                 Some(id(flow)?)
@@ -107,18 +116,20 @@ pub(super) async fn queue(
 }
 
 fn mailbox<'a>(
-    app: &'a Services,
+    integrations: &'a crate::integrations::Configured,
     address: &str,
     purpose: &Purpose,
 ) -> Result<(&'a crate::mail::Mailer, String)> {
-    let mailer = app
-        .integrations()
+    let mailer = integrations
+        .as_ref()
         .and_then(|i| i.email.as_ref())
         .ok_or(ErrorCode::Unsatisfied)?;
     let address = mailer.address(address).ok_or(ErrorCode::InvalidInput)?;
     if matches!(purpose, Purpose::Register)
         && (!mailer.allowed(&address)
-            || app.integrations().is_some_and(|c| c.publication.admin_only))
+            || integrations
+                .as_ref()
+                .is_some_and(|c| c.publication.admin_only))
     {
         return Err(ErrorCode::Forbidden);
     }
@@ -128,14 +139,20 @@ fn mailbox<'a>(
 #[utoipa::path(post,path="/api/v2/email/requests",operation_id="requestEmail",request_body=EmailRequest,
     responses((status=202),(status="default",body=ErrorEnvelope)))]
 pub async fn request_email(
-    State(app): State<Services>,
+    State(promotions): State<storage::PgPromotions>,
+    State(outbox): State<Outbox>,
+    State(community): State<storage::PgCommunity>,
     headers: HeaderMap,
     axum::Extension(ip): axum::Extension<std::net::IpAddr>,
     Json(body): Json<EmailRequest>,
 ) -> Result<StatusCode> {
-    let (mailer, address) = mailbox(&app, &body.address, &body.purpose)?;
+    let (mailer, address) = mailbox(&outbox.integrations, &body.address, &body.purpose)?;
     if matches!(body.purpose, Purpose::Register) {
-        let origin = &app.integrations().ok_or(ErrorCode::Unsatisfied)?.origin;
+        let origin = &outbox
+            .integrations
+            .as_ref()
+            .ok_or(ErrorCode::Unsatisfied)?
+            .origin;
         if !mailer
             .verify_signup(origin, ip, body.challenge.as_deref())
             .await
@@ -143,10 +160,10 @@ pub async fn request_email(
             return Err(ErrorCode::Forbidden);
         }
         if let Some(value) = body.promotion {
-            preview(&app, &address, value).await?;
+            preview(&promotions, &address, value).await?;
         }
         if let Some(code) = invitation(mailer, body.invitation)? {
-            app.community.invitation(&code).await?;
+            community.invitation(&code).await?;
         }
     }
     let purpose = match body.purpose {
@@ -154,7 +171,7 @@ pub async fn request_email(
         Purpose::Reset => "reset",
     };
     queue(
-        &app,
+        &outbox,
         purpose,
         &address,
         None,
@@ -193,15 +210,17 @@ pub(super) async fn password_hash(
 #[utoipa::path(post,path="/api/v2/email/confirm",operation_id="confirmEmail",request_body=EmailConfirmation,
     responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn confirm_email(
-    State(app): State<Services>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(accounts): State<storage::PgAccounts>,
+    State(login_budget): State<crate::composition::LoginBudget>,
     Json(body): Json<EmailConfirmation>,
 ) -> Result<StatusCode> {
-    let (mailer, address) = mailbox(&app, &body.address, &body.purpose)?;
+    let (mailer, address) = mailbox(&integrations, &body.address, &body.purpose)?;
     if body.code.len() != 64 {
         return Err(ErrorCode::InvalidInput);
     }
     let digest = digest(format!("/{}", body.code));
-    let verifier = password_hash(app.login_budget.clone(), body.password, None).await?;
+    let verifier = password_hash(login_budget.0.clone(), body.password, None).await?;
     match body.purpose {
         Purpose::Register => {
             let terms = mailer.terms_revision();
@@ -210,7 +229,7 @@ pub async fn confirm_email(
             }
             let code = invitation(mailer, body.invitation)?;
             let promotion = body.promotion.map(promotion_digest).transpose()?;
-            app.accounts
+            accounts
                 .register_email(storage::pg::accounts::Registration {
                     digest: &digest,
                     address: &address,
@@ -228,7 +247,7 @@ pub async fn confirm_email(
             if body.promotion.is_some() {
                 return Err(ErrorCode::InvalidInput);
             }
-            app.accounts
+            accounts
                 .reset_password(&digest, &address, &verifier)
                 .await?
         }
@@ -239,7 +258,9 @@ pub async fn confirm_email(
 #[utoipa::path(post,path="/api/v2/sessions/verify",operation_id="verifySession",request_body=VerifyLogin,
     responses((status=201,body=SessionResult),(status="default",body=ErrorEnvelope)))]
 pub async fn verify_session(
-    State(app): State<Services>,
+    State(verification): State<super::factors::Verification>,
+    State(issuer): State<super::identity::Issuer>,
+    State(accounts): State<storage::PgAccounts>,
     headers: HeaderMap,
     Json(mut body): Json<VerifyLogin>,
 ) -> Result<Response> {
@@ -249,34 +270,40 @@ pub async fn verify_session(
             .to_owned();
     }
     if body.flow_id.len() == 64 && body.code.len() == 6 {
-        return super::factors::verify(&app, body.flow_id, body.code).await;
+        return super::factors::verify(&verification, &issuer, body.flow_id, body.code).await;
     }
     if body.flow_id.len() != 64 || body.code.len() != 64 {
         return Err(ErrorCode::Unauthenticated);
     }
     let key = digest(format!("{}/{}", body.flow_id, body.code));
-    let (user, revision, generation) = app.accounts.verify_login(&key).await?;
-    super::identity::issue(&app, user, revision, None, Some(generation)).await
+    let (user, revision, generation) = accounts.verify_login(&key).await?;
+    super::identity::issue(&issuer, user, revision, None, Some(generation)).await
 }
 
 #[utoipa::path(post,path="/api/v2/me/password",operation_id="changePassword",request_body=PasswordChange,params(("X-Authenticator-Code"=Option<String>,Header)),
     responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn change_password(
-    State(app): State<Services>,
+    State(verification): State<super::factors::Verification>,
+    State(accounts): State<storage::PgAccounts>,
+    State(identity): State<storage::PgIdentity>,
+    State(login_budget): State<crate::composition::LoginBudget>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<PasswordChange>,
 ) -> Result<StatusCode> {
-    super::factors::sensitive(&app, actor.id, &h).await?;
-    let login = app.identity.login(&actor.name).await?;
-    app.waiting.throttle_subject("login", actor.id, 20).await?;
+    super::factors::sensitive(&verification, actor.id, &h).await?;
+    let login = identity.login(&actor.name).await?;
+    verification
+        .waiting
+        .throttle_subject("login", actor.id, 20)
+        .await?;
     let verifier = password_hash(
-        app.login_budget.clone(),
+        login_budget.0.clone(),
         body.new_password,
         Some((body.current_password, login.verifier)),
     )
     .await?;
-    app.accounts
+    accounts
         .change_password(actor.id, actor.password_generation, Some(&verifier))
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -284,8 +311,11 @@ pub async fn change_password(
 
 #[utoipa::path(delete,path="/api/v2/sessions",operation_id="endAllSessions",
     responses((status=204),(status="default",body=ErrorEnvelope)))]
-pub async fn end_all(State(app): State<Services>, User(actor): User) -> Result<StatusCode> {
-    app.accounts
+pub async fn end_all(
+    State(accounts): State<storage::PgAccounts>,
+    User(actor): User,
+) -> Result<StatusCode> {
+    accounts
         .change_password(actor.id, actor.password_generation, None)
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -294,7 +324,7 @@ pub async fn end_all(State(app): State<Services>, User(actor): User) -> Result<S
 #[utoipa::path(patch,path="/api/v2/me",operation_id="updateProfile",request_body=Profile,
     params(("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn update_profile(
-    State(PersonalProfile(profile)): State<PersonalProfile>,
+    State(profile): State<storage::PgPersonalProfile>,
     User(actor): User,
     headers: HeaderMap,
     Json(body): Json<Profile>,
@@ -316,18 +346,22 @@ pub async fn update_profile(
 #[utoipa::path(delete,path="/api/v2/me/identities/{provider}",operation_id="unlinkIdentity",
     params(("provider"=String,Path),("Idempotency-Key"=String,Header),("X-Authenticator-Code"=Option<String>,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn unlink(
-    State(app): State<Services>,
+    State(verification): State<super::factors::Verification>,
+    State(accounts): State<storage::PgAccounts>,
     User(actor): User,
     headers: HeaderMap,
     Path(provider): Path<String>,
 ) -> Result<StatusCode> {
-    let config = app.integrations().ok_or(ErrorCode::NotFound)?;
+    let config = verification
+        .integrations
+        .as_ref()
+        .ok_or(ErrorCode::NotFound)?;
     let client = config
         .oauth
         .get(&provider)
         .filter(|p| p.upstream().is_none())
         .ok_or(ErrorCode::NotFound)?;
-    super::factors::sensitive(&app, actor.id, &headers).await?;
+    super::factors::sensitive(&verification, actor.id, &headers).await?;
     let issuer = client.namespace();
     let cmd = command(&actor, &headers, "unlink", Some(actor.id), &issuer)?;
     let available: Vec<_> = config
@@ -336,9 +370,7 @@ pub async fn unlink(
         .filter(|p| p.upstream().is_none())
         .map(|p| p.namespace())
         .collect();
-    app.accounts
-        .unlink_identity(cmd, &issuer, &available)
-        .await?;
+    accounts.unlink_identity(cmd, &issuer, &available).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -359,16 +391,17 @@ pub struct Invitation {
 #[utoipa::path(post,path="/api/v2/email/invitations/check",operation_id="checkInvitation",
  request_body=Invitation,responses((status=200,body=crate::http::dto::Money),(status="default",body=ErrorEnvelope)))]
 pub async fn check_invitation(
-    State(app): State<Services>,
+    State(community): State<storage::PgCommunity>,
+    State(integrations): State<crate::integrations::Configured>,
     Json(body): Json<Invitation>,
 ) -> Result<Json<crate::http::dto::Money>> {
-    let mailer = app
-        .integrations()
+    let mailer = integrations
+        .as_ref()
         .and_then(|i| i.email.as_ref())
         .filter(|m| m.config.registration_open)
         .ok_or(ErrorCode::Forbidden)?;
     let key = invitation(mailer, Some(body.code))?.ok_or(ErrorCode::InvalidInput)?;
-    Ok(Json(money(app.community.invitation(&key).await?)))
+    Ok(Json(money(community.invitation(&key).await?)))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -384,10 +417,14 @@ fn promotion_digest(code: String) -> Result<Vec<u8>> {
     }
     Ok(digest(code))
 }
-async fn preview(app: &Services, address: &str, code: String) -> Result<crate::http::dto::Money> {
+async fn preview(
+    promotions: &storage::PgPromotions,
+    address: &str,
+    code: String,
+) -> Result<crate::http::dto::Money> {
     let (_, domain) = address.split_once('@').ok_or(ErrorCode::InvalidInput)?;
     Ok(money(
-        app.promotions
+        promotions
             .promotion_reward(domain, &promotion_digest(code)?)
             .await?,
     ))
@@ -396,11 +433,12 @@ async fn preview(app: &Services, address: &str, code: String) -> Result<crate::h
 #[utoipa::path(post,path="/api/v2/email/promotions/check",operation_id="checkPromotion",
  request_body=PromotionCheck,responses((status=200,body=crate::http::dto::Money),(status="default",body=ErrorEnvelope)))]
 pub async fn check_promotion(
-    State(app): State<Services>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(promotions): State<storage::PgPromotions>,
     Json(body): Json<PromotionCheck>,
 ) -> Result<Json<crate::http::dto::Money>> {
-    let (_, address) = mailbox(&app, &body.address, &Purpose::Register)?;
-    Ok(Json(preview(&app, &address, body.code).await?))
+    let (_, address) = mailbox(&integrations, &body.address, &Purpose::Register)?;
+    Ok(Json(preview(&promotions, &address, body.code).await?))
 }
 
 #[derive(Serialize, ToSchema)]
@@ -413,12 +451,13 @@ pub struct DomainStatus {
 #[utoipa::path(get,path="/api/v2/admin/email-domains/{domain}",operation_id="emailDomain",
  params(("domain"=String,Path)),responses((status=200,body=DomainStatus),(status="default",body=ErrorEnvelope)))]
 pub async fn domain(
-    State(app): State<Services>,
+    State(integrations): State<crate::integrations::Configured>,
+    State(promotions): State<storage::PgPromotions>,
     Admin(_): Admin,
     Path(raw): Path<String>,
 ) -> Result<Json<DomainStatus>> {
-    let mailer = app
-        .integrations()
+    let mailer = integrations
+        .as_ref()
         .and_then(|i| i.email.as_ref())
         .ok_or(ErrorCode::Unsatisfied)?;
     let domain = raw.to_ascii_lowercase();
@@ -426,7 +465,7 @@ pub async fn domain(
         return Err(ErrorCode::InvalidInput);
     }
     Ok(Json(DomainStatus {
-        users: app.promotions.domain_users(&domain).await?,
+        users: promotions.domain_users(&domain).await?,
         limit: mailer.config.domain_limit,
         allowed: mailer.allowed(&format!("@{domain}")),
     }))
@@ -441,7 +480,10 @@ pub enum BindEmail {
 #[utoipa::path(post,path="/api/v2/me/email",operation_id="bindEmail",request_body=BindEmail,
  params(("X-Authenticator-Code"=Option<String>,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn bind(
-    State(app): State<Services>,
+    State(confirmation): State<super::factors::Confirmation>,
+    State(verification): State<super::factors::Verification>,
+    State(outbox): State<Outbox>,
+    State(presence): State<storage::PgPresence>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<BindEmail>,
@@ -449,7 +491,7 @@ pub async fn bind(
     let raw = match &body {
         BindEmail::Request { address, .. } | BindEmail::Confirm { address, .. } => address,
     };
-    let (mailer, address) = mailbox(&app, raw, &Purpose::Reset)?;
+    let (mailer, address) = mailbox(&verification.integrations, raw, &Purpose::Reset)?;
     if !mailer.accepts_domain(&address) {
         return Err(ErrorCode::Forbidden);
     }
@@ -457,16 +499,15 @@ pub async fn bind(
     match body {
         BindEmail::Request { password, .. } => {
             if !password.is_empty()
-                || !app
-                    .presence
+                || !presence
                     .can_complete_email(&session_digest(&h)?, actor.id)
                     .await?
             {
-                super::factors::reauthenticate(&app, &actor, password).await?;
+                super::factors::reauthenticate(&confirmation, &actor, password).await?;
             }
-            super::factors::sensitive(&app, actor.id, &h).await?;
+            super::factors::sensitive(&verification, actor.id, &h).await?;
             queue(
-                &app,
+                &outbox,
                 "bind",
                 &address,
                 Some(actor.password_generation),
@@ -479,7 +520,8 @@ pub async fn bind(
             if code.len() != 64 {
                 return Err(ErrorCode::InvalidInput);
             }
-            app.accounts
+            outbox
+                .accounts
                 .confirm_binding(
                     actor.id,
                     &address,

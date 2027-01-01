@@ -1,6 +1,6 @@
 # 14 · 让领域规则进入生产，拆除 PgStore
 
-**D1–E4 的调用与验收记录见[生产依赖清单](14-refactor/dependencies.md)。** 以[已知工程问题](12-known-issues.md)第 1–4 项为主线。先证明一个业务入口只需一项查询能力，再让真实扣款只能经过领域计划，最后逐个移走其余能力。第一笔高风险改动之前必须有可重放的账务基线。
+G 段的构造路径、接口去向和验证结果见[退出验收](14-refactor/acceptance.md)。以[已知工程问题](12-known-issues.md)第 1–4 项为主线。先证明一个业务入口只需一项查询能力，再让真实扣款只能经过领域计划，最后逐个移走其余能力。第一笔高风险改动之前必须有可重放的账务基线。
 
 ## 一、问题与边界
 
@@ -32,7 +32,7 @@
 
 ### A · 先证明能拆
 
-证据见 [A0 业务规则归属](14-refactor/rules.md)、[A1 生产依赖](14-refactor/dependencies.md)、[A2 账务重放与变异检查](14-refactor/accounting.md) 和 [A3 图片存储只读试点](14-refactor/dependencies.md#a3-图片存储只读试点)。审计基点保持不变，现存声明和调用者随迁移更新。
+审计基点见 [A0 业务规则归属](14-refactor/rules.md)。[A2 账务重放](14-refactor/accounting.md)和 [A3 图片存储边界](05-implementation/crates/storage.md)保留为回归依据。A1 逐方法迁移清单已在 G 段清零并移除。
 
 | 阶段 | 单项交付 | 独立验收 | 风险与回滚 |
 |---|---|---|---|

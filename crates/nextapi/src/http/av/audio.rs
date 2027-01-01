@@ -11,12 +11,15 @@ pub(in crate::http) struct Speech {
     pub(in crate::http) language: Option<String>,
 }
 pub(super) async fn tts(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(engine): State<crate::invoke::Inference>,
+    State(voices): State<storage::PgVoices>,
+    State(MediaStream { launch, downloads }): State<MediaStream>,
     headers: HeaderMap,
     auth: Credential,
     Json(body): Json<Speech>,
 ) -> Result<Response> {
-    let i = auth.authenticate(&app, "tts", 60).await?;
+    let i = auth.authenticate(&gate, "tts", 60).await?;
     let chars = body.text.chars().count();
     if body.text.trim().is_empty()
         || chars > CallOperation::Synthesize.limit(0) as usize
@@ -26,16 +29,16 @@ pub(super) async fn tts(
     {
         return Err(ErrorCode::InvalidInput);
     }
-    if uses_grok(&app, &i).await? {
-        return crate::http::inference::grok::speech(app, auth, headers, i, body).await;
+    if uses_grok(&launch.catalog, &i).await? {
+        return crate::http::inference::grok::speech(engine, auth, headers, i, body).await;
     }
     let voice = match body.voice_id.as_str() {
         "ara" | "rex" | "sal" | "eve" | "leo" => None,
-        key => Some(voice::ready(&app, &i, id(key)?).await?),
+        key => Some(voice::ready(&voices, &i, id(key)?).await?),
     };
     let cmd = invocation_command(&i, &headers, "tts", None, &(i.grant.get(), &body))?;
     let intent = begin(
-        &app,
+        &launch,
         &i,
         cmd,
         Request {
@@ -63,11 +66,29 @@ pub(super) async fn tts(
         }
         .await;
         match result {
-            Ok((mime, bytes)) => publish(&app, &job, chars as u32, mime, bytes).await?,
-            Err(e) => failed(&app, job.id, e).await?,
+            Ok((mime, bytes)) => {
+                publish(
+                    &launch.media_jobs,
+                    &launch.outbound.integrations,
+                    &job,
+                    chars as u32,
+                    mime,
+                    bytes,
+                )
+                .await?
+            }
+            Err(e) => failed(&launch.media_jobs, job.id, e).await?,
         }
     }
-    download(&app, &i, intent.id, "tts").await
+    download(
+        &launch.media_jobs,
+        &launch.outbound.integrations,
+        &downloads,
+        &i,
+        intent.id,
+        "tts",
+    )
+    .await
 }
 
 pub(super) async fn read_audio(res: reqwest::Response) -> media::Result<(&'static str, Vec<u8>)> {
@@ -176,19 +197,18 @@ impl Sample {
     }
 }
 pub(super) async fn stt(
-    State(app): State<Services>,
+    State(gate): State<super::super::inference::InvocationAccess>,
+    State(engine): State<crate::invoke::Inference>,
+    State(MediaStream { launch, downloads }): State<MediaStream>,
     headers: HeaderMap,
     auth: Credential,
     form: Multipart,
 ) -> Result<Response> {
-    let i = auth.authenticate(&app, "stt", 30).await?;
-    if uses_grok(&app, &i).await? {
-        return crate::http::inference::grok::transcription(app, auth, i, headers, form).await;
+    let i = auth.authenticate(&gate, "stt", 30).await?;
+    if uses_grok(&launch.catalog, &i).await? {
+        return crate::http::inference::grok::transcription(engine, auth, i, headers, form).await;
     }
-    let _slot = app
-        .downloads
-        .try_acquire()
-        .map_err(|_| ErrorCode::Capacity)?;
+    let _slot = downloads.0.try_acquire().map_err(|_| ErrorCode::Capacity)?;
     let audio = Sample::parse(form).await?;
     if audio.name.is_some() {
         return Err(ErrorCode::InvalidInput);
@@ -202,7 +222,7 @@ pub(super) async fn stt(
     )?;
     let ms = audio.ms;
     let intent = begin(
-        &app,
+        &launch,
         &i,
         cmd,
         Request {
@@ -225,12 +245,30 @@ pub(super) async fn stt(
         }
         .await;
         match result {
-            Ok(data) => publish(&app, &job, ms, "application/json", data).await?,
-            Err(e) => failed(&app, job.id, e).await?,
+            Ok(data) => {
+                publish(
+                    &launch.media_jobs,
+                    &launch.outbound.integrations,
+                    &job,
+                    ms,
+                    "application/json",
+                    data,
+                )
+                .await?
+            }
+            Err(e) => failed(&launch.media_jobs, job.id, e).await?,
         }
     }
     drop(_slot);
-    download(&app, &i, intent.id, "stt").await
+    download(
+        &launch.media_jobs,
+        &launch.outbound.integrations,
+        &downloads,
+        &i,
+        intent.id,
+        "stt",
+    )
+    .await
 }
 
 #[cfg(test)]

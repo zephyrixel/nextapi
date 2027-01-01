@@ -1,4 +1,3 @@
-use super::state::{Announcements, Redemptions, VoucherAdmin};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope, Money, Page, Reference},
@@ -46,9 +45,12 @@ impl From<Announcement> for Bulletin {
 
 #[utoipa::path(get,path="/api/v2/announcements",operation_id="announcements",
     responses((status=200,body=Page<Bulletin>),(status="default",body=ErrorEnvelope)))]
-pub async fn list(State(app): State<Services>, User(actor): User) -> Result<Json<Page<Bulletin>>> {
+pub async fn list(
+    State(community): State<storage::PgCommunity>,
+    User(actor): User,
+) -> Result<Json<Page<Bulletin>>> {
     Ok(page(
-        app.community
+        community
             .announcements(actor.id, false)
             .await?
             .into_iter()
@@ -59,11 +61,11 @@ pub async fn list(State(app): State<Services>, User(actor): User) -> Result<Json
 #[utoipa::path(get,path="/api/v2/admin/announcements",operation_id="publishedAnnouncements",
     responses((status=200,body=Page<Bulletin>),(status="default",body=ErrorEnvelope)))]
 pub async fn published(
-    State(app): State<Services>,
+    State(community): State<storage::PgCommunity>,
     Admin(actor): Admin,
 ) -> Result<Json<Page<Bulletin>>> {
     Ok(page(
-        app.community
+        community
             .announcements(actor.id, true)
             .await?
             .into_iter()
@@ -75,12 +77,12 @@ pub async fn published(
     params(("id"=String,Path),("If-Match"=String,Header)),
     responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn read(
-    State(app): State<Services>,
+    State(community): State<storage::PgCommunity>,
     User(actor): User,
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> Result<StatusCode> {
-    app.community
+    community
         .mark_read(actor.id, id, revision(&headers)?)
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -89,7 +91,7 @@ pub async fn read(
 #[utoipa::path(post,path="/api/v2/admin/announcements",operation_id="publishAnnouncement",request_body=Publish,
     params(("Idempotency-Key"=String,Header)),responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn publish(
-    State(Announcements(announcements)): State<Announcements>,
+    State(announcements): State<storage::PgAnnouncements>,
     actor: Admin,
     headers: HeaderMap,
     Json(body): Json<Publish>,
@@ -101,7 +103,7 @@ pub async fn publish(
     params(("id"=String,Path),("Idempotency-Key"=String,Header),("If-Match"=String,Header)),
     responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn edit(
-    State(Announcements(announcements)): State<Announcements>,
+    State(announcements): State<storage::PgAnnouncements>,
     actor: Admin,
     headers: HeaderMap,
     Path(id): Path<i64>,
@@ -140,7 +142,7 @@ async fn write(
     params(("id"=String,Path),("Idempotency-Key"=String,Header),("If-Match"=String,Header)),
     responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn withdraw(
-    State(Announcements(announcements)): State<Announcements>,
+    State(announcements): State<storage::PgAnnouncements>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Path(id): Path<i64>,
@@ -179,7 +181,7 @@ pub struct Redeem {
 #[utoipa::path(post,path="/api/v2/admin/vouchers",operation_id="issueVoucher",request_body=VoucherIssue,
     params(("Idempotency-Key"=String,Header)),responses((status=201,body=Voucher),(status="default",body=ErrorEnvelope)))]
 pub async fn issue(
-    State(VoucherAdmin(vouchers)): State<VoucherAdmin>,
+    State(vouchers): State<storage::PgVoucherAdmin>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<VoucherIssue>,
@@ -225,7 +227,7 @@ pub async fn issue(
 #[utoipa::path(delete,path="/api/v2/admin/vouchers/{id}",operation_id="revokeVoucher",
     params(("id"=String,Path),("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn revoke(
-    State(VoucherAdmin(vouchers)): State<VoucherAdmin>,
+    State(vouchers): State<storage::PgVoucherAdmin>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Path(id): Path<i64>,
@@ -238,7 +240,7 @@ pub async fn revoke(
 #[utoipa::path(post,path="/api/v2/vouchers/redeem",operation_id="redeemVoucher",request_body=Redeem,
     params(("Idempotency-Key"=String,Header)),responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn redeem(
-    State(Redemptions(redemptions)): State<Redemptions>,
+    State(redemptions): State<storage::PgRedemptions>,
     User(actor): User,
     headers: HeaderMap,
     Json(body): Json<Redeem>,
@@ -273,33 +275,36 @@ pub struct VoucherRecord {
 #[utoipa::path(get,path="/api/v2/admin/vouchers",operation_id="listVouchers",
     params(("cursor"=Option<String>,Query)),responses((status=200,body=Page<VoucherRecord>),(status="default",body=ErrorEnvelope)))]
 pub async fn vouchers(
-    State(app): State<Services>,
+    State(community): State<storage::PgCommunity>,
     Admin(_): Admin,
     Query(query): Query<super::ListQuery>,
 ) -> Result<Json<Page<VoucherRecord>>> {
-    records(&app, None, query.cursor).await
+    records(&community, None, query.cursor).await
 }
 
 #[utoipa::path(get,path="/api/v2/me/redemptions",operation_id="myRedemptions",
     params(("cursor"=Option<String>,Query)),responses((status=200,body=Page<VoucherRecord>),(status="default",body=ErrorEnvelope)))]
 pub async fn redemptions(
-    State(app): State<Services>,
+    State(community): State<storage::PgCommunity>,
     User(actor): User,
     Query(query): Query<super::ListQuery>,
 ) -> Result<Json<Page<VoucherRecord>>> {
-    records(&app, Some(actor.id), query.cursor).await
+    records(&community, Some(actor.id), query.cursor).await
 }
 
 /// Export the same redacted projection as the list, one bounded page at a time.
 #[utoipa::path(get,path="/api/v2/admin/vouchers/export",operation_id="exportVouchers",
     responses((status=200,content_type="application/x-ndjson",body=String),(status="default",body=ErrorEnvelope)))]
-pub async fn export_vouchers(State(app): State<Services>, Admin(_): Admin) -> Response {
+pub async fn export_vouchers(
+    State(community): State<storage::PgCommunity>,
+    Admin(_): Admin,
+) -> Response {
     use axum::body::Body;
-    let stream = futures_util::stream::try_unfold(Some((app, None)), |page| async move {
-        let Some((app, cursor)) = page else {
+    let stream = futures_util::stream::try_unfold(Some((community, None)), |page| async move {
+        let Some((community, cursor)) = page else {
             return Ok::<_, std::io::Error>(None);
         };
-        let Json(page) = records(&app, None, cursor)
+        let Json(page) = records(&community, None, cursor)
             .await
             .map_err(|_| std::io::Error::other("voucher export failed"))?;
         let mut bytes = Vec::new();
@@ -309,7 +314,7 @@ pub async fn export_vouchers(State(app): State<Services>, Admin(_): Admin) -> Re
         }
         Ok(Some((
             bytes,
-            page.next_cursor.map(|next| (app, Some(next))),
+            page.next_cursor.map(|next| (community, Some(next))),
         )))
     });
     (
@@ -327,12 +332,11 @@ pub async fn export_vouchers(State(app): State<Services>, Admin(_): Admin) -> Re
 }
 
 async fn records(
-    app: &Services,
+    community: &storage::PgCommunity,
     owner: Option<i64>,
     cursor: Option<String>,
 ) -> Result<Json<Page<VoucherRecord>>> {
-    let rows = app
-        .community
+    let rows = community
         .vouchers(owner, cursor.as_deref().map(id).transpose()?)
         .await?;
     Ok(cursor_page(
@@ -368,7 +372,7 @@ pub enum VoucherBatch {
 #[utoipa::path(put,path="/api/v2/admin/vouchers/batch",operation_id="editVouchers",request_body=VoucherBatch,
  params(("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn batch(
-    State(VoucherAdmin(vouchers)): State<VoucherAdmin>,
+    State(vouchers): State<storage::PgVoucherAdmin>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(body): Json<VoucherBatch>,
@@ -393,8 +397,11 @@ pub struct VoucherCounts {
     expired: i64,
 }
 #[utoipa::path(get,path="/api/v2/admin/vouchers/stats",operation_id="voucherCounts",responses((status=200,body=VoucherCounts),(status="default",body=ErrorEnvelope)))]
-pub async fn stats(State(app): State<Services>, Admin(_): Admin) -> Result<Json<VoucherCounts>> {
-    let (total, used, revoked, expired) = app.community.voucher_counts().await?;
+pub async fn stats(
+    State(community): State<storage::PgCommunity>,
+    Admin(_): Admin,
+) -> Result<Json<VoucherCounts>> {
+    let (total, used, revoked, expired) = community.voucher_counts().await?;
     Ok(Json(VoucherCounts {
         total,
         used,

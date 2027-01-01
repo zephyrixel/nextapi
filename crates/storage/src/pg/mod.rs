@@ -106,11 +106,6 @@ pub use work::PgWork;
 
 pub use command::{Command, Operation, PgOperationResults};
 
-#[allow(dead_code)]
-pub struct PgStore {
-    // Retained as an empty composition placeholder until the G1 cleanup.
-    pub(super) ordinary: PgPool,
-}
 type Tx<'a> = Transaction<'a, Postgres>;
 type Result<T> = std::result::Result<T, Error>;
 type Time = chrono::DateTime<chrono::Utc>;

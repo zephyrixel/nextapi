@@ -10,6 +10,15 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use storage::pg::mcp::{Access, Binding};
+
+crate::substate! {
+    Connection {
+        mcp: storage::PgMcp,
+        waiting: std::sync::Arc<storage::RedisWaitRoom>,
+        integrations: crate::integrations::Configured,
+        origin: String,
+    }
+}
 const PROTOCOLS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
 pub fn routes() -> Router<Services> {
@@ -38,7 +47,7 @@ pub fn control() -> Router<Services> {
         .route("/me/mcp/{id}", delete(oauth::remove))
         .route("/me/mcp/consent", post(oauth::consent))
 }
-async fn access(app: &Services, h: &HeaderMap) -> Result<(Access, Vec<u8>), Response> {
+async fn access(connection: &Connection, h: &HeaderMap) -> Result<(Access, Vec<u8>), Response> {
     let Some(raw) = h
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -49,30 +58,40 @@ async fn access(app: &Services, h: &HeaderMap) -> Result<(Access, Vec<u8>), Resp
                 && h.get_all("authorization").iter().count() == 1
         })
     else {
-        return Err(challenge(app));
+        return Err(challenge(&connection.origin));
     };
     let hash = digest(raw.1);
-    let a = app.mcp.mcp_access(&hash).await.map_err(|e| match e {
-        storage::StorageError::Authentication => challenge(app),
-        _ => ErrorCode::from(e).into_response(),
-    })?;
-    if !a.actor.admin && app.integrations().is_some_and(|c| c.publication.admin_only) {
+    let a = connection
+        .mcp
+        .mcp_access(&hash)
+        .await
+        .map_err(|e| match e {
+            storage::StorageError::Authentication => challenge(&connection.origin),
+            _ => ErrorCode::from(e).into_response(),
+        })?;
+    if !a.actor.admin
+        && connection
+            .integrations
+            .as_ref()
+            .is_some_and(|c| c.publication.admin_only)
+    {
         return Err(ErrorCode::Forbidden.into_response());
     }
-    app.waiting
+    connection
+        .waiting
         .throttle_subject("mcp", a.actor.id, 300)
         .await
         .map_err(|e| ErrorCode::from(e).into_response())?;
     Ok((a, hash))
 }
-fn challenge(app: &Services) -> Response {
+fn challenge(site_origin: &str) -> Response {
     (
         StatusCode::UNAUTHORIZED,
         [(
             "www-authenticate",
             format!(
                 "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/api/v2/mcp\"",
-                app.origin
+                site_origin
             ),
         )],
     )
@@ -91,24 +110,28 @@ fn session(h: &HeaderMap) -> Result<Vec<u8>> {
         header(h, "mcp-session-id")?.ok_or(ErrorCode::InvalidInput)?,
     ))
 }
-async fn stream(State(app): State<Services>, h: HeaderMap) -> Result<Response, Response> {
-    let (a, hash) = access(&app, &h).await?;
+async fn stream(
+    State(connection): State<Connection>,
+    State(shutdown): State<tokio_util::sync::CancellationToken>,
+    h: HeaderMap,
+) -> Result<Response, Response> {
+    let (a, hash) = access(&connection, &h).await?;
     let key = session(&h).map_err(IntoResponse::into_response)?;
     let version = header(&h, "mcp-protocol-version").map_err(IntoResponse::into_response)?;
-    let (_, revision) = app
+    let (_, revision) = connection
         .mcp
         .resume_mcp(a.delegation, &key, &hash, version, false, true)
         .await
         .map_err(|e| ErrorCode::from(e).into_response())?;
     // This server has no unsolicited notifications. Open a resumable event stream,
     // checking revocation without retaining a database connection.
-    let state = (app, key, hash, revision, true);
+    let state = (connection.mcp, shutdown, key, hash, true);
     let events = futures_util::stream::unfold(
         state,
-        |(app, key, hash, revision, first)| async move {
+        move |(mcp, shutdown, key, hash, first)| async move {
             if !first {
-                tokio::select! {_=app.shutdown.cancelled()=>return None,_=tokio::time::sleep(std::time::Duration::from_secs(20))=>{}}
-                if !matches!(app.mcp.stream_active(&key, &hash, revision).await, Ok(true)) {
+                tokio::select! {_=shutdown.cancelled()=>return None,_=tokio::time::sleep(std::time::Duration::from_secs(20))=>{}}
+                if !matches!(mcp.stream_active(&key, &hash, revision).await, Ok(true)) {
                     return None;
                 }
             }
@@ -116,16 +139,17 @@ async fn stream(State(app): State<Services>, h: HeaderMap) -> Result<Response, R
                 Ok::<_, std::convert::Infallible>(
                     axum::response::sse::Event::default().comment("keepalive"),
                 ),
-                (app, key, hash, revision, false),
+                (mcp, shutdown, key, hash, false),
             ))
         },
     );
     Ok(axum::response::Sse::new(events).into_response())
 }
-async fn close(State(app): State<Services>, h: HeaderMap) -> Result<StatusCode, Response> {
-    let (a, hash) = access(&app, &h).await?;
+async fn close(State(connection): State<Connection>, h: HeaderMap) -> Result<StatusCode, Response> {
+    let (a, hash) = access(&connection, &h).await?;
     let version = header(&h, "mcp-protocol-version").map_err(IntoResponse::into_response)?;
-    app.mcp
+    connection
+        .mcp
         .close_mcp(
             a.delegation,
             &session(&h).map_err(IntoResponse::into_response)?,
@@ -148,11 +172,12 @@ struct Message {
     params: Value,
 }
 async fn message(
-    State(app): State<Services>,
+    State(connection): State<Connection>,
+    State(tools): State<tools::Tools>,
     h: HeaderMap,
     Json(msg): Json<Message>,
 ) -> Result<Response, Response> {
-    let (a, hash) = access(&app, &h).await?;
+    let (a, hash) = access(&connection, &h).await?;
     let id = msg.id.unwrap_or(Value::Null);
     if id.is_f64() || !(msg.params.is_object() || msg.params.is_null()) {
         return Ok(rpc_error(Value::Null, -32600, "Invalid request"));
@@ -175,7 +200,8 @@ async fn message(
             PROTOCOLS[0]
         };
         let key = random_value();
-        app.mcp
+        connection
+            .mcp
             .open_mcp(a.delegation, &hash, &digest(&key), version)
             .await
             .map_err(|e| ErrorCode::from(e).into_response())?;
@@ -186,7 +212,7 @@ async fn message(
     }
     let session = session(&h).map_err(IntoResponse::into_response)?;
     let version = header(&h, "mcp-protocol-version").map_err(IntoResponse::into_response)?;
-    let (ready, _) = app
+    let (ready, _) = connection
         .mcp
         .resume_mcp(
             a.delegation,
@@ -223,7 +249,8 @@ async fn message(
                 return Ok(rpc_error(id, -32602, "Unknown tool"));
             };
             let allowed = tool.allowed(a.actor.admin, &a.tools);
-            app.mcp
+            connection
+                .mcp
                 .audit_tool(a.actor.id, a.delegation, tool.name, allowed)
                 .await
                 .map_err(|e| ErrorCode::from(e).into_response())?;
@@ -241,7 +268,7 @@ async fn message(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let result = tools::invoke(app, a, binding, tool, args).await;
+            let result = tools::invoke(tools, a, binding, tool, args).await;
             let (failed, value) = match result {
                 Ok(v) => (false, v),
                 Err(e) => (true, json!({"error":e})),

@@ -1,4 +1,3 @@
-use super::state::{OperationCommands, OperationResults, Operations, Telemetry, TrafficReports};
 use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
@@ -48,7 +47,7 @@ fn selection<T: TryFrom<i64, Error = core_types::IdError>>(
 #[utoipa::path(get,path="/api/v2/traffic/minutes",operation_id="trafficMinutes",params(Series),
  responses((status=200,body=[TrafficBucket]),(status="default",body=ErrorEnvelope)))]
 pub async fn traffic(
-    State(TrafficReports(reports)): State<TrafficReports>,
+    State(reports): State<storage::PgTrafficReports>,
     User(actor): User,
     Query(q): Query<Series>,
 ) -> Result<Json<Vec<TrafficBucket>>> {
@@ -79,7 +78,7 @@ pub struct MinuteRange {
 #[utoipa::path(post,path="/api/v2/admin/traffic/rebuild",operation_id="rebuildMinutes",params(("Idempotency-Key"=String,Header)),request_body=MinuteRange,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn rebuild(
-    State(Telemetry(telemetry)): State<Telemetry>,
+    State(telemetry): State<storage::PgTelemetry>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<MinuteRange>,
@@ -95,7 +94,7 @@ pub async fn rebuild(
 
 #[utoipa::path(get,path="/api/v2/admin/ops/policy",operation_id="opsPolicy",responses((status=200,body=OpsPolicy),(status="default",body=ErrorEnvelope)))]
 pub async fn policy(
-    State(Operations(operations)): State<Operations>,
+    State(operations): State<storage::PgOperations>,
     User(actor): User,
 ) -> Result<Json<OpsPolicy>> {
     actor.require("operations")?;
@@ -104,7 +103,7 @@ pub async fn policy(
 #[utoipa::path(put,path="/api/v2/admin/ops/policy",operation_id="saveOpsPolicy",params(("Idempotency-Key"=String,Header)),request_body=OpsPolicy,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn update(
-    State(Telemetry(telemetry)): State<Telemetry>,
+    State(telemetry): State<storage::PgTelemetry>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<OpsPolicy>,
@@ -120,7 +119,7 @@ pub struct LogRequest {
 }
 #[utoipa::path(get,path="/api/v2/admin/ops/log",operation_id="logLevel",responses((status=200,body=LogLevel),(status="default",body=ErrorEnvelope)))]
 pub async fn level(
-    State(Operations(operations)): State<Operations>,
+    State(operations): State<storage::PgOperations>,
     User(actor): User,
 ) -> Result<Json<LogLevel>> {
     actor.require("operations")?;
@@ -129,7 +128,7 @@ pub async fn level(
 #[utoipa::path(put,path="/api/v2/admin/ops/log",operation_id="setLogLevel",params(("Idempotency-Key"=String,Header)),request_body=LogRequest,
  responses((status=200,body=LogLevel),(status="default",body=ErrorEnvelope)))]
 pub async fn set_level(
-    State(OperationCommands(commands)): State<OperationCommands>,
+    State(commands): State<storage::PgOperationCommands>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<LogRequest>,
@@ -157,7 +156,11 @@ pub struct MailConfigured(bool);
 
 impl FromRef<Services> for MailConfigured {
     fn from_ref(app: &Services) -> Self {
-        Self(app.integrations().is_some_and(|i| i.email.is_some()))
+        Self(
+            crate::integrations::Configured::from_ref(app)
+                .as_ref()
+                .is_some_and(|i| i.email.is_some()),
+        )
     }
 }
 
@@ -169,7 +172,7 @@ pub struct Reports {
 }
 #[utoipa::path(get,path="/api/v2/admin/ops/reports",operation_id="reports",responses((status=200,body=Reports),(status="default",body=ErrorEnvelope)))]
 pub async fn reports(
-    State(Operations(operations)): State<Operations>,
+    State(operations): State<storage::PgOperations>,
     State(MailConfigured(configured)): State<MailConfigured>,
     User(actor): User,
 ) -> Result<Json<Reports>> {
@@ -186,7 +189,7 @@ pub async fn reports(
 #[utoipa::path(put,path="/api/v2/admin/ops/reports",operation_id="subscribeReports",params(("Idempotency-Key"=String,Header)),request_body=Preference,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn subscribe(
-    State(OperationCommands(commands)): State<OperationCommands>,
+    State(commands): State<storage::PgOperationCommands>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<Preference>,
@@ -203,9 +206,9 @@ pub async fn subscribe(
 }
 #[utoipa::path(post,path="/api/v2/admin/ops/reports",operation_id="testReport",params(("Idempotency-Key"=String,Header)),responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn test(
-    State(OperationCommands(commands)): State<OperationCommands>,
+    State(commands): State<storage::PgOperationCommands>,
     State(MailConfigured(configured)): State<MailConfigured>,
-    State(OperationResults(results)): State<OperationResults>,
+    State(results): State<storage::PgOperationResults>,
     User(actor): User,
     h: HeaderMap,
 ) -> Result<Json<String>> {
@@ -224,7 +227,7 @@ pub async fn test(
 #[utoipa::path(get,path="/api/v2/admin/ops/backup",operation_id="backupStatus",
  responses((status=200,body=BackupStatus),(status="default",body=ErrorEnvelope)))]
 pub async fn backup_status(
-    State(Operations(operations)): State<Operations>,
+    State(operations): State<storage::PgOperations>,
     Admin(_): Admin,
 ) -> Result<Json<BackupStatus>> {
     Ok(Json(operations.backup_status().await?))
@@ -238,7 +241,7 @@ pub struct BackupRequest {}
 #[utoipa::path(post,path="/api/v2/admin/ops/backup",operation_id="requestBackup",params(("Idempotency-Key"=String,Header)),request_body=BackupRequest,
  responses((status=202,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn request_backup(
-    State(OperationCommands(commands)): State<OperationCommands>,
+    State(commands): State<storage::PgOperationCommands>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(body): Json<BackupRequest>,
@@ -256,7 +259,7 @@ pub struct Retention {
 #[utoipa::path(get,path="/api/v2/admin/ops/cleanup/preview",operation_id="previewCleanup",params(Retention),
  responses((status=200,body=CleanupPreview),(status="default",body=ErrorEnvelope)))]
 pub async fn preview(
-    State(Operations(operations)): State<Operations>,
+    State(operations): State<storage::PgOperations>,
     User(actor): User,
     Query(q): Query<Retention>,
 ) -> Result<Json<CleanupPreview>> {
@@ -266,7 +269,7 @@ pub async fn preview(
 #[utoipa::path(get,path="/api/v2/admin/ops/cleanup",operation_id="cleanupTasks",
  responses((status=200,body=[Cleanup]),(status="default",body=ErrorEnvelope)))]
 pub async fn jobs(
-    State(Operations(operations)): State<Operations>,
+    State(operations): State<storage::PgOperations>,
     User(actor): User,
 ) -> Result<Json<Vec<Cleanup>>> {
     actor.require("operations")?;
@@ -275,7 +278,7 @@ pub async fn jobs(
 #[utoipa::path(post,path="/api/v2/admin/ops/cleanup",operation_id="cleanupUsage",params(("Idempotency-Key"=String,Header)),request_body=Retention,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn clean(
-    State(Telemetry(telemetry)): State<Telemetry>,
+    State(telemetry): State<storage::PgTelemetry>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<Retention>,
@@ -291,7 +294,7 @@ pub async fn clean(
 #[utoipa::path(delete,path="/api/v2/admin/ops/cleanup/{id}",operation_id="cancelCleanup",params(("id"=String,Path),("Idempotency-Key"=String,Header)),
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn cancel(
-    State(Telemetry(telemetry)): State<Telemetry>,
+    State(telemetry): State<storage::PgTelemetry>,
     User(actor): User,
     h: HeaderMap,
     Path(key): Path<String>,
@@ -312,7 +315,7 @@ pub struct TemplateEdit {
 #[utoipa::path(get,path="/api/v2/admin/probe-templates",operation_id="probeTemplates",
  responses((status=200,body=[ProbeTemplate]),(status="default",body=ErrorEnvelope)))]
 pub async fn templates(
-    State(Operations(operations)): State<Operations>,
+    State(operations): State<storage::PgOperations>,
     Admin(_): Admin,
 ) -> Result<Json<Vec<ProbeTemplate>>> {
     Ok(Json(operations.templates().await?))
@@ -320,7 +323,7 @@ pub async fn templates(
 #[utoipa::path(put,path="/api/v2/admin/probe-templates",operation_id="saveProbeTemplate",params(("Idempotency-Key"=String,Header)),request_body=TemplateEdit,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn save(
-    State(OperationCommands(commands)): State<OperationCommands>,
+    State(commands): State<storage::PgOperationCommands>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(body): Json<TemplateEdit>,
@@ -354,7 +357,7 @@ pub struct AccountQuery {
 #[utoipa::path(get,path="/api/v2/admin/probe-templates/impact",operation_id="probeImpact",params(("accounts"=String,Query)),
  responses((status=200,body=[ProbeEffect]),(status="default",body=ErrorEnvelope)))]
 pub async fn impact(
-    State(Operations(operations)): State<Operations>,
+    State(operations): State<storage::PgOperations>,
     Admin(_): Admin,
     Query(q): Query<AccountQuery>,
 ) -> Result<Json<Vec<ProbeEffect>>> {
@@ -374,7 +377,7 @@ pub struct ApplicationRequest {
 #[utoipa::path(post,path="/api/v2/admin/probe-templates/apply",operation_id="applyProbeTemplate",params(("Idempotency-Key"=String,Header)),request_body=ApplicationRequest,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn apply(
-    State(OperationCommands(commands)): State<OperationCommands>,
+    State(commands): State<storage::PgOperationCommands>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(body): Json<ApplicationRequest>,

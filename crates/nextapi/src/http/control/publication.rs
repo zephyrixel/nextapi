@@ -125,13 +125,17 @@ pub struct PublicPrice {
 
 #[utoipa::path(get,path="/api/v2/public/content",operation_id="publicContent",
     responses((status=200,body=PublicContent),(status="default",body=ErrorEnvelope)))]
-pub async fn content(State(app): State<Services>) -> Result<Json<PublicContent>> {
+pub async fn content(
+    State(integrations): State<crate::integrations::Configured>,
+    State(members): State<storage::PgMembers>,
+    State(model_routes): State<crate::routing::ModelRoutes>,
+) -> Result<Json<PublicContent>> {
     let limits = PublicContent {
         batch_limit: crate::http::images::MAX_IMAGES,
         prompt_bytes: crate::http::images::MAX_PROMPT_BYTES as u32,
         ..Default::default()
     };
-    let Some(config) = app.integrations() else {
+    let Some(config) = integrations.as_ref() else {
         return Ok(Json(limits));
     };
     let p = &config.publication;
@@ -152,7 +156,7 @@ pub async fn content(State(app): State<Services>) -> Result<Json<PublicContent>>
                 .copied()
                 .map(core_types::GroupId::try_from)
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            for row in app.members.public_prices(&groups).await? {
+            for row in members.public_prices(&groups).await? {
                 let meter =
                     ledger::MeterSpec::named(&row.dimension).ok_or(ErrorCode::InvalidInput)?;
                 if !::inference::CallOperation::NAMED
@@ -160,8 +164,7 @@ pub async fn content(State(app): State<Services>) -> Result<Json<PublicContent>>
                     .any(|&(op, operation)| {
                         op != "live"
                             && gateway::meter::spec(operation) == meter
-                            && app
-                                .model_routes
+                            && model_routes
                                 .route(row.group_id.get(), &row.platform, &row.model, op)
                                 .is_some()
                     })
@@ -184,11 +187,11 @@ pub async fn content(State(app): State<Services>) -> Result<Json<PublicContent>>
 }
 
 pub async fn document_image(
-    State(app): State<Services>,
+    State(integrations): State<crate::integrations::Configured>,
     Path(id): Path<String>,
 ) -> Result<Response> {
-    let bytes = app
-        .integrations()
+    let bytes = integrations
+        .as_ref()
         .and_then(|c| c.publication.published().find(|d| d.id == id))
         .and_then(|doc| doc.png.as_ref())
         .ok_or(ErrorCode::NotFound)?;
