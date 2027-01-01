@@ -1,4 +1,4 @@
-pub mod assets;
+use api::http::assets;
 mod boundary;
 mod common;
 pub mod control;
@@ -22,22 +22,6 @@ use control::{accounts, audit, catalog, commerce, identity, pricing, usage};
 use utoipa::{OpenApi, openapi};
 
 pub fn contract() -> openapi::OpenApi {
-    let mut api = control::ControlApi::openapi();
-    let mut operations = std::collections::BTreeMap::new();
-    for op in [
-        "chat",
-        "responses",
-        "messages",
-        "embeddings",
-        "systemone",
-        "generateContent",
-        "images",
-        "live",
-    ] {
-        if let Ok(profiles) = catalog::profiles(op) {
-            operations.insert(op, profiles);
-        }
-    }
     let meters = gateway::meter::CallOperation::NAMED
         .iter()
         .map(|&(name, operation)| {
@@ -59,10 +43,7 @@ pub fn contract() -> openapi::OpenApi {
             )
         })
         .collect::<std::collections::BTreeMap<_, _>>();
-    let extensions = api.extensions.get_or_insert_with(Default::default);
-    extensions.insert("x-input-profiles".into(), serde_json::json!(operations));
-    extensions.insert("x-operation-meters".into(), serde_json::json!(meters));
-    api
+    api::contract::complete(control::ControlApi::openapi(), meters)
 }
 
 pub fn routes(app: Services, group_policy: Router<Services>) -> Router {
@@ -87,7 +68,24 @@ pub fn routes(app: Services, group_policy: Router<Services>) -> Router {
         .merge(control::passkeys::routes())
         .merge(control::notifications::routes())
         .merge(mcp::control())
-        .merge(control::growth::routes())
+        .route(
+            "/admin/groups/{id}/tariff",
+            get(control::tariffs::tariff).put(control::tariffs::change_tariff),
+        )
+        .route(
+            "/me/referrals",
+            get(control::referrals::mine).post(control::referrals::transfer),
+        )
+        .route(
+            "/admin/affiliates",
+            get(control::referrals::list).put(control::referrals::rules),
+        )
+        .route("/admin/affiliates/payout", post(control::referrals::payout))
+        .route(
+            "/admin/profiles",
+            get(control::profiles::profiles).put(control::profiles::save_profiles),
+        )
+        .route("/admin/candidates", get(control::candidates::candidates))
         .merge(control::moderation::routes())
         .merge(control::operations::routes())
         .route(
@@ -500,7 +498,7 @@ pub fn routes(app: Services, group_policy: Router<Services>) -> Router {
         .layer(middleware::from_fn_with_state(
             api::http::boundary::Context {
                 rejections: FromRef::from_ref(&app),
-                record: crate::operations::record,
+                record: api::http::request_log::record,
             },
             api::http::boundary::context,
         ))

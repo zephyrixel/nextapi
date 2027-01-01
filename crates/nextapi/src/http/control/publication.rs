@@ -69,7 +69,7 @@ impl Publication {
     fn published(&self) -> impl Iterator<Item = &Document> {
         self.documents
             .iter()
-            .filter(|d| !self.admin_only && d.published)
+            .filter(|d| access::site::visible(self.admin_only, false) && d.published)
     }
 
     fn valid(&self) -> bool {
@@ -145,17 +145,12 @@ pub async fn content(
         login_revision: p.revision(),
         ..limits
     };
-    if !p.admin_only {
+    if access::site::visible(p.admin_only, false) {
         public.contact = p.contact.clone();
         public.icon = p.icon.clone();
         public.documents = p.published().cloned().collect();
         if !p.public_groups.is_empty() {
-            let groups = p
-                .public_groups
-                .iter()
-                .copied()
-                .map(core_types::GroupId::try_from)
-                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let groups = application::site::public_groups(p.admin_only, &p.public_groups)?;
             for row in members.public_prices(&groups).await? {
                 let meter =
                     ledger::MeterSpec::named(&row.dimension).ok_or(ErrorCode::InvalidInput)?;

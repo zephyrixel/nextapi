@@ -74,3 +74,17 @@ impl PgMembers {
         Ok(())
     }
 }
+
+impl PgMembers {
+    pub async fn member_channels(&self, user: UserId) -> Result<Vec<serde_json::Value>> {
+        Ok(sqlx::query_scalar(
+            "SELECT jsonb_build_object('group_id',g.id::text,'name',g.name,'platform',c.platform,
+        'models',ARRAY(SELECT model FROM routes WHERE group_id=g.id ORDER BY model))
+        FROM memberships m JOIN groups g ON g.id=m.group_id JOIN channels c ON c.group_id=g.id
+        WHERE m.user_id=$1 ORDER BY g.sort_order,g.id",
+        )
+        .bind(user.get())
+        .fetch_all(&self.ordinary)
+        .await?)
+    }
+}

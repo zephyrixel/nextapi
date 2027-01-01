@@ -4,6 +4,7 @@ mod oauth;
 mod tools;
 use super::{common::*, dto::ErrorCode};
 use access::delegation::Binding;
+use api::http::mcp::{Message, PROTOCOLS, bearer, challenge, rpc_error};
 use axum::{
     Router,
     routing::{delete, get, post},
@@ -20,7 +21,6 @@ crate::substate! {
         origin: String,
     }
 }
-const PROTOCOLS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
 pub fn routes() -> Router<Services> {
     Router::new()
@@ -49,19 +49,10 @@ pub fn control() -> Router<Services> {
         .route("/me/mcp/consent", post(oauth::consent))
 }
 async fn access(connection: &Connection, h: &HeaderMap) -> Result<(Access, Vec<u8>), Response> {
-    let Some(raw) = h
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split_once(' '))
-        .filter(|(kind, token)| {
-            kind.eq_ignore_ascii_case("bearer")
-                && !token.is_empty()
-                && h.get_all("authorization").iter().count() == 1
-        })
-    else {
+    let Some(raw) = bearer(h) else {
         return Err(challenge(&connection.origin));
     };
-    let hash = digest(raw.1);
+    let hash = digest(raw);
     let a = connection
         .mcp
         .mcp_access(&hash)
@@ -70,12 +61,13 @@ async fn access(connection: &Connection, h: &HeaderMap) -> Result<(Access, Vec<u
             storage::StorageError::Authentication => challenge(&connection.origin),
             _ => ErrorCode::from(e).into_response(),
         })?;
-    if !a.actor.admin
-        && connection
+    if !access::site::visible(
+        connection
             .integrations
             .as_ref()
-            .is_some_and(|c| c.publication.admin_only)
-    {
+            .is_some_and(|c| c.publication.admin_only),
+        a.actor.admin,
+    ) {
         return Err(ErrorCode::Forbidden.into_response());
     }
     connection
@@ -84,19 +76,6 @@ async fn access(connection: &Connection, h: &HeaderMap) -> Result<(Access, Vec<u
         .await
         .map_err(|e| ErrorCode::from(e).into_response())?;
     Ok((a, hash))
-}
-fn challenge(site_origin: &str) -> Response {
-    (
-        StatusCode::UNAUTHORIZED,
-        [(
-            "www-authenticate",
-            format!(
-                "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/api/v2/mcp\"",
-                site_origin
-            ),
-        )],
-    )
-        .into_response()
 }
 fn header<'a>(h: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
     if h.get_all(name).iter().count() > 1 {
@@ -161,20 +140,9 @@ async fn close(State(connection): State<Connection>, h: HeaderMap) -> Result<Sta
         .map_err(|e| ErrorCode::from(e).into_response())?;
     Ok(StatusCode::NO_CONTENT)
 }
-fn rpc_error(id: Value, code: i32, message: &str) -> Response {
-    Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})).into_response()
-}
-#[derive(Deserialize)]
-struct Message {
-    jsonrpc: String,
-    method: String,
-    id: Option<Value>,
-    #[serde(default)]
-    params: Value,
-}
 async fn message(
     State(connection): State<Connection>,
-    State(tools): State<tools::Tools>,
+    State(services): State<Services>,
     h: HeaderMap,
     Json(msg): Json<Message>,
 ) -> Result<Response, Response> {
@@ -269,7 +237,7 @@ async fn message(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let result = tools::invoke(tools, a, binding, tool, args).await;
+            let result = tools::invoke(&services, a, binding, tool, args).await;
             let (failed, value) = match result {
                 Ok(v) => (false, v),
                 Err(e) => (true, json!({"error":e})),

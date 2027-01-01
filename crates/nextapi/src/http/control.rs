@@ -1,6 +1,7 @@
 //! Control handlers and the forward contract for later milestones. The operation names are the TypeScript client keys.
 pub mod accounts;
 pub mod audit;
+pub mod candidates;
 pub mod catalog;
 pub mod commerce;
 pub mod community;
@@ -8,7 +9,6 @@ pub mod dispatch;
 pub mod factors;
 pub mod finance;
 pub mod governance;
-pub mod growth;
 pub mod identity;
 pub mod members;
 pub mod metrics;
@@ -17,6 +17,9 @@ pub mod monitor;
 pub mod notifications;
 pub mod overview;
 pub mod passkeys;
+pub mod profiles;
+pub mod referrals;
+pub mod tariffs;
 
 pub mod operations;
 pub mod pricing;
@@ -63,16 +66,16 @@ use utoipa::OpenApi;
     operations::save,
     operations::impact,
     operations::apply,
-    growth::tariff,
-    growth::change_tariff,
-    growth::mine,
-    growth::transfer,
-    growth::list,
-    growth::rules,
-    growth::payout,
-    growth::profiles,
-    growth::save_profiles,
-    growth::candidates,
+    tariffs::tariff,
+    tariffs::change_tariff,
+    referrals::mine,
+    referrals::transfer,
+    referrals::list,
+    referrals::rules,
+    referrals::payout,
+    profiles::profiles,
+    profiles::save_profiles,
+    candidates::candidates,
     super::health::ingress,
     super::payment::wechat_start,
     monitor::monitor,

@@ -2,17 +2,19 @@ use crate::http::{common::*, dto::*};
 use access::Actor;
 use storage::pg::control::Settings;
 
-fn field(section: &Section) -> Result<(&'static str, &'static str)> {
+use application::site;
+
+fn setting(section: &Section) -> Result<site::Setting> {
     match section {
-        Section::Site => Ok(("site", "title")),
-        Section::Billing => Ok(("billing", "orders_open")),
-        Section::Gateway => Ok(("gateway", "admission_open")),
+        Section::Site => Ok(site::Setting::Title),
+        Section::Billing => Ok(site::Setting::OrdersOpen),
+        Section::Gateway => Ok(site::Setting::AdmissionOpen),
         _ => Err(ErrorCode::Unsatisfied),
     }
 }
 
 async fn view(control: &storage::PgControl, actor: &Actor, section: Section) -> Result<Response> {
-    let (key, name) = field(&section)?;
+    let (key, name) = setting(&section)?.key();
     let row = control.settings(key, Some(actor)).await?;
     let value = match (row.title, row.enabled) {
         (Some(title), None) => SettingValue::Text(title),
@@ -70,7 +72,8 @@ pub async fn update_settings(
     Json(body): Json<SettingsPatch>,
 ) -> Result<Response> {
     actor.require("settings")?;
-    let (key, name) = field(&section)?;
+    let setting = setting(&section)?;
+    let (key, name) = setting.key();
     let rev = revision(&headers)?;
     let cmd = command(&actor, &headers, "settings", None, &(key, &body))?;
     let [change] = body.fields.as_slice() else {
@@ -79,21 +82,19 @@ pub async fn update_settings(
     if change.name != name {
         return Err(ErrorCode::InvalidInput);
     }
-    let (title, enabled) = match (&section, &change.change) {
-        (
-            Section::Site,
-            NullableEdit::Set {
-                value: SettingValue::Text(v),
-            },
-        ) => (Some(text(v.clone())?), None),
-        (Section::Site, NullableEdit::Clear {}) => (Some("NextAPI".into()), None),
-        (
-            Section::Billing | Section::Gateway,
-            NullableEdit::Set {
-                value: SettingValue::Flag(b),
-            },
-        ) => (None, Some(*b)),
+    let edit = match &change.change {
+        NullableEdit::Set {
+            value: SettingValue::Text(title),
+        } => site::Edit::Text(title.clone()),
+        NullableEdit::Set {
+            value: SettingValue::Flag(flag),
+        } => site::Edit::Flag(*flag),
+        NullableEdit::Clear {} => site::Edit::Clear,
         _ => return Err(ErrorCode::InvalidInput),
+    };
+    let (title, enabled) = match setting.apply(edit).ok_or(ErrorCode::InvalidInput)? {
+        site::Value::Text(title) => (Some(text(title)?), None),
+        site::Value::Flag(flag) => (None, Some(flag)),
     };
     control
         .configure(

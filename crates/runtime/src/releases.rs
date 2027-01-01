@@ -5,24 +5,18 @@ use serde::{Deserialize, Serialize};
 use std::{cmp::Ordering, path::Path, process::Command};
 
 #[derive(Serialize, Deserialize)]
-struct Release {
+pub struct Release {
     version: Version,
     schema: i64,
     embedded_web: bool,
 }
 
 impl Release {
-    fn current() -> Result<Self, &'static str> {
+    pub fn new(version: &str, schema: i64, embedded_web: bool) -> Result<Self, &'static str> {
         Ok(Self {
-            version: env!("CARGO_PKG_VERSION")
-                .parse()
-                .map_err(|_| "invalid package version")?,
-            schema: storage::pg::MIGRATIONS
-                .iter()
-                .next_back()
-                .ok_or("no migrations")?
-                .version,
-            embedded_web: cfg!(feature = "embed-web"),
+            version: version.parse().map_err(|_| "invalid package version")?,
+            schema,
+            embedded_web,
         })
     }
 
@@ -33,11 +27,6 @@ impl Release {
             Ordering::Equal => "same",
         }
     }
-}
-
-pub(super) fn version() -> Result<(), &'static str> {
-    println!("{}", serde_json::json!(Release::current()?));
-    Ok(())
 }
 
 fn read(binary: &Path, command: &str) -> Result<Vec<u8>, &'static str> {
@@ -51,11 +40,10 @@ fn read(binary: &Path, command: &str) -> Result<Vec<u8>, &'static str> {
     Ok(output.stdout)
 }
 
-pub(super) fn check(paths: Vec<String>) -> Result<(), &'static str> {
+pub fn check(current: Release, paths: Vec<String>) -> Result<serde_json::Value, &'static str> {
     if paths.is_empty() {
         return Err("expected at least one trusted release binary");
     }
-    let current = Release::current()?;
     let mut candidates = Vec::new();
     for path in paths {
         let binary = Path::new(&path)
@@ -73,11 +61,7 @@ pub(super) fn check(paths: Vec<String>) -> Result<(), &'static str> {
             "preflight": preflight, "ready": ready,
         }));
     }
-    println!(
-        "{}",
-        serde_json::json!({"current": current, "candidates": candidates})
-    );
-    Ok(())
+    Ok(serde_json::json!({"current": current, "candidates": candidates}))
 }
 
 #[cfg(test)]

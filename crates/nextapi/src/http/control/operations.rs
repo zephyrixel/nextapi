@@ -147,7 +147,7 @@ pub async fn set_level(
         level: body.level.unwrap_or_else(|| "warn".into()),
     };
     if changed {
-        crate::operations::update(&config);
+        api::http::request_log::update(&config.level, config.seconds);
     }
     Ok(Json(config))
 }

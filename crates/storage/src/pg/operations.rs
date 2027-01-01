@@ -118,13 +118,13 @@ impl PgOperations {
             WHERE r.enabled AND r.hour_utc<=extract(hour FROM now() AT TIME ZONE 'UTC') AND NOT EXISTS (
              SELECT FROM ops_mail m WHERE m.owner_id=r.owner_id AND kind='daily' AND source=extract(epoch FROM date_trunc('day',now(),'UTC'))::bigint))
           INSERT INTO ops_mail(owner_id,kind,source,detail)
-          SELECT owner_id,'daily',extract(epoch FROM d)::bigint,(SELECT format('Previous UTC day, %s requests, %s errors',
+          SELECT owner_id,'daily',extract(epoch FROM d)::bigint,(SELECT format($1::text,
             coalesce(sum(requests),0),coalesce(sum(requests) FILTER(WHERE outcome<>'ok'),0)) FROM traffic_minutes
             WHERE bucket>=d-interval '1 day' AND bucket<d AND source='passive') FROM due ON CONFLICT DO NOTHING")
-          .execute(&self.ordinary).await?;
-        sqlx::query("SELECT notify_operators('slow',extract(epoch FROM bucket)::bigint,format('Peak latency %s ms',max(max_ms)))
+          .bind(application::notifications::PREVIOUS_DAY_REPORT).execute(&self.ordinary).await?;
+        sqlx::query("SELECT notify_operators('slow',extract(epoch FROM bucket)::bigint,format($1::text,max(max_ms)))
           FROM traffic_minutes CROSS JOIN ops_policy WHERE bucket>=now()-interval '5 minutes' AND max_ms>=slow_ms GROUP BY bucket")
-          .execute(&self.ordinary).await?;
+          .bind(application::notifications::PEAK_LATENCY_REPORT).execute(&self.ordinary).await?;
         Ok(())
     }
     pub async fn next_notice(&self) -> Result<Option<Notice>> {
@@ -133,14 +133,23 @@ impl PgOperations {
            WHERE m.state='waiting' AND m.next_attempt<=now() AND r.enabled AND u.enabled AND u.verified_email IS NOT NULL
            AND (u.admin OR (CASE WHEN m.kind='moderation' THEN 'moderation' ELSE 'operations' END)=ANY(u.scopes))
            ORDER BY m.next_attempt LIMIT 1 FOR UPDATE OF m SKIP LOCKED)
-          UPDATE ops_mail m SET attempts=attempts+1,next_attempt=now()+interval '2 minutes'
+          UPDATE ops_mail m SET attempts=attempts+1,next_attempt=now()+make_interval(secs=>$1::integer)
           FROM selected s WHERE s.id=m.id RETURNING m.id,s.recipient,m.kind,m.detail,m.attempts")
-          .fetch_optional(&self.ordinary).await?)
+          .bind(application::notifications::OPS_MAIL_LEASE_SECONDS).fetch_optional(&self.ordinary).await?)
     }
     pub async fn sent_notice(&self, notice: &Notice, ok: bool) -> Result<()> {
-        sqlx::query("UPDATE ops_mail SET state=CASE WHEN $3 THEN 'sent' WHEN attempts>=5 THEN 'failed' ELSE 'waiting' END
-           WHERE id=$1 AND attempts=$2 AND state='waiting'")
-          .bind(notice.id).bind(notice.attempts).bind(ok).execute(&self.ordinary).await?;
+        sqlx::query(
+            "UPDATE ops_mail SET state=$3
+           WHERE id=$1 AND attempts=$2 AND state='waiting'",
+        )
+        .bind(notice.id)
+        .bind(notice.attempts)
+        .bind(application::notifications::delivery_state(
+            ok,
+            notice.attempts,
+        ))
+        .execute(&self.ordinary)
+        .await?;
         Ok(())
     }
 }

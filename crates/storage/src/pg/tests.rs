@@ -808,3 +808,43 @@ async fn last_promotion_use_is_awarded_once() -> TestResult {
     ));
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
+async fn operator_reports_keep_one_daily_mail_and_stop_after_the_fifth_attempt() -> TestResult {
+    let storage = setup("daily_operator_notice").await?;
+    let db = &storage.admission.ordinary;
+    let admin = storage.identity.login("admin").await?;
+    sqlx::query("UPDATE users SET verified_email='operator@example.org' WHERE id=$1")
+        .bind(admin.id)
+        .execute(db)
+        .await?;
+    sqlx::query("INSERT INTO report_preferences(owner_id,enabled,hour_utc) VALUES($1,true,0)")
+        .bind(admin.id)
+        .execute(db)
+        .await?;
+    storage.operations.schedule_reports().await?;
+    storage.operations.schedule_reports().await?;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM ops_mail WHERE kind='daily'")
+        .fetch_one(db)
+        .await?;
+    assert_eq!(count, 1);
+    sqlx::query("UPDATE ops_mail SET attempts=4 WHERE kind='daily'")
+        .execute(db)
+        .await?;
+    let notice = storage
+        .operations
+        .next_notice()
+        .await?
+        .expect("daily report");
+    assert_eq!(notice.attempts, 5);
+    assert_eq!(notice.detail, "Previous UTC day, 0 requests, 0 errors");
+    storage.operations.sent_notice(&notice, false).await?;
+    let state: String = sqlx::query_scalar("SELECT state FROM ops_mail WHERE id=$1")
+        .bind(notice.id)
+        .fetch_one(db)
+        .await?;
+    assert_eq!(state, "failed");
+    assert!(storage.operations.next_notice().await?.is_none());
+    Ok(())
+}

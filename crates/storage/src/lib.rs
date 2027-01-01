@@ -11,8 +11,8 @@ pub use pg::{
     PgAudit, PgCandidates, PgCatalog, PgCatalogAdmin, PgCommunity, PgControl, PgDelegations,
     PgDispatch, PgEntitlements, PgFactors, PgGovernance, PgGrok, PgHardLimits, PgHealth,
     PgHoldChanges, PgIdentity, PgImageStores, PgImport, PgInferenceAccess, PgInstallation,
-    PgLeases, PgLedger, PgMailTemplates, PgManagement, PgManagementReports, PgMcp, PgMediaJobs,
-    PgMemberAdmin, PgMembers, PgMetrics, PgModeration, PgMonitoring, PgOAuth, PgOperationCommands,
+    PgLeases, PgLedger, PgMailTemplates, PgManagement, PgMcp, PgMediaJobs, PgMemberAdmin,
+    PgMembers, PgMetrics, PgModeration, PgMonitoring, PgOAuth, PgOperationCommands,
     PgOperationResults, PgOperations, PgOrders, PgOutputBinding, PgOverview, PgPayments, PgPayouts,
     PgPersonalProfile, PgPresence, PgPricing, PgProfileFields, PgPromotions, PgProviderObjects,
     PgProxies, PgRebuild, PgReconciliation, PgRecovery, PgRedemptions, PgRefunds, PgResets,
@@ -21,3 +21,10 @@ pub use pg::{
     PgVoices, PgVoucherAdmin, PgWork, ProxyRoutes, StorageError,
 };
 pub use redis::RedisWaitRoom;
+
+pub fn schema_version() -> Option<i64> {
+    pg::MIGRATIONS
+        .iter()
+        .next_back()
+        .map(|migration| migration.version)
+}

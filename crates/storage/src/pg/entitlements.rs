@@ -388,3 +388,24 @@ impl PgHardLimits {
         w.commit().await
     }
 }
+
+impl PgEntitlements {
+    pub async fn subscription_summary(&self, user: UserId) -> Result<Vec<serde_json::Value>> {
+        Ok(sqlx::query_scalar("SELECT jsonb_build_object('dimension',w.dimension,'plans',count(*),
+        'ceiling',sum(w.ceiling)::text,'used',sum(w.used)::text,'held',sum(w.held)::text)
+        FROM subscriptions s JOIN quota_windows w ON w.scope_kind='subscription' AND w.scope_id=s.id
+        WHERE s.user_id=$1 AND s.revoked_at IS NULL AND s.valid_until>now() AND w.starts_at<=now() AND w.ends_at>now()
+        GROUP BY w.dimension ORDER BY w.dimension").bind(user.get()).fetch_all(&self.ordinary).await?)
+    }
+}
+
+impl PgEntitlements {
+    pub async fn subscription_detail(&self, plan: SubscriptionId) -> Result<serde_json::Value> {
+        Ok(sqlx::query_scalar("SELECT jsonb_build_object('id',s.id::text,'user_id',s.user_id::text,'group_id',s.group_id::text,
+        'revision',s.revision::text,'valid_until',s.valid_until,'revoked',s.revoked_at IS NOT NULL,'timezone',s.timezone,
+        'windows',ARRAY(SELECT jsonb_build_object('dimension',dimension,'from',starts_at,'to',ends_at,'limit',ceiling::text,
+            'used',used::text,'held',held::text) FROM quota_windows
+            WHERE scope_kind='subscription' AND scope_id=s.id AND starts_at<=now() AND ends_at>now() ORDER BY dimension))
+        FROM subscriptions s WHERE id=$1").bind(plan.get()).fetch_one(&self.ordinary).await?)
+    }
+}

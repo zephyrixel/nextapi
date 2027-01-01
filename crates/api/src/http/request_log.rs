@@ -1,0 +1,43 @@
+use std::sync::OnceLock;
+use std::sync::RwLock;
+use std::time::{Duration, Instant};
+
+static LEVEL: OnceLock<RwLock<(Instant, u8)>> = OnceLock::new();
+
+pub fn update(level: &str, seconds: i32) {
+    let level = match level {
+        "error" => 0,
+        "info" => 2,
+        "debug" => 3,
+        _ => 1,
+    };
+    if let Ok(mut slot) = LEVEL
+        .get_or_init(|| RwLock::new((Instant::now(), 1)))
+        .write()
+    {
+        *slot = (
+            Instant::now() + Duration::from_secs(seconds.max(0) as u64),
+            level,
+        );
+    }
+}
+
+// Only numeric metadata is allowed, even in debug mode. Never log URLs,
+// headers, request bodies or diagnostics from external services.
+pub fn record(id: u64, status: u16, start: Instant) {
+    let level = LEVEL
+        .get()
+        .and_then(|v| v.read().ok())
+        .filter(|v| v.0 > Instant::now())
+        .map_or(1, |v| v.1);
+    if status >= 500 || (level >= 1 && status >= 400) || level >= 2 {
+        if level == 3 {
+            eprintln!(
+                "request={id} status={status} duration_us={}",
+                start.elapsed().as_micros()
+            )
+        } else {
+            eprintln!("request={id} status={status}")
+        }
+    }
+}

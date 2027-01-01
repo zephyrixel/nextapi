@@ -4,25 +4,8 @@ use super::*;
 use crate::http::control::{catalog, commerce, identity, overview, subscriptions, usage};
 use serde::de::DeserializeOwned;
 
-crate::substate! {
-    Tools {
-        identity: storage::PgIdentity,
-        routing: storage::PgRouting,
-        usage: storage::PgUsage,
-        adjustments: storage::PgAdjustments,
-        catalog: storage::PgCatalog,
-        catalog_admin: storage::PgCatalogAdmin,
-        entitlements: storage::PgEntitlements,
-        management: storage::PgManagement,
-        management_reports: storage::PgManagementReports,
-        member_admin: storage::PgMemberAdmin,
-        members: storage::PgMembers,
-        model_routes: crate::routing::ModelRoutes,
-        overview: storage::PgOverview,
-        subscriptions: storage::PgSubscriptions,
-        waiting: std::sync::Arc<storage::RedisWaitRoom>,
-    }
-}
+use axum::extract::FromRef;
+
 pub(super) struct Tool {
     op: Operation,
     pub name: &'static str,
@@ -212,7 +195,7 @@ fn id_field<T: TryFrom<i64, Error = core_types::IdError>>(
 }
 
 pub(super) async fn invoke(
-    tools: Tools,
+    services: &Services,
     access: Access,
     binding: Binding,
     tool: &Tool,
@@ -232,31 +215,34 @@ pub(super) async fn invoke(
     use Operation::*;
     match tool.op {
         UserGetProfile => output(identity::me(actor)),
-        UserGetPlatformQuotas => output(tools.overview.platform_quotas(user.try_into()?).await?),
+        UserGetPlatformQuotas => output(<storage::PgOverview>::from_ref(services).platform_quotas(user.try_into()?).await?),
         UserListGroups => {
-            let groups = tools.overview.user_groups(user).await?;
+            let groups = <storage::PgOverview>::from_ref(services).user_groups(user).await?;
             output(groups.into_iter().map(|g|
         json!({"id":g.id.to_string(),"name":g.name,"platform":g.platform,"rpm":g.rpm,"price_factor":g.price_factor})).collect::<Vec<_>>())
         }
-        UserListChannels => output(tools.members.member_channels(user.try_into()?).await?),
-        UserListApiKeys => output(identity::key_page(&tools.identity, user).await?),
-        UserGetApiKey => output(identity::read(&tools.identity, user, resource()?).await?),
+        UserListChannels => output(<storage::PgMembers>::from_ref(services).member_channels(user.try_into()?).await?),
+        UserListApiKeys => output(identity::key_page(&<storage::PgIdentity>::from_ref(services), user).await?),
+        UserGetApiKey => output(identity::read(&<storage::PgIdentity>::from_ref(services), user, resource()?).await?),
         UserCreateApiKey => {
-            output(identity::issue_key(&tools.identity, &tools.routing, write, input(args)?).await?)
+            output(identity::issue_key(&<storage::PgIdentity>::from_ref(services), &<storage::PgRouting>::from_ref(services), write, input(args)?).await?)
         }
         UserUpdateApiKey => {
-            output(identity::edit_key(&tools.identity, write, resource()?, input(args)?).await?)
+            output(identity::edit_key(&<storage::PgIdentity>::from_ref(services), write, resource()?, input(args)?).await?)
         }
         UserDeleteApiKey => {
-            identity::remove_key(&tools.identity, write, resource()?).await?;
+            identity::remove_key(&<storage::PgIdentity>::from_ref(services), write, resource()?).await?;
             Ok(json!({}))
         }
-        UserListUsage => output(usage::usage_page(&tools.usage, &actor, input(args)?).await?),
+        UserListUsage => output(usage::usage_page(&<storage::PgUsage>::from_ref(services), &actor, input(args)?).await?),
         UserGetUsageStats | AdminGetUsageStats => {
-            let scope = (!tool.admin()).then_some(user);
+            let scope = if tool.admin() {
+                application::overview::UsageScope::Operations
+            } else {
+                application::overview::UsageScope::Member(user.try_into()?)
+            };
             output(
-                tools
-                    .overview
+                <storage::PgOverview>::from_ref(services)
                     .usage_buckets(scope, chrono::Utc::now())
                     .await?
                     .into_iter()
@@ -265,11 +251,11 @@ pub(super) async fn invoke(
             )
         }
         UserGetDashboard => {
-            output(overview::workspace_view(&tools.overview, user.try_into()?).await?)
+            output(overview::workspace_view(&<storage::PgOverview>::from_ref(services), user.try_into()?).await?)
         }
         UserListSubscriptions => output(
             subscriptions::read(
-                &tools.entitlements,
+                &<storage::PgEntitlements>::from_ref(services),
                 Some(user.try_into()?),
                 None,
                 input::<subscriptions::Cursor>(args)?.cursor,
@@ -277,17 +263,14 @@ pub(super) async fn invoke(
             .await?,
         ),
         UserGetSubscriptionSummary => output(
-            tools
-                .entitlements
+            <storage::PgEntitlements>::from_ref(services)
                 .subscription_summary(user.try_into()?)
                 .await?,
         ),
-        AdminGetDashboard => output(overview::operations_view(&tools.overview).await?),
-        AdminListUsers => output(overview::user_page(&tools.overview, input(args)?).await?),
-        AdminGetUser => Ok(tools
-            .management_reports
-            .member_details(resource()?.try_into()?)
-            .await?),
+        AdminGetDashboard => output(overview::operations_view(&<storage::PgOverview>::from_ref(services)).await?),
+        AdminListUsers => output(overview::user_page(&<storage::PgOverview>::from_ref(services), input(args)?).await?),
+        AdminGetUser => output(overview::UserRow::from(storage::PgOverview::from_ref(services)
+            .member_details(resource()?.try_into()?).await?)),
         AdminUpdateUser => {
             let fields = args.as_object().ok_or(ErrorCode::InvalidInput)?;
             if (fields.contains_key("name") || fields.contains_key("enabled")) && fields.len() != 1
@@ -297,31 +280,31 @@ pub(super) async fn invoke(
             let member = resource()?;
             use crate::http::control::members;
             if let Some(name) = args.get("name") {
-                members::rename_member(&tools.member_admin, write, member, input(name.clone())?)
+                members::rename_member(&<storage::PgMemberAdmin>::from_ref(services), write, member, input(name.clone())?)
                     .await?;
             } else if fields.contains_key("enabled") {
-                overview::set_member_status(&tools.member_admin, write, member, input(args)?)
+                overview::set_member_status(&<storage::PgMemberAdmin>::from_ref(services), write, member, input(args)?)
                     .await?;
             } else {
                 let mut batch = args;
                 batch["members"] =
                     json!([{"id":member.to_string(),"revision":expected()?.to_string()}]);
-                members::edit_members(&tools.member_admin, write, input(batch)?).await?;
+                members::edit_members(&<storage::PgMemberAdmin>::from_ref(services), write, input(batch)?).await?;
             }
             Ok(json!({}))
         }
         AdminUpdateUserBalance => {
-            output(commerce::adjust(&tools.adjustments, write, input(args)?).await?)
+            output(commerce::adjust(&<storage::PgAdjustments>::from_ref(services), write, input(args)?).await?)
         }
-        AdminListGroups => output(catalog::group_page(&tools.catalog).await?),
+        AdminListGroups => output(catalog::group_page(&<storage::PgCatalog>::from_ref(services)).await?),
         AdminGetGroup => {
-            output(catalog::group_view(&tools.catalog, resource()?.try_into()?).await?)
+            output(catalog::group_view(&<storage::PgCatalog>::from_ref(services), resource()?.try_into()?).await?)
         }
         AdminCreateGroup => output(
             catalog::add_group(
-                &tools.catalog,
-                &tools.catalog_admin,
-                &tools.model_routes,
+                &<storage::PgCatalog>::from_ref(services),
+                &<storage::PgCatalogAdmin>::from_ref(services),
+                &<crate::routing::ModelRoutes>::from_ref(services),
                 write,
                 input(args)?,
             )
@@ -334,26 +317,25 @@ pub(super) async fn invoke(
                 .transpose()?;
             let sort = args.get("sort_order").cloned().map(input).transpose()?;
             let cmd = write.command("edit_group", target, &args)?;
-            tools
-                .management
+            <storage::PgManagement>::from_ref(services)
                 .edit_group(cmd, expected()?, name, sort)
                 .await?;
             Ok(json!({"id":resource()?.to_string()}))
         }
         AdminDeleteGroup => {
             let cmd = write.command("delete_group", target, &())?;
-            tools.management.delete_group(cmd, expected()?).await?;
+            <storage::PgManagement>::from_ref(services).delete_group(cmd, expected()?).await?;
             Ok(json!({}))
         }
-        AdminListAccounts => output(catalog::account_page(&tools.catalog).await?),
+        AdminListAccounts => output(catalog::account_page(&<storage::PgCatalog>::from_ref(services)).await?),
         AdminGetAccount => {
-            output(catalog::account_view(&tools.catalog, resource()?.try_into()?).await?)
+            output(catalog::account_view(&<storage::PgCatalog>::from_ref(services), resource()?.try_into()?).await?)
         }
         AdminUpdateAccount | AdminSetAccountSchedulable => output(
             catalog::edit_account(
-                &tools.catalog,
-                &tools.catalog_admin,
-                &tools.waiting,
+                &<storage::PgCatalog>::from_ref(services),
+                &<storage::PgCatalogAdmin>::from_ref(services),
+                &<std::sync::Arc<storage::RedisWaitRoom>>::from_ref(services),
                 write,
                 resource()?,
                 input(args)?,
@@ -362,44 +344,42 @@ pub(super) async fn invoke(
         ),
         AdminClearAccountError => {
             let cmd = write.command("clear_account_error", target, &())?;
-            tools.management.clear_transient(cmd, expected()?).await?;
+            <storage::PgManagement>::from_ref(services).clear_transient(cmd, expected()?).await?;
             Ok(json!({}))
         }
         AdminListUsage => output(
-            tools
-                .management_reports
+            storage::PgOverview::from_ref(services)
                 .management_usage(id_field(&args, "user_id")?, id_field(&args, "before")?)
-                .await?,
+                .await?.into_iter().map(|row| json!({"id": row.id.to_string(), "user_id": row.user_id.to_string(),
+                    "model":row.model,"state":row.state,"amount":row.amount,"dimension":row.dimension,
+                    "units":row.units,"created_at":row.created_at.to_rfc3339()})).collect::<Vec<_>>(),
         ),
         AdminListSubscriptions => {
-            output(subscriptions::admin_page(&tools.entitlements, input(args)?).await?)
+            output(subscriptions::admin_page(&<storage::PgEntitlements>::from_ref(services), input(args)?).await?)
         }
-        AdminGetSubscription => Ok(tools
-            .management_reports
+        AdminGetSubscription => Ok(storage::PgEntitlements::from_ref(services)
             .subscription_detail(resource()?.try_into()?)
             .await?),
         AdminAssignSubscription => output(
-            subscriptions::assign_subscription(&tools.subscriptions, write, input(args)?).await?,
+            subscriptions::assign_subscription(&<storage::PgSubscriptions>::from_ref(services), write, input(args)?).await?,
         ),
         AdminExtendSubscription => {
             let days = input(args["days"].clone())?;
             let cmd = write.command("extend_subscription", target, &days)?;
-            tools
-                .subscriptions
+            <storage::PgSubscriptions>::from_ref(services)
                 .extend_subscription(cmd, expected()?, days)
                 .await?;
             Ok(json!({}))
         }
         AdminRevokeSubscription => {
             let cmd = write.command("revoke_subscription", target, &true)?;
-            tools
-                .subscriptions
+            <storage::PgSubscriptions>::from_ref(services)
                 .set_subscription(cmd, expected()?, true)
                 .await?;
             Ok(json!({}))
         }
         AdminGetOpsOverview => {
-            let activity = tools.overview.activity(chrono::Utc::now(), &[]).await?;
+            let activity = <storage::PgOverview>::from_ref(services).activity(chrono::Utc::now(), &[]).await?;
             output(activity.into_iter().map(|a|
         json!({"id":a.id.to_string(),"health":a.health,"active":a.active,"capacity":a.capacity,"attempts":a.attempts,"rejected":a.rejected,"p95_ms":a.p95_ms})).collect::<Vec<_>>())
         }

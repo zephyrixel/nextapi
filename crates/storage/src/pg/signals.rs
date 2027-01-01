@@ -165,12 +165,12 @@ impl PgSignals {
             ON CONFLICT(rule_id,bucket) DO UPDATE SET failures=excluded.failures WHERE alert_events.failures<excluded.failures")
             .execute(&mut *tx).await?;
         sqlx::query("INSERT INTO inbox(owner_id,kind,resource_id,bucket)
-            SELECT user_id,'subscription_ending',id,valid_until FROM subscriptions WHERE revoked_at IS NULL AND valid_until BETWEEN now() AND now()+interval '3 days'
+            SELECT user_id,'subscription_ending',id,valid_until FROM subscriptions WHERE revoked_at IS NULL AND valid_until BETWEEN now() AND now()+make_interval(days=>$1)
             UNION ALL SELECT u.id,'quota_low',s.account_id,date_trunc('day',now(),'UTC') FROM users u CROSS JOIN
             (SELECT DISTINCT ON(account_id) account_id,remaining,resets_at FROM probe_samples
               WHERE sampled_at>now()-interval '10 minutes' ORDER BY account_id,id DESC) s
-            WHERE u.admin AND u.enabled AND s.remaining<=10 AND (s.resets_at IS NULL OR s.resets_at>now())
-            ON CONFLICT DO NOTHING").execute(&mut *tx).await?;
+            WHERE u.admin AND u.enabled AND s.remaining<=$2 AND (s.resets_at IS NULL OR s.resets_at>now())
+            ON CONFLICT DO NOTHING").bind(application::notifications::SUBSCRIPTION_NOTICE_DAYS).bind(application::notifications::QUOTA_LOW_REMAINING).execute(&mut *tx).await?;
         // Publish notices and expire the source samples in the same transaction.
         sqlx::query("SELECT cleanup_page((SELECT id FROM cleanup_tasks WHERE status IN ('pending','running') ORDER BY id LIMIT 1))")
             .execute(&mut *tx).await?;

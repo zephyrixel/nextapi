@@ -1,40 +1,28 @@
 use super::*;
-use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
-#[derive(sqlx::FromRow, Serialize, ToSchema, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(sqlx::FromRow)]
 pub struct ProfileField {
-    pub id: Option<String>,
-    name: String,
-    kind: String,
-    position: i32,
-    from_display_name: bool,
-    revision: String,
+    pub id: Option<i64>,
+    pub name: String,
+    pub kind: String,
+    pub position: i32,
+    pub from_display_name: bool,
+    pub revision: i64,
 }
-#[derive(sqlx::FromRow, Serialize, ToSchema, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(sqlx::FromRow)]
 pub struct Attribute {
-    user_id: String,
-    field_id: String,
-    value: Option<String>,
-    revision: String,
+    pub user_id: i64,
+    pub field_id: i64,
+    pub value: Option<String>,
+    pub revision: i64,
 }
-#[derive(sqlx::FromRow, Serialize, ToSchema)]
+#[derive(sqlx::FromRow)]
 pub struct ScopedCandidate {
-    account_id: String,
-    platform: String,
-    proxy: Option<String>,
-    active: i64,
-    ceiling: i32,
-}
-
-fn number(value: &str) -> Result<i64> {
-    value
-        .parse::<i64>()
-        .ok()
-        .filter(|v| *v >= 0)
-        .ok_or(Error::Invalid)
+    pub account_id: i64,
+    pub platform: String,
+    pub proxy: Option<String>,
+    pub active: i64,
+    pub ceiling: i32,
 }
 
 #[derive(Clone)]
@@ -51,7 +39,7 @@ impl PgCandidates {
     ) -> Result<Vec<ScopedCandidate>> {
         actor.require("batch").map_err(|_| Error::Forbidden)?;
         Ok(
-            sqlx::query_as("SELECT * FROM scoped_candidates($1,$2,$3,$4)")
+            sqlx::query_as("SELECT account_id::bigint,platform,proxy,active,ceiling FROM scoped_candidates($1,$2,$3,$4)")
                 .bind(actor.id)
                 .bind(actor.revision)
                 .bind(group.get())
@@ -64,14 +52,14 @@ impl PgCandidates {
 
 impl PgProfileFields {
     pub async fn fields(&self) -> Result<Vec<ProfileField>> {
-        Ok(sqlx::query_as("SELECT id::text,name,kind,position,from_display_name,revision::text FROM profile_fields f ORDER BY position,f.id")
+        Ok(sqlx::query_as("SELECT id,name,kind,position,from_display_name,revision FROM profile_fields f ORDER BY position,f.id")
             .fetch_all(&self.ordinary).await?)
     }
     pub async fn attributes(&self, users: &[i64]) -> Result<Vec<Attribute>> {
         if !(1..=100).contains(&users.len()) {
             return Err(Error::Invalid);
         }
-        Ok(sqlx::query_as("SELECT user_id::text,field_id::text,value,revision::text FROM profile_values WHERE user_id=ANY($1) ORDER BY user_id,field_id")
+        Ok(sqlx::query_as("SELECT user_id,field_id,value,revision FROM profile_values WHERE user_id=ANY($1) ORDER BY user_id,field_id")
             .bind(users).fetch_all(&self.ordinary).await?)
     }
 }
@@ -94,11 +82,11 @@ impl PgProfileFields {
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             for f in fields {
-                let rev = number(&f.revision)?;
+                let rev = f.revision;
                 if let Some(field) = f.id {
                     sqlx::query("UPDATE profile_fields SET name=$2,position=$3,from_display_name=$4,revision=revision+1
                         WHERE id=$1 AND kind=$5 AND revision=$6 RETURNING id")
-                        .bind(number(&field)?).bind(f.name.trim()).bind(f.position).bind(f.from_display_name).bind(f.kind).bind(rev)
+                        .bind(field).bind(f.name.trim()).bind(f.position).bind(f.from_display_name).bind(f.kind).bind(rev)
                         .fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
                 } else if rev == 0 {
                     sqlx::query("INSERT INTO profile_fields(name,position,from_display_name,kind) VALUES($1,$2,$3,$4)")
@@ -108,9 +96,9 @@ impl PgProfileFields {
                 }
             }
             for v in values {
-                let field = number(&v.field_id)?;
-                let user = number(&v.user_id)?;
-                let rev = number(&v.revision)?;
+                let field = v.field_id;
+                let user = v.user_id;
+                let rev = v.revision;
                 let kind: String =
                     sqlx::query_scalar("SELECT kind FROM profile_fields WHERE id=$1 FOR SHARE")
                         .bind(field)

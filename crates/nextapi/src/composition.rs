@@ -1,8 +1,5 @@
-#[cfg(feature = "fixtures")]
-use crate::adapters;
-use crate::{
-    config::Config, http, integrations, invoke, lifecycle, moderation, operations, routing,
-};
+use crate::{config::Config, http, integrations, invoke, lifecycle, moderation, routing};
+use api::cli::{Maintenance, MaintenanceAction, Process};
 use axum::extract::FromRef;
 use std::sync::Arc;
 use storage::{PgStorage, RedisWaitRoom, pg::installation::Installation};
@@ -92,7 +89,7 @@ application! {
     audit: storage::PgAudit,
     catalog: storage::PgCatalog,
     account_bindings: storage::PgAccountBindings,
-    account_checks: storage::PgAccountChecks,
+    checks: runtime::checks::Checks,
     account_egress: storage::PgAccountEgress,
     account_batches: storage::PgAccountBatches,
     candidates: storage::PgCandidates,
@@ -116,7 +113,6 @@ application! {
     reconciliation: storage::PgReconciliation,
     account_reports: storage::PgAccountReports,
     operation_results: storage::PgOperationResults,
-    management_reports: storage::PgManagementReports,
     operations: storage::PgOperations,
     metrics: storage::PgMetrics,
     rebuild: storage::PgRebuild,
@@ -162,7 +158,7 @@ application! {
     simulator: Option<Arc<payments::simulated::Simulated>>,
 }
 
-pub(super) async fn run(command: &str) -> Result<(), &'static str> {
+pub(super) async fn run(command: Process) -> Result<(), &'static str> {
     let config = Config::load()?;
     let storage = PgStorage::connect(&config.database)
         .await
@@ -171,13 +167,13 @@ pub(super) async fn run(command: &str) -> Result<(), &'static str> {
     let waiting = RedisWaitRoom::connect(&config.redis)
         .await
         .map_err(|_| "wait service unavailable")?;
-    if command != "serve" {
+    if command != Process::Serve {
         waiting
             .ping()
             .await
             .map_err(|_| "wait service unavailable")?;
     }
-    if command == "init" {
+    if command == Process::Init {
         installation
             .migrate()
             .await
@@ -187,7 +183,7 @@ pub(super) async fn run(command: &str) -> Result<(), &'static str> {
         .preflight()
         .await
         .map_err(|_| "unrecognized installation")?;
-    if command == "preflight" {
+    if command == Process::Preflight {
         let status = match state {
             Installation::Empty => "empty",
             Installation::NeedsInit => "init required",
@@ -201,7 +197,7 @@ pub(super) async fn run(command: &str) -> Result<(), &'static str> {
         return Err("incompatible schema");
     }
     let installed = matches!(state, Installation::Ready);
-    if command == "init" {
+    if command == Process::Init {
         if installed {
             println!("already initialized");
             return Ok(());
@@ -217,7 +213,7 @@ pub(super) async fn run(command: &str) -> Result<(), &'static str> {
         None => {
             let address = match config.model {
                 Some(address) => address,
-                None => adapters::model().await?,
+                None => api::http::fixtures::model().await?,
             };
             Deployment::Fixtures {
                 models: providers::simulated::SimulatedConnector::local(address)?,
@@ -277,8 +273,10 @@ fn group_policy(services: &Services) -> axum::Router<Services> {
     )
 }
 
-pub(super) async fn maintenance()
--> Result<(storage::PgAccountReports, storage::PgTelemetry), &'static str> {
+pub(super) async fn maintenance(
+    command: Maintenance,
+    args: Vec<String>,
+) -> Result<serde_json::Value, &'static str> {
     let database = std::env::var("NEXTAPI_DATABASE").map_err(|_| "missing database")?;
     let PgStorage {
         telemetry,
@@ -291,7 +289,23 @@ pub(super) async fn maintenance()
     if !matches!(installation.preflight().await, Ok(Installation::Ready)) {
         return Err("incompatible installation");
     }
-    Ok((account_reports, telemetry))
+    match command.action(&args)? {
+        MaintenanceAction::ProfitPreview(id) => {
+            let group = id.try_into().map_err(|_| "invalid group")?;
+            let rows = account_reports
+                .cost_report(group)
+                .await
+                .map_err(|_| "cost report unavailable")?;
+            Ok(rows.into())
+        }
+        MaintenanceAction::CleanupIngress { apply } => {
+            let buckets = telemetry
+                .expired_ingress(apply)
+                .await
+                .map_err(|_| "cleanup unavailable")?;
+            Ok(serde_json::json!({"applied":apply,"buckets":buckets}))
+        }
+    }
 }
 
 pub(crate) fn application(
@@ -389,21 +403,45 @@ pub(crate) fn application(
         lanes: Default::default(),
         inspection: inspection.clone(),
     });
-    let maintenance = operations::Maintenance {
+    let maintenance = runtime::maintenance::Maintenance {
         operations: storage.operations.clone(),
         audit: storage.audit.clone(),
         media_jobs: storage.media_jobs.clone(),
         moderation_store: storage.moderation.clone(),
         telemetry: storage.telemetry.clone(),
-        rejections: rejections.clone(),
-        integrations: integrations.clone(),
         shutdown: shutdown.clone(),
     };
+    let report_store = storage.operations.clone();
+    let reports = integrations.clone();
+    let rejection_counts = rejections.clone();
+    let maintenance = Box::pin(runtime::maintenance::maintain(
+        maintenance,
+        move || rejection_counts.snapshot(),
+        api::http::request_log::update,
+        async move || {
+            if let Some(mailer) = reports.as_ref().and_then(|config| config.email.as_ref()) {
+                report_store.schedule_reports().await.map_err(|_| ())?;
+                mailer
+                    .deliver_notices(&report_store)
+                    .await
+                    .map_err(|_| ())?;
+            }
+            Ok(())
+        },
+    ));
     let refund_driver = runtime::refunds::Refunds::new(
         storage.refunds.clone(),
         integrations.as_ref().map(|config| config.rails.clone()),
         tasks.clone(),
     );
+    let checks = runtime::checks::Checks {
+        upstream: integrations.as_ref().map(|config| config.upstream.clone()),
+        egress: storage.account_egress.clone(),
+        routes: storage.proxy_routes.clone(),
+        checks: storage.account_checks,
+        shutdown: shutdown.clone(),
+        tasks: tasks.clone(),
+    };
     let services = Services(Arc::new(Application {
         presence: storage.presence,
         resets: storage.resets,
@@ -429,7 +467,7 @@ pub(crate) fn application(
         audit: storage.audit,
         catalog: storage.catalog,
         account_bindings: storage.account_bindings,
-        account_checks: storage.account_checks,
+        checks,
         account_egress: storage.account_egress,
         account_batches: storage.account_batches,
         candidates: storage.candidates,
@@ -453,7 +491,6 @@ pub(crate) fn application(
         reconciliation: storage.reconciliation,
         account_reports: storage.account_reports,
         operation_results: storage.operation_results,
-        management_reports: storage.management_reports,
         operations: storage.operations,
         metrics: storage.metrics,
         rebuild: storage.rebuild,

@@ -4,14 +4,14 @@ use super::{
     PgAudit, PgCandidates, PgCatalog, PgCatalogAdmin, PgCommunity, PgControl, PgDelegations,
     PgDispatch, PgEntitlements, PgFactors, PgGovernance, PgGrok, PgHardLimits, PgHoldChanges,
     PgIdentity, PgImageStores, PgImport, PgInferenceAccess, PgInstallation, PgLeases, PgLedger,
-    PgMailTemplates, PgManagement, PgManagementReports, PgMcp, PgMediaJobs, PgMemberAdmin,
-    PgMembers, PgMetrics, PgModeration, PgMonitoring, PgOAuth, PgOperationCommands,
-    PgOperationResults, PgOperations, PgOrders, PgOutputBinding, PgOverview, PgPayments, PgPayouts,
-    PgPersonalProfile, PgPresence, PgPricing, PgProfileFields, PgPromotions, PgProviderObjects,
-    PgProxies, PgRebuild, PgReconciliation, PgRecovery, PgRedemptions, PgRefunds, PgResets,
-    PgResourceInventory, PgReview, PgRouting, PgRoutingAdmin, PgSearch, PgSettlement, PgSignals,
-    PgSubscriptions, PgTariffs, PgTelemetry, PgTrafficReports, PgUsage, PgUserSignals, PgVoices,
-    PgVoucherAdmin, PgWork, ProxyRoutes, Result,
+    PgMailTemplates, PgManagement, PgMcp, PgMediaJobs, PgMemberAdmin, PgMembers, PgMetrics,
+    PgModeration, PgMonitoring, PgOAuth, PgOperationCommands, PgOperationResults, PgOperations,
+    PgOrders, PgOutputBinding, PgOverview, PgPayments, PgPayouts, PgPersonalProfile, PgPresence,
+    PgPricing, PgProfileFields, PgPromotions, PgProviderObjects, PgProxies, PgRebuild,
+    PgReconciliation, PgRecovery, PgRedemptions, PgRefunds, PgResets, PgResourceInventory,
+    PgReview, PgRouting, PgRoutingAdmin, PgSearch, PgSettlement, PgSignals, PgSubscriptions,
+    PgTariffs, PgTelemetry, PgTrafficReports, PgUsage, PgUserSignals, PgVoices, PgVoucherAdmin,
+    PgWork, ProxyRoutes, Result,
 };
 use sqlx::{
     Connection, PgPool,
@@ -83,7 +83,6 @@ pub struct PgStorage {
     pub reconciliation: PgReconciliation,
     pub account_reports: PgAccountReports,
     pub operation_results: PgOperationResults,
-    pub management_reports: PgManagementReports,
     pub operations: PgOperations,
     pub metrics: PgMetrics,
     pub rebuild: PgRebuild,
@@ -275,9 +274,6 @@ impl PgStorage {
                 ordinary: ordinary.clone(),
             },
             operation_results: PgOperationResults {
-                ordinary: ordinary.clone(),
-            },
-            management_reports: PgManagementReports {
                 ordinary: ordinary.clone(),
             },
             operations: PgOperations {
@@ -500,7 +496,6 @@ mod tests {
             &storage.reconciliation.ordinary,
             &storage.account_reports.ordinary,
             &storage.operation_results.ordinary,
-            &storage.management_reports.ordinary,
             &storage.operations.ordinary,
             &storage.metrics.ordinary,
             &storage.rebuild.ordinary,

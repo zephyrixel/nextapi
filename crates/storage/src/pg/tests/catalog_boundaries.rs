@@ -83,7 +83,7 @@ async fn account_batch_rechecks_scope_before_applying() -> TestResult {
         .scoped_candidates(&actor, 10.try_into()?, "media".into())
         .await?;
     assert_eq!(visible.len(), 1);
-    assert_eq!(serde_json::to_value(&visible[0])?["account_id"], "13");
+    assert_eq!(visible[0].account_id, 13);
     let cmd = operation("batch", 2).by(&actor, "batch", None);
     assert!(matches!(
         s.account_batches.schedule(cmd, preview.id, edit()).await,

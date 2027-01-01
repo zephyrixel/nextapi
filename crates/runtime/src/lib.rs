@@ -10,4 +10,6 @@ pub use error::Error;
 pub mod checkout;
 pub mod checks;
 pub mod identity;
+pub mod maintenance;
 pub mod media;
+pub mod releases;

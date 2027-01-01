@@ -25,3 +25,7 @@ workspace = true
 
 [dev-dependencies]
 tower.workspace = true
+
+[features]
+embed-web = []
+fixtures = []

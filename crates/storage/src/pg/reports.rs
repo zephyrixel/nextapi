@@ -1,4 +1,6 @@
 use super::*;
+use application::overview::{Operations, USER_PAGE_LENGTH, UsageScope, Workspace};
+use core_types::UserId;
 
 #[derive(sqlx::FromRow)]
 pub struct UsageBucket {
@@ -62,8 +64,38 @@ pub struct PgOverview {
     pub(super) ordinary: PgPool,
 }
 
+pub type WorkspaceReport = Workspace<Vec<Member>, Vec<serde_json::Value>, Vec<UsageBucket>>;
+pub type OperationsReport = Operations<Vec<UsageBucket>, Vec<ProviderActivity>, Vec<PaymentTotals>>;
+
 impl PgOverview {
-    pub async fn usage_buckets(&self, user: Option<i64>, at: Time) -> Result<Vec<UsageBucket>> {
+    /// Individual reads use separate connections and retain their original observation times.
+    pub async fn workspace(&self, user: UserId, at: Time) -> Result<WorkspaceReport> {
+        let (groups, platform_quotas, usage) = tokio::try_join!(
+            self.user_groups(user.get()),
+            self.platform_quotas(user),
+            self.usage_buckets(UsageScope::Member(user), at),
+        )?;
+        Ok(Workspace {
+            groups,
+            platform_quotas,
+            usage,
+        })
+    }
+
+    pub async fn operations(&self, at: Time) -> Result<OperationsReport> {
+        let (usage, accounts, cashflow) = tokio::try_join!(
+            self.usage_buckets(UsageScope::Operations, at),
+            self.activity(at, &[]),
+            self.payment_totals(at),
+        )?;
+        Ok(Operations {
+            usage,
+            accounts,
+            cashflow,
+        })
+    }
+
+    pub async fn usage_buckets(&self, scope: UsageScope, at: Time) -> Result<Vec<UsageBucket>> {
         Ok(sqlx::query_as("WITH source AS (
             SELECT (created_at AT TIME ZONE 'UTC')::date AS day, model,state,units,amount,dimension
             FROM calls WHERE ($1::bigint IS NULL OR user_id=$1) AND created_at<=$2
@@ -76,7 +108,7 @@ impl PgOverview {
             coalesce(sum(amount),0)::text charge
           FROM source GROUP BY GROUPING SETS ((day),(model),())
           ORDER BY day DESC NULLS LAST,model IS NULL DESC,calls DESC,model LIMIT 58")
-            .bind(user).bind(at).fetch_all(&self.ordinary).await?)
+            .bind(scope.member().map(UserId::get)).bind(at).fetch_all(&self.ordinary).await?)
     }
 
     pub async fn user_groups(&self, user: i64) -> Result<Vec<Member>> {
@@ -134,6 +166,15 @@ impl PgOverview {
           FROM events GROUP BY currency ORDER BY currency").bind(at).fetch_all(&self.ordinary).await?)
     }
 
+    pub async fn member_details(&self, user: UserId) -> Result<UserSummary> {
+        Ok(sqlx::query_as("SELECT u.id,coalesce(u.display_name,u.name) display_name,u.enabled,u.revision,
+            ARRAY(SELECT m.group_id FROM memberships m WHERE m.user_id=u.id ORDER BY m.group_id) AS groups,
+            c.ceiling capacity,c.rpm
+            FROM users u JOIN capacity c ON c.kind='user' AND c.resource_id=u.id
+            WHERE u.id=$1 AND u.deleted_at IS NULL")
+            .bind(user.get()).fetch_one(&self.ordinary).await?)
+    }
+
     pub async fn users(
         &self,
         group: Option<i64>,
@@ -147,6 +188,48 @@ impl PgOverview {
             WHERE u.deleted_at IS NULL AND ($1::bigint IS NULL OR EXISTS(SELECT FROM memberships m WHERE m.user_id=u.id AND m.group_id=$1))
               AND ($2::bigint IS NULL OR u.id<$2)
               AND ($3::text IS NULL OR strpos(lower(coalesce(u.display_name,u.name)),lower($3))>0)
-            ORDER BY u.id DESC LIMIT 51").bind(group).bind(before).bind(name).fetch_all(&self.ordinary).await?)
+            ORDER BY u.id DESC LIMIT $4").bind(group).bind(before).bind(name).bind((USER_PAGE_LENGTH+1) as i64).fetch_all(&self.ordinary).await?)
+    }
+}
+
+impl PgOverview {
+    pub async fn platform_quotas(&self, user: UserId) -> Result<Vec<serde_json::Value>> {
+        Ok(sqlx::query_scalar("SELECT jsonb_build_object('platform',p.name,'period',l.dimension,
+        'ceiling',l.ceiling::text,'used',coalesce(w.used,0)::text,'held',coalesce(w.held,0)::text,'ends_at',w.ends_at)
+        FROM platforms p JOIN hard_limits l ON l.scope_kind='platform' AND l.scope_id=p.id
+        LEFT JOIN quota_windows w ON w.generation=l.id AND w.scope_kind=l.scope_kind AND w.scope_id=p.id
+           AND w.starts_at<=now() AND now()<w.ends_at
+        WHERE EXISTS(SELECT FROM memberships m JOIN channels c USING(group_id) WHERE m.user_id=$1 AND c.platform=p.name)
+        ORDER BY p.name,l.dimension").bind(user.get()).fetch_all(&self.ordinary).await?)
+    }
+}
+
+#[derive(sqlx::FromRow)]
+pub struct ManagementCall {
+    pub id: i64,
+    pub user_id: i64,
+    pub model: String,
+    pub state: String,
+    pub amount: Option<String>,
+    pub dimension: String,
+    pub units: Option<i64>,
+    pub created_at: Time,
+}
+
+impl PgOverview {
+    pub async fn management_usage(
+        &self,
+        user: Option<UserId>,
+        before: Option<core_types::CallId>,
+    ) -> Result<Vec<ManagementCall>> {
+        Ok(sqlx::query_as(
+            "SELECT id,user_id,model,state,amount::text,dimension,units,created_at
+            FROM calls WHERE ($1::bigint IS NULL OR user_id=$1) AND ($2::bigint IS NULL OR id<$2)
+            ORDER BY id DESC LIMIT 50",
+        )
+        .bind(user.map(UserId::get))
+        .bind(before.map(core_types::CallId::get))
+        .fetch_all(&self.ordinary)
+        .await?)
     }
 }

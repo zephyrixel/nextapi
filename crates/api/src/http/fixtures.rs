@@ -114,7 +114,7 @@ async fn messages(Json(body): Json<wire::chat::MessagesRequest>) -> Response {
 }
 
 async fn chat(Json(input): Json<Chat>) -> Response {
-    let mut reply = json!({"id":rand::random::<u64>().to_string(),"model":input.model,"created":chrono::Utc::now().timestamp()});
+    let mut reply = json!({"id":rand::random::<u64>().to_string(),"model":input.model,"created":std::time::UNIX_EPOCH.elapsed().map_or(0, |time| time.as_secs())});
     if let Some(tier) = input.service_tier {
         reply["service_tier"] = json!(tier);
     }

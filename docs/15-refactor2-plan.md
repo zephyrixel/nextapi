@@ -275,7 +275,7 @@ installation → identity → commerce → billing
 
 ### 第 5B 批　R7 退款派发与恢复
 
-1. [审批后调度](../crates/nextapi/src/http/control/commerce.rs) 与 [45 秒扫描](../crates/nextapi/src/workers.rs) 共用 `runtime::refunds`。仅明确首次提交才即时调度。
+1. [审批后调度](../crates/nextapi/src/http/control/commerce.rs) 与 [45 秒扫描](../crates/runtime/src/refunds.rs) 共用 `runtime::refunds`。仅明确首次提交才即时调度。
 2. [ProcessRefund](../crates/commerce/src/refund.rs) 计算金额、决定派发或查询并解释证据。存储复核范围、锁订单并冻结，不侵占在途预留。[claim](../crates/storage/src/pg/refunds.rs) 原子登记首次派发。提交未知只能按原渠道、交易和金额查询，不能重发或凭超时解冻。
 3. `recover_refund` 重锁订单和工作记录，调用 `ProcessRefund::resolve`。`ledger` 决定解冻与冲正，`commerce::rebate` 决定返利冲回，原子提交分录、状态与发件箱。将 `RefundWriter::Command` 换为主体和写入材料。
 
@@ -374,8 +374,8 @@ installation → identity → commerce → billing
 **7A　查询与报表**
 
 - [workspace_view / operations_view](../crates/nextapi/src/http/control/overview.rs) 与 MCP 共用 `application::overview` 的范围和结果。`pg::reports` 保持并行读取与各指标取时。相同 `as_of` 不代表同一快照。
-- 合并 `user_page` 的 50 与 [users](../crates/storage/src/pg/overview.rs) 的 51，按页长多取一条生成游标。[management](../crates/storage/src/pg/management.rs) 拆出成员、权益详情与跨域统计。移除 SQL 中的展示文案、字符串 ID 拼装和 [profiles](../crates/storage/src/pg/profiles.rs) 的 `ToSchema`。
-- 用量、现金流、导出和重建共用各自的去重、冲正、时区与迟到结果口径。拆分 [growth](../crates/nextapi/src/http/control/growth.rs) 的费率、推荐、属性和候选接口。迁完剩余 MCP 查询和连接入口，移除 `Tools` 容器。
+- 合并 `user_page` 的 50 与 [users](../crates/storage/src/pg/reports.rs) 的 51，按页长多取一条生成游标。[management](../crates/storage/src/pg/management.rs) 拆出成员、权益详情与跨域统计。移除 SQL 中的展示文案、字符串 ID 拼装和 [profiles](../crates/storage/src/pg/profiles.rs) 的 `ToSchema`。
+- 用量、现金流、导出和重建共用各自的去重、冲正、时区与迟到结果口径。拆分费率、推荐、属性和候选接口。迁完剩余 MCP 查询和连接入口，移除 `Tools` 容器。
 
 **7B　站点与后台任务**
 
@@ -383,22 +383,22 @@ installation → identity → commerce → billing
 | --- | --- |
 | [发布](../crates/nextapi/src/http/control/publication.rs)与[设置](../crates/nextapi/src/http/control/settings.rs) | `application::site` 组合公开内容、价格范围、可修改字段与清空语义。`access` 决定可见性。部署输入与图片清理在加载时完成，`api` 只编码公开结果 |
 | [通知](../crates/storage/src/pg/operations.rs)与[信号](../crates/storage/src/pg/signals.rs) | `notifications` 决定阈值、日界、接收范围和续投。数据库聚合、去重、领取和条件提交。区分运营邮件第 5 次失败终止、站内通知延迟清理、邮箱挑战指数退避 |
-| [入口计数](../crates/nextapi/src/http/health.rs)与[维护](../crates/nextapi/src/operations.rs) | `api` 记录四类拒绝，`runtime` 读取计数快照并投递差值，失败不盲目重放。按原时限更新日志级别 |
-| [workers](../crates/nextapi/src/workers.rs) | 保留候选与信号 30 秒、维护循环 10 秒的节奏，授权探测归 `checks`。保留备份、汇总、归档与清理的领取及取消边界 |
+| [入口计数](../crates/nextapi/src/http/health.rs)与[维护](../crates/runtime/src/maintenance.rs) | `api` 记录四类拒绝，`runtime` 读取计数快照并投递差值，失败不盲目重放。按原时限更新日志级别 |
+| [维护循环](../crates/runtime/src/maintenance.rs) | 保留候选与信号 30 秒、维护循环 10 秒的节奏，授权探测归 `checks`。保留备份、汇总、归档与清理的领取及取消边界 |
 
 **7C　命令与进程**
 
-将 [CLI](../crates/nextapi/src/cli.rs) 移到 `api::cli`。参数只解析一次，组合根按模式装配，CLI 调用已绑定操作并输出，保留错误顺序与退出码。
+将 [CLI](../crates/api/src/cli.rs) 移到 `api::cli`。参数只解析一次，组合根按模式装配，CLI 调用已绑定操作并输出，保留错误顺序与退出码。
 
 | 命令 | 装配与执行 |
 | --- | --- |
 | `version / export-contract` | 不建立数据库连接。组合根传入包版本、存储提供的末次迁移版本和嵌入标记。导出调用 `api::contract` |
-| [releases](../crates/nextapi/src/cli/releases.rs) | `runtime::releases` 调候选程序的 `version / preflight`，保留版本比较、预检结果与嵌入要求 |
+| [releases](../crates/runtime/src/releases.rs) | `runtime::releases` 调候选程序的 `version / preflight`，保留版本比较、预检结果与嵌入要求 |
 | `preflight / init` | 沿用数据库、Redis 和安装状态读取顺序。仅 `init` 执行迁移，保留 32 KiB 输入上限 |
 | `profit-preview GROUP / cleanup-ingress [--apply]` | 分别绑定 `cost_report / expired_ingress`，保留预览和执行区别 |
 | `serve` | 组合根建监听并监督，`api` 接收请求，`runtime` 运行任务，`PgRecovery` 监听数据库 |
 
-1. [build.rs](../crates/nextapi/build.rs)、[静态资源](../crates/nextapi/src/http/assets.rs)、契约汇聚和[模拟 HTTP 入口](../crates/nextapi/src/adapters.rs) 移到 `api`。二进制转发 `embed-web` 与 `fixtures`，模拟客户端归各自适配器。
+1. [build.rs](../crates/api/build.rs)、[静态资源](../crates/api/src/http/assets.rs)、契约汇聚和[模拟 HTTP 入口](../crates/api/src/http/fixtures.rs) 移到 `api`。二进制转发 `embed-web` 与 `fixtures`，模拟客户端归各自适配器。
 2. 按[原路由树](../crates/nextapi/src/http/mod.rs)合并全部前缀、回调和方法，保留中间件顺序与例外。删除过渡挂载、`substate! / FromRef` 全局装配及 `Services / Application / PgStorage` 全量字段。
 3. [lifecycle](../crates/nextapi/src/lifecycle.rs) 保留就绪、监听与监督失败的行为。取消后依次停收、HTTP 排空 20 秒、任务等待 15 秒、结束恢复监督、查询待恢复调用 2 秒。未完成意图交持久恢复。
 

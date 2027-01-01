@@ -6,7 +6,7 @@ use chrono::Utc;
 use core_types::UserId;
 use serde::{Deserialize, Serialize};
 use storage::PgOverview;
-use storage::pg::overview::UsageBucket;
+use storage::pg::reports::UsageBucket;
 use utoipa::{IntoParams, ToSchema};
 
 #[derive(Serialize, ToSchema)]
@@ -100,6 +100,20 @@ pub struct UserRow {
     rpm: i32,
 }
 
+impl From<storage::pg::reports::UserSummary> for UserRow {
+    fn from(u: storage::pg::reports::UserSummary) -> Self {
+        Self {
+            id: u.id.to_string(),
+            display_name: u.display_name,
+            revision: u.revision.to_string(),
+            enabled: u.enabled,
+            groups: u.groups.into_iter().map(|id| id.to_string()).collect(),
+            capacity: u.capacity,
+            rpm: u.rpm,
+        }
+    }
+}
+
 #[derive(Deserialize, IntoParams)]
 #[serde(deny_unknown_fields)]
 #[into_params(parameter_in=Query)]
@@ -133,11 +147,11 @@ pub async fn workspace(
 
 pub(crate) async fn workspace_view(overview: &PgOverview, user: UserId) -> Result<Workspace> {
     let at = Utc::now();
-    let (groups, platform_quotas, usage) = tokio::try_join!(
-        overview.user_groups(user.get()),
-        overview.platform_quotas(user),
-        overview.usage_buckets(Some(user.get()), at)
-    )?;
+    let application::overview::Workspace {
+        groups,
+        platform_quotas,
+        usage,
+    } = overview.workspace(user, at).await?;
     Ok(Workspace {
         platform_quotas,
         as_of: at.to_rfc3339(),
@@ -167,11 +181,11 @@ pub async fn operations(
 
 pub(crate) async fn operations_view(overview: &PgOverview) -> Result<Operations> {
     let at = Utc::now();
-    let (usage, accounts, cashflow) = tokio::try_join!(
-        overview.usage_buckets(None, at),
-        overview.activity(at, &[]),
-        overview.payment_totals(at)
-    )?;
+    let application::overview::Operations {
+        usage,
+        accounts,
+        cashflow,
+    } = overview.operations(at).await?;
     Ok(Operations {
         as_of: at.to_rfc3339(),
         usage: usage.into_iter().map(Into::into).collect(),
@@ -199,34 +213,18 @@ pub async fn users(
 }
 
 pub(crate) async fn user_page(overview: &PgOverview, query: SearchUsers) -> Result<Page<UserRow>> {
-    let mut rows = overview
+    let rows = overview
         .users(
             query.group_id.as_deref().map(id).transpose()?,
             query.before.as_deref().map(id).transpose()?,
             query.name.map(text).transpose()?.as_deref(),
         )
         .await?;
-    let next_cursor = if rows.len() > 50 {
-        rows.pop();
-        rows.last().map(|r| r.id.to_string())
-    } else {
-        None
-    };
+    let (rows, next_cursor) = application::overview::user_page(rows, |row| row.id);
     Ok(Page {
-        next_cursor,
+        next_cursor: next_cursor.map(|id| id.to_string()),
         as_of: Utc::now().to_rfc3339(),
-        items: rows
-            .into_iter()
-            .map(|u| UserRow {
-                id: u.id.to_string(),
-                display_name: u.display_name,
-                revision: u.revision.to_string(),
-                enabled: u.enabled,
-                groups: u.groups.into_iter().map(|id| id.to_string()).collect(),
-                capacity: u.capacity,
-                rpm: u.rpm,
-            })
-            .collect(),
+        items: rows.into_iter().map(UserRow::from).collect(),
     })
 }
 
@@ -284,8 +282,8 @@ pub async fn set_rpm(
     Ok(StatusCode::NO_CONTENT)
 }
 
-impl From<storage::pg::overview::ProviderActivity> for AccountActivity {
-    fn from(a: storage::pg::overview::ProviderActivity) -> Self {
+impl From<storage::pg::reports::ProviderActivity> for AccountActivity {
+    fn from(a: storage::pg::reports::ProviderActivity) -> Self {
         Self {
             id: a.id.to_string(),
             name: a.name,

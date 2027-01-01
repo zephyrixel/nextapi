@@ -11,7 +11,7 @@ fn asset(path: &str) -> Option<Response> {
 }
 
 // An API client's */* must not opt into the console.
-pub(super) fn navigation(req: &Request) -> Option<Response> {
+pub fn navigation(req: &Request) -> Option<Response> {
     let path = req.uri().path();
     if req.method() != Method::GET
         || path.contains('.')

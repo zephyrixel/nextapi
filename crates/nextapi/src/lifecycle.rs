@@ -1,7 +1,7 @@
-use crate::{
-    http::federation::checks::Checks, integrations::Integrations, mail, operations, workers,
-};
-use std::sync::Arc;
+use crate::{integrations::Integrations, mail};
+use runtime::checks::Checks;
+use runtime::maintenance;
+use std::{future::Future, pin::Pin, sync::Arc};
 use tokio::{
     net::TcpListener,
     signal,
@@ -23,7 +23,7 @@ pub(crate) struct Server {
     pub tasks: TaskTracker,
     pub shutdown: CancellationToken,
     pub recovery: storage::PgRecovery,
-    pub maintenance: operations::Maintenance,
+    pub maintenance: Pin<Box<dyn Future<Output = ()> + Send>>,
     pub dispatch: storage::PgDispatch,
     pub signals: storage::PgSignals,
     pub external: Option<External>,
@@ -39,7 +39,7 @@ impl Server {
             .map_err(|_| "signal registration failed")?;
         let tasks = self.tasks;
         let cancel = self.shutdown;
-        tasks.spawn(operations::maintain(self.maintenance));
+        tasks.spawn(self.maintenance);
         let supervisor = self.recovery.clone();
         let failed = cancel.clone();
         let recovery = tokio::spawn(async move {
@@ -69,7 +69,7 @@ impl Server {
         } else {
             println!("simulation ready");
         }
-        tasks.spawn(workers::refresh(
+        tasks.spawn(maintenance::refresh(
             self.dispatch,
             self.signals,
             cancel.clone(),
