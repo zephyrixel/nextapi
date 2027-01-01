@@ -56,7 +56,7 @@ impl PgMediaJobs {
     ) -> Result<i64> {
         MediaJobs::validate_batch(&batch)?;
         let target = batch.external().then_some(inv.id.get());
-        let cmd = Operation::from(meta).invocation(&inv, "generate_image", target);
+        let cmd = Command::invocation(meta, &inv, "generate_image", target);
         let mut w = command::begin(&self.ordinary, cmd).await?;
         if !w.fresh {
             Image::load(&mut w.tx, &inv, w.id, false).await?;
@@ -272,7 +272,15 @@ impl PgMediaJobs {
             .bind(user).bind(ip.to_canonical().to_string()).bind(batch).fetch_all(&self.ordinary).await?)
     }
 
-    pub async fn activate_store(&self, cmd: Command, name: &str, hours: i32) -> Result<i64> {
+    pub async fn activate_store(
+        &self,
+        actor: &access::Actor,
+        meta: WriteMeta,
+        target: Option<i64>,
+        name: &str,
+        hours: i32,
+    ) -> Result<i64> {
+        let cmd = Command::by(meta, actor, "image_store", target);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("LOCK TABLE image_stores IN SHARE ROW EXCLUSIVE MODE")
@@ -294,7 +302,13 @@ impl PgMediaJobs {
         w.commit().await
     }
 
-    pub async fn retire_store(&self, cmd: Command) -> Result<()> {
+    pub async fn retire_store(
+        &self,
+        actor: &access::Actor,
+        meta: WriteMeta,
+        store: i64,
+    ) -> Result<()> {
+        let cmd = Command::by(meta, actor, "retire_store", Some(store));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("LOCK TABLE image_stores IN SHARE ROW EXCLUSIVE MODE")

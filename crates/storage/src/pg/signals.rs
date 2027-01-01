@@ -225,7 +225,8 @@ pub struct PgSignals {
 }
 
 impl PgSignals {
-    pub async fn set_rule(&self, cmd: Command, rule: Rule) -> Result<i64> {
+    pub async fn set_rule(&self, intent: WriteIntent, rule: Rule) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             if w.command.target.is_some() {
@@ -249,7 +250,8 @@ impl PgSignals {
         w.commit().await
     }
 
-    pub async fn acknowledge(&self, cmd: Command) -> Result<()> {
+    pub async fn acknowledge(&self, intent: WriteIntent) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let sql = match w.command.action {

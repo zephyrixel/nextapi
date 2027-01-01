@@ -1,3 +1,4 @@
+#[derive(Clone)]
 pub struct Binding {
     pub delegation: i64,
     pub session: Vec<u8>,

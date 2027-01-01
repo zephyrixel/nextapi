@@ -12,7 +12,6 @@ url.workspace = true
 serde_urlencoded.workspace = true
 aliyun-captcha-rust-sdk = { version = "0.1", default-features = false, features = ["rustls-tls"] }
 tencent-cloud-common = "0.2"
-semver = { version = "1", features = ["serde"] }
 tokio-tungstenite = "0.29"
 futures-util = { workspace = true, features = ["sink"] }
 totp-rs = { version = "5", features = ["gen_secret"] }
@@ -27,7 +26,6 @@ rand.workspace = true
 sha2.workspace = true
 hex.workspace = true
 ipnet.workspace = true
-flate2.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 serde_json.workspace = true
 core-types.workspace = true
@@ -36,7 +34,6 @@ inference.workspace = true
 wire.workspace = true
 access.workspace = true
 ledger.workspace = true
-pool.workspace = true
 commerce.workspace = true
 gateway.workspace = true
 providers.workspace = true
@@ -45,11 +42,10 @@ storage.workspace = true
 axum.workspace = true
 serde.workspace = true
 tokio.workspace = true
-tower.workspace = true
-tracing.workspace = true
 utoipa.workspace = true
 
 [dev-dependencies]
+tower.workspace = true
 rcgen.workspace = true
 tokio-rustls.workspace = true
 sqlx.workspace = true

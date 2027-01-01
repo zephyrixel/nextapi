@@ -11,7 +11,7 @@ use super::{
     PgReconciliation, PgRecovery, PgRedemptions, PgRefunds, PgResets, PgResourceInventory,
     PgReview, PgRouting, PgRoutingAdmin, PgSearch, PgSettlement, PgSignals, PgSubscriptions,
     PgTariffs, PgTelemetry, PgTrafficReports, PgUsage, PgUserSignals, PgVoices, PgVoucherAdmin,
-    PgWork, ProxyRoutes, Result,
+    ProxyRoutes, Result,
 };
 use sqlx::{
     Connection, PgPool,
@@ -203,7 +203,6 @@ impl PgPools {
         presence: PgPresence,
         resets: PgResets,
         search: PgSearch,
-        work: PgWork,
     }
 }
 

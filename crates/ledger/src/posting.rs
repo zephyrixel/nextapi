@@ -241,3 +241,78 @@ pub fn reverse(
         source: None,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::charge::usd;
+    use core_types::{GroupId, ItemId, OrderId, RefundId, SettlementId};
+
+    fn order() -> GrantSource {
+        GrantSource::Order {
+            order: OrderId::try_from(1).unwrap(),
+            item: ItemId::try_from(2).unwrap(),
+        }
+    }
+
+    fn refund() -> ReverseAction {
+        ReverseAction::Refund(RefundId::try_from(3).unwrap())
+    }
+
+    #[test]
+    fn principal_and_reversal_link_to_their_original_business() {
+        let principal = |n| Benefit::Principal(usd(n).unwrap());
+        let Ok(grant) = grant(order(), principal("10")) else {
+            panic!("valid principal")
+        };
+        assert!(
+            matches!(grant.source, Some(GrantSource::Order { order, item }) if order.get() == 1 && item.get() == 2)
+        );
+        assert_eq!(grant.entries.len(), 1);
+        assert!(matches!(grant.entries[0].kind, FeeKind::Principal));
+        assert_eq!(grant.entries[0].amount, usd("10").unwrap());
+        let original = OriginalGrant {
+            settlement: SettlementId::try_from(4).unwrap(),
+            benefit: grant.benefit,
+            recovered: principal("6"),
+        };
+        let reversal = reverse(&original, refund(), principal("4")).unwrap();
+        assert!(reversal.source.is_none());
+        assert_eq!(reversal.entries.len(), 1);
+        let entry = &reversal.entries[0];
+        assert!(matches!(entry.kind, FeeKind::Reversal));
+        assert_eq!(entry.original, Some(original.settlement));
+        assert_eq!(entry.amount, usd("-4").unwrap());
+        assert!(matches!(
+            reverse(&original, refund(), principal("5")),
+            Err(ReverseError::ExceedsRemaining)
+        ));
+    }
+
+    #[test]
+    fn subscription_days_do_not_create_wallet_entries() {
+        let days = |days| Benefit::Subscription {
+            group: GroupId::try_from(1).unwrap(),
+            days,
+        };
+        let Ok(grant) = grant(order(), days(10)) else {
+            panic!("valid subscription")
+        };
+        assert!(grant.entries.is_empty());
+        let original = OriginalGrant {
+            settlement: SettlementId::try_from(4).unwrap(),
+            benefit: grant.benefit,
+            recovered: days(6),
+        };
+        assert!(
+            reverse(&original, refund(), days(4))
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        assert!(matches!(
+            reverse(&original, refund(), days(5)),
+            Err(ReverseError::ExceedsRemaining)
+        ));
+    }
+}

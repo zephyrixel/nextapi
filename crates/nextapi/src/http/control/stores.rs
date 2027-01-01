@@ -52,14 +52,16 @@ pub async fn set_store(
             retention_hours,
         } => (None, text(name.clone())?, *retention_hours),
         StoreChange::Delete { id: value } => {
-            let cmd = command(&actor, &headers, "retire_store", Some(id(value)?), &body)?;
-            jobs.retire_store(cmd).await?;
+            let store = id(value)?;
+            let meta = write_metadata(&headers, Some(store), &body)?;
+            jobs.retire_store(&actor, meta, store).await?;
             return Ok(StatusCode::NO_CONTENT);
         }
         StoreChange::Activate { id: value } => (Some(id(value)?), String::new(), 0),
     };
-    let cmd = command(&actor, &headers, "image_store", target, &body)?;
-    jobs.activate_store(cmd, &name, hours).await?;
+    let meta = write_metadata(&headers, target, &body)?;
+    jobs.activate_store(&actor, meta, target, &name, hours)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[utoipa::path(post,path="/api/v2/admin/image-stores/check",operation_id="checkImageStore",

@@ -1,5 +1,6 @@
 use super::dto::*;
 use access::Actor;
+use application::write::{Source, WriteIntent, WriteMeta};
 pub(crate) use axum::{
     Json,
     extract::{Path, Query, State},
@@ -9,10 +10,7 @@ pub(crate) use axum::{
 use chrono::{DateTime, Utc};
 use rand::{Rng, rngs::OsRng};
 use serde::Serialize;
-use storage::{
-    StorageError,
-    pg::{Command, Operation},
-};
+use storage::StorageError;
 
 pub type Result<T, E = ErrorCode> = std::result::Result<T, E>;
 impl From<access::Denial> for ErrorCode {
@@ -86,7 +84,7 @@ pub fn command(
     action: &'static str,
     target: Option<i64>,
     body: &impl Serialize,
-) -> Result<Command> {
+) -> Result<WriteIntent> {
     WriteRequest::console(actor, headers).command(action, target, body)
 }
 
@@ -96,8 +94,20 @@ pub fn invocation_command(
     action: &'static str,
     target: Option<i64>,
     body: &impl Serialize,
-) -> Result<Command> {
-    Ok(operation(headers, target, body)?.invocation(i, action, target))
+) -> Result<WriteIntent> {
+    let mut meta = write_metadata(headers, target, body)?;
+    meta.source = Source::Invocation {
+        grant: i.grant.get(),
+        group: i.group.get(),
+        dedicated: i.dedicated,
+    };
+    Ok(WriteIntent {
+        actor: i.user.get(),
+        revision: i.revision,
+        meta,
+        action,
+        target,
+    })
 }
 
 /// The panel and MCP share material construction and command fingerprints.
@@ -179,27 +189,28 @@ impl<'a> WriteRequest<'a> {
         }
     }
 
-    pub fn operation(self, target: Option<i64>, body: &impl Serialize) -> Result<Operation> {
-        Ok(self.metadata(target, body)?.into())
-    }
-
     pub fn command(
         self,
         action: &'static str,
         target: Option<i64>,
         body: &impl Serialize,
-    ) -> Result<Command> {
+    ) -> Result<WriteIntent> {
         let actor = self.actor;
-        Ok(self.operation(target, body)?.by(actor, action, target))
+        Ok(WriteIntent::console(
+            actor,
+            self.metadata(target, body)?,
+            action,
+            target,
+        ))
     }
 }
 
-pub fn operation(
+pub fn write_metadata(
     headers: &HeaderMap,
     target: Option<i64>,
     body: &impl Serialize,
-) -> Result<Operation> {
-    Ok(api::http::write::metadata(headers, target, body)?.into())
+) -> Result<WriteMeta> {
+    Ok(api::http::write::metadata(headers, target, body)?)
 }
 
 pub fn revision(headers: &HeaderMap) -> Result<i64> {

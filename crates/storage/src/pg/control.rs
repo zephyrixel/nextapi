@@ -31,7 +31,7 @@ impl PgControl {
         .ok_or(Error::Forbidden)
     }
 
-    pub async fn configure(&self, cmd: Command, section: &str, edit: Settings) -> Result<()> {
+    async fn configure(&self, cmd: Command, section: &str, edit: Settings) -> Result<()> {
         let mut write = command::begin_admin(&self.ordinary, cmd).await?;
         sqlx::query("SELECT 1 WHERE $1 IN (SELECT visible_setting_sections($2,$3))")
             .bind(section)
@@ -118,7 +118,13 @@ impl PgAccountBatches {
         snapshot.ok_or(Error::Stale)
     }
 
-    pub async fn schedule(&self, cmd: Command, id: i64, edit: Scheduling) -> Result<Snapshot> {
+    pub async fn schedule(
+        &self,
+        intent: WriteIntent,
+        id: i64,
+        edit: Scheduling,
+    ) -> Result<Snapshot> {
+        let cmd = Command::from(intent);
         if !edit.valid() {
             return Err(Error::Invalid);
         }
@@ -189,7 +195,7 @@ impl application::site::SettingsStore for PgControl {
         section: &str,
         settings: Settings,
     ) -> std::result::Result<(), Failure> {
-        let cmd = Operation::from(write).by(actor, "settings", None);
+        let cmd = Command::by(write, actor, "settings", None);
         Ok(PgControl::configure(self, cmd, section, settings).await?)
     }
 }

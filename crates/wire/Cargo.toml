@@ -9,7 +9,6 @@ serde.workspace = true
 chrono.workspace = true
 url.workspace = true
 serde_json.workspace = true
-core-types.workspace = true
 inference.workspace = true
 
 [lints]

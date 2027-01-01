@@ -1,4 +1,3 @@
-use crate::OrderPlan;
 use core_types::{InstantUtc, OrderId, UserId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,13 +28,6 @@ impl OrderState {
     pub fn paid(self) -> bool {
         matches!(self, Self::Paid | Self::Late)
     }
-}
-
-pub struct Order {
-    pub id: OrderId,
-    pub terms: OrderPlan,
-    pub cancelled_at: Option<InstantUtc>,
-    pub transaction: Option<String>,
 }
 
 #[derive(Clone, Copy)]

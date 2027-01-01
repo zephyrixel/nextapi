@@ -86,7 +86,7 @@ pub struct PgProfileFields {
 }
 
 impl PgProfileFields {
-    pub async fn save_profiles(
+    async fn save_profiles(
         &self,
         cmd: Command,
         fields: Vec<ProfileField>,
@@ -161,7 +161,7 @@ impl application::profiles::Profiles for PgProfileFields {
         fields: Vec<ProfileField>,
         values: Vec<Attribute>,
     ) -> std::result::Result<i64, Failure> {
-        let cmd = Operation::from(write).by(actor, "profiles", None);
+        let cmd = Command::by(write, actor, "profiles", None);
         Ok(self.save_profiles(cmd, fields, values).await?)
     }
 }

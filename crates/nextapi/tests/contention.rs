@@ -484,11 +484,12 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         .await?;
     review
         .resolve(
-            storage::pg::Operation::new(
+            &reviewer,
+            application::write::WriteMeta::console(
                 "clear pending".into(),
                 rand::random::<[u8; 32]>().to_vec(),
-            )
-            .by(&reviewer, "resolve", Some(lease.call.get())),
+            ),
+            lease.call.get(),
             Proof::Rejected,
             "confirmed no execution".into(),
         )

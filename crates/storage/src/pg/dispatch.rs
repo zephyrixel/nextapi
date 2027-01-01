@@ -42,10 +42,11 @@ impl PgRouting {
 impl PgRoutingAdmin {
     pub async fn update_dispatch(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         policy: DispatchPolicy,
         rules: Vec<PublicRule>,
     ) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE groups SET min_margin_bps=$2,buffer_bps=$3,oauth_only=$5,privacy_providers=$6,antigravity_only=$7,revision=revision+1 WHERE id=$1 AND revision=$4 RETURNING id")
@@ -74,10 +75,11 @@ impl PgRoutingAdmin {
 impl PgPricing {
     pub async fn update_factors(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         users: Vec<UserId>,
         factor: Option<core_types::Amount>,
     ) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let users: Vec<_> = users.into_iter().map(UserId::get).collect();

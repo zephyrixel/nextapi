@@ -5,7 +5,7 @@ use core_types::{AccountId, Amount, GrantId, GroupId, PlatformId, SubscriptionId
 /// Reading entitlements does not grant permission to change a subscription.
 ///
 /// ```compile_fail,E0599
-/// async fn revoke(read: &storage::PgEntitlements, cmd: storage::pg::Command) {
+/// async fn revoke(read: &storage::PgEntitlements, cmd: application::write::WriteIntent) {
 ///     read.set_subscription(cmd, 1, true).await.unwrap();
 /// }
 /// ```
@@ -147,7 +147,13 @@ pub struct PgSubscriptions {
 }
 
 impl PgSubscriptions {
-    pub async fn set_subscription(&self, cmd: Command, expected: i64, revoked: bool) -> Result<()> {
+    pub async fn set_subscription(
+        &self,
+        intent: WriteIntent,
+        expected: i64,
+        revoked: bool,
+    ) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let (until, current): (Time, bool) = sqlx::query_as(
@@ -177,9 +183,10 @@ impl PgSubscriptions {
 
     pub async fn subscribe(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         grant: SubscriptionGrant,
     ) -> Result<(SubscriptionId, i64)> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let root = grant_subscription(&mut w.tx, w.id, grant).await?;
@@ -194,7 +201,13 @@ impl PgSubscriptions {
         Ok((id, revision))
     }
 
-    pub async fn extend_subscription(&self, cmd: Command, expected: i64, days: i32) -> Result<()> {
+    pub async fn extend_subscription(
+        &self,
+        intent: WriteIntent,
+        expected: i64,
+        days: i32,
+    ) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             // Copy the final generation, even when that period starts in the future.
@@ -328,10 +341,11 @@ impl PgHardLimits {
     /// Start a new generation. Pending holds and settlements keep their original window.
     pub async fn reset_account_limit(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         account: AccountId,
         previous: i64,
     ) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query(LOCK_ACCOUNT)
@@ -361,11 +375,12 @@ impl PgHardLimits {
 
     pub async fn add_limit(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         scope: LimitScope,
         period: &str,
         ceiling: &Amount,
     ) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let (kind, scope, lock) = match scope {

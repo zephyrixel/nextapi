@@ -1,12 +1,10 @@
 //! Production accounting behavior before the ledger migration. Run via tools/m0/postgres.py.
+use application::write::WriteMeta;
 use gateway::chat::{Finish, Lease, Proof, ServiceTier, Start, Usage};
 use serde_json::{Value, json};
 use sqlx::{ConnectOptions, PgPool, postgres::PgConnectOptions};
 use std::net::Ipv4Addr;
-use storage::{
-    PgAdmission, PgIdentity, PgPools, PgRecovery, PgReview, PgSettlement, StorageError,
-    pg::Operation,
-};
+use storage::{PgAdmission, PgIdentity, PgPools, PgRecovery, PgReview, PgSettlement, StorageError};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -293,9 +291,7 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
     let actor = identity
         .issue(actor, 1, &rand::random::<[u8; 32]>(), None, None)
         .await?;
-    let command = |operation: &str| {
-        Operation::new(operation.into(), digest.to_vec()).by(&actor, "resolve", Some(call))
-    };
+    let command = |operation: &str| WriteMeta::console(operation.into(), digest.to_vec());
     let proof = Proof::Complete(Usage {
         total: 8,
         input: Some(6),
@@ -303,7 +299,15 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
         cache_written: None,
         tier: None,
     });
-    let resolve = || review.resolve(command("late decision"), proof, "verified".into());
+    let resolve = || {
+        review.resolve(
+            &actor,
+            command("late decision"),
+            call,
+            proof,
+            "verified".into(),
+        )
+    };
 
     // Fail after finalizing the funds. The command and all postings roll back.
     sqlx::query("ALTER TABLE outbox ADD CONSTRAINT reject_event CHECK (kind<>'settled')")
@@ -381,7 +385,13 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
     assert_eq!(resolve().await?, None);
     assert!(matches!(
         review
-            .resolve(command("new decision"), Proof::Rejected, "rejected".into())
+            .resolve(
+                &actor,
+                command("new decision"),
+                call,
+                Proof::Rejected,
+                "rejected".into()
+            )
             .await,
         Err(StorageError::Conflict)
     ));

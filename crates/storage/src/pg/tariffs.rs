@@ -144,10 +144,11 @@ impl Snapshot {
 impl PgPricing {
     pub async fn save_tariff(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         group: core_types::GroupId,
         policy: Tariff,
     ) -> Result<i64> {
+        let cmd = Command::from(intent);
         policy.validate()?;
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {

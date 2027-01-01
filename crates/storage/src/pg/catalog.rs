@@ -271,7 +271,8 @@ pub struct PgCatalogAdmin {
 }
 
 impl PgCatalogAdmin {
-    pub async fn create_group(&self, cmd: Command, group: NewGroup) -> Result<GroupId> {
+    pub async fn create_group(&self, intent: WriteIntent, group: NewGroup) -> Result<GroupId> {
+        let cmd = Command::from(intent);
         let NewGroup {
             name,
             platform,
@@ -312,10 +313,11 @@ impl PgCatalogAdmin {
 
     pub async fn save_account(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         revision: Option<i64>,
         change: Change,
     ) -> Result<AccountId> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let id = w.id;
@@ -390,7 +392,12 @@ pub struct PgPricing {
 }
 
 impl PgPricing {
-    pub async fn add_price(&self, cmd: Command, price: Price) -> Result<core_types::PriceId> {
+    pub async fn add_price(
+        &self,
+        intent: WriteIntent,
+        price: Price,
+    ) -> Result<core_types::PriceId> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let steps: Vec<PriceStepRow> = price

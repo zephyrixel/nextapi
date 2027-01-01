@@ -55,7 +55,6 @@ pub mod telemetry;
 mod tests;
 pub mod usage;
 pub mod voices;
-pub mod work;
 
 use StorageError as Error;
 pub use accounts::{PgAccounts, PgMailTemplates, PgPersonalProfile};
@@ -108,9 +107,10 @@ pub use tariffs::PgTariffs;
 pub use telemetry::{PgTelemetry, PgTrafficReports};
 pub use usage::PgUsage;
 pub use voices::PgVoices;
-pub use work::PgWork;
 
-pub use command::{Command, Operation, PgOperationResults};
+use application::write::{WriteIntent, WriteMeta};
+use command::Command;
+pub use command::PgOperationResults;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 type Result<T> = std::result::Result<T, Error>;

@@ -142,10 +142,11 @@ impl PgIdentity {
 
     pub async fn create_key(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         grant: NewGrant,
         digest: &[u8],
     ) -> Result<(i64, bool)> {
+        let cmd = Command::from(intent);
         let mut w = command::begin(&self.ordinary, cmd).await?;
         if w.fresh {
             let r=sqlx::query("INSERT INTO grants(id,user_id,group_id,label,expires_at,digest,address_policy)
@@ -164,10 +165,11 @@ impl PgIdentity {
 
     pub async fn change_key(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         revision: i64,
         change: GrantChange,
     ) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin(&self.ordinary, cmd).await?;
         if w.fresh {
             let (current, revoked): (i64, bool) = sqlx::query_as(
@@ -209,10 +211,11 @@ pub struct PgDelegations {
 impl PgDelegations {
     pub async fn delegate(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         expected: i64,
         permissions: Permissions,
     ) -> Result<i64> {
+        let cmd = Command::from(intent);
         let Permissions {
             mut scopes,
             mut batch_groups,

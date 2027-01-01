@@ -32,6 +32,7 @@ pub enum Unit {
     TokenSeconds,
 }
 
+#[cfg(test)]
 impl Dimension {
     pub(crate) fn supports(&self, unit: &Unit) -> bool {
         match self {
@@ -53,26 +54,4 @@ impl Dimension {
             Self::Speech => *unit == Unit::Characters,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Quantity {
-    pub dimension: Dimension,
-    pub unit: Unit,
-    pub value: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Completeness {
-    Complete,
-    Missing(Vec<Dimension>),
-    Conflicting,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Meter {
-    pub quantities: Vec<Quantity>,
-    pub completeness: Completeness,
-    pub response_model: Option<String>,
-    pub confirmed_tier: Option<String>,
 }

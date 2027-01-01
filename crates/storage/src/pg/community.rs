@@ -57,7 +57,8 @@ pub struct PgAnnouncements {
 }
 
 impl PgAnnouncements {
-    pub async fn publish(&self, cmd: Command, p: Publication) -> Result<i64> {
+    pub async fn publish(&self, intent: WriteIntent, p: Publication) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             if let Some(rev) = p.revision {
@@ -73,7 +74,8 @@ impl PgAnnouncements {
         w.commit().await
     }
 
-    pub async fn withdraw(&self, cmd: Command, rev: i64) -> Result<()> {
+    pub async fn withdraw(&self, intent: WriteIntent, rev: i64) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE announcements SET withdrawn_at=now() WHERE id=$1 AND revision=$2 AND withdrawn_at IS NULL RETURNING id")
@@ -114,9 +116,10 @@ pub struct PgVoucherAdmin {
 impl PgVoucherAdmin {
     pub async fn issue_voucher(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         offer: VoucherOffer<'_>,
     ) -> Result<(i64, bool)> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query(
@@ -137,7 +140,8 @@ impl PgVoucherAdmin {
         Ok((w.commit().await?, fresh))
     }
 
-    pub async fn revoke_voucher(&self, cmd: Command) -> Result<()> {
+    pub async fn revoke_voucher(&self, intent: WriteIntent) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query(
@@ -155,10 +159,11 @@ impl PgVoucherAdmin {
 
     pub async fn edit_vouchers(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         keys: Vec<i64>,
         expires: Option<Time>,
     ) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let n=sqlx::query("WITH selected AS (
@@ -184,7 +189,8 @@ pub struct PgRedemptions {
 }
 
 impl PgRedemptions {
-    pub async fn redeem(&self, cmd: Command, digest: &[u8]) -> Result<i64> {
+    pub async fn redeem(&self, intent: WriteIntent, digest: &[u8]) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin(&self.ordinary, cmd).await?;
         if w.fresh {
             let owner = w.command.actor;

@@ -1,5 +1,6 @@
 //! Media admission and retrieval always use the authenticated grant.
 use super::{common::*, dto::ErrorCode, inference::Credential, moderation};
+use application::write::WriteMeta;
 use axum::{
     Router,
     extract::{DefaultBodyLimit, Multipart, OriginalUri},
@@ -16,10 +17,7 @@ use providers::media::{self, Client, Failure};
 use runtime::media::capability;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use storage::pg::{
-    Command,
-    production::{Access, Job},
-};
+use storage::pg::production::{Access, Job, MediaOperation};
 
 pub(super) mod audio;
 mod grok;
@@ -161,7 +159,7 @@ async fn client(
 }
 
 struct Request<'a> {
-    operation: &'static str,
+    operation: MediaOperation,
     model: &'a str,
     meter: MeterSpec,
     bound: Option<u32>,
@@ -182,7 +180,7 @@ async fn uses_grok(catalog_store: &storage::PgCatalog, i: &Invocation) -> Result
 async fn begin(
     launch: &MediaLaunch,
     i: &Invocation,
-    mut cmd: Command,
+    meta: WriteMeta,
     r: Request<'_>,
 ) -> Result<Intent> {
     let _permit = launch
@@ -194,7 +192,7 @@ async fn begin(
     let op = if grok_video {
         "video"
     } else {
-        capability(r.operation)
+        capability(r.operation.name())
     };
     let (provider, model) = launch
         .outbound
@@ -241,9 +239,8 @@ async fn begin(
         )
         .await?;
     }
-    cmd.target = Some(i.id.get());
     let start = launch.media_jobs.start_media(
-        cmd,
+        meta,
         &plan,
         provider,
         &model.upstream,

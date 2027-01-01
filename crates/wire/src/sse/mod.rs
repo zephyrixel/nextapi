@@ -99,7 +99,6 @@ mod tests {
         total_bytes: 256 * 1024,
         event_bytes: 1024,
         batch_events: 32,
-        depth: 8,
         tool_bytes: 128,
     };
 

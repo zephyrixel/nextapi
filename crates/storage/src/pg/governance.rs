@@ -15,9 +15,10 @@ pub struct Replacement {
 impl PgGovernance {
     pub async fn replace_authorizations(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         mut rows: Vec<Replacement>,
     ) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             rows.sort_by_key(|r| r.account);
@@ -147,11 +148,12 @@ impl PgGovernance {
 
     pub async fn reconcile_sample(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         call: core_types::CallId,
         invoice: &str,
         paid: &core_types::Amount,
     ) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query(
@@ -259,10 +261,11 @@ pub struct PgGovernance {
 impl PgGovernance {
     pub async fn import_resources(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         preview: i64,
         batch: Transfer,
     ) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("DELETE FROM transfer_previews WHERE actor=$1 AND id=$2 AND fingerprint=$3 AND expires_at>clock_timestamp() RETURNING id")
@@ -305,12 +308,13 @@ impl PgGovernance {
 
     pub async fn shadow(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         parent: i64,
         name: String,
         dimension: String,
         groups: &[i64],
     ) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let is_root: bool =
@@ -334,7 +338,13 @@ impl PgGovernance {
         w.commit().await
     }
 
-    pub async fn set_account_policy(&self, cmd: Command, rev: i64, policy: Policy) -> Result<i64> {
+    pub async fn set_account_policy(
+        &self,
+        intent: WriteIntent,
+        rev: i64,
+        policy: Policy,
+    ) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE accounts SET header_overrides=$3,revision=revision+1 WHERE id=$1 AND revision=$2 RETURNING id")
@@ -346,7 +356,13 @@ impl PgGovernance {
     }
 
     // Passive probes sample real settled usage, never submit a synthetic paid inference.
-    pub async fn sample_costs(&self, cmd: Command, group: i64, accounts: &[i64]) -> Result<i64> {
+    pub async fn sample_costs(
+        &self,
+        intent: WriteIntent,
+        group: i64,
+        accounts: &[i64],
+    ) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let ids:Vec<i64>=sqlx::query_scalar("SELECT p.account_id FROM cost_policies p JOIN account_groups ag USING(account_id)

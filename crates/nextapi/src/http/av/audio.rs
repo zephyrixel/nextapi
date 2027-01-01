@@ -39,13 +39,13 @@ pub(super) async fn tts(
         "ara" | "rex" | "sal" | "eve" | "leo" => None,
         key => Some(voice::ready(&voices, &i, id(key)?).await?),
     };
-    let cmd = invocation_command(&i, &headers, "tts", None, &(i.grant.get(), &body))?;
+    let meta = write_metadata(&headers, None, &(i.grant.get(), &body))?;
     let intent = begin(
         &launch,
         &i,
-        cmd,
+        meta,
         Request {
-            operation: "tts",
+            operation: MediaOperation::Speech,
             model: &body.model,
             meter: spec(CallOperation::Synthesize),
             bound: Some(chars as u32),
@@ -218,10 +218,8 @@ pub(super) async fn stt(
     if audio.name.is_some() {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = invocation_command(
-        &i,
+    let meta = write_metadata(
         &headers,
-        "stt",
         None,
         &(i.grant.get(), &audio.model, digest(&audio.bytes)),
     )?;
@@ -229,9 +227,9 @@ pub(super) async fn stt(
     let intent = begin(
         &launch,
         &i,
-        cmd,
+        meta,
         Request {
-            operation: "stt",
+            operation: MediaOperation::Transcription,
             model: &audio.model,
             meter: spec(CallOperation::Transcribe),
             bound: Some(ms),

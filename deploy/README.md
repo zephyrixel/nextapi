@@ -1,6 +1,6 @@
 # 离线交付与版本核对
 
-在有构建工具的机器上按[集成说明](../docs/07-integrations.md)生成 Web 资源，运行 `cargo build --locked --release -p nextapi --features embed-web`。交付与目标系统同架构的 Linux 可执行文件、安装脚本和发布系统出具的校验信息。配置、数据库和备份留在部署端。执行前先在发布系统核对来源和完整性。
+在有构建工具的机器上按[集成说明](../docs/07-integrations.md)在 `web/` 运行 `bun run generate --check` 和 `bun run build`，再从仓库根目录运行 `cargo build --locked --release -p nextapi --features embed-web`。契约由 `nextapi export-contract` 导出，`embed-web` 由 `nextapi` 转发给 [api 构建脚本](../crates/api/build.rs)，将 `web/dist` 嵌入二进制。交付与目标系统同架构的 Linux 可执行文件、安装脚本和发布系统出具的校验信息。配置、数据库和备份留在部署端。执行前先在发布系统核对来源和完整性。
 
 ## 二进制
 

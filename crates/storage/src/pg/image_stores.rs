@@ -4,13 +4,13 @@ use sqlx::PgPool;
 /// The list handler gets a projection, with no administrative write capability.
 ///
 /// ```compile_fail,E0599
-/// async fn retire(stores: &storage::PgImageStores, cmd: storage::pg::Command) {
-///     stores.retire_store(cmd).await.unwrap();
+/// async fn retire(stores: &storage::PgImageStores, actor: &access::Actor, meta: application::write::WriteMeta) {
+///     stores.retire_store(actor, meta, 1).await.unwrap();
 /// }
 /// ```
 ///
 /// ```compile_fail,E0599
-/// async fn adjust(stores: &storage::PgImageStores, op: storage::pg::Operation, change: ledger::Adjustment) {
+/// async fn adjust(stores: &storage::PgImageStores, op: application::write::WriteMeta, change: ledger::Adjustment) {
 ///     stores.adjust(op, change).await.unwrap();
 /// }
 /// ```

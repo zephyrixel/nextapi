@@ -131,7 +131,7 @@
 
 ### 4.1 先核对契约，再决定按钮
 
-[ControlApi](../crates/nextapi/src/http/control.rs) 和 [HTTP 注册](../crates/nextapi/src/http/mod.rs) → `export-contract` → [生成脚本](../web/scripts/generate.mjs) → `schema.ts`、`endpoints.ts`、`profiles.ts`。基线 OpenAPI 3.1.0 含 `/api/v2` 下 141 条路径、179 个操作，其中 74 个 GET，另有 7 组输入约束。在 `web/` 执行 `bun run generate --check` 已通过。生成一致只能证明客户端跟上了导出，仍需对照实际 handler。
+[ControlApi](../crates/nextapi/src/http/control.rs) 和 [契约汇聚](../crates/api/src/contract.rs) → `export-contract` → [生成脚本](../web/scripts/generate.mjs) → `schema.ts`、`endpoints.ts`、`profiles.ts`、`meters.ts`。基线 OpenAPI 3.1.0 含 `/api/v2` 下 141 条路径、179 个操作，其中 74 个 GET，另有 7 组输入约束。在 `web/` 执行 `bun run generate --check` 校验生成文件。HTTP 集成验证同时覆盖实际 handler。
 
 | 现场差异 | 发布条件 |
 |---|---|

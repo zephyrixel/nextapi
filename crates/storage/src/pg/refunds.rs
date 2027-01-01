@@ -37,7 +37,7 @@ impl PgRefunds {
         meta: application::write::WriteMeta,
         request: RefundApplication,
     ) -> Result<RefundId> {
-        let cmd = Operation::from(meta).by(actor, "refund_request", None);
+        let cmd = Command::by(meta, actor, "refund_request", None);
         let RefundApplication {
             order,
             minor,
@@ -85,7 +85,7 @@ impl PgRefunds {
         meta: application::write::WriteMeta,
         approval: Approval,
     ) -> Result<(RefundId, bool)> {
-        let cmd = Operation::from(meta).by(actor, "approve_refund", None);
+        let cmd = Command::by(meta, actor, "approve_refund", None);
         let order = approval.order.get();
         let request = approval.request.get();
         let reason = approval.reason;

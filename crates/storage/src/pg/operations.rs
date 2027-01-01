@@ -160,7 +160,8 @@ pub struct PgOperationCommands {
 }
 
 impl PgOperationCommands {
-    pub async fn request_backup(&self, cmd: Command) -> Result<i64> {
+    pub async fn request_backup(&self, intent: WriteIntent) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE backup_status SET request_id=$1,requested_at=now(),phase='queued',finished_at=NULL
@@ -170,7 +171,13 @@ impl PgOperationCommands {
         w.commit().await
     }
 
-    pub async fn set_log(&self, cmd: Command, level: Option<&str>, seconds: i32) -> Result<bool> {
+    pub async fn set_log(
+        &self,
+        intent: WriteIntent,
+        level: Option<&str>,
+        seconds: i32,
+    ) -> Result<bool> {
+        let cmd = Command::from(intent);
         if level.is_some() && !(30..=3600).contains(&seconds) {
             return Err(Error::Invalid);
         }
@@ -186,11 +193,12 @@ impl PgOperationCommands {
 
     pub async fn save_template(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         expected: Option<i64>,
         name: Option<String>,
         seconds: i32,
     ) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             match (name, expected) {
@@ -225,12 +233,13 @@ impl PgOperationCommands {
 
     pub async fn apply_template(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         template: i64,
         expected: i64,
         accounts: &[i64],
         revisions: &[i64],
     ) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let seconds: i32 = sqlx::query_scalar(
@@ -255,7 +264,12 @@ impl PgOperationCommands {
         w.commit().await
     }
 
-    pub async fn change_report(&self, cmd: Command, preference: Option<Preference>) -> Result<i64> {
+    pub async fn change_report(
+        &self,
+        intent: WriteIntent,
+        preference: Option<Preference>,
+    ) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             if let Some(p) = preference {

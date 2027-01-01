@@ -1,11 +1,13 @@
 use access::delegation::Binding;
 
+#[derive(Clone)]
 pub struct WriteMeta {
     pub key: String,
     pub digest: Vec<u8>,
     pub source: Source,
 }
 
+#[derive(Clone)]
 pub enum Source {
     Console,
     Delegated(Box<Binding>),
@@ -31,6 +33,37 @@ impl WriteMeta {
             source: Source::Delegated(Box::new(binding)),
             ..self
         }
+    }
+}
+
+/// Authenticated write input for operations whose action is selected by the caller.
+#[derive(Clone)]
+pub struct WriteIntent {
+    pub actor: i64,
+    pub revision: i64,
+    pub meta: WriteMeta,
+    pub action: &'static str,
+    pub target: Option<i64>,
+}
+
+impl WriteIntent {
+    pub fn console(
+        actor: &access::Actor,
+        meta: WriteMeta,
+        action: &'static str,
+        target: Option<i64>,
+    ) -> Self {
+        Self {
+            actor: actor.id,
+            revision: actor.revision,
+            meta,
+            action,
+            target,
+        }
+    }
+
+    pub fn fingerprint(&self) -> &[u8] {
+        &self.meta.digest
     }
 }
 

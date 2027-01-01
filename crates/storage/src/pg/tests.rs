@@ -47,8 +47,8 @@ async fn setup(name: &str) -> TestResult<PgPools> {
     Ok(storage)
 }
 
-fn operation(key: &str, value: u8) -> Operation {
-    Operation::new(key.into(), vec![value; 32])
+fn operation(key: &str, value: u8) -> WriteMeta {
+    WriteMeta::console(key.into(), vec![value; 32])
 }
 
 #[tokio::test]
@@ -102,7 +102,7 @@ async fn session_and_adjustment_authority() -> TestResult {
         adjustments.adjust(operation("credit", 2), different).await,
         Err(Error::Conflict)
     ));
-    let command = operation("credit", 1).by(&actor, "adjust", None);
+    let command = WriteIntent::console(&actor, operation("credit", 1), "adjust", None);
     assert_eq!(
         operation_results.replay_admin(&command).await?,
         Some(id.get())
@@ -136,7 +136,7 @@ async fn session_and_adjustment_authority() -> TestResult {
         quota: None,
         address_policy: vec![],
     };
-    let cmd = |action| operation("stale", 3).by(&actor, action, None);
+    let cmd = |action| WriteIntent::console(&actor, operation("stale", 3), action, None);
     assert!(matches!(
         identity.create_key(cmd("create_key"), grant, b"old").await,
         Err(Error::Stale)
@@ -199,7 +199,13 @@ async fn subscription_replay_keeps_the_original_plan() -> TestResult {
     .await?;
     let daily = usd("2")?;
     let grant = async |actor: &accounts::Login, key: &str, days: u8| {
-        let command = operation(key, days).command(actor.id, actor.revision, "subscribe", None);
+        let command = WriteIntent {
+            actor: actor.id,
+            revision: actor.revision,
+            meta: operation(key, days),
+            action: "subscribe",
+            target: None,
+        };
         let plan = entitlements::SubscriptionGrant {
             user,
             group,
@@ -266,22 +272,16 @@ async fn placement_serializes_quota_and_replays_before_repricing() -> TestResult
         ..place
     };
     assert!(matches!(
-        orders
-            .place(operation("base", 1).into(), base, offers(None))
-            .await,
+        orders.place(operation("base", 1), base, offers(None)).await,
         Err(Error::Denied)
     ));
     assert!(matches!(
         orders
-            .place(
-                operation("empty", 1).into(),
-                place,
-                Offers::Published(vec![])
-            )
+            .place(operation("empty", 1), place, Offers::Published(vec![]))
             .await,
         Err(Error::Denied)
     ));
-    let buy = |key| orders.place(operation(key, 1).into(), place, offers(Some(200)));
+    let buy = |key| orders.place(operation(key, 1), place, offers(Some(200)));
     let (a, b) = tokio::join!(buy("a"), buy("b"));
     let (key, won, lost) = if a.is_ok() { ("a", a, b) } else { ("b", b, a) };
     assert!(matches!(lost, Err(Error::Denied)));
@@ -298,13 +298,13 @@ async fn placement_serializes_quota_and_replays_before_repricing() -> TestResult
         .await?;
     assert!(matches!(
         orders
-            .place(operation("closed", 1).into(), place, offers(None))
+            .place(operation("closed", 1), place, offers(None))
             .await,
         Err(Error::Denied)
     ));
     assert_eq!(
         orders
-            .place(operation(key, 1).into(), place, Offers::Published(vec![]))
+            .place(operation(key, 1), place, Offers::Published(vec![]))
             .await?,
         Placed::Existing(order)
     );
@@ -317,15 +317,11 @@ async fn placement_serializes_quota_and_replays_before_repricing() -> TestResult
         ..place
     };
     assert!(matches!(
-        orders
-            .place(operation(key, 2).into(), other, offers(None))
-            .await,
+        orders.place(operation(key, 2), other, offers(None)).await,
         Err(Error::Conflict)
     ));
     assert!(matches!(
-        orders
-            .place(operation("old", 1).into(), stale, offers(None))
-            .await,
+        orders.place(operation("old", 1), stale, offers(None)).await,
         Err(Error::Stale)
     ));
     let frozen: Vec<(i64, i64, String, String)> = sqlx::query_as(
@@ -421,7 +417,7 @@ async fn single_connection_batch_is_atomic() -> TestResult {
     .await?;
     let enqueue = || {
         media_jobs.enqueue(
-            operation("batch", 1).into(),
+            operation("batch", 1),
             inv.clone(),
             gateway::media::ImageBatch {
                 alias: "media",
@@ -527,18 +523,20 @@ async fn media_handoff_and_uncertain_submission() -> TestResult {
             .authenticate(b"key", std::net::Ipv4Addr::LOCALHOST.into(), false)
             .await?;
         let call = inv.id;
-        let subject = inv.clone();
-        let cmd = || {
-            let mut cmd = operation(key, 2).invocation(&subject, "video", None);
-            cmd.target = Some(call.get());
-            cmd
-        };
         let plan = catalog
             .catalog_for(inv.group, "media", None, MeterSpec::VIDEO)
             .await?
             .into_plan(inv, false, 2, None)?;
-        let start =
-            || media_jobs.start_media(cmd(), &plan, "provider", "media", "generations", None);
+        let start = || {
+            media_jobs.start_media(
+                operation(key, 2),
+                &plan,
+                "provider",
+                "media",
+                production::MediaOperation::Video,
+                None,
+            )
+        };
         let (id, fresh) = start().await?;
         assert!(fresh);
         let handoff = |remote| media_jobs.handoff(AcceptedJob { call, remote });

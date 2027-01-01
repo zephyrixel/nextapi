@@ -46,7 +46,7 @@ pub struct Distribution {
 /// ```
 ///
 /// ```compile_fail,E0599
-/// async fn write(metrics: &storage::PgMonitoring, cmd: storage::pg::Command) {
+/// async fn write(metrics: &storage::PgMonitoring, cmd: application::write::WriteIntent) {
 ///     metrics.disable_rule(cmd, 1).await.unwrap();
 /// }
 /// ```
@@ -134,7 +134,8 @@ pub struct PgMetrics {
 }
 
 impl PgMetrics {
-    pub async fn disable_rule(&self, cmd: Command, expected: i64) -> Result<()> {
+    pub async fn disable_rule(&self, intent: WriteIntent, expected: i64) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE alert_rules SET enabled=false,revision=revision+1 WHERE enabled AND id=$1 AND revision=$2 RETURNING id")
@@ -144,7 +145,8 @@ impl PgMetrics {
         Ok(())
     }
 
-    pub async fn show_failures(&self, cmd: Command, show: bool) -> Result<()> {
+    pub async fn show_failures(&self, intent: WriteIntent, show: bool) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE installation SET show_failures=$1")

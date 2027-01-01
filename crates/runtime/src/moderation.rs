@@ -1,6 +1,7 @@
 //! Raw inputs live only in this bounded check. No prompt, detector response
 //! or keyword is included in a persisted event or client-facing error.
 use crate::{Error, upstream::Upstream};
+use application::write::WriteIntent;
 
 pub struct Settings {
     pub detectors: BTreeMap<String, Detector>,
@@ -37,10 +38,7 @@ use gateway::moderation::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
-use storage::pg::{
-    Command,
-    moderation::{ModerationPolicy, Review},
-};
+use storage::pg::moderation::{ModerationPolicy, Review};
 use tokio::sync::Semaphore;
 
 #[derive(Deserialize)]
@@ -380,7 +378,7 @@ pub async fn publish(
     probe: &DetectorProbe,
     operation_results: &storage::PgOperationResults,
     actor: &access::identity::Actor,
-    cmd: Command,
+    cmd: WriteIntent,
     mut p: ModerationPolicy,
     replace: Option<Vec<String>>,
     remove: Option<u32>,

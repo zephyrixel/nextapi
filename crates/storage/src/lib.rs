@@ -1,6 +1,5 @@
 //! Persistence adapters and scoped read models. Database row mappings stay private.
 pub mod migration;
-pub mod objects;
 pub mod pg;
 pub mod read;
 mod redis;
@@ -18,7 +17,7 @@ pub use pg::{
     PgProviderObjects, PgProxies, PgRebuild, PgReconciliation, PgRecovery, PgRedemptions,
     PgRefunds, PgResets, PgResourceInventory, PgReview, PgRouting, PgRoutingAdmin, PgSearch,
     PgSettlement, PgSignals, PgSubscriptions, PgTariffs, PgTelemetry, PgTrafficReports, PgUsage,
-    PgUserSignals, PgVoices, PgVoucherAdmin, PgWork, ProxyRoutes, StorageError,
+    PgUserSignals, PgVoices, PgVoucherAdmin, ProxyRoutes, StorageError,
 };
 pub use redis::RedisWaitRoom;
 

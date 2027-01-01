@@ -43,7 +43,13 @@ impl PgSearch {
             WHERE s.provider=$1 AND s.group_id=$2 AND c.state='settled'")
             .bind(provider).bind(group).fetch_one(&self.ordinary).await?)
     }
-    pub async fn reset_search(&self, cmd: Command, provider: &str, group: i64) -> Result<i64> {
+    pub async fn reset_search(
+        &self,
+        intent: WriteIntent,
+        provider: &str,
+        group: i64,
+    ) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE search_limits SET generation=generation+1 WHERE provider=$1 AND group_id=$2")

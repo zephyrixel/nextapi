@@ -29,7 +29,6 @@ reqwest = { workspace = true, features = ["json"] }
 chrono = { workspace = true, features = ["clock","serde"] }
 
 [dev-dependencies]
-axum.workspace = true
 rand.workspace = true
 rcgen.workspace = true
 tokio-rustls.workspace = true

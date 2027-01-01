@@ -12,7 +12,6 @@ pub const LIMITS: DecodeBudget = DecodeBudget {
     total_bytes: 1 << 20,
     event_bytes: 64 << 10,
     batch_events: 512,
-    depth: 16,
     tool_bytes: 32 << 10,
 };
 

@@ -61,11 +61,12 @@ pub struct PgPromotions {
 impl PgPromotions {
     pub async fn save_promotion(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         offer: Offer,
         expected: Option<i64>,
         digest: &[u8],
     ) -> Result<(i64, bool)> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             if !promotion::valid_terms(
@@ -101,7 +102,8 @@ impl PgPromotions {
         Ok((w.commit().await?, fresh))
     }
 
-    pub async fn retire_promotion(&self, cmd: Command, expected: i64) -> Result<()> {
+    pub async fn retire_promotion(&self, intent: WriteIntent, expected: i64) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query(

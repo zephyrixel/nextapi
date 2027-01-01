@@ -1,4 +1,4 @@
-use core_types::{AccountId, GrantId, GroupId, InstantUtc, SubscriptionId, UserId};
+use core_types::{GroupId, SubscriptionId, UserId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Funding {
@@ -9,39 +9,6 @@ pub enum Funding {
         root: SubscriptionId,
     },
     MeterOnly,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Subject {
-    User(UserId),
-    Invocation(GrantId),
-    Platform(String),
-    Account(AccountId),
-    Subscription(SubscriptionId),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WindowKind {
-    CalendarDay,
-    SevenDays,
-    ThirtyDays,
-    Lifetime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum QuotaDimension {
-    CustomerCharge,
-    PlatformCharge,
-    AccountCost,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WindowRef {
-    pub subject: Subject,
-    pub dimension: QuotaDimension,
-    pub kind: WindowKind,
-    pub start: InstantUtc,
-    pub generation: u64,
 }
 
 /// Hard budgets are fixed-duration windows, including daily and weekly budgets.

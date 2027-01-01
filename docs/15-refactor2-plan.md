@@ -415,7 +415,7 @@ installation → identity → commerce → billing
 | [access](../crates/access/src) 与 `storage::objects` | 旧 `Grant / Scope / AuthorizedObject` 独占模型 | `Actor`、在用授权、委派范围和历史解码 |
 | [providers](../crates/providers/src) | 未消费的 `specs / PlatformCatalog / MaterialSource` | 平台能力、探测和凭据轮换 |
 | [wire](../crates/wire/src) 与 [inference](../crates/inference/src) | 先清无调用的编解码声明，再删旧 `Input / Target / Prepared / Connector` 及专属类型 | `wire::native::Input`、生产聊天模型与平台值 |
-| [pg::work](../crates/storage/src/pg/work.rs) | 仅出现在装配和导出中的 `PgWork`、专属 `claim / complete` 和字段 | 在用的 `work` 表、退款意图、复核与到期恢复 |
+| PostgreSQL 后台任务 | 仅出现在装配和导出中的 `PgWork`、专属 `claim / complete` 和字段 | 在用的 `work` 表、[退款意图](../crates/storage/src/pg/refunds.rs)、[复核与到期恢复](../crates/storage/src/pg/recovery.rs) |
 
 确认订单、退款、图片队列的关联类型已迁走后，将 `pg::Command / Operation` 收为私有或删除。移除空模块、废弃重导出、未使用的依赖和失效开关。同步更新契约生成、部署说明、[pressure.py](../tools/m1/pressure.py) 与 [compare.py](../tools/m1/compare.py) 的源码路径，不留空转发文件。
 

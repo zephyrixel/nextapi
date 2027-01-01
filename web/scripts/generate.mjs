@@ -1,7 +1,9 @@
 import { $ } from 'bun'
+import { fileURLToPath } from 'node:url'
 import openapiTS, { astToString, COMMENT_HEADER } from 'openapi-typescript'
 
-const spec = await $`cargo run --locked --quiet -p nextapi -- export-contract`.json()
+const manifest = fileURLToPath(new URL('../../crates/nextapi/Cargo.toml', import.meta.url))
+const spec = await $`cargo run --locked --quiet --manifest-path ${manifest} -- export-contract`.json()
 const schema = COMMENT_HEADER + astToString(await openapiTS(spec))
 
 // TypeScript erases operation names from the generated paths at runtime.
@@ -44,7 +46,7 @@ if (!metadata?.chat || Object.values(metadata).some(({ dimension, unit, transpor
   !dimension || !unit || !transports?.length)) throw new Error('Missing operation meter metadata')
 const meters = '// Generated from the server operation meters.\nexport const meters = ' + JSON.stringify(metadata, null, 2) + ' as const\n'
 for (const [name, source] of Object.entries({ schema, endpoints, profiles, meters })) {
-  const file = Bun.file(`src/api/generated/${name}.ts`)
+  const file = Bun.file(new URL(`../src/api/generated/${name}.ts`, import.meta.url))
   if (process.argv.includes('--check')) {
     if (await file.text() !== source) throw new Error(`Outdated ${name}.ts`)
   } else {

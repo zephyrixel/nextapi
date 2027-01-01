@@ -6,7 +6,6 @@ publish.workspace = true
 
 [dependencies]
 getset.workspace = true
-thiserror.workspace = true
 core-types.workspace = true
 inference.workspace = true
 pool.workspace = true

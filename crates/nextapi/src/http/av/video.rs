@@ -51,20 +51,13 @@ pub(super) async fn upload(
     if purpose.as_deref() != Some("user_data") {
         return Err(ErrorCode::InvalidInput);
     }
-    let mut cmd = invocation_command(
-        &i,
-        &headers,
-        "stage_video",
-        None,
-        &(i.grant.get(), digest(&data)),
-    )?;
-    cmd.target = Some(i.id.get());
+    let meta = write_metadata(&headers, None, &(i.grant.get(), digest(&data)))?;
     let sealed = integrations
         .as_ref()
         .ok_or(ErrorCode::Unsatisfied)?
         .upstream
         .seal(format!("video/{}", i.id.get()).as_bytes(), data.to_vec())?;
-    let task = jobs.stage_video(cmd, &i, sealed).await?;
+    let task = jobs.stage_video(meta, &i, sealed).await?;
     Ok(Json(
         json!({"id":task.to_string(),"object":"file","purpose":"user_data","bytes":data.len()}),
     ))
@@ -199,20 +192,15 @@ pub(super) async fn create(
         return grok_video(&streaming, &i, headers, request).await;
     }
     let body: Video = serde_json::from_value(body).map_err(|_| ErrorCode::InvalidInput)?;
-    let op = match uri.path().rsplit('/').next() {
-        Some("tasks") => "seedance",
-        Some("edits") => "edits",
-        Some("extensions") => "extensions",
-        _ => "generations",
+    let operation = match uri.path().rsplit('/').next() {
+        Some("tasks") => MediaOperation::Seedance,
+        Some("edits") => MediaOperation::VideoEdit,
+        Some("extensions") => MediaOperation::VideoExtension,
+        _ => MediaOperation::Video,
     };
+    let op = operation.name();
     let (prompt, height, mut duration) = body.validate(op)?;
-    let cmd = invocation_command(
-        &i,
-        &headers,
-        "generate_video",
-        None,
-        &(i.grant.get(), op, &body),
-    )?;
+    let meta = write_metadata(&headers, None, &(i.grant.get(), op, &body))?;
     let _permit = streaming
         .downloads
         .0
@@ -258,9 +246,9 @@ pub(super) async fn create(
     let intent = begin(
         &streaming.launch,
         &i,
-        cmd,
+        meta,
         Request {
-            operation: op,
+            operation,
             model: &body.model,
             meter,
             bound: (!ark).then_some(duration),
@@ -313,7 +301,7 @@ async fn grok_video(
     headers
         .entry("idempotency-key")
         .or_insert_with(|| i.id.get().into());
-    let cmd = invocation_command(i, &headers, "grok_video", None, &(i.grant.get(), &body))?;
+    let meta = write_metadata(&headers, None, &(i.grant.get(), &body))?;
     let meter = spec(CallOperation::VideoDuration);
     let bound = meter
         .duration(u64::from(body.duration), 1)
@@ -321,9 +309,9 @@ async fn grok_video(
     let intent = begin(
         &streaming.launch,
         i,
-        cmd,
+        meta,
         Request {
-            operation: "generations",
+            operation: MediaOperation::GrokVideo,
             model: &body.model,
             meter,
             bound: Some(bound),
@@ -558,13 +546,13 @@ pub(in crate::http) async fn read(
         file.ok_or(ErrorCode::InvalidInput)?,
     )
     .await?;
-    let cmd = invocation_command(&i, headers, "video_read", None, &(i.grant.get(), &input))?;
+    let meta = write_metadata(headers, None, &(i.grant.get(), &input))?;
     let intent = begin(
         &streaming.launch,
         &i,
-        cmd,
+        meta,
         Request {
-            operation: "video_read",
+            operation: MediaOperation::VideoRead,
             model: &input.model,
             meter: spec(CallOperation::VideoRead),
             bound: None,

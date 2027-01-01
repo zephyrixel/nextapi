@@ -29,12 +29,13 @@ impl PgGrok {
 impl PgGrok {
     pub async fn set_grok_policy(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         media: bool,
         team: Option<Vec<u8>>,
         limit: Option<i32>,
         reset: bool,
     ) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("INSERT INTO grok_access(account_id,authorization_generation,media,team,free_calls)

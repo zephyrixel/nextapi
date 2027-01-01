@@ -223,10 +223,11 @@ impl PgAccounts {
 
     pub async fn unlink_identity(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         issuer: &str,
         available: &[String],
     ) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin(&self.ordinary, cmd).await?;
         if w.fresh {
             let local: bool = sqlx::query_scalar(
@@ -255,10 +256,11 @@ pub struct PgPersonalProfile {
 impl PgPersonalProfile {
     pub async fn rename(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         display_name: String,
         avatar: Option<String>,
     ) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE users SET display_name=$2,avatar=nullif(coalesce($3,avatar),'') WHERE id=$1 AND enabled RETURNING id")
@@ -299,7 +301,8 @@ pub struct PgMailTemplates {
 }
 
 impl PgMailTemplates {
-    pub async fn set_template(&self, cmd: Command, t: Template) -> Result<()> {
+    pub async fn set_template(&self, intent: WriteIntent, t: Template) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let saved = if t.revision == 0 {
@@ -317,11 +320,12 @@ impl PgMailTemplates {
 
     pub async fn restore_template(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         event: &str,
         locale: &str,
         expected: i64,
     ) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let deleted = sqlx::query(

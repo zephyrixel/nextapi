@@ -49,7 +49,7 @@ pub(super) async fn connect(
     if !(1..=1800).contains(&seconds) {
         return Err(ErrorCode::InvalidInput);
     }
-    let cmd = invocation_command(&i, &headers, "realtime", None, &(i.grant.get(), &options))?;
+    let meta = write_metadata(&headers, None, &(i.grant.get(), &options))?;
     let task = tasks.token();
     Ok(ws
         .max_message_size(LIMIT)
@@ -57,7 +57,7 @@ pub(super) async fn connect(
         .on_upgrade(move |mut socket| async move {
             let _task = task;
             let req = Request {
-                operation: "realtime",
+                operation: MediaOperation::Realtime,
                 model: &options.model,
                 meter: spec(CallOperation::VoiceSession),
                 bound: Some(seconds),
@@ -67,7 +67,7 @@ pub(super) async fn connect(
             let Ok(Intent {
                 dispatch: Some((job, client)),
                 ..
-            }) = begin(&launch, &i, cmd, req).await
+            }) = begin(&launch, &i, meta, req).await
             else {
                 return;
             };

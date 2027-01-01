@@ -34,12 +34,13 @@ impl PgVoices {
 
     pub async fn create_voice(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         i: &Invocation,
         model: &str,
         name: &str,
         provider: &str,
     ) -> Result<(i64, bool)> {
+        let cmd = Command::from(intent);
         let mut w = command::begin(&self.ordinary, cmd).await?;
         let fresh = w.fresh;
         if fresh {
@@ -67,11 +68,12 @@ impl PgVoices {
 
     pub async fn change_voice(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         i: &Invocation,
         revision: i64,
         delete: bool,
     ) -> Result<bool> {
+        let cmd = Command::from(intent);
         let mut w = command::begin(&self.ordinary, cmd).await?;
         let fresh = w.fresh;
         if fresh {

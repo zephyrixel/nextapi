@@ -23,10 +23,6 @@ commerce.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 chrono = { workspace = true, features = ["clock"] }
 
-[dev-dependencies]
-axum.workspace = true
-tokio.workspace = true
-
 [lints]
 workspace = true
 

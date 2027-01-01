@@ -199,7 +199,7 @@ pub async fn resolve_review(
     Json(body): Json<ReviewDecision>,
 ) -> Result<Json<Reference>> {
     actor.require("review")?;
-    let cmd = command(&actor, &headers, "review", Some(id), &body)?;
+    let meta = write_metadata(&headers, Some(id), &body)?;
     if body.evidence_ids.is_empty()
         || body.evidence_ids.iter().any(|e| e.trim().is_empty())
         || body.reason.trim().is_empty()
@@ -221,7 +221,7 @@ pub async fn resolve_review(
     };
     let evidence = serde_json::to_string(&(body.evidence_ids, body.reason))
         .map_err(|_| ErrorCode::InvalidInput)?;
-    if let Some(account) = review.resolve(cmd, proof, evidence).await? {
+    if let Some(account) = review.resolve(&actor, meta, id, proof, evidence).await? {
         waiting.wake(account).await;
     }
     Ok(Json(Reference {

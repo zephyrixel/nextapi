@@ -69,7 +69,8 @@ impl PgAudit {
 }
 
 impl PgAudit {
-    pub async fn save_audit_policy(&self, cmd: Command, policy: AuditPolicy) -> Result<i64> {
+    pub async fn save_audit_policy(&self, intent: WriteIntent, policy: AuditPolicy) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query(

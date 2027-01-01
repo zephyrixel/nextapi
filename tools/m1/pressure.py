@@ -18,8 +18,10 @@ from lab import HOST, port
 def unrestricted(directory):
     path = directory/"crates/runtime/src/invoke/wait.rs"
     text = path.read_text()
-    assert text.count("Semaphore::new(2)") == 1
-    path.write_text(text.replace("Semaphore::new(2)", "Semaphore::new(2048)"))
+    admission_limit = ".or_insert_with(|| Arc::new(Semaphore::new(2)))"
+    if text.count(admission_limit) != 1:
+        raise ValueError(f"{path}: expected one account admission limit")
+    path.write_text(text.replace(admission_limit, admission_limit.replace("(2)", "(2048)")))
 
 
 async def trial(name, model_port, model, client):

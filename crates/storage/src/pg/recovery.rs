@@ -90,10 +90,13 @@ pub struct PgReview {
 impl PgReview {
     pub async fn resolve(
         &self,
-        cmd: Command,
+        actor: &access::Actor,
+        meta: WriteMeta,
+        call: i64,
         mut proof: Proof,
         evidence: String,
     ) -> Result<Option<i64>> {
+        let cmd = Command::by(meta, actor, "review", Some(call));
         let mut w = super::command::begin_admin(&self.ordinary, cmd).await?;
         // Check replays as well as new decisions. begin_admin holds the actor
         // revision and checks the write action until commit.

@@ -1,16 +1,8 @@
-//! Provider-independent inference semantics and one-attempt ports.
-pub mod capability;
-pub mod content;
-pub mod event;
-pub mod input;
+//! Provider-independent inference semantics.
 pub mod intent;
 pub mod operation;
-pub mod target;
+mod target;
 
-pub use capability::*;
-pub use content::*;
-pub use event::*;
-pub use input::*;
 pub use operation::{CallOperation, MediaMeasurement};
-pub use target::*;
+pub use target::Platform;
 pub mod chat;

@@ -1,9 +1,3 @@
-use crate::{PrincipalKind, UserStatus};
-use core_types::{
-    AccountId, CallId, GrantId, GroupId, InstantUtc, JobId, OrderId, RefundId, SubscriptionId,
-    UserId,
-};
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     Read,
@@ -33,72 +27,7 @@ pub enum Action {
     Backup,
 }
 
-pub enum ResourceId {
-    User(UserId),
-    Group(GroupId),
-    Identity(GrantId),
-    Account(AccountId),
-    Call(CallId),
-    Job(JobId),
-    Object(u64),
-    Order(OrderId),
-    Refund(RefundId),
-    Setting(String),
-    Subscription(SubscriptionId),
-    Site,
-}
-
-pub struct Resource {
-    pub id: ResourceId,
-    pub owner: Option<UserId>,
-    pub group: Option<GroupId>,
-    pub invocation: Option<GrantId>,
-    pub revision: u64,
-    pub requires_step_up: bool,
-}
-
-pub struct Scope {
-    pub owners: Vec<UserId>,
-    pub groups: Vec<GroupId>,
-    pub actions: Vec<Action>,
-    pub resources: Vec<ResourceId>,
-}
-
-pub struct Authority {
-    pub user: UserId,
-    pub status: UserStatus,
-    pub scope: Scope,
-    pub revision: u64,
-    pub compliance_revision: u64,
-    pub generation: u64,
-    pub valid_until: InstantUtc,
-}
-
-#[non_exhaustive]
-pub struct Grant {
-    pub subject: UserId,
-    pub kind: PrincipalKind,
-    pub generation: u64,
-    pub action: Action,
-    pub scope: Scope,
-    pub revision: u64,
-    pub compliance_revision: u64,
-    pub expires_at: InstantUtc,
-    pub audit_id: u64,
-}
-
-#[non_exhaustive]
-pub struct ReadScope {
-    pub grant: Grant,
-}
-
+#[derive(Debug)]
 pub enum Denial {
-    Unavailable,
     OutsideScope,
-    Hidden,
-    Revoked,
-    Stale,
-    Expired,
-    StepUpRequired,
-    ComplianceRequired,
 }

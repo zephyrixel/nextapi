@@ -69,11 +69,12 @@ pub struct PgRoutingAdmin {
 impl PgRoutingAdmin {
     pub async fn set_defaults(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         revision: i64,
         group: Option<GroupId>,
         fallback: Option<String>,
     ) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT revision FROM routing_defaults WHERE revision=$1 FOR UPDATE")
@@ -105,7 +106,7 @@ impl PgRoutingAdmin {
         revision: i64,
         policy: CheckedPublication,
     ) -> Result<i64> {
-        let cmd = Operation::from(write).by(actor, "publish_routes", Some(group));
+        let cmd = Command::by(write, actor, "publish_routes", Some(group));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             // The domain chooses the compatibility rule. PostgreSQL checks it
@@ -145,11 +146,12 @@ impl PgRoutingAdmin {
 
     pub async fn copy_group(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         source: GroupId,
         revision: i64,
         name: &str,
     ) -> Result<GroupId> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             // No memberships, grants, prices or upstream accounts follow a copy.

@@ -7,7 +7,6 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-core-types.workspace = true
 
 [lints]
 workspace = true

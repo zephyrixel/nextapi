@@ -203,7 +203,8 @@ pub struct PgTelemetry {
 }
 
 impl PgTelemetry {
-    pub async fn save_ops(&self, cmd: Command, policy: OpsPolicy) -> Result<i64> {
+    pub async fn save_ops(&self, intent: WriteIntent, policy: OpsPolicy) -> Result<i64> {
+        let cmd = Command::from(intent);
         if policy.hidden_models.len() > 100
             || policy
                 .hidden_models
@@ -222,7 +223,8 @@ impl PgTelemetry {
         w.commit().await
     }
 
-    pub async fn rebuild_minutes(&self, cmd: Command, from: Time, to: Time) -> Result<i64> {
+    pub async fn rebuild_minutes(&self, intent: WriteIntent, from: Time, to: Time) -> Result<i64> {
+        let cmd = Command::from(intent);
         if from >= to || to - from > chrono::Duration::days(1) {
             return Err(Error::Invalid);
         }
@@ -237,7 +239,8 @@ impl PgTelemetry {
         w.commit().await
     }
 
-    pub async fn clean_usage(&self, cmd: Command, cutoff: Option<Time>) -> Result<i64> {
+    pub async fn clean_usage(&self, intent: WriteIntent, cutoff: Option<Time>) -> Result<i64> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             if let Some(edge) = cutoff {

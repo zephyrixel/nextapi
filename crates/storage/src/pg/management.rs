@@ -8,11 +8,12 @@ pub struct PgManagement {
 impl PgManagement {
     pub async fn edit_group(
         &self,
-        cmd: Command,
+        intent: WriteIntent,
         expected: i64,
         name: Option<String>,
         sort: Option<i32>,
     ) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE groups SET name=coalesce($3,name),sort_order=coalesce($4,sort_order),revision=revision+1
@@ -23,7 +24,8 @@ impl PgManagement {
         Ok(())
     }
 
-    pub async fn delete_group(&self, cmd: Command, expected: i64) -> Result<()> {
+    pub async fn delete_group(&self, intent: WriteIntent, expected: i64) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT 1 FROM groups WHERE id=$1 AND revision=$2 FOR UPDATE")
@@ -46,7 +48,8 @@ impl PgManagement {
         Ok(())
     }
 
-    pub async fn clear_transient(&self, cmd: Command, expected: i64) -> Result<()> {
+    pub async fn clear_transient(&self, intent: WriteIntent, expected: i64) -> Result<()> {
+        let cmd = Command::from(intent);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query(

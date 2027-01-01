@@ -57,10 +57,11 @@ pub struct PgAdjustments {
 impl PgAdjustments {
     pub async fn adjust(
         &self,
-        operation: Operation,
+        operation: WriteMeta,
         adjustment: Adjustment,
     ) -> Result<AdjustmentId> {
-        let cmd = operation.command(
+        let cmd = Command::new(
+            operation,
             adjustment.actor.get(),
             adjustment.authority_revision,
             "adjust",

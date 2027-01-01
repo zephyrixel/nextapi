@@ -60,7 +60,13 @@ pub struct PgMediaJobs {
 }
 
 impl PgMediaJobs {
-    pub async fn stage_video(&self, cmd: Command, i: &Invocation, sealed: Vec<u8>) -> Result<i64> {
+    pub async fn stage_video(
+        &self,
+        meta: WriteMeta,
+        i: &Invocation,
+        sealed: Vec<u8>,
+    ) -> Result<i64> {
+        let cmd = Command::invocation(meta, i, "stage_video", Some(i.id.get()));
         let mut w = command::begin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT 1 FROM users WHERE id=$1 AND enabled FOR NO KEY UPDATE")
@@ -87,20 +93,60 @@ impl PgMediaJobs {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum MediaOperation {
+    Speech,
+    Transcription,
+    Realtime,
+    Seedance,
+    Video,
+    VideoEdit,
+    VideoExtension,
+    GrokVideo,
+    VideoRead,
+}
+
+impl MediaOperation {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Speech => "tts",
+            Self::Transcription => "stt",
+            Self::Realtime => "realtime",
+            Self::Seedance => "seedance",
+            Self::Video | Self::GrokVideo => "generations",
+            Self::VideoEdit => "edits",
+            Self::VideoExtension => "extensions",
+            Self::VideoRead => "video_read",
+        }
+    }
+
+    fn action(self) -> &'static str {
+        match self {
+            Self::Seedance | Self::Video | Self::VideoEdit | Self::VideoExtension => {
+                "generate_video"
+            }
+            Self::GrokVideo => "grok_video",
+            operation => operation.name(),
+        }
+    }
+}
+
 impl PgMediaJobs {
     pub async fn start_media(
         &self,
-        cmd: Command,
+        meta: WriteMeta,
         plan: &Plan,
         provider: &str,
         upstream: &str,
-        operation: &str,
+        operation: MediaOperation,
         binding: Option<i64>,
     ) -> Result<(i64, bool)> {
+        let i = plan.invocation();
+        let cmd = Command::invocation(meta, i, operation.action(), Some(i.id.get()));
         let mut w = command::begin(&self.ordinary, cmd).await?;
+        let operation = operation.name();
         let fresh = w.fresh;
         if fresh {
-            let i = plan.invocation();
             if w.id != i.id.get() {
                 return Err(Error::Invalid);
             }

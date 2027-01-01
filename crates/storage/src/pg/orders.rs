@@ -38,7 +38,8 @@ impl PgOrders {
         place: Place<'_>,
         offers: Offers,
     ) -> Result<Placed> {
-        let cmd = Operation::from(write).command(
+        let cmd = Command::new(
+            write,
             place.buyer.get(),
             place.authority_revision,
             "place",
@@ -366,7 +367,13 @@ impl PgOrders {
 
     /// Only reconnect a missing projection to the original receipt and
     /// settlement. Absence of a receipt is never payment confirmation.
-    pub async fn restore_fulfillment(&self, cmd: Command, order: i64) -> Result<i64> {
+    pub async fn restore_fulfillment(
+        &self,
+        actor: &access::Actor,
+        meta: WriteMeta,
+        order: i64,
+    ) -> Result<i64> {
+        let cmd = Command::by(meta, actor, "fulfill", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT 1 FROM orders WHERE id=$1 FOR UPDATE")

@@ -1,89 +1,78 @@
 use super::{Error, Result, Tx, identity::delegation};
-use application::write::{Source, WriteMeta};
+use application::write::{Source, WriteIntent, WriteMeta};
 use core_types::UserId;
 use sqlx::PgPool;
 
-/// Caller-supplied idempotency key and fingerprint. The use case fixes the
-/// action and the database allocates the result id.
-pub struct Operation(WriteMeta);
-
-impl From<WriteMeta> for Operation {
-    fn from(meta: WriteMeta) -> Self {
-        Self(meta)
-    }
-}
-
-impl From<Operation> for WriteMeta {
-    fn from(operation: Operation) -> Self {
-        operation.0
-    }
-}
-
-impl Operation {
-    pub fn new(key: String, digest: Vec<u8>) -> Self {
-        Self(WriteMeta::console(key, digest))
-    }
-
-    pub fn delegated(self, binding: access::delegation::Binding) -> Self {
-        Self(self.0.delegated(binding))
-    }
-
-    pub fn by(
-        self,
-        actor: &access::identity::Actor,
-        action: &'static str,
-        target: Option<i64>,
-    ) -> Command {
-        self.command(actor.id, actor.revision, action, target)
-    }
-
-    pub fn invocation(
-        mut self,
-        i: &gateway::chat::Invocation,
-        action: &'static str,
-        target: Option<i64>,
-    ) -> Command {
-        self.0.source = Source::Invocation {
-            grant: i.grant.get(),
-            group: i.group.get(),
-            dedicated: i.dedicated,
-        };
-        self.command(i.user.get(), i.revision, action, target)
-    }
-
-    pub(super) fn command(
-        self,
-        actor: i64,
-        revision: i64,
-        action: &'static str,
-        target: Option<i64>,
-    ) -> Command {
-        Command {
-            actor,
-            revision,
-            source: self.0.source,
-            action,
-            operation: self.0.key,
-            digest: self.0.digest,
-            target,
-        }
-    }
-}
-
-pub struct Command {
+pub(super) struct Command {
     pub(super) actor: i64,
     pub(super) revision: i64,
     source: Source,
     pub(super) action: &'static str,
     operation: String,
     pub(super) digest: Vec<u8>,
-    pub target: Option<i64>,
+    pub(super) target: Option<i64>,
+}
+
+impl From<WriteIntent> for Command {
+    fn from(intent: WriteIntent) -> Self {
+        Self::new(
+            intent.meta,
+            intent.actor,
+            intent.revision,
+            intent.action,
+            intent.target,
+        )
+    }
 }
 
 impl Command {
-    pub fn fingerprint(&self) -> &[u8] {
-        &self.digest
+    pub(super) fn by(
+        meta: WriteMeta,
+        actor: &access::Actor,
+        action: &'static str,
+        target: Option<i64>,
+    ) -> Self {
+        Self::new(meta, actor.id, actor.revision, action, target)
     }
+
+    pub(super) fn invocation(
+        mut meta: WriteMeta,
+        invocation: &gateway::chat::Invocation,
+        action: &'static str,
+        target: Option<i64>,
+    ) -> Self {
+        meta.source = Source::Invocation {
+            grant: invocation.grant.get(),
+            group: invocation.group.get(),
+            dedicated: invocation.dedicated,
+        };
+        Self::new(
+            meta,
+            invocation.user.get(),
+            invocation.revision,
+            action,
+            target,
+        )
+    }
+
+    pub(super) fn new(
+        meta: WriteMeta,
+        actor: i64,
+        revision: i64,
+        action: &'static str,
+        target: Option<i64>,
+    ) -> Self {
+        Self {
+            actor,
+            revision,
+            source: meta.source,
+            action,
+            operation: meta.key,
+            digest: meta.digest,
+            target,
+        }
+    }
+
     async fn check(&self, tx: &mut Tx<'_>, admin: bool) -> Result<()> {
         match &self.source {
             Source::Invocation {
@@ -158,7 +147,8 @@ impl PgOperationResults {
             .bind(actor.get()).bind(operation).bind(identifier).fetch_one(&self.ordinary).await?)
     }
 
-    pub async fn replay_admin(&self, command: &Command) -> Result<Option<i64>> {
+    pub async fn replay_admin(&self, intent: &WriteIntent) -> Result<Option<i64>> {
+        let command = Command::from(intent.clone());
         let mut tx = self.ordinary.begin().await?;
         command.check(&mut tx, true).await?;
         let result = command.result(&mut *tx).await?;

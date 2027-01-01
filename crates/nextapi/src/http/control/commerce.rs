@@ -101,7 +101,7 @@ pub(crate) async fn adjust(
     body: Adjustment,
 ) -> Result<Reference> {
     let actor = write.actor;
-    let op = write.operation(None, &body)?;
+    let op = write.metadata(None, &body)?;
     let adjustment = ledger::Adjustment {
         actor: actor.id.try_into()?,
         authority_revision: actor.revision,
@@ -210,8 +210,8 @@ pub async fn retry_fulfillment(
     Path(order): Path<i64>,
     headers: HeaderMap,
 ) -> Result<(StatusCode, Json<Reference>)> {
-    let cmd = command(&actor, &headers, "fulfill", None, &order)?;
-    let result = orders.restore_fulfillment(cmd, order).await?;
+    let meta = write_metadata(&headers, None, &order)?;
+    let result = orders.restore_fulfillment(&actor, meta, order).await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(Reference {
