@@ -2,7 +2,6 @@ use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
 };
-use axum::extract::FromRef;
 use axum::extract::ws::{Message, WebSocketUpgrade};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -76,12 +75,13 @@ pub struct Metrics {
     models: Vec<Distribution>,
 }
 
+#[derive(Clone)]
 pub struct RealtimeModels(Vec<(String, String)>);
 
-impl FromRef<Services> for RealtimeModels {
-    fn from_ref(app: &Services) -> Self {
+impl RealtimeModels {
+    pub(in crate::http) fn new(integrations: &crate::integrations::Configured) -> Self {
         let mut aliases = Vec::new();
-        if let Some(cfg) = crate::integrations::Configured::from_ref(app).as_ref() {
+        if let Some(cfg) = integrations.as_ref() {
             for (name, client) in cfg.upstream.oauth.iter() {
                 for model in client.models().keys() {
                     if client.route(model, "realtime").is_some() {
@@ -94,6 +94,7 @@ impl FromRef<Services> for RealtimeModels {
     }
 }
 
+#[derive(Clone)]
 pub struct LiveMetrics {
     origin: Option<String>,
     identity: storage::PgIdentity,
@@ -101,15 +102,18 @@ pub struct LiveMetrics {
     shutdown: CancellationToken,
 }
 
-impl FromRef<Services> for LiveMetrics {
-    fn from_ref(app: &Services) -> Self {
+impl LiveMetrics {
+    pub(in crate::http) fn new(
+        integrations: &crate::integrations::Configured,
+        identity: storage::PgIdentity,
+        budget: Arc<Semaphore>,
+        shutdown: CancellationToken,
+    ) -> Self {
         Self {
-            origin: crate::integrations::Configured::from_ref(app)
-                .as_ref()
-                .map(|c| c.origin.clone()),
-            identity: FromRef::from_ref(app),
-            budget: crate::composition::AdmissionBudget::from_ref(app).0,
-            shutdown: FromRef::from_ref(app),
+            origin: integrations.as_ref().map(|config| config.origin.clone()),
+            identity,
+            budget,
+            shutdown,
         }
     }
 }
@@ -117,10 +121,9 @@ impl FromRef<Services> for LiveMetrics {
 #[utoipa::path(get,path="/api/v2/admin/metrics",operation_id="operatingMetrics",params(("group_id"=Option<String>,Query)),
     responses((status=200,body=Metrics),(status="default",body=ErrorEnvelope)))]
 pub async fn metrics(
-    State(monitoring): State<storage::PgMonitoring>,
+    State((monitoring, RealtimeModels(realtime))): State<(storage::PgMonitoring, RealtimeModels)>,
     Admin(_): Admin,
     Query(query): Query<Scope>,
-    State(RealtimeModels(realtime)): State<RealtimeModels>,
 ) -> Result<Json<Metrics>> {
     let group = query.group_id.as_deref().map(typed_id).transpose()?;
     let (load, history, models) = tokio::try_join!(
@@ -161,12 +164,14 @@ pub async fn metrics(
 }
 
 pub async fn live(
-    State(monitoring): State<storage::PgMonitoring>,
+    State((monitoring, RealtimeModels(realtime), live)): State<(
+        storage::PgMonitoring,
+        RealtimeModels,
+        LiveMetrics,
+    )>,
     Admin(actor): Admin,
     h: HeaderMap,
     Query(query): Query<Scope>,
-    State(RealtimeModels(realtime)): State<RealtimeModels>,
-    State(live): State<LiveMetrics>,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
     use tokio::time::{Duration, timeout};

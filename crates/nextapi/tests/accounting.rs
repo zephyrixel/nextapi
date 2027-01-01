@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use sqlx::{ConnectOptions, PgPool, postgres::PgConnectOptions};
 use std::net::Ipv4Addr;
 use storage::{
-    PgAdmission, PgIdentity, PgRecovery, PgReview, PgSettlement, PgStorage, StorageError,
+    PgAdmission, PgIdentity, PgPools, PgRecovery, PgReview, PgSettlement, StorageError,
     pg::Operation,
 };
 
@@ -144,16 +144,14 @@ async fn admit(
         .execute(admin)
         .await?;
     let options = admin.connect_options().as_ref().clone().database(&name);
-    let PgStorage {
-        admission,
-        identity,
-        installation,
-        catalog: directory,
-        settlement,
-        review,
-        recovery,
-        ..
-    } = PgStorage::connect(options.to_url_lossy().as_str()).await?;
+    let storage = PgPools::connect(options.to_url_lossy().as_str()).await?;
+    let admission = storage.admission();
+    let identity = storage.identity();
+    let installation = storage.installation();
+    let directory = storage.catalog();
+    let settlement = storage.settlement();
+    let review = storage.review();
+    let recovery = storage.recovery();
     installation.migrate().await?;
     let db = PgPool::connect_with(options).await?;
     let material = rand::random::<[u8; 32]>();
@@ -271,6 +269,22 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
     assert_eq!(pending["settlements"], json!([]));
     assert_eq!(pending["outbox"], json!([[true, "review"]]));
 
+    let bucket: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("DELETE FROM dirty_minutes RETURNING bucket")
+            .fetch_one(&db)
+            .await?;
+    sqlx::query("SELECT replace_minute($1)")
+        .bind(bucket)
+        .execute(&db)
+        .await?;
+    let pending_traffic: (i64, String, String) = sqlx::query_as(
+        "SELECT requests,units::text,trim_scale(billed)::text FROM traffic_minutes WHERE bucket=$1",
+    )
+    .bind(bucket)
+    .fetch_one(&db)
+    .await?;
+    assert_eq!(pending_traffic, (1, "0".into(), "0".into()));
+
     let actor = sqlx::query_scalar("SELECT user_id FROM calls WHERE id=$1")
         .bind(call)
         .fetch_one(&db)
@@ -319,6 +333,28 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
         settled["observations"],
         json!([[true, "tokens", 1, 8, "review", 6, null, null, null]])
     );
+    let dirty_again: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT bucket FROM dirty_minutes")
+            .fetch_one(&db)
+            .await?;
+    assert_eq!(dirty_again, bucket);
+    for _ in 0..2 {
+        sqlx::query("SELECT replace_minute($1)")
+            .bind(bucket)
+            .execute(&db)
+            .await?;
+    }
+    let traffic: (i64, i64, String) = sqlx::query_as(
+        "SELECT requests,units,trim_scale(billed)::text FROM traffic_minutes WHERE bucket=$1",
+    )
+    .bind(bucket)
+    .fetch_one(&db)
+    .await?;
+    assert_eq!(
+        traffic,
+        (1, 8, settled["calls"][0]["amount"].as_str().unwrap().into())
+    );
+
     let wallet = funding == Funding::Wallet;
     assert_eq!(
         settled["wallets"],

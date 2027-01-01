@@ -2,7 +2,7 @@
 use gateway::chat::{Finish, Invocation, Lease, Plan, Proof, ServiceTier, Start, Usage};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
-use storage::{PgCatalog, PgIdentity, PgLeases, PgOutputBinding, PgStorage, StorageError};
+use storage::{PgCatalog, PgIdentity, PgLeases, PgOutputBinding, PgPools, StorageError};
 use tokio::task::JoinSet;
 
 async fn chat_plan(
@@ -24,20 +24,18 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         std::env::var("M0_PG_PORT")?
     );
     let db = PgPool::connect(&endpoint).await?;
-    let PgStorage {
-        admission,
-        identity,
-        installation,
-        catalog,
-        leases,
-        output_binding,
-        hold_changes,
-        settlement,
-        review,
-        recovery,
-        usage,
-        ..
-    } = PgStorage::connect(&endpoint).await?;
+    let storage = PgPools::connect(&endpoint).await?;
+    let admission = storage.admission();
+    let identity = storage.identity();
+    let installation = storage.installation();
+    let catalog = storage.catalog();
+    let leases = storage.leases();
+    let output_binding = storage.output_binding();
+    let hold_changes = storage.hold_changes();
+    let settlement = storage.settlement();
+    let review = storage.review();
+    let recovery = storage.recovery();
+    let usage = storage.usage();
     let store = Arc::new(admission.clone());
     installation.migrate().await?;
     let material = rand::random::<[u8; 32]>();

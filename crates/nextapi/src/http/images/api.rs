@@ -7,17 +7,18 @@ use serde_json::{Value, json};
 use storage::pg::jobs::Image;
 use tokio::time::{Duration, sleep};
 
-crate::substate! {
-    GenerationRequest {
-        batch: super::BatchSubmission,
-        access: super::super::inference::InvocationAccess,
-        downloads: crate::composition::Downloads,
-        shutdown: tokio_util::sync::CancellationToken,
-    }
+#[derive(Clone)]
+pub(crate) struct GenerationRequest {
+    pub(crate) batch: super::BatchSubmission,
+    pub(crate) access: super::super::inference::InvocationAccess,
+    pub(crate) downloads: crate::composition::Downloads,
+    pub(crate) shutdown: tokio_util::sync::CancellationToken,
 }
 pub(in crate::http) async fn create(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(submission): State<super::BatchSubmission>,
+    State((gate, submission)): State<(
+        super::super::inference::InvocationAccess,
+        super::BatchSubmission,
+    )>,
     headers: HeaderMap,
     material: Credential,
     Json(body): Json<Generation>,
@@ -99,8 +100,10 @@ fn metadata(item: Image) -> Value {
     json!({"id":item.call_id.to_string(),"batch_id":item.batch_id.to_string(),"status":item.state,"expires_at":item.retain_until.to_rfc3339()})
 }
 pub(in crate::http) async fn task(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(jobs): State<storage::PgMediaJobs>,
+    State((gate, jobs)): State<(
+        super::super::inference::InvocationAccess,
+        storage::PgMediaJobs,
+    )>,
     material: Credential,
     Path(id): Path<i64>,
     method: axum::http::Method,
@@ -109,8 +112,10 @@ pub(in crate::http) async fn task(
     Ok(Json(metadata(jobs.image(&inv, id, action(method)).await?)))
 }
 pub(in crate::http) async fn batch(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(jobs): State<storage::PgMediaJobs>,
+    State((gate, jobs)): State<(
+        super::super::inference::InvocationAccess,
+        storage::PgMediaJobs,
+    )>,
     material: Credential,
     Path(id): Path<i64>,
     method: axum::http::Method,
@@ -126,9 +131,11 @@ pub(in crate::http) async fn batch(
 }
 
 pub(in crate::http) async fn content(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(downloads): State<crate::composition::Downloads>,
-    State(jobs): State<storage::PgMediaJobs>,
+    State((gate, downloads, jobs)): State<(
+        super::super::inference::InvocationAccess,
+        crate::composition::Downloads,
+        storage::PgMediaJobs,
+    )>,
     material: Credential,
     Path(id): Path<i64>,
 ) -> Result<Response> {
@@ -136,9 +143,11 @@ pub(in crate::http) async fn content(
     download(&downloads, &jobs, &inv, id, false).await
 }
 pub(in crate::http) async fn archive(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(downloads): State<crate::composition::Downloads>,
-    State(jobs): State<storage::PgMediaJobs>,
+    State((gate, downloads, jobs)): State<(
+        super::super::inference::InvocationAccess,
+        crate::composition::Downloads,
+        storage::PgMediaJobs,
+    )>,
     material: Credential,
     Path(id): Path<i64>,
 ) -> Result<Response> {
@@ -183,8 +192,7 @@ pub(in crate::http) async fn tool(
 }
 
 pub(in crate::http) async fn edit(
-    State(generation): State<GenerationRequest>,
-    State(inflating): State<crate::composition::InflationLimit>,
+    State((generation, inflating)): State<(GenerationRequest, crate::composition::InflationLimit)>,
     headers: HeaderMap,
     material: Credential,
     mut multipart: axum::extract::Multipart,

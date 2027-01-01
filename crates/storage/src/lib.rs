@@ -14,11 +14,11 @@ pub use pg::{
     PgLeases, PgLedger, PgMailTemplates, PgManagement, PgMcp, PgMediaJobs, PgMemberAdmin,
     PgMembers, PgMetrics, PgModeration, PgMonitoring, PgOAuth, PgOperationCommands,
     PgOperationResults, PgOperations, PgOrders, PgOutputBinding, PgOverview, PgPayments, PgPayouts,
-    PgPersonalProfile, PgPresence, PgPricing, PgProfileFields, PgPromotions, PgProviderObjects,
-    PgProxies, PgRebuild, PgReconciliation, PgRecovery, PgRedemptions, PgRefunds, PgResets,
-    PgResourceInventory, PgReview, PgRouting, PgRoutingAdmin, PgSearch, PgSettlement, PgSignals,
-    PgStorage, PgSubscriptions, PgTariffs, PgTelemetry, PgTrafficReports, PgUsage, PgUserSignals,
-    PgVoices, PgVoucherAdmin, PgWork, ProxyRoutes, StorageError,
+    PgPersonalProfile, PgPools, PgPresence, PgPricing, PgProfileFields, PgPromotions,
+    PgProviderObjects, PgProxies, PgRebuild, PgReconciliation, PgRecovery, PgRedemptions,
+    PgRefunds, PgResets, PgResourceInventory, PgReview, PgRouting, PgRoutingAdmin, PgSearch,
+    PgSettlement, PgSignals, PgSubscriptions, PgTariffs, PgTelemetry, PgTrafficReports, PgUsage,
+    PgUserSignals, PgVoices, PgVoucherAdmin, PgWork, ProxyRoutes, StorageError,
 };
 pub use redis::RedisWaitRoom;
 

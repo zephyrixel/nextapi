@@ -10,14 +10,13 @@ use std::{
     time::Duration,
 };
 
-crate::substate! {
-    Boundary {
-        inflating: crate::composition::InflationLimit,
-        integrations: crate::integrations::Configured,
-        origin: String,
-        shutdown: tokio_util::sync::CancellationToken,
-        waiting: std::sync::Arc<storage::RedisWaitRoom>,
-    }
+#[derive(Clone)]
+pub(crate) struct Boundary {
+    pub(crate) inflating: crate::composition::InflationLimit,
+    pub(crate) integrations: crate::integrations::Configured,
+    pub(crate) origin: String,
+    pub(crate) shutdown: tokio_util::sync::CancellationToken,
+    pub(crate) waiting: std::sync::Arc<storage::RedisWaitRoom>,
 }
 use api::http::boundary::Heavy;
 pub(super) const BODY_LIMIT: usize = 256 * 1024;

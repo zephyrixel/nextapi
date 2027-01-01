@@ -1,4 +1,4 @@
-use super::{Error, PgStorage, TestResult, operation, quote, setup};
+use super::{Error, TestResult, operation, quote, setup};
 use commerce::*;
 use core_types::{Currency, InstantUtc, OrderId};
 use std::sync::OnceLock;
@@ -75,13 +75,11 @@ impl PaymentRail for Rail {
 #[tokio::test]
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn payment_and_refund_replay() -> TestResult {
-    let PgStorage {
-        identity,
-        orders,
-        payments,
-        refunds,
-        ..
-    } = setup("checkout").await?;
+    let storage = setup("checkout").await?;
+    let identity = storage.identity();
+    let orders = storage.orders();
+    let payments = storage.payments();
+    let refunds = storage.refunds();
     let db = &orders.ordinary;
     let user = identity.login("member").await?;
     let buyer = identity

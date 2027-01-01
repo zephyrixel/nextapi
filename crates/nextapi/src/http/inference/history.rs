@@ -14,8 +14,7 @@ pub struct Compact {
 }
 
 pub async fn compact(
-    State(engine): State<crate::invoke::Driver>,
-    State(gate): State<InvocationAccess>,
+    State((engine, gate)): State<(crate::invoke::Driver, InvocationAccess)>,
     headers: HeaderMap,
     material: Credential,
     Json(body): Json<Compact>,

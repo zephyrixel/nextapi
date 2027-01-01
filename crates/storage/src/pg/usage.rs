@@ -176,7 +176,7 @@ impl PgUsage {
                     greatest(0,ceiling-used-held)::text,ends_at) FROM limits ORDER BY dimension) AS limits
             FROM auth g JOIN memberships m ON m.user_id=g.user_id AND m.group_id=g.group_id CROSS JOIN LATERAL (
                 SELECT count(*) AS calls,coalesce(sum(amount),0)::text AS amount
-                FROM calls WHERE grant_id=g.id AND state='settled'
+                FROM report_calls WHERE grant_id=g.id AND state='settled'
                   AND created_at>=date_trunc('day',now(),'UTC') AND created_at<=now()
             ) totals CROSS JOIN LATERAL tariff_at(g.group_id,now()) t",
         )

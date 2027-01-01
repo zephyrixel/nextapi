@@ -11,13 +11,12 @@ use serde::{Deserialize, Serialize};
 use storage::pg::jobs::Image;
 use utoipa::ToSchema;
 
-crate::substate! {
-    BatchSubmission {
-        catalog: storage::PgCatalog,
-        integrations: crate::integrations::Configured,
-        media_jobs: storage::PgMediaJobs,
-        screening: crate::moderation::Inspection,
-    }
+#[derive(Clone)]
+pub(crate) struct BatchSubmission {
+    pub(crate) catalog: storage::PgCatalog,
+    pub(crate) integrations: crate::integrations::Configured,
+    pub(crate) media_jobs: storage::PgMediaJobs,
+    pub(crate) screening: crate::moderation::Inspection,
 }
 #[derive(Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]

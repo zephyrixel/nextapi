@@ -7,11 +7,10 @@ use serde::{Deserialize, Serialize};
 use storage::pg::proxies::Route;
 use utoipa::ToSchema;
 
-crate::substate! {
-    ProxyPolicy {
-        config: crate::integrations::Configured,
-        routes: storage::ProxyRoutes,
-    }
+#[derive(Clone)]
+pub(crate) struct ProxyPolicy {
+    pub(crate) config: crate::integrations::Configured,
+    pub(crate) routes: storage::ProxyRoutes,
 }
 
 impl ProxyPolicy {
@@ -98,8 +97,7 @@ pub struct ProxyDirectory {
 #[utoipa::path(get,path="/api/v2/admin/proxies",operation_id="proxyDirectory",
  responses((status=200,body=ProxyDirectory),(status="default",body=ErrorEnvelope)))]
 pub async fn list(
-    State(inventory): State<storage::PgResourceInventory>,
-    State(policy): State<ProxyPolicy>,
+    State((inventory, policy)): State<(storage::PgResourceInventory, ProxyPolicy)>,
     Admin(_): Admin,
 ) -> Result<Json<ProxyDirectory>> {
     let config = policy.configured()?;
@@ -140,8 +138,7 @@ pub async fn list(
 #[utoipa::path(put,path="/api/v2/admin/proxies",operation_id="saveProxy",request_body=ProxyRoute,
  params(("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn save(
-    State(proxies): State<storage::PgProxies>,
-    State(policy): State<ProxyPolicy>,
+    State((proxies, policy)): State<(storage::PgProxies, ProxyPolicy)>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(input): Json<ProxyRoute>,

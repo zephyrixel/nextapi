@@ -96,19 +96,24 @@ impl PgOverview {
     }
 
     pub async fn usage_buckets(&self, scope: UsageScope, at: Time) -> Result<Vec<UsageBucket>> {
-        Ok(sqlx::query_as("WITH source AS (
-            SELECT (created_at AT TIME ZONE 'UTC')::date AS day, model,state,units,amount,dimension
-            FROM calls WHERE ($1::bigint IS NULL OR user_id=$1) AND created_at<=$2
+        Ok(sqlx::query_as(
+            "WITH source AS (
+            SELECT (created_at AT TIME ZONE 'UTC')::date AS day, model,state,amount,settled_tokens
+            FROM report_calls WHERE ($1::bigint IS NULL OR user_id=$1) AND created_at<=$2
                 AND created_at>=date_trunc('day',$2::timestamptz,'UTC')-interval '144 hours'
         ) SELECT day::text,model,count(*) AS calls,
             count(*) FILTER (WHERE state='settled') settled,
             count(*) FILTER (WHERE state='released') released,
             count(*) FILTER (WHERE state='review') reviews,
-            coalesce(sum(units) FILTER (WHERE dimension='total_tokens' AND state='settled'),0)::text tokens,
+            coalesce(sum(settled_tokens),0)::text tokens,
             coalesce(sum(amount),0)::text charge
           FROM source GROUP BY GROUPING SETS ((day),(model),())
-          ORDER BY day DESC NULLS LAST,model IS NULL DESC,calls DESC,model LIMIT 58")
-            .bind(scope.member().map(UserId::get)).bind(at).fetch_all(&self.ordinary).await?)
+          ORDER BY day DESC NULLS LAST,model IS NULL DESC,calls DESC,model LIMIT 58",
+        )
+        .bind(scope.member().map(UserId::get))
+        .bind(at)
+        .fetch_all(&self.ordinary)
+        .await?)
     }
 
     pub async fn user_groups(&self, user: i64) -> Result<Vec<Member>> {
@@ -131,9 +136,8 @@ impl PgOverview {
                 count(*) FILTER (WHERE a.acceptance='unknown') unknown,
                 percentile_disc(0.95) WITHIN GROUP
                   (ORDER BY (extract(epoch FROM (a.finished_at-a.started_at))*1000)::bigint) p95_ms,
-                sum(c.units) FILTER (WHERE c.state='settled' AND c.dimension='total_tokens'
-                  AND a.ordinal=c.generation) units
-            FROM attempts a JOIN calls c ON c.id=a.call_id
+                sum(c.settled_tokens) FILTER (WHERE a.ordinal=c.generation) units
+            FROM attempts a JOIN report_calls c ON c.id=a.call_id
             WHERE a.started_at>=date_trunc('day',$1::timestamptz,'UTC') AND a.started_at<=$1
                 AND (cardinality($2::bigint[])=0 OR a.account_id=ANY($2)) GROUP BY a.account_id
         ), busy AS (
@@ -154,16 +158,18 @@ impl PgOverview {
 
     /// Attribute receipts and refund settlements to their own UTC days.
     pub async fn payment_totals(&self, at: Time) -> Result<Vec<PaymentTotals>> {
-        Ok(sqlx::query_as("WITH t AS (SELECT date_trunc('day',$1::timestamptz,'UTC') start), events AS (
-            SELECT e.currency,1 n,e.minor::numeric received,0 refunded
-            FROM t,orders o JOIN external_checkouts e ON e.order_id=o.id
-            WHERE o.paid_at BETWEEN t.start AND $1
-            UNION ALL
-            SELECT e.currency,0,0,r.minor_units::numeric*e.minor/o.minor_units
-            FROM t,refunds r JOIN orders o ON o.id=r.order_id JOIN external_checkouts e ON e.order_id=o.id
-            WHERE r.approved_at BETWEEN t.start AND $1 AND r.settlement_id IS NOT NULL
-        ) SELECT currency::text,sum(n) paid,sum(received)::text received,sum(refunded)::numeric(38,0)::text refunded
-          FROM events GROUP BY currency ORDER BY currency").bind(at).fetch_all(&self.ordinary).await?)
+        Ok(sqlx::query_as(
+            "SELECT currency::text,
+                count(*) FILTER (WHERE kind='receipt') paid,
+                coalesce(sum(minor) FILTER (WHERE kind='receipt'),0)::text received,
+                coalesce(sum(minor) FILTER (WHERE kind='refund'),0)::numeric(38,0)::text refunded
+             FROM cashflow_events
+             WHERE recognized_at BETWEEN date_trunc('day',$1::timestamptz,'UTC') AND $1
+             GROUP BY currency ORDER BY currency",
+        )
+        .bind(at)
+        .fetch_all(&self.ordinary)
+        .await?)
     }
 
     pub async fn member_details(&self, user: UserId) -> Result<UserSummary> {
@@ -224,7 +230,7 @@ impl PgOverview {
     ) -> Result<Vec<ManagementCall>> {
         Ok(sqlx::query_as(
             "SELECT id,user_id,model,state,amount::text,dimension,units,created_at
-            FROM calls WHERE ($1::bigint IS NULL OR user_id=$1) AND ($2::bigint IS NULL OR id<$2)
+            FROM report_calls WHERE ($1::bigint IS NULL OR user_id=$1) AND ($2::bigint IS NULL OR id<$2)
             ORDER BY id DESC LIMIT 50",
         )
         .bind(user.map(UserId::get))

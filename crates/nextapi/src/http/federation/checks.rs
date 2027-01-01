@@ -65,12 +65,11 @@ pub async fn status(
     }))
 }
 
-crate::substate! {
-    Outbound {
-        config: crate::integrations::Configured,
-        egress: storage::PgAccountEgress,
-        routes: storage::ProxyRoutes,
-    }
+#[derive(Clone)]
+pub(crate) struct Outbound {
+    pub(crate) config: crate::integrations::Configured,
+    pub(crate) egress: storage::PgAccountEgress,
+    pub(crate) routes: storage::ProxyRoutes,
 }
 
 #[utoipa::path(post,path="/api/v2/admin/accounts/{id}/health",operation_id="checkAccount",
@@ -176,9 +175,11 @@ pub struct Binding {
 /// The same account, session, revision and egress fences as an OAuth callback.
 /// Validate the new material before replacing a functioning authorization.
 pub async fn bind_direct(
-    State(bindings): State<storage::PgAccountBindings>,
-    State(catalog): State<storage::PgCatalog>,
-    State(outbound): State<Outbound>,
+    State((bindings, catalog, outbound)): State<(
+        storage::PgAccountBindings,
+        storage::PgCatalog,
+        Outbound,
+    )>,
     Admin(_): Admin,
     Path(id): Path<i64>,
     headers: HeaderMap,

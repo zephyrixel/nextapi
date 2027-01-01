@@ -31,8 +31,10 @@ pub struct BatchReference {
 #[utoipa::path(post,path="/api/v2/images",operation_id="createImages",params(("Idempotency-Key"=String,Header)),request_body=BatchCreate,
  responses((status=202,body=BatchReference),(status="default",body=ErrorEnvelope)))]
 pub async fn create(
-    State(submission): State<super::BatchSubmission>,
-    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
+    State((submission, waiting)): State<(
+        super::BatchSubmission,
+        std::sync::Arc<storage::RedisWaitRoom>,
+    )>,
     User(actor): User,
     Extension(ip): Extension<IpAddr>,
     headers: HeaderMap,
@@ -118,8 +120,7 @@ pub async fn change(
 #[utoipa::path(get,path="/api/v2/images/{grant}/{id}/{kind}",operation_id="downloadImages",params(("grant"=String,Path),("id"=String,Path),("kind"=String,Path)),
  responses((status=200,content_type="application/octet-stream",body=Vec<u8>),(status="default",body=ErrorEnvelope)))]
 pub async fn download(
-    State(downloads): State<crate::composition::Downloads>,
-    State(jobs): State<storage::PgMediaJobs>,
+    State((downloads, jobs)): State<(crate::composition::Downloads, storage::PgMediaJobs)>,
     User(actor): User,
     Extension(ip): Extension<IpAddr>,
     Path((grant, id, kind)): Path<(i64, i64, String)>,

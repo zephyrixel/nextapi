@@ -19,8 +19,7 @@ pub struct Interaction {
 }
 
 pub async fn interact(
-    State(engine): State<crate::invoke::Driver>,
-    State(gate): State<InvocationAccess>,
+    State((engine, gate)): State<(crate::invoke::Driver, InvocationAccess)>,
     material: Credential,
     headers: HeaderMap,
     Json(i): Json<Interaction>,
@@ -67,8 +66,7 @@ fn seconds(ttl: &str) -> Result<u32> {
 }
 
 pub async fn create(
-    State(engine): State<crate::invoke::Driver>,
-    State(gate): State<InvocationAccess>,
+    State((engine, gate)): State<(crate::invoke::Driver, InvocationAccess)>,
     material: Credential,
     headers: HeaderMap,
     Json(i): Json<Create>,
@@ -110,8 +108,7 @@ pub struct Page {
 }
 
 pub async fn list(
-    State(gate): State<InvocationAccess>,
-    State(provider_objects): State<storage::PgProviderObjects>,
+    State((gate, provider_objects)): State<(InvocationAccess, storage::PgProviderObjects)>,
     material: Credential,
     Query(page): Query<Page>,
 ) -> Result<Json<Value>> {
@@ -135,8 +132,7 @@ pub async fn list(
 }
 
 pub async fn read(
-    State(engine): State<crate::invoke::Driver>,
-    State(gate): State<InvocationAccess>,
+    State((engine, gate)): State<(crate::invoke::Driver, InvocationAccess)>,
     material: Credential,
     Path(name): Path<String>,
     method: axum::http::Method,
@@ -164,8 +160,7 @@ pub struct Mask {
     update_mask: Option<String>,
 }
 pub async fn update(
-    State(engine): State<crate::invoke::Driver>,
-    State(gate): State<InvocationAccess>,
+    State((engine, gate)): State<(crate::invoke::Driver, InvocationAccess)>,
     material: Credential,
     Path(name): Path<String>,
     headers: HeaderMap,

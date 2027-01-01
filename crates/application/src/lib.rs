@@ -6,3 +6,5 @@ pub mod overview;
 
 pub mod notifications;
 pub mod site;
+
+pub mod mcp;

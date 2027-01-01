@@ -1,5 +1,4 @@
 use super::dto::*;
-pub(crate) use crate::Services;
 use access::Actor;
 pub(crate) use axum::{
     Json,
@@ -83,17 +82,25 @@ pub fn session_digest(headers: &HeaderMap) -> Result<Vec<u8>> {
 pub struct User(pub Actor);
 pub struct Admin(pub Actor);
 
-impl FromRequestParts<Services> for User {
+impl<S: Send + Sync> FromRequestParts<S> for User {
     type Rejection = ErrorCode;
-    async fn from_request_parts(parts: &mut Parts, app: &Services) -> Result<Self> {
-        let session = <api::http::session::Session as axum::extract::FromRef<_>>::from_ref(app);
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self> {
+        let session = parts
+            .extensions
+            .get::<api::http::session::Session>()
+            .ok_or(ErrorCode::Unavailable)?
+            .clone();
         Ok(Self(session.user(parts).await?))
     }
 }
-impl FromRequestParts<Services> for Admin {
+impl<S: Send + Sync> FromRequestParts<S> for Admin {
     type Rejection = ErrorCode;
-    async fn from_request_parts(parts: &mut Parts, app: &Services) -> Result<Self> {
-        let session = <api::http::session::Session as axum::extract::FromRef<_>>::from_ref(app);
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self> {
+        let session = parts
+            .extensions
+            .get::<api::http::session::Session>()
+            .ok_or(ErrorCode::Unavailable)?
+            .clone();
         Ok(Self(session.admin(parts).await?))
     }
 }

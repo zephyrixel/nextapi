@@ -1,11 +1,10 @@
 use super::*;
 use storage::pg::voices::Voice;
 
-crate::substate! {
-    VoiceService {
-        outbound: MediaClient,
-        voices: storage::PgVoices,
-    }
+#[derive(Clone)]
+pub(in crate::http) struct VoiceService {
+    pub(in crate::http) outbound: MediaClient,
+    pub(in crate::http) voices: storage::PgVoices,
 }
 async fn load(voices: &storage::PgVoices, i: &Invocation, key: i64) -> Result<Voice> {
     voices
@@ -23,16 +22,14 @@ pub(super) async fn ready(voices: &storage::PgVoices, i: &Invocation, key: i64) 
 }
 
 pub(super) async fn list(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(voices): State<storage::PgVoices>,
+    State((gate, voices)): State<(super::super::inference::InvocationAccess, storage::PgVoices)>,
     auth: Credential,
 ) -> Result<Json<Vec<Voice>>> {
     let i = auth.authenticate(&gate, "voices", 60).await?;
     Ok(Json(voices.voices(&i, None).await?))
 }
 pub(super) async fn detail(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(voices): State<storage::PgVoices>,
+    State((gate, voices)): State<(super::super::inference::InvocationAccess, storage::PgVoices)>,
     auth: Credential,
     Path(key): Path<i64>,
 ) -> Result<Json<Voice>> {
@@ -44,9 +41,11 @@ async fn connect(voices: &VoiceService, i: &Invocation, key: i64, model: &str) -
     client(&voices.outbound, &mut access, model, "voices", None).await
 }
 pub(super) async fn preview(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(voices): State<VoiceService>,
-    State(downloads): State<crate::composition::Downloads>,
+    State((gate, voices, downloads)): State<(
+        super::super::inference::InvocationAccess,
+        VoiceService,
+        crate::composition::Downloads,
+    )>,
     auth: Credential,
     Path(key): Path<i64>,
 ) -> Result<Response> {
@@ -104,9 +103,11 @@ async fn finish(
 }
 
 pub(super) async fn create(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(voices): State<VoiceService>,
-    State(downloads): State<crate::composition::Downloads>,
+    State((gate, voices, downloads)): State<(
+        super::super::inference::InvocationAccess,
+        VoiceService,
+        crate::composition::Downloads,
+    )>,
     headers: HeaderMap,
     auth: Credential,
     form: Multipart,
@@ -164,8 +165,7 @@ pub(super) struct Rename {
     name: String,
 }
 pub(super) async fn edit(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(voices): State<VoiceService>,
+    State((gate, voices)): State<(super::super::inference::InvocationAccess, VoiceService)>,
     headers: HeaderMap,
     auth: Credential,
     Path(key): Path<i64>,
@@ -177,8 +177,7 @@ pub(super) async fn edit(
     Ok(Json(load(&voices.voices, &i, key).await?))
 }
 pub(super) async fn delete(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(voices): State<VoiceService>,
+    State((gate, voices)): State<(super::super::inference::InvocationAccess, VoiceService)>,
     headers: HeaderMap,
     auth: Credential,
     Path(key): Path<i64>,

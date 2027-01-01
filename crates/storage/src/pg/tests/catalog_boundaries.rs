@@ -4,13 +4,14 @@ use super::*;
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn route_publication_is_versioned_and_preserves_selection() -> TestResult {
     let s = media_storage("publication", "gemini").await?;
-    let admin = s.identity.login("admin").await?;
+    let admin = s.identity().login("admin").await?;
     let group = 10.try_into()?;
-    let version = s.routing.dispatch_policy(group).await?.revision;
+    let version = s.routing().dispatch_policy(group).await?.revision;
     let actor = s
-        .identity
+        .identity()
         .issue(admin.id, admin.revision, b"publication", None, None)
         .await?;
+    let routing_admin = s.routing_admin();
     let publish = |key: &str, order| {
         let policy = pool::routes::Publication {
             mixed: false,
@@ -21,7 +22,7 @@ async fn route_publication_is_versioned_and_preserves_selection() -> TestResult 
         .check(|_| true, |_| true, |_, _| true)
         .ok()
         .expect("empty rule list is valid");
-        s.routing_admin.publish_routes(
+        routing_admin.publish_routes(
             &actor,
             application::write::WriteMeta::console(key.into(), b"policy".to_vec()),
             10,
@@ -32,11 +33,11 @@ async fn route_publication_is_versioned_and_preserves_selection() -> TestResult 
     let published = publish("publish", 3).await?;
     assert_eq!(publish("publish", 3).await?, published);
     assert!(matches!(publish("conflict", 4).await, Err(Error::Stale)));
-    let policy = s.routing.group_policy(group).await?;
+    let policy = s.routing().group_policy(group).await?;
     assert_eq!(policy["sort_order"], 3);
     assert_eq!(policy["revision"], (version + 1).to_string());
     let catalog = s
-        .catalog
+        .catalog()
         .catalog_for(group, "media", None, MeterSpec::IMAGES)
         .await?;
     assert!(catalog.display_upstream);
@@ -48,7 +49,7 @@ async fn route_publication_is_versioned_and_preserves_selection() -> TestResult 
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn account_batch_rechecks_scope_before_applying() -> TestResult {
     let s = media_storage("batch_scope", "gemini").await?;
-    let db = &s.accounts.ordinary;
+    let db = &s.accounts().ordinary;
     sqlx::raw_sql(
         "INSERT INTO groups(id,name) VALUES(20,'other');
         INSERT INTO channels VALUES(20,'gemini');
@@ -59,9 +60,9 @@ async fn account_batch_rechecks_scope_before_applying() -> TestResult {
     )
     .execute(db)
     .await?;
-    let member = s.identity.login("member").await?;
+    let member = s.identity().login("member").await?;
     let actor = s
-        .identity
+        .identity()
         .issue(member.id, member.revision, b"batch", None, None)
         .await?;
     let edit = || control::Scheduling {
@@ -72,25 +73,25 @@ async fn account_batch_rechecks_scope_before_applying() -> TestResult {
         .into_iter()
         .collect();
     let preview = s
-        .account_batches
+        .account_batches()
         .preview_schedule(&actor, &accounts, edit())
         .await?;
     sqlx::query("INSERT INTO account_groups VALUES (16,20)")
         .execute(db)
         .await?;
     let visible = s
-        .candidates
+        .candidates()
         .scoped_candidates(&actor, 10.try_into()?, "media".into())
         .await?;
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].account_id, 13);
     let cmd = operation("batch", 2).by(&actor, "batch", None);
     assert!(matches!(
-        s.account_batches.schedule(cmd, preview.id, edit()).await,
+        s.account_batches().schedule(cmd, preview.id, edit()).await,
         Err(Error::Stale)
     ));
     assert!(
-        s.catalog
+        s.catalog()
             .accounts(None)
             .await?
             .iter()
@@ -103,15 +104,18 @@ async fn account_batch_rechecks_scope_before_applying() -> TestResult {
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn disconnected_account_rejects_in_flight_probe() -> TestResult {
     let s = media_storage("probe_scope", "gemini").await?;
-    let admin = s.identity.login("admin").await?;
+    let admin = s.identity().login("admin").await?;
     let account = 13.try_into()?;
-    assert_eq!(s.account_egress.egress(account).await?.groups, [10]);
-    let lease = s.account_checks.claim_authorization(account, false).await?;
+    assert_eq!(s.account_egress().egress(account).await?.groups, [10]);
+    let lease = s
+        .account_checks()
+        .claim_authorization(account, false)
+        .await?;
     assert!(matches!(
-        s.account_checks.claim_authorization(account, false).await,
+        s.account_checks().claim_authorization(account, false).await,
         Err(Error::Conflict)
     ));
-    s.account_bindings
+    s.account_bindings()
         .revoke_authorization(admin.id.try_into()?, admin.revision, account)
         .await?;
     let sample = monitor::Sample {
@@ -126,13 +130,13 @@ async fn disconnected_account_rejects_in_flight_probe() -> TestResult {
         quota: None,
     };
     assert!(matches!(
-        s.account_checks.complete_check(&lease, sample).await,
+        s.account_checks().complete_check(&lease, sample).await,
         Err(Error::Stale)
     ));
     assert!(matches!(
-        s.account_reports.authorization_status(account).await,
+        s.account_reports().authorization_status(account).await,
         Err(Error::Missing)
     ));
-    assert!(s.account_reports.monitor(account).await?.1.is_empty());
+    assert!(s.account_reports().monitor(account).await?.1.is_empty());
     Ok(())
 }

@@ -1,18 +1,39 @@
 use crate::http::{common::*, dto::ErrorCode};
 use axum::{
     Router,
-    routing::{get, put},
+    routing::{delete, get, post, put},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use serde_json::Value;
 
-pub fn routes() -> Router<Services> {
+pub fn routes(
+    db: &storage::PgPools,
+    outbox: super::accounts::Outbox,
+    waiting: std::sync::Arc<storage::RedisWaitRoom>,
+    integrations: crate::integrations::Configured,
+) -> Router {
     Router::new()
-        .route("/me/organizations", get(organizations))
-        .route("/me/notifications", get(list).post(verify))
-        .route("/me/notifications/{id}", put(change).delete(remove))
-        .route("/notifications/unsubscribe", get(confirm).post(unsubscribe))
+        .route(
+            "/me/organizations",
+            get(organizations).with_state(db.presence()),
+        )
+        .route(
+            "/me/notifications",
+            get(list)
+                .with_state(db.presence())
+                .merge(post(verify).with_state((outbox.clone(), db.presence(), waiting.clone()))),
+        )
+        .route(
+            "/me/notifications/{id}",
+            put(change)
+                .with_state(db.presence())
+                .merge(delete(remove).with_state(db.presence())),
+        )
+        .route(
+            "/notifications/unsubscribe",
+            get(confirm).merge(post(unsubscribe).with_state((integrations.clone(), db.presence()))),
+        )
 }
 async fn organizations(
     State(presence): State<storage::PgPresence>,
@@ -41,9 +62,11 @@ struct Verification {
     code: Option<String>,
 }
 async fn verify(
-    State(outbox): State<super::accounts::Outbox>,
-    State(presence): State<storage::PgPresence>,
-    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
+    State((outbox, presence, waiting)): State<(
+        super::accounts::Outbox,
+        storage::PgPresence,
+        std::sync::Arc<storage::RedisWaitRoom>,
+    )>,
     User(actor): User,
     h: HeaderMap,
     Json(b): Json<Verification>,
@@ -102,8 +125,7 @@ async fn confirm() -> axum::response::Html<&'static str> {
     )
 }
 async fn unsubscribe(
-    State(integrations): State<crate::integrations::Configured>,
-    State(presence): State<storage::PgPresence>,
+    State((integrations, presence)): State<(crate::integrations::Configured, storage::PgPresence)>,
     Query(link): Query<Link>,
 ) -> Result<&'static str> {
     let mut proof = URL_SAFE_NO_PAD

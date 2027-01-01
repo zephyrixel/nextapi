@@ -70,7 +70,10 @@ dependencies = [
  "access",
  "application",
  "axum",
+ "base64 0.22.1",
  "commerce",
+ "futures-util",
+ "hex",
  "inference",
  "pool",
  "rand 0.8.8",
@@ -79,7 +82,9 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tokio-stream",
+ "tokio-util",
  "tower",
+ "url",
  "utoipa",
  "wire",
 ]
@@ -91,6 +96,7 @@ dependencies = [
  "access",
  "core-types",
  "pool",
+ "serde_json",
 ]
 
 [[package]]

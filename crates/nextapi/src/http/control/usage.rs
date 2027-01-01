@@ -192,8 +192,7 @@ pub async fn list_reviews(
     )
 )]
 pub async fn resolve_review(
-    State(review): State<storage::PgReview>,
-    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
+    State((review, waiting)): State<(storage::PgReview, std::sync::Arc<storage::RedisWaitRoom>)>,
     User(actor): User,
     Path(id): Path<i64>,
     headers: HeaderMap,

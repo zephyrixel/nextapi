@@ -7,8 +7,10 @@ use super::{common::*, dto::ErrorCode};
 
 #[cfg(feature = "fixtures")]
 pub async fn receive(
-    State(simulator): State<Option<std::sync::Arc<payments::simulated::Simulated>>>,
-    State(payments): State<storage::PgPayments>,
+    State((simulator, payments)): State<(
+        Option<std::sync::Arc<payments::simulated::Simulated>>,
+        storage::PgPayments,
+    )>,
     Json(notice): Json<super::dto::SimulatedNotice>,
 ) -> Result<StatusCode> {
     let Some(rail) = simulator else {
@@ -46,10 +48,12 @@ use super::{dto::ErrorEnvelope, federation::AuthorizationLink};
 #[utoipa::path(post,path="/api/v2/orders/{id}/wechat",operation_id="authorizePayment",
     params(("id"=String,Path)),responses((status=200,body=AuthorizationLink),(status="default",body=ErrorEnvelope)))]
 pub async fn wechat_start(
-    State(integrations): State<crate::integrations::Configured>,
-    State(orders): State<storage::PgOrders>,
-    State(site_origin): State<String>,
-    State(payments): State<storage::PgPayments>,
+    State((integrations, orders, site_origin, payments)): State<(
+        crate::integrations::Configured,
+        storage::PgOrders,
+        String,
+        storage::PgPayments,
+    )>,
     User(actor): User,
     Path(id): Path<i64>,
     headers: HeaderMap,
@@ -86,10 +90,12 @@ pub async fn wechat_start(
 }
 
 pub async fn wechat_callback(
-    State(integrations): State<crate::integrations::Configured>,
-    State(identity): State<storage::PgIdentity>,
-    State(orders): State<storage::PgOrders>,
-    State(payments): State<storage::PgPayments>,
+    State((integrations, identity, orders, payments)): State<(
+        crate::integrations::Configured,
+        storage::PgIdentity,
+        storage::PgOrders,
+        storage::PgPayments,
+    )>,
     headers: HeaderMap,
     Query(query): Query<super::federation::Callback>,
 ) -> Result<Response> {

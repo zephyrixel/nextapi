@@ -3,12 +3,11 @@ use crate::routing;
 use axum::extract::OriginalUri;
 use serde_json::{Value, json};
 
-crate::substate! {
-    Discovery {
-        access: InvocationAccess,
-        catalog: storage::PgCatalog,
-        model_routes: crate::routing::ModelRoutes,
-    }
+#[derive(Clone)]
+pub(crate) struct Discovery {
+    pub(crate) access: InvocationAccess,
+    pub(crate) catalog: storage::PgCatalog,
+    pub(crate) model_routes: crate::routing::ModelRoutes,
 }
 pub async fn list(
     State(models): State<Discovery>,
@@ -146,8 +145,7 @@ async fn discovery(
 
 /// An explicit local estimate never falls back silently from an upstream failure.
 pub async fn count(
-    State(engine): State<crate::invoke::Driver>,
-    State(gate): State<InvocationAccess>,
+    State((engine, gate)): State<(crate::invoke::Driver, InvocationAccess)>,
     material: Credential,
     headers: HeaderMap,
     Json(request): Json<wire::chat::CountRequest>,
@@ -173,8 +171,7 @@ pub async fn count(
 }
 
 pub async fn response_tokens(
-    State(engine): State<crate::invoke::Driver>,
-    State(gate): State<InvocationAccess>,
+    State((engine, gate)): State<(crate::invoke::Driver, InvocationAccess)>,
     material: Credential,
     Json(request): Json<ResponsesRequest>,
 ) -> Result<Json<Value>> {
@@ -193,8 +190,7 @@ pub async fn response_tokens(
 }
 
 pub async fn embed(
-    State(engine): State<crate::invoke::Driver>,
-    State(gate): State<InvocationAccess>,
+    State((engine, gate)): State<(crate::invoke::Driver, InvocationAccess)>,
     material: Credential,
     headers: HeaderMap,
     Json(request): Json<wire::native::Embeddings>,
@@ -203,8 +199,7 @@ pub async fn embed(
 }
 
 pub async fn generate(
-    State(engine): State<crate::invoke::Driver>,
-    State(gate): State<InvocationAccess>,
+    State((engine, gate)): State<(crate::invoke::Driver, InvocationAccess)>,
     material: Credential,
     headers: HeaderMap,
     Path(path): Path<String>,

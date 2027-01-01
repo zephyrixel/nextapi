@@ -5,10 +5,12 @@ use runtime::media::video::{ARK, resolution};
 use tokio::time::{Duration, sleep, timeout};
 
 pub(super) async fn upload(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(downloads): State<crate::composition::Downloads>,
-    State(integrations): State<crate::integrations::Configured>,
-    State(jobs): State<storage::PgMediaJobs>,
+    State((gate, downloads, integrations, jobs)): State<(
+        super::super::inference::InvocationAccess,
+        crate::composition::Downloads,
+        crate::integrations::Configured,
+        storage::PgMediaJobs,
+    )>,
     headers: HeaderMap,
     auth: Credential,
     mut form: Multipart,
@@ -68,8 +70,10 @@ pub(super) async fn upload(
 }
 
 pub(super) async fn delete_file(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(jobs): State<storage::PgMediaJobs>,
+    State((gate, jobs)): State<(
+        super::super::inference::InvocationAccess,
+        storage::PgMediaJobs,
+    )>,
     auth: Credential,
     Path(key): Path<i64>,
 ) -> Result<Json<Value>> {
@@ -94,10 +98,12 @@ async fn staged(
 }
 
 pub(super) async fn file(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(integrations): State<crate::integrations::Configured>,
-    State(jobs): State<storage::PgMediaJobs>,
-    State(downloads): State<crate::composition::Downloads>,
+    State((gate, integrations, jobs, downloads)): State<(
+        super::super::inference::InvocationAccess,
+        crate::integrations::Configured,
+        storage::PgMediaJobs,
+        crate::composition::Downloads,
+    )>,
     auth: Credential,
     Path(key): Path<i64>,
 ) -> Result<Response> {
@@ -178,8 +184,7 @@ impl Video {
 }
 
 pub(super) async fn create(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(streaming): State<MediaStream>,
+    State((gate, streaming)): State<(super::super::inference::InvocationAccess, MediaStream)>,
     headers: HeaderMap,
     OriginalUri(uri): OriginalUri,
     auth: Credential,
@@ -414,8 +419,10 @@ fn operation(path: &str) -> &'static str {
 }
 
 pub(super) async fn status(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(jobs): State<storage::PgMediaJobs>,
+    State((gate, jobs)): State<(
+        super::super::inference::InvocationAccess,
+        storage::PgMediaJobs,
+    )>,
     auth: Credential,
     OriginalUri(uri): OriginalUri,
     Path(key): Path<i64>,
@@ -428,10 +435,12 @@ pub(super) async fn status(
     Ok(Json(metadata(key, a)))
 }
 pub(super) async fn content(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(jobs): State<storage::PgMediaJobs>,
-    State(integrations): State<crate::integrations::Configured>,
-    State(downloads): State<crate::composition::Downloads>,
+    State((gate, jobs, integrations, downloads)): State<(
+        super::super::inference::InvocationAccess,
+        storage::PgMediaJobs,
+        crate::integrations::Configured,
+        crate::composition::Downloads,
+    )>,
     auth: Credential,
     OriginalUri(uri): OriginalUri,
     Path(key): Path<i64>,
@@ -448,9 +457,11 @@ pub(super) async fn content(
     .await
 }
 pub(super) async fn cancel(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(outbound): State<MediaClient>,
-    State(jobs): State<storage::PgMediaJobs>,
+    State((gate, outbound, jobs)): State<(
+        super::super::inference::InvocationAccess,
+        MediaClient,
+        storage::PgMediaJobs,
+    )>,
     auth: Credential,
     Path(key): Path<i64>,
 ) -> Result<StatusCode> {

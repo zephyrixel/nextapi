@@ -14,20 +14,18 @@ use tokio::time::{Duration, timeout};
 use wire::chat::{Format, MessagesRequest, ResponsesRequest};
 use wire::native::Input;
 
-crate::substate! {
-    LiveCalls {
-        engine: crate::invoke::Driver,
-        gate: InvocationAccess,
-        tasks: tokio_util::task::TaskTracker,
-        shutdown: tokio_util::sync::CancellationToken,
-    }
+#[derive(Clone)]
+pub(crate) struct LiveCalls {
+    pub(crate) engine: crate::invoke::Driver,
+    pub(crate) gate: InvocationAccess,
+    pub(crate) tasks: tokio_util::task::TaskTracker,
+    pub(crate) shutdown: tokio_util::sync::CancellationToken,
 }
 
-crate::substate! {
-    InvocationAccess {
-        admission: storage::PgAdmission,
-        waiting: std::sync::Arc<storage::RedisWaitRoom>,
-    }
+#[derive(Clone)]
+pub(crate) struct InvocationAccess {
+    pub(crate) admission: storage::PgAdmission,
+    pub(crate) waiting: std::sync::Arc<storage::RedisWaitRoom>,
 }
 /// Carries the verified transport source across upgrades. A socket stores
 /// neither a grant id nor a decision that could outlive a policy change.
@@ -40,12 +38,9 @@ pub(super) struct Credential {
     affinity: Option<Vec<u8>>,
 }
 
-impl axum::extract::FromRequestParts<Services> for Credential {
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Credential {
     type Rejection = ErrorCode;
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        _: &Services,
-    ) -> Result<Self> {
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, _: &S) -> Result<Self> {
         let source = parts
             .extensions
             .get::<std::net::IpAddr>()
@@ -124,8 +119,7 @@ impl Credential {
 }
 
 pub async fn system_one(
-    State(engine): State<crate::invoke::Driver>,
-    State(gate): State<InvocationAccess>,
+    State((engine, gate)): State<(crate::invoke::Driver, InvocationAccess)>,
     material: Credential,
     headers: HeaderMap,
     Json(request): Json<wire::native::system_one::Request>,
@@ -135,8 +129,7 @@ pub async fn system_one(
 }
 
 pub async fn infer(
-    State(engine): State<crate::invoke::Driver>,
-    State(gate): State<InvocationAccess>,
+    State((engine, gate)): State<(crate::invoke::Driver, InvocationAccess)>,
     headers: HeaderMap,
     material: Credential,
     Json(input): Json<Chat>,
@@ -161,9 +154,11 @@ pub enum ResponseInput {
 }
 
 pub async fn responses(
-    State(engine): State<crate::invoke::Driver>,
-    State(streaming): State<super::av::MediaStream>,
-    State(generation): State<super::images::api::GenerationRequest>,
+    State((engine, streaming, generation)): State<(
+        crate::invoke::Driver,
+        super::av::MediaStream,
+        super::images::api::GenerationRequest,
+    )>,
     headers: HeaderMap,
     material: Credential,
     Json(input): Json<ResponseInput>,
@@ -201,8 +196,7 @@ pub async fn responses(
 }
 
 pub async fn messages(
-    State(engine): State<crate::invoke::Driver>,
-    State(gate): State<InvocationAccess>,
+    State((engine, gate)): State<(crate::invoke::Driver, InvocationAccess)>,
     headers: HeaderMap,
     material: Credential,
     Json(input): Json<MessagesRequest>,
@@ -297,8 +291,7 @@ pub(super) fn grant_digest(headers: &HeaderMap) -> Result<Vec<u8>> {
 }
 
 pub async fn usage(
-    State(usage): State<storage::PgUsage>,
-    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
+    State((usage, waiting)): State<(storage::PgUsage, std::sync::Arc<storage::RedisWaitRoom>)>,
     material: Credential,
     axum::extract::RawQuery(query): axum::extract::RawQuery,
 ) -> Result<Json<serde_json::Value>> {

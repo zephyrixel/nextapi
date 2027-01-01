@@ -1,21 +1,54 @@
 use crate::http::{common::*, dto::ErrorCode};
 use axum::{
     Router,
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use storage::pg::presence::{Ceremony, Device};
 use webauthn_rs::prelude::*;
 
-pub fn routes() -> Router<Services> {
+pub fn routes(
+    db: &storage::PgPools,
+    origin: String,
+    verification: super::factors::Verification,
+    issuer: super::identity::Issuer,
+    integrations: crate::integrations::Configured,
+    waiting: std::sync::Arc<storage::RedisWaitRoom>,
+) -> Router {
     Router::new()
-        .route("/me/passkeys", get(list))
-        .route("/me/passkeys/register", post(register))
-        .route("/me/passkeys/finish", post(enroll))
-        .route("/me/passkeys/{id}", put(rename).delete(remove))
-        .route("/passkeys/login", post(login))
-        .route("/passkeys/finish", post(authenticate))
+        .route(
+            "/me/passkeys",
+            get(list).with_state((origin.clone(), db.presence())),
+        )
+        .route(
+            "/me/passkeys/register",
+            post(register).with_state((verification.clone(), origin.clone(), db.presence())),
+        )
+        .route(
+            "/me/passkeys/finish",
+            post(enroll).with_state((origin.clone(), db.presence())),
+        )
+        .route(
+            "/me/passkeys/{id}",
+            put(rename)
+                .with_state(db.presence())
+                .merge(delete(remove).with_state((verification.clone(), db.presence()))),
+        )
+        .route(
+            "/passkeys/login",
+            post(login).with_state((
+                origin.clone(),
+                db.presence(),
+                db.identity(),
+                integrations.clone(),
+                waiting.clone(),
+            )),
+        )
+        .route(
+            "/passkeys/finish",
+            post(authenticate).with_state((db.presence(), db.factors(), issuer.clone())),
+        )
 }
 fn site(site_origin: &str) -> Result<(Webauthn, String)> {
     let origin = url::Url::parse(site_origin).map_err(|_| ErrorCode::Unavailable)?;
@@ -29,8 +62,7 @@ fn site(site_origin: &str) -> Result<(Webauthn, String)> {
     Ok((auth, rp.into()))
 }
 async fn list(
-    State(site_origin): State<String>,
-    State(presence): State<storage::PgPresence>,
+    State((site_origin, presence)): State<(String, storage::PgPresence)>,
     User(actor): User,
 ) -> Result<Json<Vec<Value>>> {
     let (_, rp) = site(&site_origin)?;
@@ -54,9 +86,11 @@ async fn devices(
         .collect()
 }
 async fn register(
-    State(verification): State<super::factors::Verification>,
-    State(site_origin): State<String>,
-    State(presence): State<storage::PgPresence>,
+    State((verification, site_origin, presence)): State<(
+        super::factors::Verification,
+        String,
+        storage::PgPresence,
+    )>,
     User(actor): User,
     h: HeaderMap,
 ) -> Result<Json<Value>> {
@@ -102,8 +136,7 @@ struct Enrollment {
     credential: RegisterPublicKeyCredential,
 }
 async fn enroll(
-    State(site_origin): State<String>,
-    State(presence): State<storage::PgPresence>,
+    State((site_origin, presence)): State<(String, storage::PgPresence)>,
     User(actor): User,
     h: HeaderMap,
     Json(b): Json<Enrollment>,
@@ -138,11 +171,13 @@ struct Login {
     terms_revision: Option<String>,
 }
 async fn login(
-    State(site_origin): State<String>,
-    State(presence): State<storage::PgPresence>,
-    State(identity): State<storage::PgIdentity>,
-    State(integrations): State<crate::integrations::Configured>,
-    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
+    State((site_origin, presence, identity, integrations, waiting)): State<(
+        String,
+        storage::PgPresence,
+        storage::PgIdentity,
+        crate::integrations::Configured,
+        std::sync::Arc<storage::RedisWaitRoom>,
+    )>,
     Json(b): Json<Login>,
 ) -> Result<Json<Value>> {
     if let Some(cfg) = integrations.as_ref() {
@@ -185,9 +220,11 @@ struct Assertion {
     credential: PublicKeyCredential,
 }
 async fn authenticate(
-    State(presence): State<storage::PgPresence>,
-    State(factors): State<storage::PgFactors>,
-    State(issuer): State<super::identity::Issuer>,
+    State((presence, factors, issuer)): State<(
+        storage::PgPresence,
+        storage::PgFactors,
+        super::identity::Issuer,
+    )>,
     Json(b): Json<Assertion>,
 ) -> Result<Response> {
     let c = presence
@@ -241,8 +278,7 @@ async fn rename(
     Ok(StatusCode::NO_CONTENT)
 }
 async fn remove(
-    State(verification): State<super::factors::Verification>,
-    State(presence): State<storage::PgPresence>,
+    State((verification, presence)): State<(super::factors::Verification, storage::PgPresence)>,
     User(actor): User,
     h: HeaderMap,
     Path(id): Path<i64>,

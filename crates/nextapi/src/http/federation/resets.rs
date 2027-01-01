@@ -10,13 +10,12 @@ use serde::{Deserialize, Serialize};
 use storage::pg::resets::ResetAuthorization;
 use utoipa::ToSchema;
 
-crate::substate! {
-    Offers {
-        account_egress: storage::PgAccountEgress,
-        integrations: crate::integrations::Configured,
-        proxy_routes: storage::ProxyRoutes,
-        resets: storage::PgResets,
-    }
+#[derive(Clone)]
+pub(crate) struct Offers {
+    pub(crate) account_egress: storage::PgAccountEgress,
+    pub(crate) integrations: crate::integrations::Configured,
+    pub(crate) proxy_routes: storage::ProxyRoutes,
+    pub(crate) resets: storage::PgResets,
 }
 #[derive(Serialize, ToSchema)]
 pub struct ResetOffer {
@@ -100,8 +99,7 @@ pub async fn get(
 params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=ResetConfirmation,
 responses((status=200,body=ResetResult),(status="default",body=ErrorEnvelope)))]
 pub async fn redeem(
-    State(offers): State<Offers>,
-    State(operation_results): State<storage::PgOperationResults>,
+    State((offers, operation_results)): State<(Offers, storage::PgOperationResults)>,
     Admin(actor): Admin,
     Path(account): Path<i64>,
     headers: HeaderMap,

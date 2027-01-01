@@ -11,10 +11,12 @@ pub(in crate::http) struct Speech {
     pub(in crate::http) language: Option<String>,
 }
 pub(super) async fn tts(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(engine): State<crate::invoke::Driver>,
-    State(voices): State<storage::PgVoices>,
-    State(MediaStream { launch, downloads }): State<MediaStream>,
+    State((gate, engine, voices, MediaStream { launch, downloads })): State<(
+        super::super::inference::InvocationAccess,
+        crate::invoke::Driver,
+        storage::PgVoices,
+        MediaStream,
+    )>,
     headers: HeaderMap,
     auth: Credential,
     Json(body): Json<Speech>,
@@ -197,9 +199,11 @@ impl Sample {
     }
 }
 pub(super) async fn stt(
-    State(gate): State<super::super::inference::InvocationAccess>,
-    State(engine): State<crate::invoke::Driver>,
-    State(MediaStream { launch, downloads }): State<MediaStream>,
+    State((gate, engine, MediaStream { launch, downloads })): State<(
+        super::super::inference::InvocationAccess,
+        crate::invoke::Driver,
+        MediaStream,
+    )>,
     headers: HeaderMap,
     auth: Credential,
     form: Multipart,

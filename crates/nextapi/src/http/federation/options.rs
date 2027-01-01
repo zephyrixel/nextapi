@@ -44,8 +44,7 @@ pub struct PaymentOption {
 #[utoipa::path(get,path="/api/v2/public/integrations",operation_id="integrationOptions",
     responses((status=200,body=IntegrationOptions),(status="default",body=ErrorEnvelope)))]
 pub async fn list(
-    State(integrations): State<crate::integrations::Configured>,
-    State(payments): State<storage::PgPayments>,
+    State((integrations, payments)): State<(crate::integrations::Configured, storage::PgPayments)>,
 ) -> Result<Json<IntegrationOptions>> {
     let mut providers = Vec::new();
     let mut methods = Vec::new();

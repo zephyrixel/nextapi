@@ -7,20 +7,18 @@ use storage::pg::factors::Factor;
 use totp_rs::{Algorithm, Secret, TOTP};
 use utoipa::ToSchema;
 
-crate::substate! {
-    Verification {
-        factors: storage::PgFactors,
-        integrations: crate::integrations::Configured,
-        waiting: std::sync::Arc<storage::RedisWaitRoom>,
-    }
+#[derive(Clone)]
+pub(crate) struct Verification {
+    pub(crate) factors: storage::PgFactors,
+    pub(crate) integrations: crate::integrations::Configured,
+    pub(crate) waiting: std::sync::Arc<storage::RedisWaitRoom>,
 }
 
-crate::substate! {
-    Confirmation {
-        identity: storage::PgIdentity,
-        login_budget: crate::composition::LoginBudget,
-        waiting: std::sync::Arc<storage::RedisWaitRoom>,
-    }
+#[derive(Clone)]
+pub(crate) struct Confirmation {
+    pub(crate) identity: storage::PgIdentity,
+    pub(crate) login_budget: crate::composition::LoginBudget,
+    pub(crate) waiting: std::sync::Arc<storage::RedisWaitRoom>,
 }
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, tag = "action", rename_all = "snake_case")]
@@ -51,8 +49,7 @@ pub async fn status(
 #[utoipa::path(post,path="/api/v2/me/authenticator",operation_id="configureAuthenticator",request_body=FactorAction,
  responses((status=200,body=Enrollment),(status="default",body=ErrorEnvelope)))]
 pub async fn configure(
-    State(confirmation): State<Confirmation>,
-    State(verification): State<Verification>,
+    State((confirmation, verification)): State<(Confirmation, Verification)>,
     User(actor): User,
     Json(action): Json<FactorAction>,
 ) -> Result<Response> {

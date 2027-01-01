@@ -61,8 +61,7 @@ pub async fn get(
 #[utoipa::path(put,path="/api/v2/admin/groups/{id}/dispatch",operation_id="setDispatch",params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=DispatchView,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn set(
-    State(routing): State<storage::PgRoutingAdmin>,
-    State(model_routes): State<crate::routing::ModelRoutes>,
+    State((routing, model_routes)): State<(storage::PgRoutingAdmin, crate::routing::ModelRoutes)>,
     Admin(actor): Admin,
     Path(group): Path<i64>,
     headers: HeaderMap,

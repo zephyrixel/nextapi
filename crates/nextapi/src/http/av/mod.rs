@@ -4,7 +4,7 @@ use axum::{
     Router,
     extract::{DefaultBodyLimit, Multipart, OriginalUri},
     http::Method,
-    routing::{get, post},
+    routing::{delete, get, patch, post},
 };
 use gateway::meter::{CallOperation, spec};
 use gateway::{
@@ -27,28 +27,25 @@ mod realtime;
 pub(crate) mod video;
 mod voice;
 
-crate::substate! {
-    MediaClient {
-        integrations: crate::integrations::Configured,
-        proxy_routes: storage::ProxyRoutes,
-    }
+#[derive(Clone)]
+pub(crate) struct MediaClient {
+    pub(crate) integrations: crate::integrations::Configured,
+    pub(crate) proxy_routes: storage::ProxyRoutes,
 }
 
-crate::substate! {
-    MediaLaunch {
-        outbound: MediaClient,
-        catalog: storage::PgCatalog,
-        admission_budget: crate::composition::AdmissionBudget,
-        media_jobs: storage::PgMediaJobs,
-        screening: crate::moderation::Inspection,
-    }
+#[derive(Clone)]
+pub(crate) struct MediaLaunch {
+    pub(crate) outbound: MediaClient,
+    pub(crate) catalog: storage::PgCatalog,
+    pub(crate) admission_budget: crate::composition::AdmissionBudget,
+    pub(crate) media_jobs: storage::PgMediaJobs,
+    pub(crate) screening: crate::moderation::Inspection,
 }
 
-crate::substate! {
-    MediaStream {
-        launch: MediaLaunch,
-        downloads: crate::composition::Downloads,
-    }
+#[derive(Clone)]
+pub(crate) struct MediaStream {
+    pub(crate) launch: MediaLaunch,
+    pub(crate) downloads: crate::composition::Downloads,
 }
 const SEEDANCE: &str = "/contents/generations/tasks";
 pub(super) fn is_media_path(path: &str) -> bool {
@@ -70,55 +67,153 @@ pub(super) fn is_media_path(path: &str) -> bool {
     })
 }
 
-pub(super) fn routes() -> Router<Services> {
+pub(super) fn routes(
+    db: &storage::PgPools,
+    invocation_access: super::inference::InvocationAccess,
+    media_stream: MediaStream,
+    live_calls: super::inference::LiveCalls,
+) -> Router {
+    let media_launch = media_stream.launch.clone();
+    let media_client = media_launch.outbound.clone();
+    let integrations = media_client.integrations.clone();
+    let inference = live_calls.engine.clone();
+    let downloads = media_stream.downloads.clone();
+    let voice_service = voice::VoiceService {
+        outbound: media_client.clone(),
+        voices: db.voices(),
+    };
     let mut routes = Router::new();
     for prefix in ["", "/v1"] {
         routes = routes
             .route(
                 &format!("{prefix}/files"),
-                post(video::upload).layer(DefaultBodyLimit::max(media::VIDEO_LIMIT + 16384)),
+                post(video::upload)
+                    .with_state((
+                        invocation_access.clone(),
+                        downloads.clone(),
+                        integrations.clone(),
+                        db.media_jobs(),
+                    ))
+                    .layer(DefaultBodyLimit::max(media::VIDEO_LIMIT + 16384)),
             )
             .route(
                 &format!("{prefix}/files/{{id}}"),
-                get(video::file).delete(video::delete_file),
+                get(video::file)
+                    .with_state((
+                        invocation_access.clone(),
+                        integrations.clone(),
+                        db.media_jobs(),
+                        downloads.clone(),
+                    ))
+                    .merge(
+                        delete(video::delete_file)
+                            .with_state((invocation_access.clone(), db.media_jobs())),
+                    ),
             )
-            .route(&format!("{prefix}/tts"), post(audio::tts))
+            .route(
+                &format!("{prefix}/tts"),
+                post(audio::tts).with_state((
+                    invocation_access.clone(),
+                    inference.clone(),
+                    db.voices(),
+                    media_stream.clone(),
+                )),
+            )
             .route(
                 &format!("{prefix}/stt"),
-                post(audio::stt).layer(DefaultBodyLimit::max(media::AUDIO_LIMIT + 16384)),
+                post(audio::stt)
+                    .with_state((
+                        invocation_access.clone(),
+                        inference.clone(),
+                        media_stream.clone(),
+                    ))
+                    .layer(DefaultBodyLimit::max(media::AUDIO_LIMIT + 16384)),
             )
             .route(
                 &format!("{prefix}/custom-voices"),
                 get(voice::list)
-                    .post(voice::create)
+                    .with_state((invocation_access.clone(), db.voices()))
+                    .merge(post(voice::create).with_state((
+                        invocation_access.clone(),
+                        voice_service.clone(),
+                        downloads.clone(),
+                    )))
                     .layer(DefaultBodyLimit::max(media::AUDIO_LIMIT + 16384)),
             )
             .route(
                 &format!("{prefix}/custom-voices/{{id}}"),
-                get(voice::detail).patch(voice::edit).delete(voice::delete),
+                get(voice::detail)
+                    .with_state((invocation_access.clone(), db.voices()))
+                    .merge(
+                        patch(voice::edit)
+                            .with_state((invocation_access.clone(), voice_service.clone())),
+                    )
+                    .merge(
+                        delete(voice::delete)
+                            .with_state((invocation_access.clone(), voice_service.clone())),
+                    ),
             )
             .route(
                 &format!("{prefix}/custom-voices/{{id}}/audio"),
-                get(voice::preview),
+                get(voice::preview).with_state((
+                    invocation_access.clone(),
+                    voice_service.clone(),
+                    downloads.clone(),
+                )),
             )
-            .route(&format!("{prefix}/realtime"), get(realtime::connect));
+            .route(
+                &format!("{prefix}/realtime"),
+                get(realtime::connect).with_state((live_calls.clone(), media_launch.clone())),
+            );
         for action in ["", "/generations", "/edits", "/extensions"] {
             let path = format!("{prefix}/videos{action}");
             routes = routes
-                .route(&path, post(video::create))
-                .route(&format!("{path}/{{id}}"), get(video::status))
-                .route(&format!("{path}/{{id}}/content"), get(video::content));
+                .route(
+                    &path,
+                    post(video::create)
+                        .with_state((invocation_access.clone(), media_stream.clone())),
+                )
+                .route(
+                    &format!("{path}/{{id}}"),
+                    get(video::status).with_state((invocation_access.clone(), db.media_jobs())),
+                )
+                .route(
+                    &format!("{path}/{{id}}/content"),
+                    get(video::content).with_state((
+                        invocation_access.clone(),
+                        db.media_jobs(),
+                        integrations.clone(),
+                        downloads.clone(),
+                    )),
+                );
         }
     }
     for prefix in ["", "/v1", "/v3", "/api/v3"] {
         let path = format!("{prefix}{SEEDANCE}");
         routes = routes
-            .route(&path, post(video::create))
+            .route(
+                &path,
+                post(video::create).with_state((invocation_access.clone(), media_stream.clone())),
+            )
             .route(
                 &format!("{path}/{{id}}"),
-                get(video::status).delete(video::cancel),
+                get(video::status)
+                    .with_state((invocation_access.clone(), db.media_jobs()))
+                    .merge(delete(video::cancel).with_state((
+                        invocation_access.clone(),
+                        media_client.clone(),
+                        db.media_jobs(),
+                    ))),
             )
-            .route(&format!("{path}/{{id}}/content"), get(video::content));
+            .route(
+                &format!("{path}/{{id}}/content"),
+                get(video::content).with_state((
+                    invocation_access.clone(),
+                    db.media_jobs(),
+                    integrations.clone(),
+                    downloads.clone(),
+                )),
+            );
     }
     routes
 }

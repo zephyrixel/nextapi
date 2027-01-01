@@ -23,13 +23,15 @@ pub(super) struct Session {
 }
 
 pub(super) async fn connect(
-    State(LiveCalls {
-        engine,
-        gate,
-        tasks,
-        shutdown,
-    }): State<LiveCalls>,
-    State(launch): State<MediaLaunch>,
+    State((
+        LiveCalls {
+            engine,
+            gate,
+            tasks,
+            shutdown,
+        },
+        launch,
+    )): State<(LiveCalls, MediaLaunch)>,
     headers: HeaderMap,
     auth: Credential,
     ws: WebSocketUpgrade,

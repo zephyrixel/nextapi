@@ -5,12 +5,11 @@ use crate::http::payment;
 use commerce::{ConfirmPayment, PlaceOrder};
 use storage::PgAdjustments;
 
-crate::substate! {
-    Checkout {
-        orders: storage::PgOrders,
-        payments: storage::PgPayments,
-        integrations: crate::integrations::Configured,
-    }
+#[derive(Clone)]
+pub(crate) struct Checkout {
+    pub(crate) orders: storage::PgOrders,
+    pub(crate) payments: storage::PgPayments,
+    pub(crate) integrations: crate::integrations::Configured,
 }
 #[utoipa::path(
     post, path = "/api/v2/orders", operation_id = "createOrder",
@@ -359,8 +358,10 @@ pub async fn confirm_order(
 }
 #[cfg(feature = "fixtures")]
 pub async fn simulate_notice(
-    State(simulator): State<Option<std::sync::Arc<payments::simulated::Simulated>>>,
-    State(payments): State<storage::PgPayments>,
+    State((simulator, payments)): State<(
+        Option<std::sync::Arc<payments::simulated::Simulated>>,
+        storage::PgPayments,
+    )>,
     User(actor): User,
     Path(id): Path<i64>,
 ) -> Result<Json<SimulatedNotice>> {

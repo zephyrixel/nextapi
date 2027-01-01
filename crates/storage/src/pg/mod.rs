@@ -63,7 +63,7 @@ pub use affiliates::{PgAffiliateRules, PgAffiliates, PgPayouts};
 pub use audit::PgAudit;
 pub use catalog::{PgCatalog, PgCatalogAdmin, PgPricing};
 pub use community::{PgAnnouncements, PgCommunity, PgRedemptions, PgVoucherAdmin};
-pub use connections::{PgHealth, PgStorage};
+pub use connections::{PgHealth, PgPools};
 pub use control::{PgAccountBatches, PgControl};
 pub use dispatch::PgDispatch;
 pub use entitlements::{PgEntitlements, PgHardLimits, PgSubscriptions};

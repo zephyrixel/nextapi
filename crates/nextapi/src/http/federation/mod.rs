@@ -10,20 +10,18 @@ use super::{
 pub use api::http::federation::{AuthorizationLink, Callback, Destination, Start};
 use providers::oauth::Error;
 
-crate::substate! {
-    Providers {
-        integrations: crate::integrations::Configured,
-        oauth: storage::PgOAuth,
-    }
+#[derive(Clone)]
+pub(crate) struct Providers {
+    pub(crate) integrations: crate::integrations::Configured,
+    pub(crate) oauth: storage::PgOAuth,
 }
 
-crate::substate! {
-    AccountLink {
-        oauth: storage::PgOAuth,
-        account_bindings: storage::PgAccountBindings,
-        account_egress: storage::PgAccountEgress,
-        proxy_routes: storage::ProxyRoutes,
-    }
+#[derive(Clone)]
+pub(crate) struct AccountLink {
+    pub(crate) oauth: storage::PgOAuth,
+    pub(crate) account_bindings: storage::PgAccountBindings,
+    pub(crate) account_egress: storage::PgAccountEgress,
+    pub(crate) proxy_routes: storage::ProxyRoutes,
 }
 
 impl From<Error> for ErrorCode {
@@ -68,12 +66,14 @@ pub async fn identities(
     params(("provider"=String,Path),Destination),request_body=Start,
     responses((status=200,body=AuthorizationLink),(status="default",body=ErrorEnvelope)))]
 pub async fn start(
-    State(catalog_store): State<storage::PgCatalog>,
-    State(identity): State<storage::PgIdentity>,
-    State(Providers {
-        integrations,
-        oauth,
-    }): State<Providers>,
+    State((
+        catalog_store,
+        identity,
+        Providers {
+            integrations,
+            oauth,
+        },
+    )): State<(storage::PgCatalog, storage::PgIdentity, Providers)>,
     Path(name): Path<String>,
     headers: HeaderMap,
     Query(destination): Query<Destination>,
@@ -105,14 +105,20 @@ pub async fn start(
 }
 
 pub async fn callback(
-    State(factors): State<storage::PgFactors>,
-    State(issuer): State<super::control::identity::Issuer>,
-    State(AccountLink {
-        oauth,
-        account_bindings,
-        account_egress,
-        proxy_routes,
-    }): State<AccountLink>,
+    State((
+        factors,
+        issuer,
+        AccountLink {
+            oauth,
+            account_bindings,
+            account_egress,
+            proxy_routes,
+        },
+    )): State<(
+        storage::PgFactors,
+        super::control::identity::Issuer,
+        AccountLink,
+    )>,
     Path(name): Path<String>,
     headers: HeaderMap,
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,

@@ -1,8 +1,7 @@
 use crate::{config::Config, http, integrations, invoke, lifecycle, moderation, routing};
 use api::cli::{Maintenance, MaintenanceAction, Process};
-use axum::extract::FromRef;
 use std::sync::Arc;
-use storage::{PgStorage, RedisWaitRoom, pg::installation::Installation};
+use storage::{PgPools, RedisWaitRoom, pg::installation::Installation};
 use tokio::{net::TcpListener, sync::Semaphore};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -15,44 +14,6 @@ pub(crate) enum Deployment {
     },
 }
 
-// A local type permits FromRef for the capability types themselves. Only this
-// module can access the complete set of dependencies.
-#[derive(Clone)]
-pub(crate) struct Services(Arc<Application>);
-
-macro_rules! application {
-    ($($(#[$attr:meta])* $field:ident: $ty:ty,)+) => {
-        struct Application {
-            $($(#[$attr])* $field: $ty,)+
-        }
-
-        $(
-            $(#[$attr])*
-            impl FromRef<Services> for $ty {
-                fn from_ref(services: &Services) -> Self {
-                    services.0.$field.clone()
-                }
-            }
-        )+
-    };
-}
-
-macro_rules! substate {
-    ($name:ident { $($field:ident: $ty:ty,)+ }) => {
-        #[derive(Clone)]
-        pub(crate) struct $name {
-            $(pub(crate) $field: $ty,)+
-        }
-
-        impl axum::extract::FromRef<$crate::Services> for $name {
-            fn from_ref(services: &$crate::Services) -> Self {
-                Self { $($field: axum::extract::FromRef::from_ref(services),)+ }
-            }
-        }
-    };
-}
-pub(crate) use substate;
-
 #[derive(Clone)]
 pub(crate) struct InflationLimit(pub Arc<Semaphore>);
 #[derive(Clone)]
@@ -64,106 +25,12 @@ pub(crate) struct AdmissionBudget(pub Arc<Semaphore>);
 #[derive(Clone)]
 pub(crate) struct LoginBudget(pub Arc<Semaphore>);
 
-application! {
-    presence: storage::PgPresence,
-    resets: storage::PgResets,
-    search: storage::PgSearch,
-    health: storage::PgHealth,
-    accounts: storage::PgAccounts,
-    control: storage::PgControl,
-    dispatch: storage::PgDispatch,
-    factors: storage::PgFactors,
-    personal_profile: storage::PgPersonalProfile,
-    mail_templates: storage::PgMailTemplates,
-    affiliate_rules: storage::PgAffiliateRules,
-    payouts: storage::PgPayouts,
-    announcements: storage::PgAnnouncements,
-    voucher_admin: storage::PgVoucherAdmin,
-    redemptions: storage::PgRedemptions,
-    subscriptions: storage::PgSubscriptions,
-    hard_limits: storage::PgHardLimits,
-    delegations: storage::PgDelegations,
-    member_admin: storage::PgMemberAdmin,
-    profile_fields: storage::PgProfileFields,
-    promotions: storage::PgPromotions,
-    audit: storage::PgAudit,
-    catalog: storage::PgCatalog,
-    account_bindings: storage::PgAccountBindings,
-    checks: runtime::checks::Checks,
-    account_egress: storage::PgAccountEgress,
-    account_batches: storage::PgAccountBatches,
-    candidates: storage::PgCandidates,
-    catalog_admin: storage::PgCatalogAdmin,
-    pricing: storage::PgPricing,
-    proxy_routes: storage::ProxyRoutes,
-    resource_inventory: storage::PgResourceInventory,
-    routing: storage::PgRouting,
-    routing_admin: storage::PgRoutingAdmin,
-    tariffs: storage::PgTariffs,
-    community: storage::PgCommunity,
-    affiliates: storage::PgAffiliates,
-    entitlements: storage::PgEntitlements,
-    grok: storage::PgGrok,
-    ledger: storage::PgLedger,
-    members: storage::PgMembers,
-    operation_commands: storage::PgOperationCommands,
-    monitoring: storage::PgMonitoring,
-    user_signals: storage::PgUserSignals,
-    traffic_reports: storage::PgTrafficReports,
-    reconciliation: storage::PgReconciliation,
-    account_reports: storage::PgAccountReports,
-    operation_results: storage::PgOperationResults,
-    operations: storage::PgOperations,
-    metrics: storage::PgMetrics,
-    rebuild: storage::PgRebuild,
-    telemetry: storage::PgTelemetry,
-    signals: storage::PgSignals,
-    proxies: storage::PgProxies,
-    management: storage::PgManagement,
-    governance: storage::PgGovernance,
-    moderation_store: storage::PgModeration,
-    overview: storage::PgOverview,
-    identity: storage::PgIdentity,
-    session: api::http::session::Session,
-    adjustments: storage::PgAdjustments,
-    orders: storage::PgOrders,
-    payments: storage::PgPayments,
-    refunds: storage::PgRefunds,
-    refund_driver: runtime::refunds::Refunds,
-    media_jobs: storage::PgMediaJobs,
-    image_stores: storage::PgImageStores,
-    admission: storage::PgAdmission,
-    review: storage::PgReview,
-    oauth: storage::PgOAuth,
-    mcp: storage::PgMcp,
-    usage: storage::PgUsage,
-    provider_objects: storage::PgProviderObjects,
-    voices: storage::PgVoices,
-    inference: invoke::Driver,
-    integrations: integrations::Configured,
-    waiting: Arc<storage::RedisWaitRoom>,
-    model_routes: routing::ModelRoutes,
-    origin: String,
-    shutdown: CancellationToken,
-    tasks: TaskTracker,
-    rejections: Arc<http::Rejections>,
-    inflating: InflationLimit,
-    downloads: Downloads,
-    moderation: DetectorLimit,
-    inspection: moderation::Inspection,
-    detector_probe: moderation::DetectorProbe,
-    admission_budget: AdmissionBudget,
-    login_budget: LoginBudget,
-    #[cfg(feature = "fixtures")]
-    simulator: Option<Arc<payments::simulated::Simulated>>,
-}
-
 pub(super) async fn run(command: Process) -> Result<(), &'static str> {
     let config = Config::load()?;
-    let storage = PgStorage::connect(&config.database)
+    let storage = PgPools::connect(&config.database)
         .await
         .map_err(|_| "database unavailable")?;
-    let installation = &storage.installation;
+    let installation = storage.installation();
     let waiting = RedisWaitRoom::connect(&config.redis)
         .await
         .map_err(|_| "wait service unavailable")?;
@@ -202,7 +69,7 @@ pub(super) async fn run(command: Process) -> Result<(), &'static str> {
             println!("already initialized");
             return Ok(());
         }
-        return crate::bootstrap::initialize(installation).await;
+        return crate::bootstrap::initialize(&installation).await;
     }
     if !installed {
         return Err("run init before serving");
@@ -233,23 +100,23 @@ pub(super) async fn run(command: Process) -> Result<(), &'static str> {
         #[cfg(feature = "fixtures")]
         Deployment::Fixtures { .. } => format!("http://{}", config.listen),
     };
-    let (services, server) = application(storage, waiting, deployment, origin);
+    let (router, server) = application(&storage, waiting, deployment, origin);
     let listener = TcpListener::bind(config.listen)
         .await
         .map_err(|_| "listen failed")?;
-    let routing = group_policy(&services);
-    server
-        .serve(listener, http::routes(services, routing))
-        .await
+    server.serve(listener, router).await
 }
 
-fn group_policy(services: &Services) -> axum::Router<Services> {
-    let routes = services.0.model_routes.clone();
+fn group_policy(
+    db: &PgPools,
+    session: api::http::session::Session,
+    routes: routing::ModelRoutes,
+) -> axum::Router {
     let platform_routes = routes.clone();
-    let store = services.0.routing_admin.clone();
-    let read = services.0.routing.clone();
+    let store = db.routing_admin();
+    let read = db.routing();
     api::http::control::routing::routes(
-        services.0.session.clone(),
+        session,
         move |name| platform_routes.supports_platform(name),
         move |platform, alias| routes.model(platform, alias).is_some(),
         move |actor, write, group, revision, policy| {
@@ -278,28 +145,25 @@ pub(super) async fn maintenance(
     args: Vec<String>,
 ) -> Result<serde_json::Value, &'static str> {
     let database = std::env::var("NEXTAPI_DATABASE").map_err(|_| "missing database")?;
-    let PgStorage {
-        telemetry,
-        installation,
-        account_reports,
-        ..
-    } = PgStorage::connect(&database)
+    let db = PgPools::connect(&database)
         .await
         .map_err(|_| "database unavailable")?;
-    if !matches!(installation.preflight().await, Ok(Installation::Ready)) {
+    if !matches!(db.installation().preflight().await, Ok(Installation::Ready)) {
         return Err("incompatible installation");
     }
     match command.action(&args)? {
         MaintenanceAction::ProfitPreview(id) => {
             let group = id.try_into().map_err(|_| "invalid group")?;
-            let rows = account_reports
+            let rows = db
+                .account_reports()
                 .cost_report(group)
                 .await
                 .map_err(|_| "cost report unavailable")?;
             Ok(rows.into())
         }
         MaintenanceAction::CleanupIngress { apply } => {
-            let buckets = telemetry
+            let buckets = db
+                .telemetry()
                 .expired_ingress(apply)
                 .await
                 .map_err(|_| "cleanup unavailable")?;
@@ -309,11 +173,11 @@ pub(super) async fn maintenance(
 }
 
 pub(crate) fn application(
-    storage: PgStorage,
+    storage: &PgPools,
     waiting: RedisWaitRoom,
     deployment: Deployment,
     origin: String,
-) -> (Services, lifecycle::Server) {
+) -> (axum::Router, lifecycle::Server) {
     let tasks = TaskTracker::new();
     let shutdown = CancellationToken::new();
     let rejections = Arc::new(http::Rejections::default());
@@ -351,7 +215,7 @@ pub(crate) fn application(
     };
     let session = api::http::session::Session::new(
         {
-            let identity = storage.identity.clone();
+            let identity = storage.identity();
             move |digest| {
                 let identity = identity.clone();
                 async move { identity.load(&digest).await.map_err(Into::into) }
@@ -375,26 +239,26 @@ pub(crate) fn application(
     let inspection = moderation::Inspection {
         detectors: moderation::Detectors {
             integrations: integrations.as_ref().map(|cfg| cfg.screening.clone()),
-            moderation_store: storage.moderation.clone(),
+            moderation_store: storage.moderation(),
             moderation: moderation.clone(),
         },
         tasks: tasks.clone(),
     };
     let inference = invoke::Driver::new(invoke::DriverConfig {
         deployment: backend,
-        admission: storage.admission.clone(),
-        catalog: storage.catalog.clone(),
-        dispatch: storage.dispatch.clone(),
-        account_checks: storage.account_checks.clone(),
-        inference_access: storage.inference_access,
-        proxy_routes: storage.proxy_routes.clone(),
-        provider_objects: storage.provider_objects.clone(),
-        search: storage.search.clone(),
-        leases: storage.leases,
-        output_binding: storage.output_binding,
-        settlement: storage.settlement,
+        admission: storage.admission(),
+        catalog: storage.catalog(),
+        dispatch: storage.dispatch(),
+        account_checks: storage.account_checks(),
+        inference_access: storage.inference_access(),
+        proxy_routes: storage.proxy_routes(),
+        provider_objects: storage.provider_objects(),
+        search: storage.search(),
+        leases: storage.leases(),
+        output_binding: storage.output_binding(),
+        settlement: storage.settlement(),
         #[cfg(feature = "fixtures")]
-        hold_changes: storage.hold_changes,
+        hold_changes: storage.hold_changes(),
         model_routes: model_routes.clone(),
         waiting: waiting.clone(),
         tasks: tasks.clone(),
@@ -404,14 +268,14 @@ pub(crate) fn application(
         inspection: inspection.clone(),
     });
     let maintenance = runtime::maintenance::Maintenance {
-        operations: storage.operations.clone(),
-        audit: storage.audit.clone(),
-        media_jobs: storage.media_jobs.clone(),
-        moderation_store: storage.moderation.clone(),
-        telemetry: storage.telemetry.clone(),
+        operations: storage.operations(),
+        audit: storage.audit(),
+        media_jobs: storage.media_jobs(),
+        moderation_store: storage.moderation(),
+        telemetry: storage.telemetry(),
         shutdown: shutdown.clone(),
     };
-    let report_store = storage.operations.clone();
+    let report_store = storage.operations();
     let reports = integrations.clone();
     let rejection_counts = rejections.clone();
     let maintenance = Box::pin(runtime::maintenance::maintain(
@@ -430,126 +294,58 @@ pub(crate) fn application(
         },
     ));
     let refund_driver = runtime::refunds::Refunds::new(
-        storage.refunds.clone(),
+        storage.refunds(),
         integrations.as_ref().map(|config| config.rails.clone()),
         tasks.clone(),
     );
     let checks = runtime::checks::Checks {
         upstream: integrations.as_ref().map(|config| config.upstream.clone()),
-        egress: storage.account_egress.clone(),
-        routes: storage.proxy_routes.clone(),
-        checks: storage.account_checks,
+        egress: storage.account_egress(),
+        routes: storage.proxy_routes(),
+        checks: storage.account_checks(),
         shutdown: shutdown.clone(),
         tasks: tasks.clone(),
     };
-    let services = Services(Arc::new(Application {
-        presence: storage.presence,
-        resets: storage.resets,
-        search: storage.search,
-        health: storage.health,
-        accounts: storage.accounts,
-        control: storage.control,
-        dispatch: storage.dispatch,
-        factors: storage.factors,
-        personal_profile: storage.personal_profile,
-        mail_templates: storage.mail_templates,
-        affiliate_rules: storage.affiliate_rules,
-        payouts: storage.payouts,
-        announcements: storage.announcements,
-        voucher_admin: storage.voucher_admin,
-        redemptions: storage.redemptions,
-        subscriptions: storage.subscriptions,
-        hard_limits: storage.hard_limits,
-        delegations: storage.delegations,
-        member_admin: storage.member_admin,
-        profile_fields: storage.profile_fields,
-        promotions: storage.promotions,
-        audit: storage.audit,
-        catalog: storage.catalog,
-        account_bindings: storage.account_bindings,
-        checks,
-        account_egress: storage.account_egress,
-        account_batches: storage.account_batches,
-        candidates: storage.candidates,
-        catalog_admin: storage.catalog_admin,
-        pricing: storage.pricing,
-        proxy_routes: storage.proxy_routes,
-        resource_inventory: storage.resource_inventory,
-        routing: storage.routing,
-        routing_admin: storage.routing_admin,
-        tariffs: storage.tariffs,
-        community: storage.community,
-        affiliates: storage.affiliates,
-        entitlements: storage.entitlements,
-        grok: storage.grok,
-        ledger: storage.ledger,
-        members: storage.members,
-        operation_commands: storage.operation_commands,
-        monitoring: storage.monitoring,
-        user_signals: storage.user_signals,
-        traffic_reports: storage.traffic_reports,
-        reconciliation: storage.reconciliation,
-        account_reports: storage.account_reports,
-        operation_results: storage.operation_results,
-        operations: storage.operations,
-        metrics: storage.metrics,
-        rebuild: storage.rebuild,
-        telemetry: storage.telemetry,
-        signals: storage.signals,
-        proxies: storage.proxies,
-        management: storage.management,
-        governance: storage.governance,
-        moderation_store: storage.moderation,
-        overview: storage.overview,
-        identity: storage.identity,
-        session,
-        adjustments: storage.adjustments,
-        orders: storage.orders,
-        payments: storage.payments,
-        refunds: storage.refunds,
-        refund_driver,
-        media_jobs: storage.media_jobs,
-        image_stores: storage.image_stores,
-        admission: storage.admission,
-        review: storage.review,
-        oauth: storage.oauth,
-        mcp: storage.mcp,
-        usage: storage.usage,
-        provider_objects: storage.provider_objects,
-        voices: storage.voices,
-        inference,
-        waiting: waiting.clone(),
-        model_routes,
-        integrations: integrations.clone(),
-        origin,
-        shutdown: shutdown.clone(),
-        tasks: tasks.clone(),
-        rejections,
-        inflating: InflationLimit(Arc::new(Semaphore::new(32))),
-        downloads: Downloads(downloads.clone()),
-        login_budget: LoginBudget(Arc::new(Semaphore::new(4))),
-        moderation: DetectorLimit(moderation),
-        detector_probe: moderation::DetectorProbe {
-            detectors: inspection.detectors.clone(),
+    let policy_routes = group_policy(storage, session.clone(), model_routes.clone());
+    let router = http::routes(
+        storage,
+        http::Runtime {
+            integrations: integrations.clone(),
+            checks: checks.clone(),
+            refund_driver: refund_driver.clone(),
+            inference,
             waiting: waiting.clone(),
+            model_routes,
+            origin,
+            shutdown: shutdown.clone(),
+            tasks: tasks.clone(),
+            rejections,
+            downloads: Downloads(downloads.clone()),
+            moderation: DetectorLimit(moderation),
+            detector_probe: moderation::DetectorProbe {
+                detectors: inspection.detectors.clone(),
+                waiting,
+            },
+            inspection,
+            admission_budget: AdmissionBudget(admission_budget),
+            #[cfg(feature = "fixtures")]
+            simulator,
         },
-        inspection,
-        admission_budget: AdmissionBudget(admission_budget),
-        #[cfg(feature = "fixtures")]
-        simulator,
-    }));
+        session,
+        policy_routes,
+    );
     let external = integrations.map(|config| lifecycle::External {
         media: runtime::media::Runtime {
             config: config.upstream.clone(),
-            jobs: FromRef::from_ref(&services),
-            routes: FromRef::from_ref(&services),
+            jobs: storage.media_jobs(),
+            routes: storage.proxy_routes(),
             downloads,
             shutdown: shutdown.clone(),
         },
-        checks: FromRef::from_ref(&services),
-        refunds: FromRef::from_ref(&services),
-        accounts: FromRef::from_ref(&services),
-        presence: FromRef::from_ref(&services),
+        checks,
+        refunds: refund_driver,
+        accounts: storage.accounts(),
+        presence: storage.presence(),
         config,
     });
     let server = lifecycle::Server {
@@ -557,9 +353,9 @@ pub(crate) fn application(
         shutdown,
         maintenance,
         external,
-        recovery: storage.recovery,
-        dispatch: FromRef::from_ref(&services),
-        signals: FromRef::from_ref(&services),
+        recovery: storage.recovery(),
+        dispatch: storage.dispatch(),
+        signals: storage.signals(),
     };
-    (services, server)
+    (router, server)
 }

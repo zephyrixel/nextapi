@@ -15,8 +15,7 @@ pub struct QueryBody {
 }
 
 pub async fn search(
-    State(engine): State<crate::invoke::Driver>,
-    State(gate): State<InvocationAccess>,
+    State((engine, gate)): State<(crate::invoke::Driver, InvocationAccess)>,
     headers: HeaderMap,
     material: Credential,
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
@@ -46,8 +45,7 @@ pub async fn search(
 }
 
 pub async fn alpha(
-    State(engine): State<crate::invoke::Driver>,
-    State(gate): State<InvocationAccess>,
+    State((engine, gate)): State<(crate::invoke::Driver, InvocationAccess)>,
     headers: HeaderMap,
     material: Credential,
     Json(body): Json<Value>,
@@ -129,9 +127,11 @@ impl Native {
 }
 
 pub async fn connector(
-    State(integrations): State<crate::integrations::Configured>,
-    State(search): State<storage::PgSearch>,
-    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
+    State((integrations, search, waiting)): State<(
+        crate::integrations::Configured,
+        storage::PgSearch,
+        std::sync::Arc<storage::RedisWaitRoom>,
+    )>,
     Admin(actor): Admin,
     Path((provider, group)): Path<(String, i64)>,
     method: axum::http::Method,

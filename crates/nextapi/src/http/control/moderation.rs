@@ -11,14 +11,37 @@ use serde::{Deserialize, Serialize};
 use storage::pg::moderation::*;
 use utoipa::ToSchema;
 
-pub fn routes() -> Router<Services> {
+pub fn routes(
+    db: &storage::PgPools,
+    integrations: crate::integrations::Configured,
+    moderation: crate::composition::DetectorLimit,
+    detector_probe: crate::moderation::DetectorProbe,
+) -> Router {
     Router::new()
-        .route("/admin/moderation/{id}", get(status))
-        .route("/admin/moderation", put(publish))
-        .route("/admin/moderation/test", post(probe))
-        .route("/admin/moderation/preview", post(preview))
-        .route("/admin/moderation/events", post(events))
-        .route("/admin/moderation/actions", post(action))
+        .route(
+            "/admin/moderation/{id}",
+            get(status).with_state((integrations.clone(), moderation.clone(), db.moderation())),
+        )
+        .route(
+            "/admin/moderation",
+            put(publish).with_state((detector_probe.clone(), db.operation_results())),
+        )
+        .route(
+            "/admin/moderation/test",
+            post(probe).with_state(detector_probe.clone()),
+        )
+        .route(
+            "/admin/moderation/preview",
+            post(preview).with_state((db.moderation(), integrations.clone())),
+        )
+        .route(
+            "/admin/moderation/events",
+            post(events).with_state(db.moderation()),
+        )
+        .route(
+            "/admin/moderation/actions",
+            post(action).with_state(db.moderation()),
+        )
 }
 
 #[derive(Serialize, ToSchema)]
@@ -37,9 +60,11 @@ pub struct GuardStatus {
 #[utoipa::path(get,path="/api/v2/admin/moderation/{id}",operation_id="moderationStatus",params(("id"=String,Path)),
  responses((status=200,body=GuardStatus),(status="default",body=ErrorEnvelope)))]
 pub async fn status(
-    State(integrations): State<crate::integrations::Configured>,
-    State(moderation): State<crate::composition::DetectorLimit>,
-    State(moderation_store): State<storage::PgModeration>,
+    State((integrations, moderation, moderation_store)): State<(
+        crate::integrations::Configured,
+        crate::composition::DetectorLimit,
+        storage::PgModeration,
+    )>,
     User(actor): User,
     Path(group): Path<String>,
 ) -> Result<Json<GuardStatus>> {
@@ -94,8 +119,10 @@ pub struct GuardUpdate {
 #[utoipa::path(put,path="/api/v2/admin/moderation",operation_id="publishModeration",params(("Idempotency-Key"=String,Header)),request_body=GuardUpdate,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
 pub async fn publish(
-    State(probe): State<crate::moderation::DetectorProbe>,
-    State(operation_results): State<storage::PgOperationResults>,
+    State((probe, operation_results)): State<(
+        crate::moderation::DetectorProbe,
+        storage::PgOperationResults,
+    )>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<GuardUpdate>,
@@ -125,8 +152,10 @@ pub struct KeywordPreview {
 #[utoipa::path(post,path="/api/v2/admin/moderation/preview",operation_id="previewKeywords",request_body=KeywordPreview,
  responses((status=200,body=[u32]),(status="default",body=ErrorEnvelope)))]
 pub async fn preview(
-    State(moderation_store): State<storage::PgModeration>,
-    State(integrations): State<crate::integrations::Configured>,
+    State((moderation_store, integrations)): State<(
+        storage::PgModeration,
+        crate::integrations::Configured,
+    )>,
     User(actor): User,
     Json(body): Json<KeywordPreview>,
 ) -> Result<Json<Vec<u32>>> {

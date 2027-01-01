@@ -21,8 +21,7 @@ pub struct ProductChange {
 #[utoipa::path(put,path="/api/v2/admin/products",operation_id="publishProduct",request_body=ProductChange,
  params(("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn publish(
-    State(integrations): State<crate::integrations::Configured>,
-    State(payments): State<storage::PgPayments>,
+    State((integrations, payments)): State<(crate::integrations::Configured, storage::PgPayments)>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(body): Json<ProductChange>,
@@ -69,8 +68,7 @@ pub async fn publish(
 #[utoipa::path(get,path="/api/v2/admin/products",operation_id="listProducts",
  responses((status=200,body=[ProductChange]),(status="default",body=ErrorEnvelope)))]
 pub async fn list(
-    State(integrations): State<crate::integrations::Configured>,
-    State(payments): State<storage::PgPayments>,
+    State((integrations, payments)): State<(crate::integrations::Configured, storage::PgPayments)>,
     Admin(_): Admin,
 ) -> Result<Json<Vec<ProductChange>>> {
     let config = integrations.as_ref().ok_or(ErrorCode::Unsatisfied)?;

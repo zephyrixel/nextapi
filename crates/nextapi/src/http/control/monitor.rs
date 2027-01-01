@@ -49,9 +49,11 @@ pub struct ProxyOption {
 #[utoipa::path(get,path="/api/v2/admin/accounts/{id}/monitor",operation_id="accountMonitor",params(("id"=String,Path)),
  responses((status=200,body=MonitorView),(status="default",body=ErrorEnvelope)))]
 pub async fn monitor(
-    State(reports): State<storage::PgAccountReports>,
-    State(inventory): State<storage::PgResourceInventory>,
-    State(policy): State<ProxyPolicy>,
+    State((reports, inventory, policy)): State<(
+        storage::PgAccountReports,
+        storage::PgResourceInventory,
+        ProxyPolicy,
+    )>,
     Admin(_): Admin,
     Path(account): Path<i64>,
 ) -> Result<Json<MonitorView>> {
@@ -126,10 +128,12 @@ pub struct AccountPolicy {
 #[utoipa::path(put,path="/api/v2/admin/accounts/policy",operation_id="setAccountPolicy",params(("Idempotency-Key"=String,Header)),request_body=AccountPolicy,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn policy(
-    State(governance): State<storage::PgGovernance>,
-    State(inventory): State<storage::PgResourceInventory>,
-    State(results): State<storage::PgOperationResults>,
-    State(policy): State<ProxyPolicy>,
+    State((governance, inventory, results, policy)): State<(
+        storage::PgGovernance,
+        storage::PgResourceInventory,
+        storage::PgOperationResults,
+        ProxyPolicy,
+    )>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<AccountPolicy>,

@@ -28,17 +28,17 @@ fn quote() -> Quote {
 
 type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-async fn setup(name: &str) -> TestResult<PgStorage> {
+async fn setup(name: &str) -> TestResult<PgPools> {
     let port = std::env::var("M0_PG_PORT")?;
     let endpoint = format!("postgresql://postgres@127.0.0.1:{port}");
     let admin = PgPool::connect(&format!("{endpoint}/postgres")).await?;
     sqlx::query(&format!("CREATE DATABASE {name} TEMPLATE template0"))
         .execute(&admin)
         .await?;
-    let storage = PgStorage::connect(&format!("{endpoint}/{name}")).await?;
-    storage.installation.migrate().await?;
+    let storage = PgPools::connect(&format!("{endpoint}/{name}")).await?;
+    storage.installation().migrate().await?;
     storage
-        .installation
+        .installation()
         .initialize(
             &[("admin".into(), "a".into()), ("member".into(), "b".into())],
             &[1; 32],
@@ -54,15 +54,13 @@ fn operation(key: &str, value: u8) -> Operation {
 #[tokio::test]
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn session_and_adjustment_authority() -> TestResult {
-    let PgStorage {
-        admission,
-        identity,
-        reconciliation,
-        operation_results,
-        payouts,
-        adjustments,
-        ..
-    } = setup("authority").await?;
+    let storage = setup("authority").await?;
+    let admission = storage.admission();
+    let identity = storage.identity();
+    let reconciliation = storage.reconciliation();
+    let operation_results = storage.operation_results();
+    let payouts = storage.payouts();
+    let adjustments = storage.adjustments();
     let admin = identity.login("admin").await?;
     let member = identity.login("member").await?;
     identity
@@ -184,12 +182,10 @@ async fn session_and_adjustment_authority() -> TestResult {
 #[tokio::test]
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn subscription_replay_keeps_the_original_plan() -> TestResult {
-    let PgStorage {
-        admission,
-        identity,
-        subscriptions,
-        ..
-    } = setup("renewal").await?;
+    let storage = setup("renewal").await?;
+    let admission = storage.admission();
+    let identity = storage.identity();
+    let subscriptions = storage.subscriptions();
     let admin = identity.login("admin").await?;
     let member = identity.login("member").await?;
     let user = member.id.try_into()?;
@@ -245,12 +241,10 @@ async fn subscription_replay_keeps_the_original_plan() -> TestResult {
 #[tokio::test]
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn placement_serializes_quota_and_replays_before_repricing() -> TestResult {
-    let PgStorage {
-        admission,
-        identity,
-        orders,
-        ..
-    } = setup("placement").await?;
+    let storage = setup("placement").await?;
+    let admission = storage.admission();
+    let identity = storage.identity();
+    let orders = storage.orders();
     let member = identity.login("member").await?;
     let db = &admission.ordinary;
     sqlx::query(
@@ -344,7 +338,7 @@ async fn placement_serializes_quota_and_replays_before_repricing() -> TestResult
     Ok(())
 }
 
-async fn media_storage(database: &str, platform: &str) -> TestResult<PgStorage> {
+async fn media_storage(database: &str, platform: &str) -> TestResult<PgPools> {
     let storage = setup(database).await?;
     sqlx::raw_sql(&format!("SELECT setval('entity_id',1000);
         UPDATE wallets SET booked=100;
@@ -362,7 +356,7 @@ async fn media_storage(database: &str, platform: &str) -> TestResult<PgStorage> 
         INSERT INTO capacity VALUES('account',13,1,100),('account',16,1,100);
         INSERT INTO account_authorizations(account_id,provider,sealed,health,expires_at,next_check)
             SELECT id,'provider','material','healthy',now()+interval '1 day',now()+interval '1 hour' FROM accounts;"))
-        .execute(&storage.admission.ordinary).await?;
+        .execute(&storage.admission().ordinary).await?;
     Ok(storage)
 }
 
@@ -370,7 +364,7 @@ async fn media_storage(database: &str, platform: &str) -> TestResult<PgStorage> 
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn reports_scope_before_pagination() -> TestResult {
     let storage = media_storage("reports", "gemini").await?;
-    let db = &storage.admission.ordinary;
+    let db = &storage.admission().ordinary;
     let member: i64 = sqlx::query_scalar(
         "INSERT INTO inbox(owner_id,kind,resource_id,bucket)
          SELECT id,'low_balance',id,now() FROM users WHERE name='member' RETURNING owner_id",
@@ -389,7 +383,7 @@ async fn reports_scope_before_pagination() -> TestResult {
     .execute(db)
     .await?;
 
-    let metrics = &storage.monitoring;
+    let metrics = &storage.monitoring();
     assert_eq!(metrics.load(None, &[]).await?.accounts, 2);
     assert_eq!(metrics.load(Some(20.try_into()?), &[]).await?.accounts, 0);
     assert!(matches!(
@@ -398,23 +392,21 @@ async fn reports_scope_before_pagination() -> TestResult {
     ));
     assert_eq!(metrics.samples(Some(group)).await?[0].capacity, 3);
     assert_eq!(metrics.samples(None).await?[0].capacity, 9);
-    let inbox = storage.user_signals.signals(user).await?;
+    let inbox = storage.user_signals().signals(user).await?;
     assert_eq!(inbox.len(), 1);
     assert_eq!(inbox[0].resource_id, member);
-    let channels = storage.members.member_channels(user).await?;
+    let channels = storage.members().member_channels(user).await?;
     assert_eq!(channels[0]["group_id"], "10");
-    assert_eq!(storage.account_reports.cost_report(group).await?.len(), 2);
+    assert_eq!(storage.account_reports().cost_report(group).await?.len(), 2);
     Ok(())
 }
 
 #[tokio::test]
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn single_connection_batch_is_atomic() -> TestResult {
-    let PgStorage {
-        admission,
-        media_jobs,
-        ..
-    } = media_storage("batch", "gemini").await?;
+    let storage = media_storage("batch", "gemini").await?;
+    let admission = storage.admission();
+    let media_jobs = storage.media_jobs();
     let db = &admission.ordinary;
     sqlx::query("ALTER TABLE image_jobs ADD CONSTRAINT first_only CHECK(call_id=batch_id)")
         .execute(db)
@@ -525,12 +517,10 @@ async fn single_connection_batch_is_atomic() -> TestResult {
 #[tokio::test]
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn media_handoff_and_uncertain_submission() -> TestResult {
-    let PgStorage {
-        admission,
-        catalog,
-        media_jobs,
-        ..
-    } = media_storage("video", "openai").await?;
+    let storage = media_storage("video", "openai").await?;
+    let admission = storage.admission();
+    let catalog = storage.catalog();
+    let media_jobs = storage.media_jobs();
     let db = &admission.ordinary;
     for key in ["accepted", "uncertain"] {
         let inv = admission
@@ -628,13 +618,11 @@ async fn media_handoff_and_uncertain_submission() -> TestResult {
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn delegated_replay_keeps_its_scope_across_tasks() -> TestResult {
     const TOOL: &str = "admin_update_user_balance";
-    let PgStorage {
-        admission,
-        identity,
-        mcp,
-        adjustments,
-        ..
-    } = setup("delegations").await?;
+    let storage = setup("delegations").await?;
+    let admission = storage.admission();
+    let identity = storage.identity();
+    let mcp = storage.mcp();
+    let adjustments = storage.adjustments();
     let user = identity.login("admin").await?;
     let admin = identity
         .issue(user.id, user.revision, b"admin", None, None)
@@ -768,9 +756,9 @@ async fn moderation_distinguishes_scope_evidence_and_mode() {
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn last_promotion_use_is_awarded_once() -> TestResult {
     let store = setup("promotion_final_use").await?;
-    let admin = store.identity.login("admin").await?;
-    let member = store.identity.login("member").await?;
-    let db = &store.admission.ordinary;
+    let admin = store.identity().login("admin").await?;
+    let member = store.identity().login("member").await?;
+    let db = &store.admission().ordinary;
     sqlx::query(
         "INSERT INTO promotions(id,label,digest,domain,reward,starts_at,ends_at,use_limit)
         VALUES(nextval('entity_id'),'single use',$1,'example.org',1,now()-interval '1 minute',
@@ -801,7 +789,7 @@ async fn last_promotion_use_is_awarded_once() -> TestResult {
     assert_eq!(recorded, (1, 1));
     assert!(matches!(
         store
-            .promotions
+            .promotions()
             .promotion_reward("example.org", b"single-use")
             .await,
         Err(Error::Denied)
@@ -813,8 +801,8 @@ async fn last_promotion_use_is_awarded_once() -> TestResult {
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn operator_reports_keep_one_daily_mail_and_stop_after_the_fifth_attempt() -> TestResult {
     let storage = setup("daily_operator_notice").await?;
-    let db = &storage.admission.ordinary;
-    let admin = storage.identity.login("admin").await?;
+    let db = &storage.admission().ordinary;
+    let admin = storage.identity().login("admin").await?;
     sqlx::query("UPDATE users SET verified_email='operator@example.org' WHERE id=$1")
         .bind(admin.id)
         .execute(db)
@@ -823,8 +811,8 @@ async fn operator_reports_keep_one_daily_mail_and_stop_after_the_fifth_attempt()
         .bind(admin.id)
         .execute(db)
         .await?;
-    storage.operations.schedule_reports().await?;
-    storage.operations.schedule_reports().await?;
+    storage.operations().schedule_reports().await?;
+    storage.operations().schedule_reports().await?;
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM ops_mail WHERE kind='daily'")
         .fetch_one(db)
         .await?;
@@ -833,18 +821,18 @@ async fn operator_reports_keep_one_daily_mail_and_stop_after_the_fifth_attempt()
         .execute(db)
         .await?;
     let notice = storage
-        .operations
+        .operations()
         .next_notice()
         .await?
         .expect("daily report");
     assert_eq!(notice.attempts, 5);
     assert_eq!(notice.detail, "Previous UTC day, 0 requests, 0 errors");
-    storage.operations.sent_notice(&notice, false).await?;
+    storage.operations().sent_notice(&notice, false).await?;
     let state: String = sqlx::query_scalar("SELECT state FROM ops_mail WHERE id=$1")
         .bind(notice.id)
         .fetch_one(db)
         .await?;
     assert_eq!(state, "failed");
-    assert!(storage.operations.next_notice().await?.is_none());
+    assert!(storage.operations().next_notice().await?.is_none());
     Ok(())
 }

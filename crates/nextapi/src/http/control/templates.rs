@@ -120,8 +120,7 @@ pub(super) async fn render(
 #[utoipa::path(get,path="/api/v2/admin/templates/{event}/{locale}",operation_id="mailTemplate",params(("event"=String,Path),("locale"=String,Path)),
  responses((status=200,body=TemplateView),(status="default",body=ErrorEnvelope)))]
 pub async fn get(
-    State(mail_templates): State<storage::PgMailTemplates>,
-    State(site_origin): State<String>,
+    State((mail_templates, site_origin)): State<(storage::PgMailTemplates, String)>,
     Admin(_): Admin,
     Path((event, locale)): Path<(String, String)>,
 ) -> Result<Json<TemplateView>> {
@@ -152,8 +151,7 @@ pub async fn preview(
 #[utoipa::path(put,path="/api/v2/admin/templates",operation_id="saveTemplate",params(("Idempotency-Key"=String,Header)),request_body=MailTemplate,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn save(
-    State(templates): State<storage::PgMailTemplates>,
-    State(origin): State<String>,
+    State((templates, origin)): State<(storage::PgMailTemplates, String)>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<MailTemplate>,
@@ -240,8 +238,10 @@ pub struct MailProbe {
 #[utoipa::path(post,path="/api/v2/admin/mail/probe",operation_id="testSubmission",request_body=MailProbe,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn probe(
-    State(integrations): State<crate::integrations::Configured>,
-    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
+    State((integrations, waiting)): State<(
+        crate::integrations::Configured,
+        std::sync::Arc<storage::RedisWaitRoom>,
+    )>,
     Admin(actor): Admin,
     Json(body): Json<MailProbe>,
 ) -> Result<StatusCode> {

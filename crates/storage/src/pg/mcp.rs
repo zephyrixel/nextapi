@@ -1,36 +1,14 @@
 //! Public clients have no shared secret. All bearer material is persisted as digests.
 use super::*;
 use access::Actor;
+pub use application::mcp::{Access, Approval, Client, Exchange};
+use application::write::Failure;
 use serde_json::Value;
 use sqlx::Row;
 
 #[derive(Clone)]
 pub struct PgMcp {
     pub(super) ordinary: PgPool,
-}
-#[derive(sqlx::FromRow)]
-pub struct Client {
-    pub name: String,
-    pub redirects: Vec<String>,
-}
-pub struct Approval<'a> {
-    pub client: &'a str,
-    pub redirect: &'a str,
-    pub challenge: &'a str,
-    pub code: &'a [u8],
-    pub scopes: &'a [String],
-}
-pub enum Exchange<'a> {
-    Code {
-        redirect: &'a str,
-        challenge: &'a str,
-    },
-    Refresh,
-}
-pub struct Access {
-    pub actor: Actor,
-    pub delegation: i64,
-    pub tools: Vec<String>,
 }
 impl PgMcp {
     pub async fn register_mcp(&self, id: &str, name: &str, uris: &[String]) -> Result<()> {
@@ -50,12 +28,12 @@ impl PgMcp {
         Ok(())
     }
     pub async fn mcp_client(&self, id: &str) -> Result<Client> {
-        Ok(
+        let (name, redirects) =
             sqlx::query_as("SELECT name,redirects FROM mcp_clients WHERE id=$1")
                 .bind(id)
                 .fetch_one(&self.ordinary)
-                .await?,
-        )
+                .await?;
+        Ok(Client { name, redirects })
     }
     pub async fn approve_mcp(&self, actor: &Actor, a: Approval<'_>) -> Result<()> {
         sqlx::query("WITH approved AS (INSERT INTO mcp_grants(user_id,revision,generation,client_id,scopes,redirect,challenge,code_hash)
@@ -227,5 +205,111 @@ impl PgMcp {
             .execute(&self.ordinary)
             .await?;
         Ok(())
+    }
+}
+
+impl application::mcp::Store for PgMcp {
+    async fn register_mcp(
+        &self,
+        id: &str,
+        name: &str,
+        uris: &[String],
+    ) -> std::result::Result<(), Failure> {
+        Ok(PgMcp::register_mcp(self, id, name, uris).await?)
+    }
+
+    async fn mcp_client(&self, id: &str) -> std::result::Result<Client, Failure> {
+        Ok(PgMcp::mcp_client(self, id).await?)
+    }
+
+    async fn approve_mcp(
+        &self,
+        actor: &Actor,
+        a: Approval<'_>,
+    ) -> std::result::Result<(), Failure> {
+        Ok(PgMcp::approve_mcp(self, actor, a).await?)
+    }
+
+    async fn exchange_mcp(
+        &self,
+        client: &str,
+        exchange: Exchange<'_>,
+        presented: &[u8],
+        access: &[u8],
+        refresh: &[u8],
+    ) -> std::result::Result<Vec<String>, Failure> {
+        Ok(PgMcp::exchange_mcp(self, client, exchange, presented, access, refresh).await?)
+    }
+
+    async fn connections(&self, user: i64) -> std::result::Result<Vec<Value>, Failure> {
+        Ok(PgMcp::connections(self, user).await?)
+    }
+
+    async fn purge_mcp(&self, owner: i64) -> std::result::Result<i64, Failure> {
+        Ok(PgMcp::purge_mcp(self, owner).await?)
+    }
+
+    async fn revoke_mcp(
+        &self,
+        owner: Option<(i64, i64)>,
+        client: Option<&str>,
+        hash: Option<&[u8]>,
+    ) -> std::result::Result<(), Failure> {
+        Ok(PgMcp::revoke_mcp(self, owner, client, hash).await?)
+    }
+
+    async fn mcp_access(&self, hash: &[u8]) -> std::result::Result<Access, Failure> {
+        Ok(PgMcp::mcp_access(self, hash).await?)
+    }
+
+    async fn open_mcp(
+        &self,
+        grant: i64,
+        access: &[u8],
+        digest: &[u8],
+        protocol: &str,
+    ) -> std::result::Result<(), Failure> {
+        Ok(PgMcp::open_mcp(self, grant, access, digest, protocol).await?)
+    }
+
+    async fn resume_mcp(
+        &self,
+        grant: i64,
+        digest: &[u8],
+        access: &[u8],
+        protocol: Option<&str>,
+        ready: bool,
+        stream: bool,
+    ) -> std::result::Result<(bool, i64), Failure> {
+        Ok(PgMcp::resume_mcp(self, grant, digest, access, protocol, ready, stream).await?)
+    }
+
+    async fn stream_active(
+        &self,
+        digest: &[u8],
+        access: &[u8],
+        revision: i64,
+    ) -> std::result::Result<bool, Failure> {
+        Ok(PgMcp::stream_active(self, digest, access, revision).await?)
+    }
+
+    async fn close_mcp(
+        &self,
+        grant: i64,
+        digest: &[u8],
+        access: &[u8],
+        protocol: Option<&str>,
+    ) -> std::result::Result<(), Failure> {
+        Ok(PgMcp::close_mcp(self, grant, digest, access, protocol).await?)
+    }
+
+    async fn audit_tool(
+        &self,
+        actor: i64,
+        grant: i64,
+        tool: &str,
+        allowed: bool,
+    ) -> std::result::Result<(), Failure> {
+        Ok(PgMcp::audit_tool(self, actor, grant, tool, allowed).await?)
     }
 }

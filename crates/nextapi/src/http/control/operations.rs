@@ -4,27 +4,80 @@ use crate::http::{
 };
 use axum::{
     Router,
-    extract::FromRef,
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use serde::{Deserialize, Serialize};
 use storage::pg::{operations::*, telemetry::*};
 use utoipa::{IntoParams, ToSchema};
 
-pub fn routes() -> Router<Services> {
+pub fn routes(db: &storage::PgPools, mail_configured: bool) -> Router {
+    let mail_configured = MailConfigured(mail_configured);
     Router::new()
-        .route("/traffic/minutes", get(traffic))
-        .route("/admin/traffic/rebuild", post(rebuild))
-        .route("/admin/ops/policy", get(policy).put(update))
-        .route("/admin/ops/log", get(level).put(set_level))
-        .route("/admin/ops/reports", get(reports).put(subscribe).post(test))
-        .route("/admin/ops/backup", get(backup_status).post(request_backup))
-        .route("/admin/ops/cleanup", get(jobs).post(clean))
-        .route("/admin/ops/cleanup/preview", get(preview))
-        .route("/admin/ops/cleanup/{id}", delete(cancel))
-        .route("/admin/probe-templates", get(templates).put(save))
-        .route("/admin/probe-templates/impact", get(impact))
-        .route("/admin/probe-templates/apply", post(apply))
+        .route(
+            "/traffic/minutes",
+            get(traffic).with_state(db.traffic_reports()),
+        )
+        .route(
+            "/admin/traffic/rebuild",
+            post(rebuild).with_state(db.telemetry()),
+        )
+        .route(
+            "/admin/ops/policy",
+            get(policy)
+                .with_state(db.operations())
+                .merge(put(update).with_state(db.telemetry())),
+        )
+        .route(
+            "/admin/ops/log",
+            get(level)
+                .with_state(db.operations())
+                .merge(put(set_level).with_state(db.operation_commands())),
+        )
+        .route(
+            "/admin/ops/reports",
+            get(reports)
+                .with_state((db.operations(), mail_configured))
+                .merge(put(subscribe).with_state(db.operation_commands()))
+                .merge(post(test).with_state((
+                    db.operation_commands(),
+                    mail_configured,
+                    db.operation_results(),
+                ))),
+        )
+        .route(
+            "/admin/ops/backup",
+            get(backup_status)
+                .with_state(db.operations())
+                .merge(post(request_backup).with_state(db.operation_commands())),
+        )
+        .route(
+            "/admin/ops/cleanup",
+            get(jobs)
+                .with_state(db.operations())
+                .merge(post(clean).with_state(db.telemetry())),
+        )
+        .route(
+            "/admin/ops/cleanup/preview",
+            get(preview).with_state(db.operations()),
+        )
+        .route(
+            "/admin/ops/cleanup/{id}",
+            delete(cancel).with_state(db.telemetry()),
+        )
+        .route(
+            "/admin/probe-templates",
+            get(templates)
+                .with_state(db.operations())
+                .merge(put(save).with_state(db.operation_commands())),
+        )
+        .route(
+            "/admin/probe-templates/impact",
+            get(impact).with_state(db.operations()),
+        )
+        .route(
+            "/admin/probe-templates/apply",
+            post(apply).with_state(db.operation_commands()),
+        )
 }
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in=Query)]
@@ -152,17 +205,8 @@ pub async fn set_level(
     Ok(Json(config))
 }
 
-pub struct MailConfigured(bool);
-
-impl FromRef<Services> for MailConfigured {
-    fn from_ref(app: &Services) -> Self {
-        Self(
-            crate::integrations::Configured::from_ref(app)
-                .as_ref()
-                .is_some_and(|i| i.email.is_some()),
-        )
-    }
-}
+#[derive(Clone, Copy)]
+pub(super) struct MailConfigured(bool);
 
 #[derive(Serialize, ToSchema)]
 pub struct Reports {
@@ -171,9 +215,8 @@ pub struct Reports {
     configured: bool,
 }
 #[utoipa::path(get,path="/api/v2/admin/ops/reports",operation_id="reports",responses((status=200,body=Reports),(status="default",body=ErrorEnvelope)))]
-pub async fn reports(
-    State(operations): State<storage::PgOperations>,
-    State(MailConfigured(configured)): State<MailConfigured>,
+pub(super) async fn reports(
+    State((operations, MailConfigured(configured))): State<(storage::PgOperations, MailConfigured)>,
     User(actor): User,
 ) -> Result<Json<Reports>> {
     if actor.require("moderation").is_err() {
@@ -205,10 +248,12 @@ pub async fn subscribe(
     ))
 }
 #[utoipa::path(post,path="/api/v2/admin/ops/reports",operation_id="testReport",params(("Idempotency-Key"=String,Header)),responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
-pub async fn test(
-    State(commands): State<storage::PgOperationCommands>,
-    State(MailConfigured(configured)): State<MailConfigured>,
-    State(results): State<storage::PgOperationResults>,
+pub(super) async fn test(
+    State((commands, MailConfigured(configured), results)): State<(
+        storage::PgOperationCommands,
+        MailConfigured,
+        storage::PgOperationResults,
+    )>,
     User(actor): User,
     h: HeaderMap,
 ) -> Result<Json<String>> {

@@ -124,8 +124,7 @@ fn notice(integrations: &crate::integrations::Configured) -> Result<&str> {
 #[utoipa::path(get,path="/api/v2/admin/compliance",operation_id="getCompliance",
     responses((status=200,body=Compliance),(status="default",body=ErrorEnvelope)))]
 pub async fn compliance(
-    State(integrations): State<crate::integrations::Configured>,
-    State(audit): State<storage::PgAudit>,
+    State((integrations, audit)): State<(crate::integrations::Configured, storage::PgAudit)>,
     Admin(actor): Admin,
 ) -> Result<Json<Compliance>> {
     let notice = notice(&integrations)?;
@@ -141,8 +140,7 @@ pub async fn compliance(
 #[utoipa::path(post,path="/api/v2/admin/compliance",operation_id="confirmCompliance",
     request_body=Confirmation,responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn confirm(
-    State(integrations): State<crate::integrations::Configured>,
-    State(audit): State<storage::PgAudit>,
+    State((integrations, audit)): State<(crate::integrations::Configured, storage::PgAudit)>,
     Admin(actor): Admin,
     Json(body): Json<Confirmation>,
 ) -> Result<StatusCode> {

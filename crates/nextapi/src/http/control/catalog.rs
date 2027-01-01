@@ -19,8 +19,7 @@ pub(crate) fn profiles(operation: &str) -> Result<&'static [api::http::profiles:
     )
 )]
 pub async fn capabilities(
-    State(catalog): State<storage::PgCatalog>,
-    State(model_routes): State<crate::routing::ModelRoutes>,
+    State((catalog, model_routes)): State<(storage::PgCatalog, crate::routing::ModelRoutes)>,
     User(actor): User,
     Query(query): Query<CapabilityQuery>,
 ) -> Result<Response> {
@@ -122,9 +121,11 @@ pub(crate) async fn group_page(catalog: &storage::PgCatalog) -> Result<Page<Grou
     )
 )]
 pub async fn create_group(
-    State(catalog): State<storage::PgCatalog>,
-    State(admin): State<storage::PgCatalogAdmin>,
-    State(model_routes): State<crate::routing::ModelRoutes>,
+    State((catalog, admin, model_routes)): State<(
+        storage::PgCatalog,
+        storage::PgCatalogAdmin,
+        crate::routing::ModelRoutes,
+    )>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<GroupCreate>,
@@ -241,9 +242,11 @@ pub(crate) async fn account_page(catalog: &storage::PgCatalog) -> Result<Page<Ac
     )
 )]
 pub async fn create_account(
-    State(catalog): State<storage::PgCatalog>,
-    State(admin): State<storage::PgCatalogAdmin>,
-    State(model_routes): State<crate::routing::ModelRoutes>,
+    State((catalog, admin, model_routes)): State<(
+        storage::PgCatalog,
+        storage::PgCatalogAdmin,
+        crate::routing::ModelRoutes,
+    )>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<AccountCreate>,
@@ -294,9 +297,11 @@ pub async fn create_account(
     )
 )]
 pub async fn update_account(
-    State(catalog): State<storage::PgCatalog>,
-    State(admin): State<storage::PgCatalogAdmin>,
-    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
+    State((catalog, admin, waiting)): State<(
+        storage::PgCatalog,
+        storage::PgCatalogAdmin,
+        std::sync::Arc<storage::RedisWaitRoom>,
+    )>,
     Admin(actor): Admin,
     Path(id): Path<i64>,
     headers: HeaderMap,
@@ -407,8 +412,10 @@ fn scheduling(patch: AccountPatch) -> Result<Scheduling> {
     )
 )]
 pub async fn change_accounts(
-    State(batches): State<storage::PgAccountBatches>,
-    State(waiting): State<std::sync::Arc<storage::RedisWaitRoom>>,
+    State((batches, waiting)): State<(
+        storage::PgAccountBatches,
+        std::sync::Arc<storage::RedisWaitRoom>,
+    )>,
     User(actor): User,
     headers: HeaderMap,
     Json(body): Json<BatchCommand>,

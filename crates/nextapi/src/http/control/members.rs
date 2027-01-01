@@ -15,8 +15,10 @@ pub struct NewMember {
 #[utoipa::path(post,path="/api/v2/admin/users",operation_id="createMember",request_body=NewMember,
  params(("Idempotency-Key"=String,Header)),responses((status=201,body=Reference),(status="default",body=ErrorEnvelope)))]
 pub async fn create(
-    State(members): State<storage::PgMemberAdmin>,
-    State(crate::composition::LoginBudget(budget)): State<crate::composition::LoginBudget>,
+    State((members, crate::composition::LoginBudget(budget))): State<(
+        storage::PgMemberAdmin,
+        crate::composition::LoginBudget,
+    )>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(input): Json<NewMember>,

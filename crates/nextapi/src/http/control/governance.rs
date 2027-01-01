@@ -2,7 +2,7 @@ use super::proxies::ProxyPolicy;
 use crate::http::{common::*, dto::ErrorCode};
 use axum::{
     Router,
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -12,21 +12,61 @@ use storage::pg::{
     routing::Defaults,
 };
 
-pub fn routes() -> Router<Services> {
+pub fn routes(
+    db: &storage::PgPools,
+    proxy_policy: ProxyPolicy,
+    integrations: crate::integrations::Configured,
+    verification: super::factors::Verification,
+) -> Router {
     Router::new()
-        .route("/admin/resources/authorizations", post(authorizations))
-        .route("/admin/resources", get(export).post(import))
-        .route("/admin/resources/preview", post(preview))
-        .route("/admin/accounts/{id}/shadow", post(shadow))
+        .route(
+            "/admin/resources/authorizations",
+            post(authorizations).with_state((verification.clone(), db.governance())),
+        )
+        .route(
+            "/admin/resources",
+            get(export)
+                .with_state(db.resource_inventory())
+                .merge(post(import).with_state((db.governance(), proxy_policy.clone()))),
+        )
+        .route(
+            "/admin/resources/preview",
+            post(preview).with_state((db.governance(), proxy_policy.clone())),
+        )
+        .route(
+            "/admin/accounts/{id}/shadow",
+            post(shadow).with_state(db.governance()),
+        )
         .route(
             "/admin/accounts/{id}/policy",
-            get(account_policy).put(save_policy),
+            get(account_policy)
+                .with_state(db.account_reports())
+                .merge(put(save_policy).with_state(db.governance())),
         )
-        .route("/admin/accounts/{id}/costs", post(reconcile))
-        .route("/admin/groups/{id}/costs", get(costs).post(sample))
-        .route("/admin/groups/{id}/copy", post(copy))
-        .route("/admin/routing/defaults", get(defaults).put(set_defaults))
-        .route("/public/protocol", get(protocol))
+        .route(
+            "/admin/accounts/{id}/costs",
+            post(reconcile).with_state(db.governance()),
+        )
+        .route(
+            "/admin/groups/{id}/costs",
+            get(costs)
+                .with_state(db.account_reports())
+                .merge(post(sample).with_state((db.account_reports(), db.governance()))),
+        )
+        .route(
+            "/admin/groups/{id}/copy",
+            post(copy).with_state(db.routing_admin()),
+        )
+        .route(
+            "/admin/routing/defaults",
+            get(defaults)
+                .with_state(db.routing())
+                .merge(put(set_defaults).with_state(db.routing_admin())),
+        )
+        .route(
+            "/public/protocol",
+            get(protocol).with_state(integrations.clone()),
+        )
 }
 
 async fn export(
@@ -88,8 +128,7 @@ async fn validate(policy: &ProxyPolicy, b: &Transfer) -> Result<()> {
     Ok(())
 }
 async fn preview(
-    State(governance): State<storage::PgGovernance>,
-    State(policy): State<ProxyPolicy>,
+    State((governance, policy)): State<(storage::PgGovernance, ProxyPolicy)>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(batch): Json<Transfer>,
@@ -109,8 +148,7 @@ struct Apply {
     batch: Transfer,
 }
 async fn import(
-    State(governance): State<storage::PgGovernance>,
-    State(policy): State<ProxyPolicy>,
+    State((governance, policy)): State<(storage::PgGovernance, ProxyPolicy)>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(input): Json<Apply>,
@@ -193,8 +231,7 @@ async fn costs(
     Ok(Json(reports.cost_report(group).await?))
 }
 async fn sample(
-    State(reports): State<storage::PgAccountReports>,
-    State(governance): State<storage::PgGovernance>,
+    State((reports, governance)): State<(storage::PgAccountReports, storage::PgGovernance)>,
     Admin(actor): Admin,
     Path(group): Path<i64>,
     h: HeaderMap,
@@ -298,8 +335,7 @@ struct Replacement {
     material: providers::oauth::Tokens,
 }
 async fn authorizations(
-    State(verification): State<super::factors::Verification>,
-    State(governance): State<storage::PgGovernance>,
+    State((verification, governance)): State<(super::factors::Verification, storage::PgGovernance)>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(b): Json<Vec<Replacement>>,

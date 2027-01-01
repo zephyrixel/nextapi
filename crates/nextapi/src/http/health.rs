@@ -1,12 +1,11 @@
 use axum::{extract::State, http::StatusCode};
 use std::time::Duration;
 
-crate::substate! {
-    Readiness {
-        health: storage::PgHealth,
-        waiting: std::sync::Arc<storage::RedisWaitRoom>,
-        shutdown: tokio_util::sync::CancellationToken,
-    }
+#[derive(Clone)]
+pub(crate) struct Readiness {
+    pub(crate) health: storage::PgHealth,
+    pub(crate) waiting: std::sync::Arc<storage::RedisWaitRoom>,
+    pub(crate) shutdown: tokio_util::sync::CancellationToken,
 }
 pub async fn ready(State(app): State<Readiness>) -> StatusCode {
     app.check().await
@@ -43,8 +42,7 @@ pub struct Ingress {
 #[utoipa::path(get,path="/api/v2/admin/ingress",operation_id="getIngress",
     responses((status=200,body=Ingress),(status="default",body=ErrorEnvelope)))]
 pub async fn ingress(
-    State(readiness): State<Readiness>,
-    State(rejections): State<std::sync::Arc<crate::http::Rejections>>,
+    State((readiness, rejections)): State<(Readiness, std::sync::Arc<crate::http::Rejections>)>,
     Admin(_): Admin,
 ) -> Json<Ingress> {
     let [unauthorized, forbidden, throttled, other] = rejections.snapshot();

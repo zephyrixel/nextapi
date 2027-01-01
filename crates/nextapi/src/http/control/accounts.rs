@@ -6,13 +6,12 @@ use serde::{Deserialize, Serialize};
 use storage::pg::accounts::Challenge;
 use utoipa::ToSchema;
 
-crate::substate! {
-    Outbox {
-        accounts: storage::PgAccounts,
-        integrations: crate::integrations::Configured,
-        mail_templates: storage::PgMailTemplates,
-        origin: String,
-    }
+#[derive(Clone)]
+pub(crate) struct Outbox {
+    pub(crate) accounts: storage::PgAccounts,
+    pub(crate) integrations: crate::integrations::Configured,
+    pub(crate) mail_templates: storage::PgMailTemplates,
+    pub(crate) origin: String,
 }
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -139,9 +138,11 @@ fn mailbox<'a>(
 #[utoipa::path(post,path="/api/v2/email/requests",operation_id="requestEmail",request_body=EmailRequest,
     responses((status=202),(status="default",body=ErrorEnvelope)))]
 pub async fn request_email(
-    State(promotions): State<storage::PgPromotions>,
-    State(outbox): State<Outbox>,
-    State(community): State<storage::PgCommunity>,
+    State((promotions, outbox, community)): State<(
+        storage::PgPromotions,
+        Outbox,
+        storage::PgCommunity,
+    )>,
     headers: HeaderMap,
     axum::Extension(ip): axum::Extension<std::net::IpAddr>,
     Json(body): Json<EmailRequest>,
@@ -185,9 +186,11 @@ pub async fn request_email(
 #[utoipa::path(post,path="/api/v2/email/confirm",operation_id="confirmEmail",request_body=EmailConfirmation,
     responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn confirm_email(
-    State(integrations): State<crate::integrations::Configured>,
-    State(accounts): State<storage::PgAccounts>,
-    State(login_budget): State<crate::composition::LoginBudget>,
+    State((integrations, accounts, login_budget)): State<(
+        crate::integrations::Configured,
+        storage::PgAccounts,
+        crate::composition::LoginBudget,
+    )>,
     Json(body): Json<EmailConfirmation>,
 ) -> Result<StatusCode> {
     let (mailer, address) = mailbox(&integrations, &body.address, &body.purpose)?;
@@ -234,9 +237,11 @@ pub async fn confirm_email(
 #[utoipa::path(post,path="/api/v2/sessions/verify",operation_id="verifySession",request_body=VerifyLogin,
     responses((status=201,body=SessionResult),(status="default",body=ErrorEnvelope)))]
 pub async fn verify_session(
-    State(verification): State<super::factors::Verification>,
-    State(issuer): State<super::identity::Issuer>,
-    State(accounts): State<storage::PgAccounts>,
+    State((verification, issuer, accounts)): State<(
+        super::factors::Verification,
+        super::identity::Issuer,
+        storage::PgAccounts,
+    )>,
     headers: HeaderMap,
     Json(mut body): Json<VerifyLogin>,
 ) -> Result<Response> {
@@ -259,10 +264,12 @@ pub async fn verify_session(
 #[utoipa::path(post,path="/api/v2/me/password",operation_id="changePassword",request_body=PasswordChange,params(("X-Authenticator-Code"=Option<String>,Header)),
     responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn change_password(
-    State(verification): State<super::factors::Verification>,
-    State(accounts): State<storage::PgAccounts>,
-    State(identity): State<storage::PgIdentity>,
-    State(login_budget): State<crate::composition::LoginBudget>,
+    State((verification, accounts, identity, login_budget)): State<(
+        super::factors::Verification,
+        storage::PgAccounts,
+        storage::PgIdentity,
+        crate::composition::LoginBudget,
+    )>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<PasswordChange>,
@@ -322,8 +329,7 @@ pub async fn update_profile(
 #[utoipa::path(delete,path="/api/v2/me/identities/{provider}",operation_id="unlinkIdentity",
     params(("provider"=String,Path),("Idempotency-Key"=String,Header),("X-Authenticator-Code"=Option<String>,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn unlink(
-    State(verification): State<super::factors::Verification>,
-    State(accounts): State<storage::PgAccounts>,
+    State((verification, accounts)): State<(super::factors::Verification, storage::PgAccounts)>,
     User(actor): User,
     headers: HeaderMap,
     Path(provider): Path<String>,
@@ -369,8 +375,10 @@ pub struct Invitation {
 #[utoipa::path(post,path="/api/v2/email/invitations/check",operation_id="checkInvitation",
  request_body=Invitation,responses((status=200,body=crate::http::dto::Money),(status="default",body=ErrorEnvelope)))]
 pub async fn check_invitation(
-    State(community): State<storage::PgCommunity>,
-    State(integrations): State<crate::integrations::Configured>,
+    State((community, integrations)): State<(
+        storage::PgCommunity,
+        crate::integrations::Configured,
+    )>,
     Json(body): Json<Invitation>,
 ) -> Result<Json<crate::http::dto::Money>> {
     let mailer = integrations
@@ -411,8 +419,10 @@ async fn preview(
 #[utoipa::path(post,path="/api/v2/email/promotions/check",operation_id="checkPromotion",
  request_body=PromotionCheck,responses((status=200,body=crate::http::dto::Money),(status="default",body=ErrorEnvelope)))]
 pub async fn check_promotion(
-    State(integrations): State<crate::integrations::Configured>,
-    State(promotions): State<storage::PgPromotions>,
+    State((integrations, promotions)): State<(
+        crate::integrations::Configured,
+        storage::PgPromotions,
+    )>,
     Json(body): Json<PromotionCheck>,
 ) -> Result<Json<crate::http::dto::Money>> {
     let (_, address) = mailbox(&integrations, &body.address, &Purpose::Register)?;
@@ -429,8 +439,10 @@ pub struct DomainStatus {
 #[utoipa::path(get,path="/api/v2/admin/email-domains/{domain}",operation_id="emailDomain",
  params(("domain"=String,Path)),responses((status=200,body=DomainStatus),(status="default",body=ErrorEnvelope)))]
 pub async fn domain(
-    State(integrations): State<crate::integrations::Configured>,
-    State(promotions): State<storage::PgPromotions>,
+    State((integrations, promotions)): State<(
+        crate::integrations::Configured,
+        storage::PgPromotions,
+    )>,
     Admin(_): Admin,
     Path(raw): Path<String>,
 ) -> Result<Json<DomainStatus>> {
@@ -458,10 +470,12 @@ pub enum BindEmail {
 #[utoipa::path(post,path="/api/v2/me/email",operation_id="bindEmail",request_body=BindEmail,
  params(("X-Authenticator-Code"=Option<String>,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn bind(
-    State(confirmation): State<super::factors::Confirmation>,
-    State(verification): State<super::factors::Verification>,
-    State(outbox): State<Outbox>,
-    State(presence): State<storage::PgPresence>,
+    State((confirmation, verification, outbox, presence)): State<(
+        super::factors::Confirmation,
+        super::factors::Verification,
+        Outbox,
+        storage::PgPresence,
+    )>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<BindEmail>,

@@ -6,8 +6,6 @@ mod integrations;
 mod lifecycle;
 mod mail;
 
-use composition::{Services, substate};
-
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     if let Err(problem) = run().await {

@@ -15,9 +15,11 @@ use ledger::MeterSpec;
     )
 )]
 pub async fn create_price(
-    State(catalog): State<storage::PgCatalog>,
-    State(model_routes): State<crate::routing::ModelRoutes>,
-    State(pricing): State<storage::PgPricing>,
+    State((catalog, model_routes, pricing)): State<(
+        storage::PgCatalog,
+        crate::routing::ModelRoutes,
+        storage::PgPricing,
+    )>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<PriceCreate>,
@@ -176,9 +178,11 @@ pub async fn create_price(
     )
 )]
 pub async fn preview_route(
-    State(catalog): State<storage::PgCatalog>,
-    State(tariffs): State<storage::PgTariffs>,
-    State(model_routes): State<crate::routing::ModelRoutes>,
+    State((catalog, tariffs, model_routes)): State<(
+        storage::PgCatalog,
+        storage::PgTariffs,
+        crate::routing::ModelRoutes,
+    )>,
     Admin(_): Admin,
     Json(body): Json<PreviewRequest>,
 ) -> Result<Json<Preview>> {
@@ -194,9 +198,11 @@ pub async fn preview_route(
     )
 )]
 pub async fn preview_price(
-    State(catalog): State<storage::PgCatalog>,
-    State(tariffs): State<storage::PgTariffs>,
-    State(model_routes): State<crate::routing::ModelRoutes>,
+    State((catalog, tariffs, model_routes)): State<(
+        storage::PgCatalog,
+        storage::PgTariffs,
+        crate::routing::ModelRoutes,
+    )>,
     Admin(_): Admin,
     Json(body): Json<PreviewRequest>,
 ) -> Result<Json<Preview>> {

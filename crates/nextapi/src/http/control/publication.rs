@@ -126,9 +126,11 @@ pub struct PublicPrice {
 #[utoipa::path(get,path="/api/v2/public/content",operation_id="publicContent",
     responses((status=200,body=PublicContent),(status="default",body=ErrorEnvelope)))]
 pub async fn content(
-    State(integrations): State<crate::integrations::Configured>,
-    State(members): State<storage::PgMembers>,
-    State(model_routes): State<crate::routing::ModelRoutes>,
+    State((integrations, members, model_routes)): State<(
+        crate::integrations::Configured,
+        storage::PgMembers,
+        crate::routing::ModelRoutes,
+    )>,
 ) -> Result<Json<PublicContent>> {
     let limits = PublicContent {
         batch_limit: crate::http::images::MAX_IMAGES,
