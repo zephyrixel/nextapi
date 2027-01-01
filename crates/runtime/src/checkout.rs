@@ -1,10 +1,12 @@
 use crate::{Error, sealing::Sealer};
 use core_types::OrderId;
+use payments::Rail;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum StoredAction {
+enum StoredAction {
     QrCode {
         value: String,
     },
@@ -47,7 +49,7 @@ pub fn seal(sealing: &Sealer, id: OrderId, action: commerce::CheckoutAction) -> 
         .ok()
 }
 
-pub fn open(sealing: &Sealer, id: i64, sealed: &mut [u8]) -> Result<StoredAction, Error> {
+fn open(sealing: &Sealer, id: i64, sealed: &mut [u8]) -> Result<StoredAction, Error> {
     let bytes = sealing.open(format!("checkout/{id}").as_bytes(), sealed)?;
     serde_json::from_slice(bytes).map_err(|_| Error::Unavailable)
 }
@@ -56,3 +58,11 @@ pub mod wechat;
 
 #[cfg(feature = "fixtures")]
 pub mod simulated;
+
+pub mod orders;
+
+#[derive(Clone)]
+pub struct Channel {
+    pub rails: Arc<[Rail]>,
+    pub sealing: Arc<Sealer>,
+}

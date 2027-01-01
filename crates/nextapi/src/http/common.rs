@@ -8,7 +8,6 @@ pub(crate) use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Utc};
-use rand::{Rng, rngs::OsRng};
 use serde::Serialize;
 use storage::StorageError;
 
@@ -58,10 +57,8 @@ impl IntoResponse for ErrorCode {
     }
 }
 
-pub fn random_value() -> String {
-    hex::encode(OsRng.r#gen::<[u8; 32]>())
-}
-pub use api::http::session::digest;
+pub use api::http::session::random_value;
+pub use api::http::{response::tagged, session::digest};
 
 pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
     api::http::session::cookie(headers, name).map_err(Into::into)
@@ -83,8 +80,6 @@ pub fn authenticated_write(
     )?)
 }
 
-pub use api::http::write::WriteRequest;
-
 pub fn write_metadata(
     headers: &HeaderMap,
     target: Option<i64>,
@@ -97,19 +92,16 @@ pub fn revision(headers: &HeaderMap) -> Result<i64> {
     api::http::write::revision(headers).map_err(Into::into)
 }
 
-pub fn tagged(rev: &str, value: impl Serialize) -> Response {
-    ([("etag", format!("\"{rev}\""))], Json(value)).into_response()
-}
 pub fn id(value: &str) -> Result<i64> {
     api::http::write::id(value).map_err(Into::into)
 }
 pub fn typed_id<T: TryFrom<i64, Error = core_types::IdError>>(value: &str) -> Result<T> {
-    id(value)?.try_into().map_err(Into::into)
+    api::http::write::typed_id(value).map_err(Into::into)
 }
 pub fn typed_ids<T: TryFrom<i64, Error = core_types::IdError>>(
     values: &[String],
 ) -> Result<Vec<T>> {
-    values.iter().map(|s| typed_id(s)).collect()
+    api::http::write::typed_ids(values).map_err(Into::into)
 }
 pub fn ids(values: &[String]) -> Result<Vec<i64>> {
     values.iter().map(|s| id(s)).collect()
@@ -118,27 +110,9 @@ pub fn text(value: String) -> Result<String> {
     api::http::write::text(value).map_err(Into::into)
 }
 pub fn instant(value: &str) -> Result<DateTime<Utc>> {
-    parse_instant(value)?;
-    value.parse().map_err(|_| ErrorCode::InvalidInput)
+    api::http::dto::datetime(value).map_err(Into::into)
 }
-pub fn money(amount: String) -> Money {
-    Money {
-        amount,
-        currency: "USD".into(),
-    }
-}
-pub fn cursor_page<T>(rows: impl Iterator<Item = T>, key: impl Fn(&T) -> &String) -> Json<Page<T>> {
-    Json(Page::with_cursor(rows, 50, |row| key(row).clone()))
-}
-
-pub fn page<T>(items: impl IntoIterator<Item = T>) -> Json<Page<T>> {
-    Json(items.into_iter().collect())
-}
-
-pub fn amount(money: Money) -> Result<core_types::Amount> {
-    Ok(api::http::dto::usd_amount(money)?)
-}
-
+pub use api::http::dto::usd_money as money;
 impl From<api::http::error::Error> for ErrorCode {
     fn from(error: api::http::error::Error) -> Self {
         use api::http::error::Error;
@@ -160,23 +134,13 @@ impl From<api::http::error::Error> for ErrorCode {
     }
 }
 
+pub(super) fn runtime_error(error: runtime::Error) -> api::http::error::Error {
+    api::http::error::Error::from(gateway::invoke::delivery::FailureCode::from(error))
+}
+
 impl From<runtime::Error> for ErrorCode {
     fn from(error: runtime::Error) -> Self {
-        use runtime::Error;
-        match error {
-            Error::InvalidInput => Self::InvalidInput,
-            Error::Unauthenticated => Self::Unauthenticated,
-            Error::Forbidden => Self::Forbidden,
-            Error::NotFound => Self::NotFound,
-            Error::Conflict => Self::Conflict,
-            Error::RevisionMismatch => Self::RevisionMismatch,
-            Error::Unsatisfied => Self::Unsatisfied,
-            Error::RateLimited => Self::RateLimited,
-            Error::Capacity => Self::Capacity,
-            Error::Upstream => Self::Upstream,
-            Error::Unavailable => Self::Unavailable,
-            Error::Timeout => Self::Timeout,
-        }
+        runtime_error(error).into()
     }
 }
 

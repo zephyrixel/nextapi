@@ -101,7 +101,7 @@ impl PgResourceInventory {
                 name: p.name,
                 transport: p.transport,
                 fallback: p.fallback,
-                expires_at: p.expires_at,
+                expires_at: p.expires_at.and_then(|at| Time::from_timestamp_micros(at.as_micros())),
             })
             .collect();
         Ok(Transfer { accounts, proxies })

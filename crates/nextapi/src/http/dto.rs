@@ -2,27 +2,9 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-// An omitted patch field means unchanged. Only an explicit clear operation
-// can remove a nullable value.
-fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct Tender {
-    pub minor_units: String,
-    pub currency: String,
-    pub scale: u8,
-}
-
 pub use api::http::{
-    dto::{MeterValue, Money, NullableEdit, Reference},
+    dto::{Money, Reference},
     error::ErrorEnvelope,
-    page::Page,
 };
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -43,33 +25,11 @@ pub enum ErrorCode {
     Timeout,
 }
 
-// Keep the JSON parser and OpenAPI schema in agreement for all patch fields.
-macro_rules! patch {
-    ($name:ident { $($field:ident: $ty:ty),+ $(,)? }) => {
-        #[derive(Serialize, Deserialize, ToSchema)]
-        #[serde(deny_unknown_fields)]
-        pub struct $name {
-            $(
-                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-                #[schema(nullable = false)]
-                pub $field: Option<$ty>,
-            )+
-        }
-    };
-}
-
-mod catalog;
-mod commerce;
 mod identity;
-mod pricing;
-mod usage;
 
-pub use api::http::control::pricing::Exclusion;
-pub use catalog::*;
-pub use commerce::*;
+#[cfg(test)]
+use api::http::control::{catalog::AccountPatch, keys::KeyPatch, usage::CallView};
 pub use identity::*;
-pub use pricing::*;
-pub use usage::*;
 
 #[cfg(test)]
 mod tests {
@@ -132,6 +92,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
 pub use api::http::dto::parse_instant;
 
 #[cfg(test)]

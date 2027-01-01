@@ -38,16 +38,16 @@ pub fn valid_login(name: &str, password: &str) -> bool {
 }
 
 pub enum LoginStep {
-    Factor,
+    Factor(String),
     ConfirmEmail(String),
     IssueSession,
 }
 
-pub fn next_login_step(factor_started: bool, email: Option<String>) -> LoginStep {
-    match (factor_started, email) {
-        (true, _) => LoginStep::Factor,
-        (false, Some(address)) => LoginStep::ConfirmEmail(address),
-        (false, None) => LoginStep::IssueSession,
+pub fn next_login_step(factor: Option<String>, email: Option<String>) -> LoginStep {
+    match (factor, email) {
+        (Some(flow_id), _) => LoginStep::Factor(flow_id),
+        (None, Some(address)) => LoginStep::ConfirmEmail(address),
+        (None, None) => LoginStep::IssueSession,
     }
 }
 

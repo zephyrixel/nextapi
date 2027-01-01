@@ -1,17 +1,9 @@
 use super::*;
-use commerce::promotion::{self, State};
-
-pub struct Offer {
-    pub label: String,
-    pub domain: Option<String>,
-    pub reward: core_types::Amount,
-    pub starts_at: Time,
-    pub ends_at: Time,
-    pub use_limit: i32,
-}
+use application::{promotions::Promotions, write::Failure};
+use commerce::promotion::{self, Award, Campaign, Offer, State};
 
 #[derive(sqlx::FromRow)]
-pub struct Campaign {
+struct CampaignRow {
     pub id: i64,
     pub revision: i64,
     pub label: String,
@@ -21,13 +13,11 @@ pub struct Campaign {
     pub ends_at: Time,
     pub use_limit: i32,
     pub used: i32,
-    #[sqlx(skip)]
-    pub state: String,
     retired: bool,
     observed_at: Time,
 }
 
-impl Campaign {
+impl CampaignRow {
     fn status(&self, observed_at: Time) -> State {
         State::at(
             observed_at,
@@ -43,29 +33,19 @@ impl Campaign {
 const CAMPAIGN: &str = "id,revision,label,domain,reward::text,starts_at,ends_at,use_limit,used,
     retired_at IS NOT NULL retired";
 
-#[derive(sqlx::FromRow)]
-pub struct Award {
-    pub id: i64,
-    pub user_id: i64,
-    pub revision: i64,
-    pub settlement_id: i64,
-    pub reward: String,
-    pub used_at: Time,
-}
-
 #[derive(Clone)]
 pub struct PgPromotions {
     pub(super) ordinary: PgPool,
 }
 
-impl PgPromotions {
-    pub async fn save_promotion(
+impl Promotions for PgPromotions {
+    async fn save_promotion(
         &self,
         write: AuthenticatedWrite,
         offer: Offer,
         existing: Option<(i64, i64)>,
         digest: &[u8],
-    ) -> Result<(i64, bool)> {
+    ) -> std::result::Result<(i64, bool), Failure> {
         let cmd = match existing {
             Some((promotion, _)) => {
                 Command::authenticated(write, "edit_promotion", Some(promotion))
@@ -80,7 +60,7 @@ impl PgPromotions {
                 offer.use_limit,
                 &offer.reward,
             ) {
-                return Err(Error::Invalid);
+                return Err(Failure::Invalid);
             }
             let sql = if existing.is_some() {
                 "UPDATE promotions SET label=$2,domain=$3,reward=$4,starts_at=$5,ends_at=$6,use_limit=$7,revision=revision+1
@@ -101,18 +81,21 @@ impl PgPromotions {
                 Some((_, rev)) => q.bind(rev),
                 None => q.bind(digest),
             };
-            q.fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+            q.fetch_optional(&mut *w.tx)
+                .await
+                .map_err(Error::from)?
+                .ok_or(Error::Stale)?;
         }
         let fresh = w.fresh;
         Ok((w.commit().await?, fresh))
     }
 
-    pub async fn retire_promotion(
+    async fn retire_promotion(
         &self,
         write: AuthenticatedWrite,
         promotion: i64,
         expected: i64,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), Failure> {
         let cmd = Command::authenticated(write, "retire_promotion", Some(promotion));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
@@ -123,21 +106,20 @@ impl PgPromotions {
             .bind(w.id)
             .bind(expected)
             .fetch_optional(&mut *w.tx)
-            .await?
+            .await
+            .map_err(Error::from)?
             .ok_or(Error::Stale)?;
         }
         w.commit().await?;
         Ok(())
     }
-}
 
-impl PgPromotions {
-    pub async fn promotions(
+    async fn promotions(
         &self,
         target: Option<i64>,
         before: Option<i64>,
-    ) -> Result<Vec<Campaign>> {
-        let mut campaigns: Vec<Campaign> = sqlx::query_as(&format!(
+    ) -> std::result::Result<Vec<Campaign>, Failure> {
+        let campaigns: Vec<CampaignRow> = sqlx::query_as(&format!(
             "SELECT {CAMPAIGN}, now() observed_at FROM promotions
              WHERE ($1::bigint IS NULL OR id=$1) AND ($2::bigint IS NULL OR id<$2)
              ORDER BY id DESC LIMIT 51"
@@ -145,15 +127,34 @@ impl PgPromotions {
         .bind(target)
         .bind(before)
         .fetch_all(&self.ordinary)
-        .await?;
-        for campaign in &mut campaigns {
-            campaign.state = campaign.status(campaign.observed_at).label().into();
-        }
-        Ok(campaigns)
+        .await
+        .map_err(Error::from)?;
+        Ok(campaigns
+            .into_iter()
+            .map(|row| {
+                let state = row.status(row.observed_at);
+                Campaign {
+                    id: row.id,
+                    revision: row.revision,
+                    label: row.label,
+                    domain: row.domain,
+                    reward: row.reward,
+                    starts_at: row.starts_at,
+                    ends_at: row.ends_at,
+                    use_limit: row.use_limit,
+                    used: row.used,
+                    state,
+                }
+            })
+            .collect())
     }
 
-    pub async fn awards(&self, target: i64, before: Option<i64>) -> Result<Vec<Award>> {
-        Ok(sqlx::query_as(
+    async fn awards(
+        &self,
+        target: i64,
+        before: Option<i64>,
+    ) -> std::result::Result<Vec<Award>, Failure> {
+        let rows = sqlx::query_as(
             "SELECT u.id,user_id,revision,settlement_id,s.amount::text reward,used_at
             FROM promotion_uses u JOIN settlements s ON s.id=u.settlement_id
             WHERE promotion_id=$1 AND ($2::bigint IS NULL OR u.id<$2) ORDER BY u.id DESC LIMIT 51",
@@ -161,11 +162,27 @@ impl PgPromotions {
         .bind(target)
         .bind(before)
         .fetch_all(&self.ordinary)
-        .await?)
+        .await
+        .map_err(Error::from)?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(id, user_id, revision, settlement_id, reward, used_at)| Award {
+                    id,
+                    user_id,
+                    revision,
+                    settlement_id,
+                    reward,
+                    used_at,
+                },
+            )
+            .collect())
     }
+}
 
+impl PgPromotions {
     pub async fn promotion_reward(&self, domain: &str, digest: &[u8]) -> Result<String> {
-        let campaign: Campaign = sqlx::query_as(&format!(
+        let campaign: CampaignRow = sqlx::query_as(&format!(
             "SELECT {CAMPAIGN}, clock_timestamp() observed_at FROM promotions WHERE digest=$1"
         ))
         .bind(digest)
@@ -196,7 +213,7 @@ impl PgPromotions {
         domain: &str,
         digest: &[u8],
     ) -> Result<()> {
-        let campaign: Campaign = sqlx::query_as(&format!(
+        let campaign: CampaignRow = sqlx::query_as(&format!(
             "SELECT {CAMPAIGN}, now() observed_at FROM promotions WHERE digest=$1 FOR UPDATE"
         ))
         .bind(digest)

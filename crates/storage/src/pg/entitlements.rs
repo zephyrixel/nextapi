@@ -1,7 +1,10 @@
 use super::*;
+use ::ledger::reconciliation::LimitScope;
+use application::finance::AccountLimit;
 use application::write::Failure;
 use commerce::subscription::{self, Grant, ListedWindow};
-use core_types::{AccountId, Amount, GrantId, GroupId, PlatformId, SubscriptionId, UserId};
+use core_types::{AccountId, Amount, GroupId, SubscriptionId, UserId};
+use sqlx::Row;
 
 /// Reading entitlements does not grant permission to change a subscription.
 ///
@@ -59,15 +62,26 @@ struct SubscriptionWindowRow {
     pub held: String,
 }
 
-impl PgEntitlements {
-    pub async fn account_limits(&self, account: AccountId) -> Result<Vec<(i64, String, String)>> {
-        Ok(sqlx::query_as(
-            "SELECT id,dimension,ceiling::text FROM hard_limits
+impl application::finance::AccountLimits for PgEntitlements {
+    async fn account_limits(
+        &self,
+        account: AccountId,
+    ) -> std::result::Result<Vec<AccountLimit>, Failure> {
+        Ok(sqlx::query(
+            "SELECT id,dimension period,ceiling::text FROM hard_limits
              WHERE scope_kind='account' AND scope_id=$1 ORDER BY dimension",
         )
         .bind(account.get())
+        .try_map(|row| {
+            Ok(AccountLimit {
+                id: row.try_get("id")?,
+                period: row.try_get("period")?,
+                ceiling: row.try_get("ceiling")?,
+            })
+        })
         .fetch_all(&self.ordinary)
-        .await?)
+        .await
+        .map_err(Error::from)?)
     }
 }
 
@@ -266,32 +280,27 @@ pub(super) async fn grant_subscription(tx: &mut Tx<'_>, id: i64, grant: Grant) -
 
 const LOCK_ACCOUNT: &str = "SELECT resource_id FROM capacity WHERE kind='account' AND resource_id=capacity_owner($1) FOR UPDATE";
 
-pub enum LimitScope {
-    Invocation(GrantId),
-    Account(AccountId),
-    Platform(PlatformId),
-}
-
 #[derive(Clone)]
 pub struct PgHardLimits {
     pub(super) ordinary: PgPool,
 }
 
-impl PgHardLimits {
+impl application::finance::Limits for PgHardLimits {
     /// Start a new generation. Pending holds and settlements keep their original window.
-    pub async fn reset_account_limit(
+    async fn reset_account_limit(
         &self,
         write: AuthenticatedWrite,
         account: AccountId,
         previous: i64,
-    ) -> Result<i64> {
+    ) -> std::result::Result<i64, Failure> {
         let cmd = Command::authenticated(write, "reset_account_limit", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query(LOCK_ACCOUNT)
                 .bind(account.get())
                 .fetch_one(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
             sqlx::query(
                 "UPDATE hard_limits SET id=$3,anchor=clock_timestamp()
                 WHERE id=$1 AND scope_kind='account' AND scope_id=$2 RETURNING id",
@@ -300,7 +309,8 @@ impl PgHardLimits {
             .bind(account.get())
             .bind(w.id)
             .fetch_optional(&mut *w.tx)
-            .await?
+            .await
+            .map_err(Error::from)?
             .ok_or(Error::Stale)?;
             sqlx::query(
                 "INSERT INTO audit(actor,action,subject) VALUES($1,'account_quota_reset',$2)",
@@ -308,18 +318,19 @@ impl PgHardLimits {
             .bind(w.command.actor)
             .bind(account.get())
             .execute(&mut *w.tx)
-            .await?;
+            .await
+            .map_err(Error::from)?;
         }
-        w.commit().await
+        Ok(w.commit().await?)
     }
 
-    pub async fn add_limit(
+    async fn add_limit(
         &self,
         write: AuthenticatedWrite,
         scope: LimitScope,
         period: &str,
         ceiling: &Amount,
-    ) -> Result<i64> {
+    ) -> std::result::Result<i64, Failure> {
         let cmd = Command::authenticated(write, "create_limit", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
@@ -336,11 +347,15 @@ impl PgHardLimits {
                     "SELECT id FROM platforms WHERE id=$1 FOR UPDATE",
                 ),
             };
-            sqlx::query(lock).bind(scope).fetch_one(&mut *w.tx).await?;
+            sqlx::query(lock)
+                .bind(scope)
+                .fetch_one(&mut *w.tx)
+                .await
+                .map_err(Error::from)?;
             sqlx::query("INSERT INTO hard_limits(id,scope_kind,scope_id,dimension,ceiling) VALUES($1,$2,$3,$4,$5)")
-                .bind(w.id).bind(kind).bind(scope).bind(period).bind(numeric(ceiling)).execute(&mut *w.tx).await?;
+                .bind(w.id).bind(kind).bind(scope).bind(period).bind(numeric(ceiling)).execute(&mut *w.tx).await.map_err(Error::from)?;
         }
-        w.commit().await
+        Ok(w.commit().await?)
     }
 }
 

@@ -112,3 +112,29 @@ pub trait Reports: Clone + Send + Sync + 'static {
 }
 
 pub const USER_PAGE_LENGTH: usize = 50;
+
+pub trait MemberReports: Clone + Send + Sync + 'static {
+    fn user_groups(&self, user: i64) -> impl Future<Output = Result<Vec<Member>, Failure>> + Send;
+    fn platform_quotas(
+        &self,
+        user: UserId,
+    ) -> impl Future<Output = Result<Vec<serde_json::Value>, Failure>> + Send;
+    fn member_details(
+        &self,
+        user: UserId,
+    ) -> impl Future<Output = Result<UserSummary, Failure>> + Send;
+}
+
+pub trait UsageReports: Clone + Send + Sync + 'static {
+    fn usage_buckets(
+        &self,
+        scope: UsageScope,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> impl Future<Output = Result<Vec<UsageBucket>, Failure>> + Send;
+
+    fn management_usage(
+        &self,
+        user: Option<UserId>,
+        before: Option<core_types::CallId>,
+    ) -> impl Future<Output = Result<Vec<gateway::usage::ManagementCall>, Failure>> + Send;
+}

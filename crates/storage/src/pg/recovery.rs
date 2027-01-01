@@ -87,15 +87,15 @@ pub struct PgReview {
     pub(super) ordinary: PgPool,
 }
 
-impl PgReview {
-    pub async fn resolve(
+impl application::usage::Resolve for PgReview {
+    async fn resolve(
         &self,
         actor: &access::Actor,
         meta: WriteMeta,
         call: i64,
         mut proof: Proof,
         evidence: String,
-    ) -> Result<Option<i64>> {
+    ) -> std::result::Result<Option<i64>, application::write::Failure> {
         let cmd = Command::by(meta, actor, "review", Some(call));
         let mut w = super::command::begin_admin(&self.ordinary, cmd).await?;
         // Check replays as well as new decisions. begin_admin holds the actor
@@ -105,7 +105,8 @@ impl PgReview {
             .bind(w.command.revision)
             .bind(w.id)
             .fetch_one(&mut *w.tx)
-            .await?;
+            .await
+            .map_err(Error::from)?;
         let mut released = None;
         if w.fresh {
             let root = Root::lock(&mut w.tx, w.id).await?;
@@ -116,8 +117,7 @@ impl PgReview {
                     "SELECT confirmed_units,confirmed_input,confirmed_tier,confirmed_cached_input FROM review_details WHERE call_id=$1",
                 )
                 .bind(w.id)
-                .fetch_one(&mut *w.tx)
-                .await?;
+                .fetch_one(&mut *w.tx).await.map_err(Error::from)?;
                 // Only the original attempt can attest discounts.
                 units.cached_input = cached
                     .map(u32::try_from)
@@ -129,14 +129,14 @@ impl PgReview {
                 if let Some(n) = input {
                     let n = u32::try_from(n).map_err(|_| Error::Invalid)?;
                     if units.input.is_some_and(|given| given != n) {
-                        return Err(Error::Conflict);
+                        return Err(Error::Conflict.into());
                     }
                     units.input = Some(n);
                 }
                 if confirmed.is_some_and(|n| i64::from(units.total) < n)
                     || (root.needs_input_units() && units.input.is_none())
                 {
-                    return Err(Error::Conflict);
+                    return Err(Error::Conflict.into());
                 }
             }
             let cmd = Finish {
@@ -153,15 +153,17 @@ impl PgReview {
                 )
                 .bind(w.id)
                 .execute(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
             }
             released = Some(root.lease.account.get());
             sqlx::query("UPDATE reviews SET reviewer=$2,evidence=$3,decision=$4,resolved_at=now() WHERE call_id=$1 AND resolved_at IS NULL RETURNING call_id")
-                .bind(w.id).bind(w.command.actor).bind(evidence).bind(decision.as_str()).fetch_one(&mut *w.tx).await?;
+                .bind(w.id).bind(w.command.actor).bind(evidence).bind(decision.as_str()).fetch_one(&mut *w.tx).await.map_err(Error::from)?;
             sqlx::query("DELETE FROM work WHERE action_kind='review' AND business_id=$1")
                 .bind(w.id)
                 .execute(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
         }
         w.commit().await?;
         Ok(released)

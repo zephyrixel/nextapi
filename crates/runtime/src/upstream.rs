@@ -58,13 +58,13 @@ impl Connections {
 
     pub fn resolve_route<'a>(
         &'a self,
-        route: &'a storage::pg::proxies::Route,
+        route: &'a pool::resources::proxies::Route,
         groups: &[i64],
     ) -> Result<(&'a str, &'a Proxy), oauth::Error> {
         self.select_proxy(
             &route.transport,
             groups,
-            Some((route.expires_at, route.fallback.as_deref())),
+            Some((route.expires_at.map(core_types::InstantUtc::as_micros), route.fallback.as_deref())),
         )
     }
 
@@ -72,12 +72,12 @@ impl Connections {
         &'a self,
         name: &'a str,
         groups: &[i64],
-        route: Option<(Option<chrono::DateTime<chrono::Utc>>, Option<&'a str>)>,
+        route: Option<(Option<i64>, Option<&'a str>)>,
     ) -> Result<(&'a str, &'a Proxy), oauth::Error> {
         let now = chrono::Utc::now();
         pool::resources::route_egress(
             name,
-            route.map(|(at, fallback)| (at.is_none_or(|at| at > now), fallback)),
+            route.map(|(at, fallback)| (at.is_none_or(|at| at > now.timestamp_micros()), fallback)),
             groups,
             |name| {
                 self.proxies.get(name).map(|proxy| pool::resources::Egress {

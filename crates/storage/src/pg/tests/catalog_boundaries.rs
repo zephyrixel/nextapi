@@ -1,4 +1,5 @@
 use super::*;
+use application::catalog::{Batches as _, Read as _};
 
 #[tokio::test]
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
@@ -6,7 +7,13 @@ async fn route_publication_is_versioned_and_preserves_selection() -> TestResult 
     let s = media_storage("publication", "gemini").await?;
     let admin = s.identity().login("admin").await?;
     let group = 10.try_into()?;
-    let version = s.routing().dispatch_policy(group).await?.revision;
+    use application::dispatch::Read as _;
+    let version = s
+        .routing()
+        .dispatch_policy(group)
+        .await
+        .map_err(Error::from)?
+        .revision;
     let actor = s
         .identity()
         .issue(admin.id, admin.revision, b"publication", None, None)
@@ -73,17 +80,16 @@ async fn account_batch_rechecks_scope_before_applying() -> TestResult {
         .identity()
         .issue(member.id, member.revision, b"batch", None, None)
         .await?;
-    let edit = || control::Scheduling {
+    let edit = || pool::resources::Scheduling {
         enabled: Some(false),
         ceiling: None,
     };
-    let accounts = [(13.try_into()?, 1), (16.try_into()?, 1)]
-        .into_iter()
-        .collect();
+    let accounts = [(13.try_into()?, 1), (16.try_into()?, 1)];
     let preview = s
         .account_batches()
         .preview_schedule(&actor, &accounts, edit())
-        .await?;
+        .await
+        .map_err(Error::from)?;
     sqlx::query("INSERT INTO account_groups VALUES (16,20)")
         .execute(db)
         .await?;
@@ -98,12 +104,13 @@ async fn account_batch_rechecks_scope_before_applying() -> TestResult {
     let cmd = AuthenticatedWrite::new(&actor, operation("batch", 2));
     assert!(matches!(
         s.account_batches().schedule(cmd, preview.id, edit()).await,
-        Err(Error::Stale)
+        Err(application::write::Failure::Stale)
     ));
     assert!(
         s.catalog()
             .accounts(None)
-            .await?
+            .await
+            .map_err(Error::from)?
             .iter()
             .all(|a| a.enabled && a.revision == 1)
     );

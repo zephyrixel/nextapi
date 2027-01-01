@@ -1,5 +1,6 @@
-use crate::write::Failure;
+use crate::write::{AuthenticatedWrite, Failure};
 use core_types::{GroupId, UserId};
+use std::future::Future;
 
 pub struct Change {
     members: Vec<(UserId, i64)>,
@@ -71,6 +72,61 @@ pub struct MemberChannel {
     pub name: String,
     pub platform: String,
     pub models: Vec<String>,
+}
+
+pub trait Create: Clone + Send + Sync + 'static {
+    fn create_member(
+        &self,
+        write: AuthenticatedWrite,
+        name: String,
+        verifier: String,
+    ) -> impl Future<Output = Result<i64, Failure>> + Send;
+}
+
+pub trait Manage: Clone + Send + Sync + 'static {
+    fn change_members(
+        &self,
+        write: AuthenticatedWrite,
+        change: Change,
+    ) -> impl Future<Output = Result<(), Failure>> + Send;
+
+    fn maintain_member(
+        &self,
+        write: AuthenticatedWrite,
+        member: i64,
+        expected: i64,
+        name: Option<String>,
+    ) -> impl Future<Output = Result<(), Failure>> + Send;
+
+    fn change_rpm(
+        &self,
+        write: AuthenticatedWrite,
+        member: i64,
+        group: GroupId,
+        rpm: Option<i32>,
+    ) -> impl Future<Output = Result<(), Failure>> + Send;
+
+    fn set_enabled(
+        &self,
+        write: AuthenticatedWrite,
+        member: i64,
+        revision: i64,
+        enabled: bool,
+    ) -> impl Future<Output = Result<(), Failure>> + Send;
+}
+
+pub trait Identities: Clone + Send + Sync + 'static {
+    fn identity_issuers(
+        &self,
+        user: i64,
+    ) -> impl Future<Output = Result<Vec<String>, Failure>> + Send;
+}
+
+pub trait MemberChannels: Clone + Send + Sync + 'static {
+    fn member_channels(
+        &self,
+        user: UserId,
+    ) -> impl Future<Output = Result<Vec<MemberChannel>, Failure>> + Send;
 }
 
 #[cfg(test)]

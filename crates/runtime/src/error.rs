@@ -88,3 +88,22 @@ impl From<crate::sealing::Error> for Error {
         }
     }
 }
+
+impl From<Error> for gateway::invoke::delivery::FailureCode {
+    fn from(error: Error) -> Self {
+        match error {
+        Error::InvalidInput => Self::InvalidInput,
+        Error::Unauthenticated => Self::Unauthenticated,
+        Error::Forbidden => Self::Forbidden,
+        Error::NotFound => Self::NotFound,
+        Error::Conflict => Self::Conflict,
+        Error::RevisionMismatch => Self::RevisionMismatch,
+        Error::Unsatisfied => Self::Unsatisfied,
+        Error::RateLimited => Self::RateLimited,
+        Error::Capacity => Self::Capacity,
+        Error::Upstream => Self::Upstream,
+        Error::Unavailable => Self::Unavailable,
+        Error::Timeout => Self::Timeout,
+    }
+    }
+}

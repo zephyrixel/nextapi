@@ -3,6 +3,7 @@ use crate::http::{
     common::*,
     dto::{ErrorCode, ErrorEnvelope},
 };
+use application::catalog::Read as _;
 use core_types::AccountId;
 use runtime::checks::{Check, Checks};
 use serde::{Deserialize, Serialize};

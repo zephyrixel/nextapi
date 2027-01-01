@@ -118,21 +118,29 @@ pub(super) fn publication(row: PgRow) -> sqlx::Result<Publication> {
     })
 }
 
-impl PgPayments {
-    pub async fn publications(&self) -> Result<Vec<Publication>> {
+impl application::checkout::Products for PgPayments {
+    async fn publications(
+        &self,
+    ) -> std::result::Result<Vec<Publication>, application::write::Failure> {
         Ok(sqlx::query("SELECT * FROM product_publications")
             .try_map(publication)
             .fetch_all(&self.ordinary)
-            .await?)
+            .await
+            .map_err(Error::from)?)
     }
-    pub async fn publish_product(&self, write: AuthenticatedWrite, p: Publication) -> Result<()> {
+    async fn publish_product(
+        &self,
+        write: AuthenticatedWrite,
+        p: Publication,
+    ) -> std::result::Result<(), application::write::Failure> {
         let cmd = Command::authenticated(write, "publish_product", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT 1 FROM simulated_instances WHERE method=$1 FOR UPDATE")
                 .bind(&p.method)
                 .fetch_one(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
             sqlx::query("WITH replaced AS (
                 UPDATE product_publications SET revision=nextval('entity_id'),title=$4,bonus_minor=$5,enabled=$6,base_revision=$3
                 WHERE method=$1 AND product=$2 AND revision=$7 RETURNING revision
@@ -141,7 +149,7 @@ impl PgPayments {
                 SELECT $1,$2,$3,$4,$5,$6 WHERE $7=0 ON CONFLICT DO NOTHING RETURNING revision
             ) SELECT * FROM replaced UNION ALL SELECT * FROM added")
                 .bind(p.method).bind(p.product).bind(p.base_revision).bind(p.title).bind(p.bonus_minor).bind(p.enabled).bind(p.revision)
-                .fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+                .fetch_optional(&mut *w.tx).await.map_err(Error::from)?.ok_or(Error::Stale)?;
         }
         w.commit().await?;
         Ok(())

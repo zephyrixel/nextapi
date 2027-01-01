@@ -6,6 +6,7 @@ use application::overview::{
 use application::overview::{Operations, USER_PAGE_LENGTH, UsageScope, Workspace};
 use application::write::Failure;
 use core_types::UserId;
+use gateway::usage::ManagementCall;
 use sqlx::Row;
 
 #[derive(Clone)]
@@ -41,7 +42,7 @@ impl PgOverview {
         })
     }
 
-    pub async fn usage_buckets(&self, scope: UsageScope, at: Time) -> Result<Vec<UsageBucket>> {
+    async fn usage_buckets(&self, scope: UsageScope, at: Time) -> Result<Vec<UsageBucket>> {
         Ok(sqlx::query(
             "WITH source AS (
             SELECT (created_at AT TIME ZONE 'UTC')::date AS day, model,state,amount,settled_tokens
@@ -74,7 +75,7 @@ impl PgOverview {
         .await?)
     }
 
-    pub async fn user_groups(&self, user: i64) -> Result<Vec<Member>> {
+    async fn user_groups(&self, user: i64) -> Result<Vec<Member>> {
         Ok(sqlx::query(
             "SELECT g.id,g.name,c.platform,coalesce(m.rpm_override,m.rpm) rpm,coalesce(m.price_factor,1)::text price_factor,m.rpm default_rpm
             FROM memberships m JOIN groups g ON g.id=m.group_id JOIN channels c ON c.group_id=g.id
@@ -164,7 +165,7 @@ impl PgOverview {
         .await?)
     }
 
-    pub async fn member_details(&self, user: UserId) -> Result<UserSummary> {
+    async fn member_details(&self, user: UserId) -> Result<UserSummary> {
         Ok(sqlx::query("SELECT u.id,coalesce(u.display_name,u.name) display_name,u.enabled,u.revision,
             ARRAY(SELECT m.group_id FROM memberships m WHERE m.user_id=u.id ORDER BY m.group_id) AS groups,
             c.ceiling capacity,c.rpm
@@ -194,7 +195,7 @@ impl PgOverview {
 }
 
 impl PgOverview {
-    pub async fn platform_quotas(&self, user: UserId) -> Result<Vec<serde_json::Value>> {
+    async fn platform_quotas(&self, user: UserId) -> Result<Vec<serde_json::Value>> {
         Ok(sqlx::query_scalar("SELECT jsonb_build_object('platform',p.name,'period',l.dimension,
         'ceiling',l.ceiling::text,'used',coalesce(w.used,0)::text,'held',coalesce(w.held,0)::text,'ends_at',w.ends_at)
         FROM platforms p JOIN hard_limits l ON l.scope_kind='platform' AND l.scope_id=p.id
@@ -205,25 +206,13 @@ impl PgOverview {
     }
 }
 
-#[derive(sqlx::FromRow)]
-pub struct ManagementCall {
-    pub id: i64,
-    pub user_id: i64,
-    pub model: String,
-    pub state: String,
-    pub amount: Option<String>,
-    pub dimension: String,
-    pub units: Option<i64>,
-    pub created_at: Time,
-}
-
 impl PgOverview {
-    pub async fn management_usage(
+    async fn management_usage(
         &self,
         user: Option<UserId>,
         before: Option<core_types::CallId>,
     ) -> Result<Vec<ManagementCall>> {
-        Ok(sqlx::query_as(
+        let rows = sqlx::query_as(
             "SELECT id,user_id,model,state,amount::text,dimension,units,created_at
             FROM report_calls WHERE ($1::bigint IS NULL OR user_id=$1) AND ($2::bigint IS NULL OR id<$2)
             ORDER BY id DESC LIMIT 50",
@@ -231,7 +220,24 @@ impl PgOverview {
         .bind(user.map(UserId::get))
         .bind(before.map(core_types::CallId::get))
         .fetch_all(&self.ordinary)
-        .await?)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(id, user_id, model, state, amount, dimension, units, created_at)| {
+                    ManagementCall {
+                        id,
+                        user_id,
+                        model,
+                        state,
+                        amount,
+                        dimension,
+                        units,
+                        created_at,
+                    }
+                },
+            )
+            .collect())
     }
 }
 
@@ -276,4 +282,39 @@ fn user_summary(row: sqlx::postgres::PgRow) -> std::result::Result<UserSummary, 
         capacity: row.try_get("capacity")?,
         rpm: row.try_get("rpm")?,
     })
+}
+
+impl application::overview::MemberReports for PgOverview {
+    async fn user_groups(&self, user: i64) -> std::result::Result<Vec<Member>, Failure> {
+        Ok(PgOverview::user_groups(self, user).await?)
+    }
+
+    async fn platform_quotas(
+        &self,
+        user: UserId,
+    ) -> std::result::Result<Vec<serde_json::Value>, Failure> {
+        Ok(PgOverview::platform_quotas(self, user).await?)
+    }
+
+    async fn member_details(&self, user: UserId) -> std::result::Result<UserSummary, Failure> {
+        Ok(PgOverview::member_details(self, user).await?)
+    }
+}
+
+impl application::overview::UsageReports for PgOverview {
+    async fn usage_buckets(
+        &self,
+        scope: UsageScope,
+        at: Time,
+    ) -> std::result::Result<Vec<UsageBucket>, Failure> {
+        Ok(PgOverview::usage_buckets(self, scope, at).await?)
+    }
+
+    async fn management_usage(
+        &self,
+        user: Option<UserId>,
+        before: Option<core_types::CallId>,
+    ) -> std::result::Result<Vec<ManagementCall>, Failure> {
+        Ok(PgOverview::management_usage(self, user, before).await?)
+    }
 }

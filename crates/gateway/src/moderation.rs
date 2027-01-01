@@ -1,12 +1,31 @@
 //! The same facts produce the same decision for an inline or a background scan.
 use crate::chat::Invocation;
-use core_types::GroupId;
+use core_types::{GroupId, InstantUtc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Off,
     Block,
     Observe,
+}
+
+impl Mode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "off" => Some(Self::Off),
+            "block" => Some(Self::Block),
+            "observe" => Some(Self::Observe),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Block => "block",
+            Self::Observe => "observe",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +77,67 @@ pub struct Policy {
     pub sample_bps: i32,
     pub excluded: Vec<i64>,
     pub scan_images: bool,
+}
+
+pub struct Configuration {
+    pub policy: Policy,
+    pub detector: Option<String>,
+    pub model: Option<String>,
+    pub recent_turns: i32,
+    pub strikes: i32,
+    pub ban_minutes: i32,
+    pub session_minutes: i32,
+    pub retention_days: i32,
+    pub notify: bool,
+    pub keyword_count: i32,
+}
+
+impl Configuration {
+    pub fn probe_target(&self) -> Result<Option<(&str, &str)>, InvalidPolicy> {
+        match (self.detector.as_deref(), self.model.as_deref()) {
+            (Some(name), Some(model)) if self.policy.mode != Mode::Off => Ok(Some((name, model))),
+            (Some(_), Some(_)) | (None, None) => Ok(None),
+            _ => Err(InvalidPolicy::Invalid),
+        }
+    }
+}
+
+pub struct EventSelection {
+    pub group: i64,
+    pub user: Option<i64>,
+    pub outcome: Option<String>,
+    pub before: Option<InstantUtc>,
+    pub ids: Vec<i64>,
+}
+
+pub struct RecordedEvent {
+    pub id: i64,
+    pub group_id: i64,
+    pub user_id: i64,
+    pub grant_id: i64,
+    pub revision: i64,
+    pub call_id: i64,
+    pub kind: String,
+    pub outcome: String,
+    pub score: Option<i32>,
+    pub created_at: String,
+    pub expires_at: String,
+    pub reversed: bool,
+    pub session: bool,
+}
+
+pub struct Review {
+    pub group: i64,
+    pub events: Vec<i64>,
+    pub action: ReviewAction,
+    pub reason: String,
+}
+
+impl Review {
+    pub fn new(group: i64, events: Vec<i64>, action: &str, reason: String, minutes: Option<i32>) -> Option<Self> {
+        let action = ReviewAction::parse(action, minutes, events.len(), &reason)?;
+        Some(Self { group, events, action, reason })
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

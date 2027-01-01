@@ -1,5 +1,6 @@
 use crate::http::{
     error::{Error, ErrorEnvelope},
+    response::tagged,
     session::{User, session_cookie, session_digest},
 };
 use access::Actor;
@@ -141,14 +142,18 @@ pub async fn create_session<S: Sessions>(
             super::templates::language(&headers),
         )
         .await?;
+    Ok(login_response(outcome, &origin))
+}
+
+pub(crate) fn login_response(outcome: Outcome, origin: &str) -> Response {
     let result = match outcome {
         Outcome::Factor { flow_id } => SessionResult::Challenge { flow_id },
         Outcome::ConfirmEmail { flow_id } => SessionResult::Verify { flow_id },
         Outcome::Authenticated { actor, value } => {
-            return Ok(authenticated(*actor, &value, &origin, StatusCode::CREATED));
+            return authenticated(*actor, &value, origin, StatusCode::CREATED);
         }
     };
-    Ok((StatusCode::CREATED, Json(result)).into_response())
+    (StatusCode::CREATED, Json(result)).into_response()
 }
 
 #[utoipa::path(
@@ -229,10 +234,6 @@ pub fn authenticated(actor: Actor, value: &str, origin: &str, status: StatusCode
         }),
     )
         .into_response()
-}
-
-fn tagged(revision: &str, value: impl Serialize) -> Response {
-    ([("etag", format!("\"{revision}\""))], Json(value)).into_response()
 }
 
 pub fn routes<S: Sessions>(sessions: S, origin: String) -> Router {

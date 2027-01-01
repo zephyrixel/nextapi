@@ -1,6 +1,6 @@
 //! One cent is exactly 10^6 ledger atoms. Reversing a partial payment at
 //! its original rate is additive, even at the minimum positive rate.
-use core_types::{Amount, Currency};
+use core_types::{Amount, Currency, UserId};
 
 pub fn rebate(minor_units: i64, basis_points: i32) -> Option<Amount> {
     if minor_units == 0 || !(1..=10_000).contains(&basis_points) {
@@ -63,6 +63,75 @@ impl Withdrawal {
             Self::Offline => "offline",
         }
     }
+}
+
+pub struct Affiliate {
+    pub user_id: i64,
+    pub name: String,
+    pub code: Option<String>,
+    pub basis_points: i32,
+    pub freeze_hours: i32,
+    pub revision: i64,
+    pub invited: i64,
+    pub available: String,
+    pub frozen: String,
+    pub earnings: String,
+}
+pub struct Earning {
+    pub id: i64,
+    pub kind: String,
+    pub amount: String,
+    pub available_at: String,
+    pub created_at: String,
+}
+pub struct Rule {
+    pub user_id: String,
+    pub revision: String,
+    pub code: Option<String>,
+    pub basis_points: i32,
+    pub freeze_hours: i32,
+}
+
+pub enum Destination {
+    Wallet,
+    Offline { owner: UserId, receipt: Vec<u8> },
+}
+
+pub fn order_rules(mut rules: Vec<Rule>) -> Option<Vec<Rule>> {
+    if !(1..=100).contains(&rules.len()) {
+        return None;
+    }
+    rules.sort_by(|a, b| a.user_id.cmp(&b.user_id));
+    Some(rules)
+}
+
+pub struct CheckedRule {
+    pub user_id: i64,
+    pub revision: i64,
+    pub code: Option<String>,
+    pub basis_points: i32,
+    pub freeze_hours: i32,
+}
+
+pub fn checked_rules(rules: Vec<Rule>) -> Option<Vec<CheckedRule>> {
+    let mut seen = std::collections::BTreeSet::new();
+    rules
+        .into_iter()
+        .map(|rule| {
+            let user_id = rule.user_id.parse().ok()?;
+            let revision = rule.revision.parse().ok()?;
+            if !seen.insert(user_id) || revision < 0 {
+                return None;
+            }
+            Some(CheckedRule {
+                user_id,
+                revision,
+                code: rule.code.map(|code| code.trim().to_ascii_uppercase()),
+                basis_points: rule.basis_points,
+                freeze_hours: rule.freeze_hours,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

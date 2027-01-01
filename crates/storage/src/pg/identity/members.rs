@@ -1,5 +1,9 @@
 use crate::pg::*;
 use access::identity::GrantInvalidation;
+use application::{
+    members::{Create, Manage},
+    write::Failure,
+};
 use core_types::GroupId;
 
 #[derive(Clone)]
@@ -7,13 +11,13 @@ pub struct PgMemberAdmin {
     pub(in crate::pg) ordinary: PgPool,
 }
 
-impl PgMemberAdmin {
-    pub async fn create_member(
+impl Create for PgMemberAdmin {
+    async fn create_member(
         &self,
         write: AuthenticatedWrite,
         name: String,
         verifier: String,
-    ) -> Result<i64> {
+    ) -> std::result::Result<i64, Failure> {
         let cmd = Command::authenticated(write, "create_member", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
@@ -22,17 +26,20 @@ impl PgMemberAdmin {
                 .bind(name)
                 .bind(verifier)
                 .execute(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
             identity::provision_user(&mut w.tx, w.id).await?;
         }
-        w.commit().await
+        Ok(w.commit().await?)
     }
+}
 
-    pub async fn change_members(
+impl Manage for PgMemberAdmin {
+    async fn change_members(
         &self,
         write: AuthenticatedWrite,
         change: application::members::Change,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), Failure> {
         let cmd = Command::authenticated(write, "change_members", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
@@ -51,7 +58,7 @@ impl PgMemberAdmin {
             .bind(&users)
             .bind(revisions)
             .execute(&mut *w.tx)
-            .await?
+            .await.map_err(Error::from)?
             .rows_affected();
             change.check_targets(updated as usize)?;
             let requested_groups = change
@@ -61,7 +68,8 @@ impl PgMemberAdmin {
                 sqlx::query_scalar("SELECT count(*) FROM groups WHERE id=ANY($1)")
                     .bind(groups)
                     .fetch_one(&mut *w.tx)
-                    .await?
+                    .await
+                    .map_err(Error::from)?
             } else {
                 0
             };
@@ -73,7 +81,8 @@ impl PgMemberAdmin {
                 )
                 .bind(&users)
                 .execute(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
                 invalidate_grants(&mut w.tx, &users, GrantInvalidation::Revoke, &groups).await?;
                 sqlx::query(
                     "UPDATE subscriptions SET revoked_at=now(),revision=revision+1
@@ -82,31 +91,33 @@ impl PgMemberAdmin {
                 .bind(&users)
                 .bind(&groups)
                 .execute(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
                 sqlx::query("DELETE FROM memberships WHERE user_id=ANY($1) AND group_id<>ALL($2)")
                     .bind(&users)
                     .bind(&groups)
                     .execute(&mut *w.tx)
-                    .await?;
+                    .await
+                    .map_err(Error::from)?;
                 sqlx::query("INSERT INTO memberships(user_id,group_id) SELECT u,g FROM unnest($1::bigint[]) u CROSS JOIN unnest($2::bigint[]) g ON CONFLICT DO NOTHING")
-                    .bind(&users).bind(&groups).execute(&mut *w.tx).await?;
+                    .bind(&users).bind(&groups).execute(&mut *w.tx).await.map_err(Error::from)?;
             }
             sqlx::query("UPDATE capacity SET ceiling=coalesce($2,ceiling),rpm=coalesce($3,rpm) WHERE kind='user' AND resource_id=ANY($1)")
-                .bind(&users).bind(edit.capacity).bind(edit.rpm).execute(&mut *w.tx).await?;
+                .bind(&users).bind(edit.capacity).bind(edit.rpm).execute(&mut *w.tx).await.map_err(Error::from)?;
             sqlx::query("INSERT INTO audit(actor,action,subject) SELECT $1,'change_members',unnest($2::bigint[])")
-                .bind(w.command.actor).bind(&users).execute(&mut *w.tx).await?;
+                .bind(w.command.actor).bind(&users).execute(&mut *w.tx).await.map_err(Error::from)?;
         }
         w.commit().await?;
         Ok(())
     }
 
-    pub async fn maintain_member(
+    async fn maintain_member(
         &self,
         write: AuthenticatedWrite,
         member: i64,
         expected: i64,
         name: Option<String>,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), Failure> {
         let cmd = Command::authenticated(
             write,
             if name.is_some() {
@@ -129,7 +140,8 @@ impl PgMemberAdmin {
             .bind(name)
             .bind(delete)
             .fetch_optional(&mut *w.tx)
-            .await?
+            .await
+            .map_err(Error::from)?
             .ok_or(Error::Stale)?;
             if delete {
                 end_member_access(&mut w.tx, w.id, GrantInvalidation::Revoke).await?;
@@ -139,36 +151,36 @@ impl PgMemberAdmin {
         Ok(())
     }
 
-    pub async fn change_rpm(
+    async fn change_rpm(
         &self,
         write: AuthenticatedWrite,
         member: i64,
         group: GroupId,
         rpm: Option<i32>,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), Failure> {
         let cmd = Command::authenticated(write, "group_rpm", Some(member));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE memberships SET rpm_override=$3 WHERE user_id=$1 AND group_id=$2 RETURNING id")
-                .bind(w.id).bind(group.get()).bind(rpm).fetch_one(&mut *w.tx).await?;
+                .bind(w.id).bind(group.get()).bind(rpm).fetch_one(&mut *w.tx).await.map_err(Error::from)?;
         }
         w.commit().await?;
         Ok(())
     }
 
-    pub async fn set_enabled(
+    async fn set_enabled(
         &self,
         write: AuthenticatedWrite,
         member: i64,
         revision: i64,
         enabled: bool,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), Failure> {
         let cmd = Command::authenticated(write, "user_status", Some(member));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE users SET enabled=$3,revision=revision+1,password_generation=password_generation+1
                 WHERE id=$1 AND revision=$2 AND NOT admin AND deleted_at IS NULL AND enabled<>$3 RETURNING id")
-                .bind(w.id).bind(revision).bind(enabled).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+                .bind(w.id).bind(revision).bind(enabled).fetch_optional(&mut *w.tx).await.map_err(Error::from)?.ok_or(Error::Stale)?;
             if let Some(invalidation) = GrantInvalidation::for_status(enabled) {
                 end_member_access(&mut w.tx, w.id, invalidation).await?;
             }

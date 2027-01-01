@@ -1,3 +1,4 @@
+pub mod dispatch;
 pub mod oauth;
 pub mod tools;
 
@@ -14,7 +15,10 @@ use axum::{
 use std::{future::Future, pin::Pin, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
-use super::{error::Error, session::digest};
+use super::{
+    error::Error,
+    session::{digest, random_value},
+};
 
 type Result<T, E = Error> = std::result::Result<T, E>;
 type ToolResponse = Pin<Box<dyn Future<Output = Result<Value, Value>> + Send>>;
@@ -23,11 +27,6 @@ pub type Dispatch =
 
 type ThrottleResponse = Pin<Box<dyn Future<Output = Result<(), Failure>> + Send>>;
 pub type Throttle = Arc<dyn Fn(i64) -> ThrottleResponse + Send + Sync>;
-
-fn random_value() -> String {
-    use rand::{Rng, rngs::OsRng};
-    hex::encode(OsRng.r#gen::<[u8; 32]>())
-}
 
 #[derive(Clone)]
 pub struct Connection<S> {

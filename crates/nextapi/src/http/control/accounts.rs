@@ -294,15 +294,16 @@ pub async fn update_profile(
 #[utoipa::path(delete,path="/api/v2/me/identities/{provider}",operation_id="unlinkIdentity",
     params(("provider"=String,Path),("Idempotency-Key"=String,Header),("X-Authenticator-Code"=Option<String>,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
 pub async fn unlink(
-    State((verification, accounts)): State<(super::factors::Verification, storage::PgAccounts)>,
+    State((verification, accounts, integrations)): State<(
+        super::factors::Verification,
+        storage::PgAccounts,
+        crate::integrations::Configured,
+    )>,
     User(actor): User,
     headers: HeaderMap,
     Path(provider): Path<String>,
 ) -> Result<StatusCode> {
-    let config = verification
-        .integrations
-        .as_ref()
-        .ok_or(ErrorCode::NotFound)?;
+    let config = integrations.as_ref().ok_or(ErrorCode::NotFound)?;
     let client = config
         .connections
         .oauth
@@ -448,7 +449,7 @@ pub async fn bind(
     let raw = match &body {
         BindEmail::Request { address, .. } | BindEmail::Confirm { address, .. } => address,
     };
-    let (mailer, address) = mailbox(&verification.integrations, raw, &Purpose::Reset)?;
+    let (mailer, address) = mailbox(&outbox.integrations, raw, &Purpose::Reset)?;
     if !mailer.accepts_domain(&address) {
         return Err(ErrorCode::Forbidden);
     }

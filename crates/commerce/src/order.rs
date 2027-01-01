@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use core_types::{InstantUtc, OrderId, UserId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +56,7 @@ impl Publication {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Quote {
     pub product_id: String,
     pub product_revision: String,
@@ -162,4 +163,55 @@ pub fn tier_tender(
     }
     let numerator = i128::from(principal) * i128::from(rate) * i128::from(10_000 + fee);
     i64::try_from((numerator + 9_999_999_999) / 10_000_000_000).ok()
+}
+
+pub struct Summary {
+    pub id: i64,
+    pub product: String,
+    pub minor_units: i64,
+    pub currency: String,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub paid_at: Option<DateTime<Utc>>,
+    pub cancelled_at: Option<DateTime<Utc>>,
+}
+
+impl Summary {
+    pub fn state(&self, at: DateTime<Utc>) -> OrderState {
+        OrderState::at(self.paid_at, self.cancelled_at, self.expires_at, at)
+    }
+
+    pub fn revision(&self) -> i32 {
+        1 + i32::from(self.paid_at.is_some()) + i32::from(self.cancelled_at.is_some())
+    }
+}
+
+pub struct Query {
+    pub before: Option<i64>,
+    pub at: DateTime<Utc>,
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
+    pub paid: Option<bool>,
+    pub limit: i64,
+}
+
+pub enum NextAction {
+    Checkout(crate::CheckoutAction),
+    WechatAuthorization,
+}
+
+impl NextAction {
+    pub fn is_pending(&self) -> bool {
+        matches!(self, Self::Checkout(crate::CheckoutAction::Pending))
+    }
+}
+
+pub fn next_action(stored: Option<NextAction>, awaiting_wechat: bool) -> NextAction {
+    stored.unwrap_or_else(|| {
+        if awaiting_wechat {
+            NextAction::WechatAuthorization
+        } else {
+            NextAction::Checkout(crate::CheckoutAction::Pending)
+        }
+    })
 }

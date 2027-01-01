@@ -8,8 +8,9 @@ use axum::{
     routing::get,
 };
 use commerce::{BoundedNotice, NoticeMethod, RailReply};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::future::Future;
+use utoipa::ToSchema;
 
 use super::error::Error;
 
@@ -73,3 +74,16 @@ where
 }
 
 pub mod wechat;
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentMethod {
+    #[cfg(feature = "fixtures")]
+    Simulated,
+    Easypay,
+    Alipay,
+    WxpayNative,
+    WxpayJsapi,
+    Stripe,
+    Airwallex,
+}

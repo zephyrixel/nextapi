@@ -1,6 +1,4 @@
 //! Bind the MCP transport to the console and the PostgreSQL delegation store.
-mod tools;
-
 use super::control::factors;
 use api::http::mcp::{self, Connection};
 use axum::{Router, response::IntoResponse};
@@ -16,7 +14,30 @@ pub(super) fn routes(
     model_routes: crate::routing::ModelRoutes,
     waiting: Arc<RedisWaitRoom>,
 ) -> Router {
-    let dispatch = tools::dispatcher(db, model_routes, waiting.clone());
+    use mcp::dispatch::{self, CatalogTools, CommerceTools, KeyTools, MemberTools, ReportsTools};
+    let dispatch = dispatch::dispatcher(
+        MemberTools {
+            manage: db.member_admin(),
+            channels: db.members(),
+        },
+        KeyTools { keys: db.keys() },
+        CatalogTools {
+            catalog: db.catalog(),
+            edit: db.catalog_admin(),
+            management: db.management(),
+            availability: model_routes,
+            wake: super::wake_account(waiting.clone()),
+        },
+        ReportsTools {
+            overview: db.overview(),
+            usage: db.usage(),
+        },
+        CommerceTools {
+            entitlements: db.entitlements(),
+            subscriptions: db.subscriptions(),
+            adjustments: db.adjustments(),
+        },
+    );
     let connection = Connection {
         mcp: db.mcp(),
         origin: origin.clone(),

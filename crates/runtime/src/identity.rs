@@ -1,4 +1,7 @@
-use application::registration::{ExternalPolicy, Purpose};
+use application::{
+    catalog::Read as _,
+    registration::{ExternalPolicy, FlowStart, Purpose, ReturnedFlow},
+};
 use providers::oauth::Provider;
 use rand::{Rng, rngs::OsRng};
 use sha2::{Digest, Sha256};
@@ -13,12 +16,6 @@ pub struct Start<'a> {
     pub connections: &'a Connections,
     pub sealing: &'a Sealer,
     pub policy: &'a ExternalPolicy,
-}
-
-pub struct FlowStart {
-    pub url: String,
-    pub browser: String,
-    pub callback: String,
 }
 
 pub struct Callback<'a> {
@@ -50,20 +47,15 @@ impl Start<'_> {
         &self,
         name: &str,
         purpose: Purpose,
-        return_path: Option<String>,
+        return_path: Result<Option<String>, application::write::Failure>,
         session_digest: impl FnOnce() -> Result<Vec<u8>, Error>,
     ) -> Result<FlowStart, Error> {
         let provider = self.connections.oauth.get(name).ok_or(Error::NotFound)?;
         if provider.direct() {
             return Err(Error::Unsatisfied);
         }
-        if let Some(path) = return_path.as_deref()
-            && (provider.upstream().is_some()
-                || !matches!(
-                    path,
-                    "/auth/callback" | "/profile" | "/dashboard" | "/purchase"
-                ))
-        {
+        let return_path = return_path?;
+        if return_path.is_some() && provider.upstream().is_some() {
             return Err(Error::InvalidInput);
         }
         let register = matches!(purpose, Purpose::Register { .. });
@@ -94,10 +86,12 @@ impl Start<'_> {
                     .await?
                     .iter()
                     .any(|row| {
-                        row.enabled
-                            && !row.direct
-                            && row.parent_id.is_none()
-                            && row.platform == platform
+                        pool::resources::can_authorize(
+                            row.enabled,
+                            row.direct,
+                            row.parent_id.is_some(),
+                            row.platform == platform,
+                        )
                     })
                 {
                     return Err(Error::Unsatisfied);
@@ -131,19 +125,11 @@ impl Start<'_> {
     }
 }
 
-pub struct ReturnedFlow<'a> {
-    pub name: &'a str,
-    pub state: &'a str,
-    pub browser: &'a str,
-    pub code: Option<&'a str>,
-    pub denied: bool,
-}
-
 impl Callback<'_> {
     pub async fn run(
         &self,
         provider: &Provider,
-        returned: ReturnedFlow<'_>,
+        returned: &ReturnedFlow,
         current_session: impl FnOnce() -> Result<Option<Vec<u8>>, Error>,
     ) -> Result<FlowEnd, Error> {
         let ReturnedFlow {
@@ -153,6 +139,7 @@ impl Callback<'_> {
             code,
             denied,
         } = returned;
+        let browser = browser.as_ref().map_err(|_| Error::Unauthenticated)?;
         let mut flow = self
             .oauth
             .take_flow(
@@ -170,10 +157,11 @@ impl Callback<'_> {
                 return Err(Error::Forbidden);
             }
         }
-        if denied {
+        if *denied {
             return Err(Error::Forbidden);
         }
         let code = code
+            .as_deref()
             .filter(|value| !value.is_empty())
             .ok_or(Error::Forbidden)?;
         let verifier =
@@ -253,4 +241,6 @@ fn flow_namespace(name: &str, provider: &Provider, policy: &ExternalPolicy) -> S
     )
 }
 
+pub mod factors;
+pub mod passkeys;
 pub mod password;

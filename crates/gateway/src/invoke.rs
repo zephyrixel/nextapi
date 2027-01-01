@@ -137,6 +137,21 @@ pub fn retry(proof: Proof, bound: bool, ordinal: i64, candidates: usize, cause: 
 
 pub const HISTORY_LIMIT: usize = 1024 * 1024;
 
+pub struct PublicRule {
+    pub cause: String,
+    pub public_status: i32,
+    pub retry_seconds: Option<i32>,
+}
+
+pub fn valid_public_rules(rules: &[PublicRule]) -> bool {
+    let mut causes = std::collections::BTreeSet::new();
+    rules.len() <= PUBLIC_CAUSES.len()
+        && rules.iter().all(|rule| {
+            causes.insert(&rule.cause)
+                && valid_public_rule(&rule.cause, rule.public_status, rule.retry_seconds)
+        })
+}
+
 pub const PUBLIC_CAUSES: [&str; 8] = [
     "no_candidate",
     "model_permission",

@@ -11,13 +11,13 @@ pub struct PgRefunds {
     pub(super) recovery: PgPool,
 }
 
-impl PgRefunds {
-    pub async fn pending_refunds(
+impl application::checkout::RefundRequests for PgRefunds {
+    async fn pending_refunds(
         &self,
         actor: &access::Actor,
         order: i64,
-    ) -> Result<Vec<(i64, i64, String)>> {
-        Ok(sqlx::query_as(
+    ) -> std::result::Result<Vec<commerce::refund::Pending>, application::write::Failure> {
+        Ok(sqlx::query_as::<_, (i64, i64, String)>(
             "SELECT r.id,r.minor_units,r.reason FROM refunds r
             JOIN orders o ON o.id=r.order_id
             WHERE o.id=$1 AND o.paid_at IS NOT NULL AND r.action_id IS NULL
@@ -28,15 +28,19 @@ impl PgRefunds {
         .bind(actor.id)
         .bind(actor.revision)
         .fetch_all(&self.ordinary)
-        .await?)
+        .await
+        .map_err(Error::from)?
+        .into_iter()
+        .map(|(id, minor, reason)| commerce::refund::Pending { id, minor, reason })
+        .collect())
     }
 
-    pub async fn request(
+    async fn request(
         &self,
         actor: &access::Actor,
         meta: application::write::WriteMeta,
         request: RefundApplication,
-    ) -> Result<RefundId> {
+    ) -> std::result::Result<RefundId, application::write::Failure> {
         let cmd = Command::by(meta, actor, "refund_request", None);
         let RefundApplication {
             order,
@@ -53,30 +57,38 @@ impl PgRefunds {
             .bind(order)
             .bind(w.command.actor)
             .fetch_one(&mut *w.tx)
-            .await?;
+            .await
+            .map_err(Error::from)?;
             let claimed: i64 = sqlx::query_scalar(
                 "SELECT coalesce(sum(minor_units),0)::bigint FROM refunds WHERE order_id=$1 AND declined_at IS NULL",
             )
             .bind(order)
-            .fetch_one(&mut *w.tx)
-            .await?;
+            .fetch_one(&mut *w.tx).await.map_err(Error::from)?;
             let quote: Option<i64> =
                 sqlx::query_scalar("SELECT minor FROM external_checkouts WHERE order_id=$1")
                     .bind(order)
                     .fetch_optional(&mut *w.tx)
-                    .await?;
-            ProcessRefund::amount(total, claimed, minor, quote)?;
+                    .await
+                    .map_err(Error::from)?;
+            ProcessRefund::amount(total, claimed, minor, quote).map_err(Error::from)?;
             sqlx::query("INSERT INTO refunds(id,order_id,minor_units,reason) VALUES($1,$2,$3,$4)")
                 .bind(w.id)
                 .bind(order)
                 .bind(minor)
                 .bind(reason)
                 .execute(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
         }
-        Ok(w.commit_intent(&self.ordinary).await?.0.try_into()?)
+        Ok(w.commit_intent(&self.ordinary)
+            .await?
+            .0
+            .try_into()
+            .map_err(Error::from)?)
     }
+}
 
+impl PgRefunds {
     /// Reserve the principal before handing the action to the isolated rail.
     /// Replaying the approval returns its action id, even after resolution.
     pub async fn approve(

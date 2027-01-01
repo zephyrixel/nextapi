@@ -3,7 +3,7 @@ use application::write::WriteMeta;
 use commerce::{Approval, ProcessRefund};
 use core_types::RefundId;
 use std::sync::Arc;
-use storage::{PgRefunds, StorageError};
+use storage::PgRefunds;
 use tokio::time::{Duration, MissedTickBehavior, interval};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -21,21 +21,6 @@ impl Refunds {
             rails,
             tasks,
         }
-    }
-
-    pub async fn approve(
-        &self,
-        actor: &Actor,
-        write: WriteMeta,
-        approval: Approval,
-    ) -> Result<RefundId, StorageError> {
-        let (action, fresh) = self.store.approve(actor, write, approval).await?;
-        if fresh && self.rails.is_some() {
-            let driver = self.clone();
-            self.tasks
-                .spawn(async move { driver.execute(action).await });
-        }
-        Ok(action)
     }
 
     async fn execute(&self, action: RefundId) {
@@ -61,5 +46,22 @@ impl Refunds {
                 }
             }
         }
+    }
+}
+
+impl application::checkout::ApproveRefund for Refunds {
+    async fn approve(
+        &self,
+        actor: &Actor,
+        write: WriteMeta,
+        approval: Approval,
+    ) -> Result<RefundId, application::write::Failure> {
+        let (action, fresh) = self.store.approve(actor, write, approval).await?;
+        if fresh && self.rails.is_some() {
+            let driver = self.clone();
+            self.tasks
+                .spawn(async move { driver.execute(action).await });
+        }
+        Ok(action)
     }
 }

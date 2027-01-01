@@ -20,6 +20,12 @@ pub use product::Product;
 mod stripe;
 mod wxpay;
 
+const WECHAT_JSAPI_INSTANCE: u64 = 5;
+
+pub fn requires_wechat_authorization(instance: i64, prepay_dispatched: bool) -> bool {
+    u64::try_from(instance) == Ok(WECHAT_JSAPI_INSTANCE) && !prepay_dispatched
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -72,7 +78,9 @@ impl Rail {
                     && !c.platform_serial.is_empty() =>
             {
                 match &c.jsapi {
-                    Some(js) if js.valid(local) => (5, "wxpay_jsapi", RailKind::Wxpay),
+                    Some(js) if js.valid(local) => {
+                        (WECHAT_JSAPI_INSTANCE, "wxpay_jsapi", RailKind::Wxpay)
+                    }
                     None => (4, "wxpay_native", RailKind::Wxpay),
                     _ => return Err(Failure::Rejected),
                 }

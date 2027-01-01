@@ -1,5 +1,9 @@
 use super::*;
 use ::ledger::MeterSpec;
+use application::{
+    catalog::{Account, Change, Edit, Group, NewGroup, Read},
+    write::Failure,
+};
 use core_types::{AccountId, Amount, CallId, GroupId, UserId};
 use gateway::{
     chat::{Invocation, Route},
@@ -7,50 +11,6 @@ use gateway::{
 };
 use pool::selection::{OptionState, select};
 
-#[derive(sqlx::FromRow)]
-pub struct Group {
-    pub adapters: Vec<(String, String)>,
-    pub display_upstream: Vec<String>,
-    pub composite: bool,
-    pub platform: String,
-    pub id: i64,
-    pub name: String,
-    pub revision: i64,
-    pub models: Vec<String>,
-}
-#[derive(sqlx::FromRow)]
-pub struct Account {
-    pub direct: bool,
-    pub parent_id: Option<i64>,
-    pub quota_dimension: String,
-    pub configured: bool,
-    pub platform: String,
-    pub id: i64,
-    pub name: String,
-    pub revision: i64,
-    pub enabled: bool,
-    pub ceiling: i32,
-    pub groups: Vec<i64>,
-    pub cost: String,
-}
-pub struct NewGroup {
-    pub name: String,
-    pub platform: String,
-    pub models: Vec<String>,
-    pub members: Vec<UserId>,
-    pub mixed: bool,
-    pub adapters: std::collections::BTreeMap<String, String>,
-    pub display_upstream: Vec<String>,
-}
-pub struct Change {
-    pub direct: bool,
-    pub platform: Option<String>,
-    pub name: Option<String>,
-    pub enabled: Option<bool>,
-    pub capacity: Option<i32>,
-    pub groups: Option<Vec<GroupId>>,
-    pub cost: Option<Amount>,
-}
 #[derive(Clone, sqlx::Type)]
 #[sqlx(type_name = "price_step")]
 pub struct PriceStepRow {
@@ -116,26 +76,17 @@ pub struct Model {
     pub margin: i32,
 }
 
-impl PgCatalog {
-    pub async fn groups(&self, id: Option<GroupId>) -> Result<Vec<Group>> {
-        Ok(sqlx::query_as("SELECT g.id,g.name,g.revision,g.composite,c.platform,
-            ARRAY(SELECT ROW(model,adapter) FROM routes WHERE group_id=g.id AND adapter IS NOT NULL ORDER BY model) adapters,
-            ARRAY(SELECT model FROM routes WHERE group_id=g.id AND display_upstream ORDER BY model) display_upstream,ARRAY(SELECT model FROM routes WHERE group_id=g.id ORDER BY model) models
-            FROM groups g JOIN channels c ON c.group_id=g.id WHERE $1::bigint IS NULL OR g.id=$1 ORDER BY g.sort_order,created_at DESC,id DESC").bind(id.map(GroupId::get)).fetch_all(&self.ordinary).await?)
-    }
-}
-
 #[derive(Clone)]
 pub struct PgCatalogAdmin {
     pub(super) ordinary: PgPool,
 }
 
-impl PgCatalogAdmin {
-    pub async fn create_group(
+impl Edit for PgCatalogAdmin {
+    async fn create_group(
         &self,
         write: AuthenticatedWrite,
         group: NewGroup,
-    ) -> Result<GroupId> {
+    ) -> std::result::Result<GroupId, Failure> {
         let cmd = Command::authenticated(write, "create_group", None);
         let NewGroup {
             name,
@@ -153,34 +104,37 @@ impl PgCatalogAdmin {
                 .bind(name)
                 .bind(mixed && adapters.is_empty())
                 .execute(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
             sqlx::query("INSERT INTO channels VALUES($1,$2)")
                 .bind(w.id)
                 .bind(platform)
                 .execute(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
             let adapters: Vec<_> = models.iter().map(|m| adapters.get(m)).collect();
             sqlx::query("INSERT INTO routes(group_id,model,adapter,display_upstream)
                 SELECT $1,model,adapter,model=ANY($4) FROM unnest($2::text[],$3::text[]) AS item(model,adapter)")
                 .bind(w.id)
                 .bind(&models).bind(adapters).bind(display_upstream)
                 .execute(&mut *w.tx)
-                .await?;
+                .await.map_err(Error::from)?;
             sqlx::query("INSERT INTO memberships(group_id,user_id) SELECT $1,unnest($2::bigint[])")
                 .bind(w.id)
                 .bind(members.into_iter().map(UserId::get).collect::<Vec<_>>())
                 .execute(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
         }
-        Ok(w.commit().await?.try_into()?)
+        Ok(w.commit().await?.try_into().map_err(|_| Failure::Invalid)?)
     }
 
-    pub async fn save_account(
+    async fn save_account(
         &self,
         write: AuthenticatedWrite,
         existing: Option<(i64, i64)>,
         change: Change,
-    ) -> Result<AccountId> {
+    ) -> std::result::Result<AccountId, Failure> {
         let cmd = match existing {
             Some((account, _)) => Command::authenticated(write, "update_account", Some(account)),
             None => Command::authenticated(write, "create_account", None),
@@ -200,18 +154,18 @@ impl PgCatalogAdmin {
                 )
                 .bind(id).bind(change.capacity.is_none())
                 .fetch_one(&mut *tx)
-                .await?;
+                .await.map_err(Error::from)?;
                 if current != rev {
-                    return Err(Error::Stale);
+                    return Err(Failure::Stale);
                 }
             }
             sqlx::query("SELECT id FROM groups WHERE id IN(SELECT group_id FROM account_groups WHERE account_id=$1) OR id=ANY($2)
-                ORDER BY id FOR NO KEY UPDATE").bind(id).bind(&groups).fetch_all(&mut *tx).await?;
+                ORDER BY id FOR NO KEY UPDATE").bind(id).bind(&groups).fetch_all(&mut *tx).await.map_err(Error::from)?;
             sqlx::query("UPDATE groups SET revision=revision+1 WHERE id IN(SELECT group_id FROM account_groups WHERE account_id=$1) OR id=ANY($2)")
-                .bind(id).bind(&groups).execute(&mut *tx).await?;
+                .bind(id).bind(&groups).execute(&mut *tx).await.map_err(Error::from)?;
             if existing.is_some() {
                 sqlx::query("UPDATE accounts SET name=coalesce($2,name),enabled=coalesce($3,enabled),cost_multiplier=coalesce($4,cost_multiplier),revision=revision+1 WHERE id=$1")
-                    .bind(id).bind(change.name).bind(change.enabled).bind(cost).execute(&mut *tx).await?;
+                    .bind(id).bind(change.name).bind(change.enabled).bind(cost).execute(&mut *tx).await.map_err(Error::from)?;
                 if let Some(limit) = change.capacity {
                     sqlx::query(
                         "UPDATE capacity SET ceiling=$2 WHERE kind='account' AND resource_id=$1",
@@ -219,7 +173,8 @@ impl PgCatalogAdmin {
                     .bind(id)
                     .bind(limit)
                     .execute(&mut *tx)
-                    .await?;
+                    .await
+                    .map_err(Error::from)?;
                 }
             } else {
                 sqlx::query(
@@ -230,26 +185,28 @@ impl PgCatalogAdmin {
                 .bind(change.enabled)
                 .bind(cost).bind(change.platform).bind(change.direct)
                 .execute(&mut *tx)
-                .await?;
+                .await.map_err(Error::from)?;
                 sqlx::query("INSERT INTO capacity VALUES('account',$1,$2,100000)")
                     .bind(id)
                     .bind(change.capacity)
                     .execute(&mut *tx)
-                    .await?;
+                    .await
+                    .map_err(Error::from)?;
             }
             if let Some(groups) = groups {
                 sqlx::query("DELETE FROM account_groups WHERE account_id=$1")
                     .bind(id)
                     .execute(&mut *tx)
-                    .await?;
+                    .await
+                    .map_err(Error::from)?;
                 sqlx::query("INSERT INTO account_groups(account_id,group_id) SELECT $1,unnest($2::bigint[])")
                     .bind(id)
                     .bind(groups)
                     .execute(&mut *tx)
-                    .await?;
+                    .await.map_err(Error::from)?;
             }
         }
-        Ok(w.commit().await?.try_into()?)
+        Ok(w.commit().await?.try_into().map_err(|_| Failure::Invalid)?)
     }
 }
 
@@ -297,14 +254,73 @@ impl PgPricing {
     }
 }
 
-impl PgCatalog {
-    pub async fn accounts(&self, id: Option<AccountId>) -> Result<Vec<Account>> {
-        Ok(sqlx::query_as("SELECT a.id,a.name,a.platform,a.revision,a.enabled,a.direct,a.parent_id,a.quota_dimension,
+impl Read for PgCatalog {
+    async fn groups(&self, id: Option<GroupId>) -> std::result::Result<Vec<Group>, Failure> {
+        let rows = sqlx::query_as("SELECT g.id,g.name,g.revision,g.composite,c.platform,
+            ARRAY(SELECT ROW(model,adapter) FROM routes WHERE group_id=g.id AND adapter IS NOT NULL ORDER BY model) adapters,
+            ARRAY(SELECT model FROM routes WHERE group_id=g.id AND display_upstream ORDER BY model) display_upstream,ARRAY(SELECT model FROM routes WHERE group_id=g.id ORDER BY model) models
+            FROM groups g JOIN channels c ON c.group_id=g.id WHERE $1::bigint IS NULL OR g.id=$1 ORDER BY g.sort_order,created_at DESC,id DESC").bind(id.map(GroupId::get)).fetch_all(&self.ordinary).await.map_err(Error::from)?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(id, name, revision, composite, platform, adapters, display_upstream, models)| {
+                    Group {
+                        id,
+                        name,
+                        revision,
+                        composite,
+                        platform,
+                        adapters,
+                        display_upstream,
+                        models,
+                    }
+                },
+            )
+            .collect())
+    }
+
+    async fn accounts(&self, id: Option<AccountId>) -> std::result::Result<Vec<Account>, Failure> {
+        let rows = sqlx::query_as("SELECT a.id,a.name,a.platform,a.revision,a.enabled,a.direct,a.parent_id,a.quota_dimension,
             (a.platform IN ('simulated','compatible') OR EXISTS(SELECT FROM account_authorizations auth WHERE auth.account_id=coalesce(a.parent_id,a.id))) configured,c.ceiling,a.cost_multiplier::text cost,
             ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id ORDER BY group_id) groups
             FROM accounts a JOIN capacity c ON c.kind='account' AND c.resource_id=coalesce(a.parent_id,a.id)
-            WHERE $1::bigint IS NULL OR a.id=$1 ORDER BY created_at DESC,id DESC").bind(id.map(AccountId::get)).fetch_all(&self.ordinary).await?)
+            WHERE $1::bigint IS NULL OR a.id=$1 ORDER BY created_at DESC,id DESC").bind(id.map(AccountId::get)).fetch_all(&self.ordinary).await.map_err(Error::from)?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(
+                    id,
+                    name,
+                    platform,
+                    revision,
+                    enabled,
+                    direct,
+                    parent_id,
+                    quota_dimension,
+                    configured,
+                    ceiling,
+                    cost,
+                    groups,
+                )| Account {
+                    id,
+                    name,
+                    platform,
+                    revision,
+                    enabled,
+                    direct,
+                    parent_id,
+                    quota_dimension,
+                    configured,
+                    ceiling,
+                    cost,
+                    groups,
+                },
+            )
+            .collect())
     }
+}
+
+impl PgCatalog {
     pub async fn models(&self, user: i64, groups: &[i64], meter: MeterSpec) -> Result<Vec<Model>> {
         #[derive(sqlx::FromRow)]
         struct Row {

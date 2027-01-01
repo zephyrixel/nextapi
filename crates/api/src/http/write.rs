@@ -50,6 +50,16 @@ pub fn id(value: &str) -> Result<i64, Error> {
         .ok_or(Error::InvalidInput)
 }
 
+pub fn typed_id<T: TryFrom<i64, Error = core_types::IdError>>(value: &str) -> Result<T, Error> {
+    Ok(id(value)?.try_into()?)
+}
+
+pub fn typed_ids<T: TryFrom<i64, Error = core_types::IdError>>(
+    values: &[String],
+) -> Result<Vec<T>, Error> {
+    values.iter().map(|value| typed_id(value)).collect()
+}
+
 pub fn text(value: String) -> Result<String, Error> {
     if value.trim().is_empty() || value.len() > 128 {
         return Err(Error::InvalidInput);

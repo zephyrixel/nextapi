@@ -79,7 +79,7 @@ Redis 必需，负责登录及公共接口短时防滥用、跨副本等待登�
 | outbound | 无 | 共享 HTTP 直连和 DNS 地址约束，不持有业务凭据 |
 | providers | core-types、inference、wire、outbound | 模型适配器维护平台目录及推理协议，负责授权刷新、代理和探测，不自行换号或计费 |
 | payments | core-types、commerce、outbound | 渠道适配器实现 `PaymentRail`，负责下单、验签、查单和退款的渠道交互。返回核实的渠道事实，不决定订单状态或发放权益 |
-| application | access、core-types、pool、commerce、ledger | 成员批改、外部注册资格、共享写入材料和操作失败语义 |
+| application | access、core-types、pool、commerce、ledger、gateway | 成员批改、外部注册资格、共享写入材料和操作失败语义 |
 | api | access、application、commerce、core-types、gateway、inference、ledger、pool、wire | HTTP 入口、组策略、支付通知、推理意图与流式响应 |
 | storage | core-types、access、ledger、pool、commerce、gateway、application | `pg`、`redis`、`objects`、`migration`。实现各消费方定义的存储端口与只读投影。接收 gateway 持久化摘要，不保存推理报文或依赖编解码 |
 | runtime | access、application、commerce、core-types、gateway、inference、ledger、outbound、payments、pool、providers、storage、wire | 凭据、外部授权、推理尝试、检测和退款执行 |

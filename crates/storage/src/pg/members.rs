@@ -73,11 +73,12 @@ struct ChannelRow {
     models: Vec<String>,
 }
 
-impl PgMembers {
-    pub async fn member_channels(
+impl application::members::MemberChannels for PgMembers {
+    async fn member_channels(
         &self,
         user: UserId,
-    ) -> Result<Vec<application::members::MemberChannel>> {
+    ) -> std::result::Result<Vec<application::members::MemberChannel>, application::write::Failure>
+    {
         let rows: Vec<ChannelRow> = sqlx::query_as(
             "SELECT g.id group_id,g.name,c.platform,
                 ARRAY(SELECT model FROM routes WHERE group_id=g.id ORDER BY model) models
@@ -86,11 +87,12 @@ impl PgMembers {
         )
         .bind(user.get())
         .fetch_all(&self.ordinary)
-        .await?;
+        .await
+        .map_err(Error::from)?;
         rows.into_iter()
             .map(|row| {
                 Ok(application::members::MemberChannel {
-                    group_id: row.group_id.try_into()?,
+                    group_id: row.group_id.try_into().map_err(Error::from)?,
                     name: row.name,
                     platform: row.platform,
                     models: row.models,

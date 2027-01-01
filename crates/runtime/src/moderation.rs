@@ -32,11 +32,10 @@ pub struct DetectorProbe {
 type Result<T, E = Error> = std::result::Result<T, E>;
 use gateway::chat::Invocation;
 use gateway::moderation::{
-    Assessment, Event, Input, InvalidPolicy, Mode, ModerationDecision, Policy, ReviewAction,
+    Assessment, Configuration, Event, Input, InvalidPolicy, ModerationDecision, Policy,
     Sample, Screening, Subject, Unavailable,
 };
 use std::{collections::BTreeMap, sync::Arc};
-use storage::pg::moderation::{ModerationPolicy, Review};
 use tokio::sync::Semaphore;
 
 use providers::moderation::DetectionError;
@@ -104,7 +103,7 @@ pub async fn provider_refusal(
     if let Some(g) = moderation_store
         .guard(i.group.get(), i.user.get(), session)
         .await?
-        && let Some(event) = g.policy.policy()?.refusal(Subject {
+        && let Some(event) = g.config.policy.refusal(Subject {
             invocation: i,
             account: None,
             blocked: g.blocked,
@@ -114,7 +113,7 @@ pub async fn provider_refusal(
         let subject = Scan {
             invocation: i.clone(),
             session: session.map(Vec::from),
-            revision: g.policy.revision.parse().map_err(|_| Error::InvalidInput)?,
+            revision: g.revision,
         };
         subject.record(moderation_store, event).await?;
     }
@@ -136,7 +135,7 @@ pub async fn inspect(
     else {
         return Ok(());
     };
-    let policy = guard.policy.policy()?;
+    let policy = guard.config.policy;
     let subject = Subject {
         invocation: i,
         account,
@@ -153,18 +152,14 @@ pub async fn inspect(
     let subject = Scan {
         invocation: i.clone(),
         session: session.map(Vec::from),
-        revision: guard
-            .policy
-            .revision
-            .parse()
-            .map_err(|_| Error::InvalidInput)?,
+        revision: guard.revision,
     };
     let Ok(permit) = inspection.detectors.moderation.clone().try_acquire_owned() else {
         return subject
             .finish(&inspection.detectors.moderation_store, policy.overload())
             .await;
     };
-    let (text, image) = material.extract(guard.policy.recent_turns as usize);
+    let (text, image) = material.extract(guard.config.recent_turns as usize);
     let words = words(
         &inspection.detectors.integrations,
         i.group.get(),
@@ -174,8 +169,8 @@ pub async fn inspect(
     let store = inspection.detectors.moderation_store.clone();
     let task = async move {
         let _permit = permit;
-        let detector_name = guard.policy.detector.as_deref();
-        let model = guard.policy.model.as_deref();
+        let detector_name = guard.config.detector.as_deref();
+        let model = guard.config.model.as_deref();
         let input = Input {
             text: &text,
             image: image.as_deref(),
@@ -269,22 +264,18 @@ impl From<InvalidPolicy> for Error {
 
 pub async fn publish(
     probe: &DetectorProbe,
-    operation_results: &storage::PgOperationResults,
-    actor: &access::identity::Actor,
+    actor: i64,
     cmd: AuthenticatedWrite,
-    mut p: ModerationPolicy,
+    expected: Option<i64>,
+    mut p: Configuration,
     replace: Option<Vec<String>>,
     remove: Option<u32>,
 ) -> Result<i64> {
-    if let Some(result) = operation_results.replay_moderation(&cmd).await? {
-        return Ok(result);
-    }
-    let policy = p.policy()?;
-    let group = policy.group.get();
+    let group = p.policy.group.get();
     let mut current = probe
         .detectors
         .moderation_store
-        .guard(group, actor.id, None)
+        .guard(group, actor, None)
         .await?;
     let before = if remove.is_some() {
         words(
@@ -297,20 +288,16 @@ pub async fn publish(
     };
     let edit = Policy::edit_words(before, replace, remove)?;
     p.keyword_count = edit.as_ref().map_or_else(
-        || current.map_or(0, |g| g.policy.keyword_count),
+        || current.map_or(0, |g| g.config.keyword_count),
         |v| v.len() as i32,
     );
-    let target = match (&p.detector, &p.model) {
-        (Some(name), Some(model)) if policy.mode != Mode::Off => Some((name, model)),
-        (Some(_), Some(_)) | (None, None) => None,
-        _ => return Err(Error::InvalidInput),
-    };
+    let target = p.probe_target()?;
     let images = target
         .map(|(name, _)| detector(&probe.detectors.integrations, name).map(Detector::images))
         .transpose()?;
-    policy.validate(p.keyword_count as usize, images)?;
+    p.policy.validate(p.keyword_count as usize, images)?;
     if let Some((name, model)) = target {
-        check(probe, actor.id, name, model).await?;
+        check(probe, actor, name, model).await?;
     }
     let data = match edit {
         None => None,
@@ -331,7 +318,7 @@ pub async fn publish(
     Ok(probe
         .detectors
         .moderation_store
-        .publish_guard(cmd, group, p, policy.excluded, data)
+        .publish_guard(cmd, expected, p, data)
         .await?)
 }
 
@@ -348,23 +335,6 @@ pub async fn preview(
         .ok_or(Error::NotFound)?;
     let list = words(integrations, group, &mut g.sealed)?;
     Ok(gateway::moderation::matches(sample, &list).collect())
-}
-
-pub fn review(
-    group: i64,
-    events: Vec<i64>,
-    action: &str,
-    reason: String,
-    minutes: Option<i32>,
-) -> Result<Review> {
-    let action =
-        ReviewAction::parse(action, minutes, events.len(), &reason).ok_or(Error::InvalidInput)?;
-    Ok(Review {
-        group,
-        events,
-        action,
-        reason,
-    })
 }
 
 pub enum Material<'a> {
@@ -434,5 +404,50 @@ impl Material<'_> {
                 )
             }
         }
+    }
+}
+
+impl application::moderation::Inspection for Detectors {
+    async fn status(&self, actor: i64, group: i64) -> Result<application::moderation::Status, gateway::invoke::delivery::FailureCode> {
+        let policy = self.moderation_store.guard(group, actor, None).await
+            .map_err(Error::from)?
+            .map(|guard| (guard.revision, guard.config));
+        let scanners = self.integrations
+            .iter()
+            .flat_map(|config| config.detectors.iter())
+            .map(|(name, detector)| application::moderation::Scanner {
+                name: name.clone(),
+                engine: detector.engine().into(),
+                models: detector.models().to_vec(),
+                images: detector.images(),
+            })
+            .collect();
+        Ok(application::moderation::Status {
+            policy,
+            scanners,
+            available: self.moderation.available_permits(),
+        })
+    }
+
+    async fn preview(&self, actor: i64, group: i64, sample: &str) -> Result<Vec<u32>, gateway::invoke::delivery::FailureCode> {
+        Ok(preview(&self.moderation_store, &self.integrations, actor, group, sample).await?)
+    }
+}
+
+impl application::moderation::Detector for DetectorProbe {
+    async fn check(&self, actor: i64, name: &str, model: &str) -> Result<i32, gateway::invoke::delivery::FailureCode> {
+        Ok(check(self, actor, name, model).await?)
+    }
+
+    async fn publish(
+        &self,
+        actor: i64,
+        write: AuthenticatedWrite,
+        expected: Option<i64>,
+        config: Configuration,
+        replace: Option<Vec<String>>,
+        remove: Option<u32>,
+    ) -> Result<i64, gateway::invoke::delivery::FailureCode> {
+        Ok(publish(self, actor, write, expected, config, replace, remove).await?)
     }
 }

@@ -9,6 +9,11 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 use super::{boundary::Heavy, error::Error};
 
+pub fn random_value() -> String {
+    use rand::{Rng, rngs::OsRng};
+    hex::encode(OsRng.r#gen::<[u8; 32]>())
+}
+
 pub fn digest(data: impl AsRef<[u8]>) -> Vec<u8> {
     Sha256::digest(data).to_vec()
 }
@@ -28,6 +33,12 @@ pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>,
         }
     }
     Ok(found)
+}
+
+pub fn authenticator_code(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get("x-authenticator-code")
+        .and_then(|value| value.to_str().ok())
 }
 
 pub fn session_digest(headers: &HeaderMap) -> Result<Vec<u8>, Error> {
@@ -63,6 +74,12 @@ impl Session {
             }),
             policy,
         }
+    }
+
+    pub(super) async fn still_admin(&self, digest: Vec<u8>, previous: &Actor) -> bool {
+        (self.load)(digest).await.is_ok_and(|actor| {
+            actor.admin && actor.id == previous.id && actor.revision == previous.revision
+        })
     }
 
     pub async fn user(&self, parts: &axum::http::request::Parts) -> Result<Actor, Error> {

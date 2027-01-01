@@ -1,42 +1,136 @@
 use super::*;
-use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use access::Actor;
+use application::write::Failure;
+use super::command::PgOperationResults;
+use application::operations::{BackupStatus, LogLevel, ProbeEffect, ProbeTemplate, ReportDelivery};
+pub use application::operations::Preference;
 
-#[derive(sqlx::FromRow, Serialize, ToSchema)]
-pub struct ProbeTemplate {
-    id: String,
+#[derive(sqlx::FromRow)]
+struct ProbeTemplateRow {
+    id: i64,
     name: String,
     seconds: i32,
-    revision: String,
-    references: Vec<String>,
+    revision: i64,
+    references: Vec<i64>,
 }
-#[derive(sqlx::FromRow, Serialize, ToSchema, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProbeTarget {
-    pub id: String,
-    pub revision: String,
+
+impl From<ProbeTemplateRow> for ProbeTemplate {
+    fn from(row: ProbeTemplateRow) -> Self {
+        Self {
+
+            id: row.id,
+            name: row.name,
+            seconds: row.seconds,
+            revision: row.revision,
+            references: row.references,
+
+        }
+    }
 }
-#[derive(sqlx::FromRow, Serialize, ToSchema)]
-pub struct ProbeEffect {
-    id: String,
-    revision: String,
+
+#[derive(sqlx::FromRow)]
+struct ProbeEffectRow {
+    id: i64,
+    revision: i64,
     seconds: Option<i32>,
-    pub eligible: bool,
+    eligible: bool,
 }
-#[derive(sqlx::FromRow, Serialize, ToSchema, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Preference {
-    pub enabled: bool,
-    pub hour_utc: i32,
+
+impl From<ProbeEffectRow> for ProbeEffect {
+    fn from(row: ProbeEffectRow) -> Self {
+        Self {
+
+            id: row.id,
+            revision: row.revision,
+            seconds: row.seconds,
+            eligible: row.eligible,
+
+        }
+    }
 }
-#[derive(sqlx::FromRow, Serialize, ToSchema)]
-pub struct ReportDelivery {
-    id: String,
+
+#[derive(sqlx::FromRow)]
+struct PreferenceRow {
+    enabled: bool,
+    hour_utc: i32,
+}
+
+impl From<PreferenceRow> for Preference {
+    fn from(row: PreferenceRow) -> Self {
+        Self {
+
+            enabled: row.enabled,
+            hour_utc: row.hour_utc,
+
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct ReportDeliveryRow {
+    id: i64,
     kind: String,
     state: String,
     attempts: i32,
     created_at: String,
 }
+
+impl From<ReportDeliveryRow> for ReportDelivery {
+    fn from(row: ReportDeliveryRow) -> Self {
+        Self {
+
+            id: row.id,
+            kind: row.kind,
+            state: row.state,
+            attempts: row.attempts,
+            created_at: row.created_at,
+
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct LogLevelRow {
+    level: String,
+    seconds: i32,
+}
+
+impl From<LogLevelRow> for LogLevel {
+    fn from(row: LogLevelRow) -> Self {
+        Self {
+
+            level: row.level,
+            seconds: row.seconds,
+
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct BackupStatusRow {
+    online: bool,
+    checked_at: Option<String>,
+    request_id: Option<i64>,
+    requested_at: Option<String>,
+    phase: String,
+    finished_at: Option<String>,
+}
+
+impl From<BackupStatusRow> for BackupStatus {
+    fn from(row: BackupStatusRow) -> Self {
+        Self {
+
+            online: row.online,
+            checked_at: row.checked_at,
+            request_id: row.request_id,
+            requested_at: row.requested_at,
+            phase: row.phase,
+            finished_at: row.finished_at,
+
+        }
+    }
+}
+
 #[derive(sqlx::FromRow)]
 pub struct Notice {
     pub id: i64,
@@ -44,21 +138,6 @@ pub struct Notice {
     pub kind: String,
     pub detail: String,
     pub attempts: i32,
-}
-#[derive(sqlx::FromRow, Serialize, ToSchema)]
-pub struct LogLevel {
-    pub level: String,
-    pub seconds: i32,
-}
-
-#[derive(sqlx::FromRow, Serialize, ToSchema)]
-pub struct BackupStatus {
-    online: bool,
-    checked_at: Option<String>,
-    request_id: Option<String>,
-    requested_at: Option<String>,
-    phase: String,
-    finished_at: Option<String>,
 }
 
 #[derive(Clone)]
@@ -68,46 +147,47 @@ pub struct PgOperations {
 
 impl PgOperations {
     pub async fn backup_status(&self) -> Result<BackupStatus> {
-        Ok(sqlx::query_as(
-            "SELECT coalesce(online,false) online,checked_at::text,request_id::text,
+        Ok(sqlx::query_as::<_, BackupStatusRow>(
+            "SELECT coalesce(online,false) online,checked_at::text,request_id,
             requested_at::text,coalesce(phase,'idle') phase,finished_at::text
             FROM installation LEFT JOIN backup_status USING(singleton)",
         )
         .fetch_one(&self.ordinary)
-        .await?)
+        .await?.into())
     }
 
     pub async fn log_level(&self) -> Result<LogLevel> {
-        Ok(sqlx::query_as("SELECT CASE WHEN log_until>clock_timestamp() THEN log_level ELSE 'warn' END level,
+        Ok(sqlx::query_as::<_, LogLevelRow>("SELECT CASE WHEN log_until>clock_timestamp() THEN log_level ELSE 'warn' END level,
           greatest(0,ceil(extract(epoch FROM log_until-clock_timestamp())))::int seconds FROM ops_policy")
-          .fetch_one(&self.ordinary).await?)
+          .fetch_one(&self.ordinary).await?.into())
     }
 
     pub async fn templates(&self) -> Result<Vec<ProbeTemplate>> {
-        Ok(sqlx::query_as("SELECT id::text,name,seconds,revision::text,ARRAY(SELECT a.id::text FROM accounts a
+        Ok(sqlx::query_as::<_, ProbeTemplateRow>("SELECT id,name,seconds,revision,ARRAY(SELECT a.id FROM accounts a
          WHERE a.probe_template=t.id ORDER BY a.id) AS \"references\" FROM probe_templates t ORDER BY t.id")
-         .fetch_all(&self.ordinary).await?)
+         .fetch_all(&self.ordinary).await?.into_iter().map(Into::into).collect())
     }
 
     pub async fn probe_impact(&self, accounts: &[i64]) -> Result<Vec<ProbeEffect>> {
-        Ok(sqlx::query_as("SELECT s.id::text,coalesce(a.revision,0)::text revision,a.probe_seconds seconds,
+        Ok(sqlx::query_as::<_, ProbeEffectRow>("SELECT s.id,coalesce(a.revision,0) revision,a.probe_seconds seconds,
           au.account_id IS NOT NULL AND au.leased_until IS NULL eligible FROM unnest($1::bigint[]) s(id)
           LEFT JOIN accounts a USING(id) LEFT JOIN account_authorizations au ON au.account_id=s.id ORDER BY s.id")
-          .bind(accounts).fetch_all(&self.ordinary).await?)
+          .bind(accounts).fetch_all(&self.ordinary).await?.into_iter().map(Into::into).collect())
     }
 
     pub async fn report_settings(&self, user: i64) -> Result<(Preference, Vec<ReportDelivery>)> {
-        let p = sqlx::query_as("SELECT enabled,hour_utc FROM report_preferences WHERE owner_id=$1")
+        let p = sqlx::query_as::<_, PreferenceRow>("SELECT enabled,hour_utc FROM report_preferences WHERE owner_id=$1")
             .bind(user)
             .fetch_optional(&self.ordinary)
             .await?
+            .map(Preference::from)
             .unwrap_or(Preference {
                 enabled: false,
                 hour_utc: 8,
             });
-        let log=sqlx::query_as("SELECT id::text,kind,state,attempts,created_at::text FROM ops_mail m WHERE owner_id=$1 ORDER BY m.id DESC LIMIT 50")
+        let log=sqlx::query_as::<_, ReportDeliveryRow>("SELECT id,kind,state,attempts,created_at::text FROM ops_mail m WHERE owner_id=$1 ORDER BY m.id DESC LIMIT 50")
            .bind(user).fetch_all(&self.ordinary).await?;
-        Ok((p, log))
+        Ok((p, log.into_iter().map(Into::into).collect()))
     }
 }
 
@@ -297,5 +377,53 @@ impl PgOperationCommands {
             }
         }
         w.commit().await
+    }
+}
+
+impl application::operations::SettingsCommands for PgOperationCommands {
+    async fn set_log(&self, write: AuthenticatedWrite, level: Option<&str>, seconds: i32) -> std::result::Result<bool, Failure> {
+        Ok(PgOperationCommands::set_log(self, write, level, seconds).await?)
+    }
+
+    async fn request_backup(&self, write: AuthenticatedWrite) -> std::result::Result<i64, Failure> {
+        Ok(PgOperationCommands::request_backup(self, write).await?)
+    }
+}
+
+impl application::operations::Reports for PgOperations {
+    async fn report_settings(&self, user: i64) -> std::result::Result<(Preference, Vec<ReportDelivery>), Failure> {
+        Ok(PgOperations::report_settings(self, user).await?)
+    }
+}
+
+impl application::operations::ReportCommands for PgOperationCommands {
+    async fn change_report(&self, actor: &Actor, meta: WriteMeta, preference: Option<Preference>) -> std::result::Result<i64, Failure> {
+        Ok(PgOperationCommands::change_report(self, actor, meta, preference).await?)
+    }
+}
+
+impl application::operations::ReportResults for super::command::PgOperationResults {
+    async fn replay_test_report(&self, actor: &Actor, meta: WriteMeta) -> std::result::Result<Option<i64>, Failure> {
+        Ok(PgOperationResults::replay_test_report(self, actor, meta).await?)
+    }
+}
+
+impl application::operations::ProbeTemplates for PgOperations {
+    async fn templates(&self) -> std::result::Result<Vec<ProbeTemplate>, Failure> {
+        Ok(PgOperations::templates(self).await?)
+    }
+
+    async fn probe_impact(&self, accounts: &[i64]) -> std::result::Result<Vec<ProbeEffect>, Failure> {
+        Ok(PgOperations::probe_impact(self, accounts).await?)
+    }
+}
+
+impl application::operations::ProbeCommands for PgOperationCommands {
+    async fn save_template(&self, write: AuthenticatedWrite, existing: Option<(i64, i64)>, name: Option<String>, seconds: i32) -> std::result::Result<i64, Failure> {
+        Ok(PgOperationCommands::save_template(self, write, existing, name, seconds).await?)
+    }
+
+    async fn apply_template(&self, write: AuthenticatedWrite, template: i64, expected: i64, accounts: &[i64], revisions: &[i64]) -> std::result::Result<i64, Failure> {
+        Ok(PgOperationCommands::apply_template(self, write, template, expected, accounts, revisions).await?)
     }
 }

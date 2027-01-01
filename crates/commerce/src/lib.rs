@@ -16,5 +16,7 @@ pub use tender::Tender;
 pub mod rebate;
 pub mod top_up;
 
+pub mod products;
 pub mod promotion;
 pub mod subscription;
+pub mod voucher;

@@ -13,13 +13,6 @@ pub struct Defaults {
     pub fallback_model: Option<String>,
 }
 
-impl PgRouting {
-    pub async fn default_group(&self, user: i64) -> Result<i64> {
-        sqlx::query_scalar("SELECT group_id FROM routing_defaults JOIN memberships USING(group_id) WHERE user_id=$1")
-          .bind(user).fetch_optional(&self.ordinary).await?.ok_or(Error::Forbidden)
-    }
-}
-
 impl PgCatalog {
     /// Only an undeclared alias may use a second, independently authorized group.
     /// Missing prices, pauses, policy denials and provider failures stay terminal.

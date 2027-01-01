@@ -174,15 +174,6 @@ impl PgOAuth {
         Ok((user, 1, generation))
     }
 
-    pub async fn identity_issuers(&self, user: i64) -> Result<Vec<String>> {
-        Ok(
-            sqlx::query_scalar("SELECT issuer FROM external_identities WHERE user_id=$1")
-                .bind(user)
-                .fetch_all(&self.ordinary)
-                .await?,
-        )
-    }
-
     pub async fn bind_identity(
         &self,
         session: &[u8],
@@ -421,5 +412,20 @@ impl PgAccountChecks {
             .execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(at)
+    }
+}
+
+impl application::members::Identities for PgOAuth {
+    async fn identity_issuers(
+        &self,
+        user: i64,
+    ) -> std::result::Result<Vec<String>, application::write::Failure> {
+        Ok(
+            sqlx::query_scalar("SELECT issuer FROM external_identities WHERE user_id=$1")
+                .bind(user)
+                .fetch_all(&self.ordinary)
+                .await
+                .map_err(Error::from)?,
+        )
     }
 }

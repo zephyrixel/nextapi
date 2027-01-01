@@ -18,8 +18,11 @@ pub fn routes(
     verification: super::factors::Verification,
 ) -> Router {
     api::http::control::routes::Governance {
-        admin_resources_authorizations: post(authorizations)
-            .with_state((verification.clone(), db.governance())),
+        admin_resources_authorizations: post(authorizations).with_state((
+            verification,
+            db.governance(),
+            proxy_policy.clone(),
+        )),
         admin_resources: get(export)
             .with_state(db.resource_inventory())
             .merge(post(import).with_state((db.governance(), proxy_policy.clone()))),
@@ -81,7 +84,7 @@ async fn validate(policy: &ProxyPolicy, b: &Transfer) -> Result<()> {
             return Err(ErrorCode::InvalidInput);
         }
         text(a.name.clone())?;
-        super::catalog::multiplier(&a.cost_multiplier)?;
+        api::http::control::catalog::multiplier(&a.cost_multiplier)?;
         let groups = ids(&a.groups)?;
         if groups.len() > 100 || groups.iter().collect::<BTreeSet<_>>().len() != groups.len() {
             return Err(ErrorCode::InvalidInput);
@@ -305,15 +308,16 @@ struct Replacement {
     material: providers::oauth::Tokens,
 }
 async fn authorizations(
-    State((verification, governance)): State<(super::factors::Verification, storage::PgGovernance)>,
+    State((verification, governance, policy)): State<(
+        super::factors::Verification,
+        storage::PgGovernance,
+        ProxyPolicy,
+    )>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(b): Json<Vec<Replacement>>,
 ) -> Result<Json<String>> {
-    let cfg = verification
-        .integrations
-        .as_ref()
-        .ok_or(ErrorCode::Unsatisfied)?;
+    let cfg = policy.configured()?;
     if !(1..=100).contains(&b.len()) {
         return Err(ErrorCode::InvalidInput);
     }

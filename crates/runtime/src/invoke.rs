@@ -113,11 +113,49 @@ impl From<Rejection> for Error {
 type Delivery = Result<Vec<u8>, DeliveryError>;
 
 #[derive(Clone)]
-pub struct Driver(std::sync::Arc<DriverConfig>);
+pub struct Driver(std::sync::Arc<Services>);
+
+struct Services {
+    planning: Planning,
+    execution: Execution,
+    tasks: tokio_util::task::TaskTracker,
+    admission_budget: std::sync::Arc<tokio::sync::Semaphore>,
+}
+
+struct Planning {
+    catalog: storage::PgCatalog,
+    model_routes: crate::routing::ModelRoutes,
+}
 
 impl Driver {
     pub fn new(dependencies: DriverConfig) -> Self {
-        Self(std::sync::Arc::new(dependencies))
+        Self(std::sync::Arc::new(Services {
+            tasks: dependencies.tasks,
+            admission_budget: dependencies.admission_budget,
+            planning: Planning {
+                catalog: dependencies.catalog,
+                model_routes: dependencies.model_routes,
+            },
+            execution: Execution {
+                deployment: dependencies.deployment,
+                admission: dependencies.admission,
+                dispatch: dependencies.dispatch,
+                account_checks: dependencies.account_checks,
+                inference_access: dependencies.inference_access,
+                proxy_routes: dependencies.proxy_routes,
+                provider_objects: dependencies.provider_objects,
+                search: dependencies.search,
+                leases: dependencies.leases,
+                output_binding: dependencies.output_binding,
+                settlement: dependencies.settlement,
+                waiting: dependencies.waiting,
+                shutdown: dependencies.shutdown,
+                #[cfg(feature = "fixtures")]
+                hold_changes: dependencies.hold_changes,
+                lanes: dependencies.lanes,
+                inspection: dependencies.inspection,
+            },
+        }))
     }
 
     pub fn request(&self, input: Input, intent: Intent) -> Request<'_> {
@@ -160,13 +198,11 @@ pub struct DriverConfig {
     pub inspection: crate::moderation::Inspection,
 }
 
-impl DriverConfig {
-    fn integrations(&self) -> Option<&crate::credentials::InferenceCredentials> {
-        self.deployment.integrations()
-    }
-}
-
 impl Backend {
+    fn sealer(&self) -> Option<&crate::sealing::Sealer> {
+        self.integrations().map(|config| config.sealing.as_ref())
+    }
+
     fn integrations(&self) -> Option<&crate::credentials::InferenceCredentials> {
         match self {
             Self::Configured(config) => Some(config),
@@ -178,6 +214,7 @@ impl Backend {
 
 // A running call retains execution handles only. Routing and task creation
 // stay on the driver.
+#[derive(Clone)]
 struct Execution {
     deployment: Backend,
     admission: storage::PgAdmission,
@@ -212,7 +249,7 @@ struct Call {
 }
 
 pub struct Request<'a> {
-    app: &'a std::sync::Arc<DriverConfig>,
+    app: &'a std::sync::Arc<Services>,
     pub input: Input,
     pub intent: Intent,
 }
@@ -235,11 +272,22 @@ impl<'a> Planner for Request<'a> {
     }
 
     async fn declared(&self, group: GroupId, model: &str) -> Result<bool> {
-        Ok(self.app.catalog.declares_model(group, model).await?)
+        Ok(self
+            .app
+            .planning
+            .catalog
+            .declares_model(group, model)
+            .await?)
     }
 
     async fn object(&mut self, invocation: &Invocation) -> Result<Option<Binding>> {
-        objects::resolve(self.app, invocation, &mut self.input).await
+        objects::resolve(
+            &self.app.execution.provider_objects,
+            self.app.execution.deployment.sealer(),
+            invocation,
+            &mut self.input,
+        )
+        .await
     }
 
     async fn catalog(
@@ -250,6 +298,7 @@ impl<'a> Planner for Request<'a> {
     ) -> Result<Catalog> {
         Ok(self
             .app
+            .planning
             .catalog
             .catalog_for(group, model, None, meter)
             .await?)
@@ -262,6 +311,7 @@ impl<'a> Planner for Request<'a> {
         dedicated: bool,
     ) -> Result<pool::selection::RankedRoutes<Route<'a>>> {
         self.app
+            .planning
             .model_routes
             .resolve(catalog, operation, dedicated)
             .map(|(routes, _)| routes)
@@ -276,6 +326,7 @@ impl<'a> Planner for Request<'a> {
     ) -> Result<invoke::SelectionContext> {
         Ok(self
             .app
+            .planning
             .catalog
             .selection_context(model, invocation, previous, affinity)
             .await?)
@@ -295,14 +346,17 @@ impl<'a> Planner for Request<'a> {
         let call = call.get();
         let mut sealed = self
             .app
+            .execution
             .dispatch
             .conversation(invocation, call, model)
             .await?;
-        let raw = self
+        let sealing = self
             .app
-            .integrations()
-            .ok_or(Error::Unsatisfied)?
-            .sealing
+            .execution
+            .deployment
+            .sealer()
+            .ok_or(Error::Unsatisfied)?;
+        let raw = sealing
             .open(&history::context(call, operation, upstream), &mut sealed)
             .map_err(|_| Error::Unsatisfied)?;
         chat.native.prefix = wire::history::restore(raw).map_err(|_| Error::Unavailable)?;
@@ -326,7 +380,11 @@ impl Request<'_> {
             .admission_budget
             .try_acquire()
             .map_err(|_| Error::Capacity)?;
-        let config = app.integrations().ok_or(Error::Unsatisfied)?;
+        let config = app
+            .execution
+            .deployment
+            .integrations()
+            .ok_or(Error::Unsatisfied)?;
         let (plan, route) = command.count_plan(&mut self).await?;
         let (provider, platform, protocol, model) = match route {
             Route::Remote {
@@ -355,8 +413,8 @@ impl Request<'_> {
         }
         let (client, tokens, facts) = config
             .credentials(
-                &app.inference_access,
-                &app.proxy_routes,
+                &app.execution.inference_access,
+                &app.execution.proxy_routes,
                 &plan,
                 account,
                 provider,
@@ -387,25 +445,7 @@ impl Request<'_> {
             object: OnceLock::new(),
             audio: audio.map(tokio::sync::Mutex::new),
             history: OnceLock::new(),
-            execution: Execution {
-                deployment: self.app.deployment.clone(),
-                admission: self.app.admission.clone(),
-                dispatch: self.app.dispatch.clone(),
-                account_checks: self.app.account_checks.clone(),
-                inference_access: self.app.inference_access.clone(),
-                proxy_routes: self.app.proxy_routes.clone(),
-                provider_objects: self.app.provider_objects.clone(),
-                search: self.app.search.clone(),
-                leases: self.app.leases.clone(),
-                output_binding: self.app.output_binding.clone(),
-                settlement: self.app.settlement.clone(),
-                waiting: self.app.waiting.clone(),
-                shutdown: self.app.shutdown.clone(),
-                #[cfg(feature = "fixtures")]
-                hold_changes: self.app.hold_changes.clone(),
-                lanes: self.app.lanes.clone(),
-                inspection: self.app.inspection.clone(),
-            },
+            execution: self.app.execution.clone(),
             plan,
             input: self.input,
             target,
@@ -467,7 +507,12 @@ impl Request<'_> {
                     }
                 };
                 let ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
-                match services.dispatch.report_error(&audit, cause, ms).await {
+                match services
+                    .execution
+                    .dispatch
+                    .report_error(&audit, cause, ms)
+                    .await
+                {
                     Ok(Some(rule)) => error.apply_rule(rule.public_status, rule.retry_seconds),
                     Err(_) => eprintln!("gateway error storage unavailable"),
                     Ok(None) => {}

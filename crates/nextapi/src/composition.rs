@@ -17,8 +17,6 @@ pub(crate) enum Deployment {
 #[derive(Clone)]
 pub(crate) struct Downloads(pub Arc<Semaphore>);
 #[derive(Clone)]
-pub(crate) struct DetectorLimit(pub Arc<Semaphore>);
-#[derive(Clone)]
 pub(crate) struct AdmissionBudget(pub Arc<Semaphore>);
 #[derive(Clone)]
 pub(crate) struct LoginBudget(pub Arc<Semaphore>);
@@ -365,7 +363,6 @@ pub(crate) fn application(
             tasks: tasks.clone(),
             rejections,
             downloads: Downloads(downloads.clone()),
-            moderation: DetectorLimit(moderation),
             detector_probe: moderation::DetectorProbe {
                 detectors: inspection.detectors.clone(),
                 waiting,

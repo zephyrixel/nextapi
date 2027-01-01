@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, sync::Arc};
 #[cfg(feature = "fixtures")]
 use wire::chat::Format;
 use wire::native::Input;
-type Result<T> = std::result::Result<T, Error>;
+type Result<T, E = Error> = std::result::Result<T, E>;
 
 pub enum Route<'a> {
     Remote {
@@ -289,4 +289,76 @@ pub async fn public_prices(
         }
     }
     Ok(prices)
+}
+
+impl application::catalog::Availability for ModelRoutes {
+    fn group_platform(&self, platform: Option<&str>) -> bool {
+        self.providers().is_none_or(|providers| {
+            providers
+                .values()
+                .any(|provider| provider.upstream().is_some() && provider.upstream() == platform)
+        })
+    }
+
+    fn adapter_model(&self, adapter: &str, model: &str) -> bool {
+        self.model(adapter, model).is_some()
+    }
+
+    fn account_mode(&self, platform: &str, mode: &str) -> bool {
+        match mode {
+            "local" => self.providers().is_none() && matches!(platform, "simulated" | "compatible"),
+            "oauth" | "direct" => self.providers().is_some_and(|providers| {
+                providers.values().any(|provider| {
+                    provider.upstream() == Some(platform) && provider.direct() == (mode == "direct")
+                })
+            }),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Discovery {
+    pub catalog: storage::PgCatalog,
+    pub routes: ModelRoutes,
+}
+
+impl application::catalog::Capabilities for Discovery {
+    async fn capabilities(
+        &self,
+        user: i64,
+        groups: &[i64],
+        operation: &str,
+        meter: ledger::MeterSpec,
+    ) -> Result<Vec<application::catalog::Capability>, application::write::Failure> {
+        let models = self.catalog.models(user, groups, meter).await?;
+        Ok(models
+            .into_iter()
+            .filter_map(|row| {
+                let route = self.routes.discover(&row, operation, false)?;
+                let access_mode = match self.routes.providers() {
+                    Some(config)
+                        if config.values().any(|provider| {
+                            provider.upstream() == Some(&row.platform)
+                                && provider.direct()
+                                && provider.models().contains_key(&row.model)
+                        }) =>
+                    {
+                        "direct"
+                    }
+                    Some(_) => "oauth",
+                    None => "local",
+                };
+                let limit = route.limit();
+                Some(application::catalog::Capability {
+                    platform: row.platform,
+                    model: row.model,
+                    access_mode,
+                    limit,
+                    fallback: row.is_fallback,
+                    billable: row.billable,
+                })
+            })
+            .collect())
+    }
 }

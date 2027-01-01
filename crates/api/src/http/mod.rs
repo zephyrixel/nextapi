@@ -15,6 +15,8 @@ pub mod fixtures;
 pub mod request_log;
 
 pub mod mcp;
+pub mod member_write;
+pub mod response;
 
 pub mod health;
 pub mod media;

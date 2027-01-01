@@ -1,4 +1,5 @@
 use crate::{Error, moderation, sealing::Sealer, upstream::Connections};
+use application::catalog::Read as _;
 use application::write::WriteMeta;
 use gateway::{
     chat::Invocation,

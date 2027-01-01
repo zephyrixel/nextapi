@@ -1,7 +1,7 @@
 //! Resend's transactional email API. Store only the sealed envelope until
 //! acknowledged. Reuse the challenge id for provider-side deduplication.
-pub mod challenge;
 use access::registration::domain_ok;
+use runtime::mail::challenge;
 
 use crate::integrations::Integrations;
 use serde::Deserialize;
@@ -16,7 +16,7 @@ pub struct Config {
     pub registration_terms: Option<String>,
     #[serde(default)]
     pub require_invitation: bool,
-    pub turnstile: Option<Turnstile>,
+    pub turnstile: Option<challenge::Turnstile>,
     captcha: Option<challenge::Cloud>,
     endpoint: String,
     api_key: String,
@@ -35,14 +35,6 @@ pub struct Config {
     pub default_group_id: Option<i64>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Turnstile {
-    pub site_key: String,
-    secret: String,
-    verify_url: Option<String>,
-}
-
 pub struct Mailer {
     pub config: Config,
     pub captcha: Option<challenge::Verifier>,
@@ -56,14 +48,7 @@ impl Mailer {
             .as_ref()
             .is_some_and(|text| text.trim().is_empty() || text.len() > 32768)
             || (config.captcha.is_some() && (local || config.turnstile.is_some()))
-            || config.turnstile.as_ref().is_some_and(|t| {
-                (local && t.verify_url.is_none())
-                    || t.site_key.trim().is_empty()
-                    || t.secret.trim().is_empty()
-                    || t.verify_url
-                        .as_deref()
-                        .is_some_and(|url| !local || outbound::endpoint(url, true).is_none())
-            })
+            || config.turnstile.as_ref().is_some_and(|t| !t.valid(local))
             || outbound::endpoint(&config.endpoint, local).is_none_or(|u| u.query().is_some())
             || config.sender.trim().is_empty()
             || config.sender.chars().any(char::is_control)
@@ -105,7 +90,6 @@ impl Mailer {
             .map(|text| hex::encode(Sha256::digest(text)))
     }
 
-    /// Siteverify consumes a token once. Only accept the registration action on our own host.
     pub async fn verify_signup(
         &self,
         origin: &str,
@@ -113,45 +97,14 @@ impl Mailer {
         response: Option<&str>,
     ) -> bool {
         if let Some(captcha) = &self.captcha {
-            let Some(proof) = response.filter(|s| !s.trim().is_empty() && s.len() <= 8192) else {
-                return false;
-            };
-            return captcha.verify(proof, ip).await;
+            captcha.verify_signup(response, ip).await
+        } else if let Some(turnstile) = &self.config.turnstile {
+            turnstile
+                .verify_signup(&self.client, origin, response)
+                .await
+        } else {
+            true
         }
-        let Some(policy) = &self.config.turnstile else {
-            return true;
-        };
-        let Some(token) = response.filter(|s| !s.is_empty() && s.len() <= 2048) else {
-            return false;
-        };
-        let Ok(url) = reqwest::Url::parse(origin) else {
-            return false;
-        };
-        let endpoint = policy
-            .verify_url
-            .as_deref()
-            .unwrap_or("https://challenges.cloudflare.com/turnstile/v0/siteverify");
-        let Ok(reply) = self
-            .client
-            .post(endpoint)
-            .form(&[("secret", policy.secret.as_str()), ("response", token)])
-            .send()
-            .await
-        else {
-            return false;
-        };
-        if !reply.status().is_success() {
-            return false;
-        }
-        #[derive(Deserialize)]
-        struct Verification {
-            success: bool,
-            hostname: String,
-            action: String,
-        }
-        reply.json::<Verification>().await.is_ok_and(|v| {
-            v.success && v.action == "register" && Some(v.hostname.as_str()) == url.host_str()
-        })
     }
 
     pub fn address(&self, raw: &str) -> Option<String> {

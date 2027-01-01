@@ -1,3 +1,4 @@
+use application::site::PublicSiteStore;
 use std::{future::Future, sync::Arc};
 
 use axum::{
@@ -6,10 +7,13 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::http::error::{Error, ErrorEnvelope};
+use crate::http::{
+    error::{Error, ErrorEnvelope},
+    response::tagged,
+};
 
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -133,4 +137,42 @@ pub fn content(
             .collect(),
         ..limits
     }
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Site {
+    pub title: String,
+    pub registration_open: bool,
+    pub supported_locales: Vec<String>,
+    pub revision: String,
+}
+
+#[utoipa::path(
+    get, path = "/api/v2/public/site", operation_id = "publicSite", tag = "identity",
+    responses(
+        (status = 200, body = Site, headers(("ETag" = String, description = "Resource revision"))),
+        (status = "default", body = ErrorEnvelope),
+    )
+)]
+pub async fn public_site<S: PublicSiteStore>(
+    State((site, registration_open)): State<(S, bool)>,
+) -> Result<Response, Error> {
+    let row = site.public_site().await?;
+    let revision = row.revision.to_string();
+    Ok(tagged(
+        &revision,
+        Site {
+            title: row.title,
+            registration_open,
+            supported_locales: vec!["zh".into(), "en".into()],
+            revision: revision.clone(),
+        },
+    ))
+}
+
+pub fn metadata<S: PublicSiteStore>(store: S, registration_open: bool) -> Router {
+    Router::new().route(
+        "/public/site",
+        get(public_site::<S>).with_state((store, registration_open)),
+    )
 }

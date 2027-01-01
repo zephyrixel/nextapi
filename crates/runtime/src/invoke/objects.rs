@@ -9,7 +9,8 @@ fn context(kind: &str, call: i64) -> String {
 }
 
 pub(super) async fn resolve(
-    app: &DriverConfig,
+    objects: &storage::PgProviderObjects,
+    sealing: Option<&crate::sealing::Sealer>,
     i: &chat::Invocation,
     input: &mut Input,
 ) -> Result<Option<Binding>> {
@@ -17,8 +18,7 @@ pub(super) async fn resolve(
         return Ok(None);
     };
     let call = call.ok_or(Error::InvalidInput)?;
-    let mut row = app
-        .provider_objects
+    let mut row = objects
         .objects(i, kind, Some(call), None, 1)
         .await?
         .pop()
@@ -26,14 +26,11 @@ pub(super) async fn resolve(
     if !invoke::objects::model_matches(input.model(), &row.model) {
         return Err(Error::Unsatisfied);
     }
-    let config = app.integrations().ok_or(Error::Unsatisfied)?;
-    let remote = std::str::from_utf8(
-        config
-            .sealing
-            .open(context(kind, call).as_bytes(), &mut row.sealed)?,
-    )
-    .map_err(|_| Error::Unavailable)?
-    .to_owned();
+    let sealing = sealing.ok_or(Error::Unsatisfied)?;
+    let bytes = sealing.open(context(kind, call).as_bytes(), &mut row.sealed)?;
+    let remote = std::str::from_utf8(bytes)
+        .map_err(|_| Error::Unavailable)?
+        .to_owned();
     match input {
         Input::Generate { body, .. } => body.cached_content = Some(remote),
         Input::Action(a) => {
@@ -100,14 +97,13 @@ impl Call {
                 if !invoke::objects::valid_remote(kind, remote) {
                     return Err(Error::Upstream);
                 }
-                let config = self
+                let sealing = self
                     .execution
                     .deployment
-                    .integrations()
+                    .sealer()
                     .ok_or(Error::Unsatisfied)?;
-                let sealed = config
-                    .sealing
-                    .seal(context(kind, call).as_bytes(), remote.as_bytes().to_vec())?;
+                let sealed =
+                    sealing.seal(context(kind, call).as_bytes(), remote.as_bytes().to_vec())?;
                 wire::native::objects::public_reference(&mut doc, kind, call);
                 *body = serde_json::to_vec(&doc).map_err(|_| Error::Unavailable)?;
                 let upstream = match self.target.for_account(lease.account)? {

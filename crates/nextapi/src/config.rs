@@ -44,3 +44,5 @@ impl Config {
 }
 
 pub(crate) mod publication;
+
+pub(crate) mod integration_options;

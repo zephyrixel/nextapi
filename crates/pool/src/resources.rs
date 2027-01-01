@@ -43,6 +43,15 @@ impl ImportDecision {
     }
 }
 
+pub fn can_authorize(
+    enabled: bool,
+    direct: bool,
+    has_parent: bool,
+    platform_matches: bool,
+) -> bool {
+    enabled && !direct && !has_parent && platform_matches
+}
+
 pub fn can_shadow(parent_is_root: bool, groups_in_parent_scope: bool) -> bool {
     parent_is_root && groups_in_parent_scope
 }
@@ -63,6 +72,7 @@ pub fn can_sync_models(
 }
 
 pub mod checks;
+pub mod proxies;
 
 pub fn covers_groups(configured: &[i64], requested: &[i64]) -> bool {
     !requested.is_empty() && requested.iter().all(|group| configured.contains(group))
@@ -170,4 +180,25 @@ mod tests {
             Err(EgressError::Denied)
         );
     }
+}
+
+pub fn valid_group_models(
+    mixed: bool,
+    platform: Option<&str>,
+    models: &[String],
+    display_upstream: &[String],
+    adapters: &std::collections::BTreeMap<String, String>,
+    adapter_model: impl Fn(&str, &str) -> bool,
+) -> bool {
+    (mixed || adapters.is_empty())
+        && !models.is_empty()
+        && display_upstream.iter().all(|model| models.contains(model))
+        && adapters.iter().all(|(name, adapter)| {
+            models.contains(name)
+                && matches!(
+                    (platform, adapter.as_str()),
+                    (Some("claude"), "antigravity" | "bedrock") | (Some("gemini"), "antigravity")
+                )
+                && adapter_model(adapter, name)
+        })
 }

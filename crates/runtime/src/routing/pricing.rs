@@ -1,3 +1,4 @@
+use application::catalog::Read as _;
 use application::write::{AuthenticatedWrite, Failure};
 use core_types::PriceId;
 use gateway::{

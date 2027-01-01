@@ -45,3 +45,13 @@ pub fn accepts_domain(
             && (allowed.is_empty() || allowed.iter().any(|item| item == domain))
     })
 }
+
+/// Administrator-created accounts are named locally. The external namespace is reserved.
+pub fn valid_local_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 96
+        && !name.starts_with("external-")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}

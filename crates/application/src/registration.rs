@@ -46,3 +46,53 @@ pub enum Purpose {
     Bind,
     Account { account_id: String },
 }
+
+#[derive(Copy, Clone)]
+pub enum Region {
+    Cn,
+    Sgp,
+}
+
+#[derive(Clone)]
+pub enum Widget {
+    Tencent {
+        app_id: String,
+    },
+    Aliyun {
+        region: Region,
+        prefix: String,
+        scene_id: String,
+    },
+}
+
+pub fn email_restricts_external(
+    registration_open: bool,
+    requires_invitation: bool,
+    requires_challenge: bool,
+    has_terms: bool,
+) -> bool {
+    !registration_open || requires_invitation || requires_challenge || has_terms
+}
+
+pub fn provider_registration(enabled: bool, social: bool, email_restricted: bool) -> bool {
+    enabled && !(social && email_restricted)
+}
+
+pub struct FlowStart {
+    pub url: String,
+    pub browser: String,
+    pub callback: String,
+}
+
+pub struct ReturnedFlow {
+    pub name: String,
+    pub state: String,
+    pub browser: Result<String, Failure>,
+    pub code: Option<String>,
+    pub denied: bool,
+}
+
+pub struct FlowEnd {
+    pub login: Option<crate::login::Outcome>,
+    pub redirect: String,
+}

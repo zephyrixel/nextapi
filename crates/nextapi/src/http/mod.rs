@@ -2,19 +2,17 @@ mod common;
 pub mod control;
 pub mod dto;
 pub mod federation;
-mod member_write;
 pub(crate) use api::http::boundary::Rejections;
 mod av;
 mod images;
 mod inference;
 pub mod mcp;
-pub(crate) mod payment;
 use crate::{composition, moderation};
 use axum::{
     Router,
     routing::{delete, get, patch, post},
 };
-use control::{accounts, catalog, commerce, identity, usage};
+use control::{accounts, identity};
 use std::sync::Arc;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use utoipa::{OpenApi, openapi};
@@ -35,7 +33,6 @@ pub(crate) struct Runtime {
     pub tasks: TaskTracker,
     pub rejections: Arc<Rejections>,
     pub downloads: composition::Downloads,
-    pub moderation: composition::DetectorLimit,
     pub inspection: moderation::Inspection,
     pub detector_probe: moderation::DetectorProbe,
     pub admission_budget: composition::AdmissionBudget,
@@ -50,7 +47,6 @@ pub(crate) fn routes(
     bound_control: Router,
 ) -> Router {
     use axum::routing::put;
-    use control::{community, overview, promotions};
     let Runtime {
         integrations,
         checks,
@@ -63,7 +59,6 @@ pub(crate) fn routes(
         tasks,
         rejections,
         downloads,
-        moderation,
         inspection,
         detector_probe,
         admission_budget,
@@ -157,19 +152,20 @@ pub(crate) fn routes(
             })
         }),
     };
-    let checkout = control::commerce::Checkout {
-        orders: db.orders(),
-        payments: db.payments(),
-        integrations: integrations.clone(),
-    };
+    let payment_channel = integrations
+        .as_ref()
+        .map(|config| runtime::checkout::Channel {
+            rails: config.rails.clone(),
+            sealing: config.sealing.clone(),
+        });
     let verification = control::factors::Verification {
         factors: db.factors(),
-        integrations: integrations.clone(),
+        sealing: integrations.as_ref().map(|cfg| cfg.sealing.clone()),
         waiting: waiting.clone(),
     };
     let confirmation = control::factors::Confirmation {
         identity: db.identity(),
-        login_budget: login_budget.clone(),
+        budget: login_budget.0.clone(),
         waiting: waiting.clone(),
     };
     let issuer = control::identity::Issuer {
@@ -186,22 +182,6 @@ pub(crate) fn routes(
         config: integrations.clone(),
         egress: db.account_egress(),
         routes: db.proxy_routes(),
-    };
-    let providers = federation::Providers {
-        integrations: integrations.clone(),
-        oauth: db.oauth(),
-    };
-    let account_link = federation::AccountLink {
-        oauth: db.oauth(),
-        account_bindings: db.account_bindings(),
-        account_egress: db.account_egress(),
-        proxy_routes: db.proxy_routes(),
-    };
-    let reset_offers = federation::resets::Offers {
-        account_egress: db.account_egress(),
-        integrations: integrations.clone(),
-        proxy_routes: db.proxy_routes(),
-        resets: db.resets(),
     };
     let image_downloads = runtime::media::images::Downloads {
         slots: downloads.0.clone(),
@@ -224,55 +204,49 @@ pub(crate) fn routes(
         catalog: db.catalog(),
         model_routes: model_routes.clone(),
     };
-    let realtime_models = control::metrics::RealtimeModels::new(&integrations);
-    let live_metrics = control::metrics::LiveMetrics::new(
-        &integrations,
-        db.identity(),
-        admission_budget.0.clone(),
-        shutdown.clone(),
-    );
-    let notice_integrations = integrations.clone();
-    let payment_store = db.payments();
-    let notices = api::http::payment::notices(move |method, revision, notice| {
-        let integrations = notice_integrations.clone();
-        let store = payment_store.clone();
-        async move {
-            let rails =
-                payment::rails(&integrations).ok_or(application::write::Failure::Missing)?;
-            Ok(
-                ::commerce::ConfirmPayment::notify(&store, rails, &method, revision, notice)
-                    .await?,
-            )
+    let mut realtime_models = Vec::new();
+    if let Some(config) = &integrations {
+        for (name, client) in config.connections.oauth.iter() {
+            realtime_models.extend(
+                client
+                    .models()
+                    .keys()
+                    .filter(|model| client.route(model, "realtime").is_some())
+                    .map(|model| (name.clone(), model.clone())),
+            );
+        }
+    }
+    let notices = api::http::payment::notices({
+        let rails = integrations.as_ref().map(|cfg| cfg.rails.clone());
+        let payments = db.payments();
+        move |method, revision, notice| {
+            let rails = rails.clone();
+            let payments = payments.clone();
+            async move {
+                runtime::checkout::orders::notice(
+                    &payments,
+                    rails.as_deref(),
+                    &method,
+                    revision,
+                    notice,
+                )
+                .await
+            }
         }
     });
     let control = Router::new()
-        .merge(
-            api::http::control::routes::Members {
-                admin_users: post(control::members::create)
-                    .with_state((db.member_admin(), login_budget.clone())),
-                admin_users_batch: put(control::members::change).with_state(db.member_admin()),
-                admin_users_id: delete(control::members::delete)
-                    .with_state(db.member_admin())
-                    .merge(patch(control::members::rename).with_state(db.member_admin())),
-                admin_users_id_status: put(overview::set_status).with_state(db.member_admin()),
-                admin_users_id_groups_group_rpm: put(overview::set_rpm)
-                    .with_state(db.member_admin()),
-                admin_users_id_permissions: axum::routing::put(identity::set_permissions)
-                    .with_state(db.delegations()),
-            }
-            .bind(),
-        )
+        .merge(api::http::control::members::routes(
+            db.member_admin(),
+            db.member_admin(),
+            db.oauth(),
+            {
+                let budget = login_budget.0.clone();
+                move |password| runtime::credentials::password_hash(budget.clone(), password, None)
+            },
+        ))
+        .merge(api::http::control::permissions::routes(db.delegations()))
         .merge(
             api::http::control::routes::Routing {
-                admin_proxies: get(control::proxies::list)
-                    .with_state((db.resource_inventory(), proxy_policy.clone()))
-                    .merge(
-                        put(control::proxies::save)
-                            .with_state((db.proxies(), proxy_policy.clone())),
-                    ),
-                admin_proxies_id: delete(control::proxies::remove).with_state(db.proxies()),
-                admin_accounts_id_clear_limit: post(control::proxies::clear)
-                    .with_state(db.proxies()),
                 admin_accounts_id_grok: get(inference::grok::policy)
                     .with_state(db.grok())
                     .merge(put(inference::grok::set_policy).with_state(db.grok())),
@@ -302,15 +276,6 @@ pub(crate) fn routes(
                     db.operation_results(),
                     proxy_policy.clone(),
                 )),
-                admin_groups_id_dispatch: get(control::dispatch::get)
-                    .with_state(db.routing())
-                    .merge(
-                        put(control::dispatch::set)
-                            .with_state((db.routing_admin(), model_routes.clone())),
-                    ),
-                admin_groups_id_factors: put(control::dispatch::factors).with_state(db.pricing()),
-                admin_candidates_rebuild: post(control::dispatch::rebuild)
-                    .with_state(db.dispatch()),
                 admin_accounts_refresh: post(federation::checks::refresh_batch)
                     .with_state(checks.clone()),
                 admin_accounts_id_refresh: post(federation::checks::refresh)
@@ -325,70 +290,11 @@ pub(crate) fn routes(
                     .merge(
                         delete(federation::checks::disconnect).with_state(db.account_bindings()),
                     ),
-                admin_accounts_id_reset_credit: get(federation::resets::get)
-                    .with_state(reset_offers.clone())
-                    .merge(
-                        post(federation::resets::redeem)
-                            .with_state((reset_offers.clone(), db.operation_results())),
-                    ),
-                capabilities: get(catalog::capabilities)
-                    .with_state((db.catalog(), model_routes.clone())),
-                admin_groups: get(catalog::list_groups).with_state(db.catalog()).merge(
-                    post(catalog::create_group).with_state((
-                        db.catalog(),
-                        db.catalog_admin(),
-                        model_routes.clone(),
-                    )),
-                ),
-                admin_accounts: get(catalog::list_accounts).with_state(db.catalog()).merge(
-                    post(catalog::create_account).with_state((
-                        db.catalog(),
-                        db.catalog_admin(),
-                        model_routes.clone(),
-                    )),
-                ),
-                admin_accounts_id: get(catalog::get_account).with_state(db.catalog()).merge(
-                    patch(catalog::update_account).with_state((
-                        db.catalog(),
-                        db.catalog_admin(),
-                        waiting.clone(),
-                    )),
-                ),
-                admin_accounts_batch_preview: post(catalog::preview_accounts)
-                    .with_state(db.account_batches()),
-                admin_accounts_batches: post(catalog::change_accounts)
-                    .with_state((db.account_batches(), waiting.clone())),
             }
             .bind(),
         )
         .merge(
             api::http::control::routes::Operations {
-                announcements: get(community::list).with_state(db.community()),
-                announcements_id_read: put(community::read).with_state(db.community()),
-                admin_announcements: get(community::published)
-                    .with_state(db.community())
-                    .merge(post(community::publish).with_state(db.announcements())),
-                admin_announcements_id: put(community::edit)
-                    .with_state(db.announcements())
-                    .merge(delete(community::withdraw).with_state(db.announcements())),
-                me_errors_id: get(control::signals::failure).with_state(db.user_signals()),
-                admin_metrics: get(control::metrics::metrics)
-                    .with_state((db.monitoring(), realtime_models.clone())),
-                admin_metrics_live: get(control::metrics::live).with_state((
-                    db.monitoring(),
-                    realtime_models.clone(),
-                    live_metrics.clone(),
-                )),
-                admin_error_visibility: put(control::metrics::visibility).with_state(db.metrics()),
-                admin_system_events: get(control::metrics::events).with_state(db.monitoring()),
-                me_errors: get(control::signals::failures).with_state(db.user_signals()),
-                public_integrations: get(federation::options::list)
-                    .with_state((integrations.clone(), db.payments())),
-                auth_callback_provider: get(federation::callback).with_state((
-                    db.factors(),
-                    issuer.clone(),
-                    account_link.clone(),
-                )),
                 images: get(images::console::list)
                     .with_state(db.media_jobs())
                     .merge(
@@ -398,22 +304,6 @@ pub(crate) fn routes(
                 images_grant_id: post(images::console::change).with_state(db.media_jobs()),
                 images_grant_id_kind: get(images::console::download)
                     .with_state((image_downloads.clone(), db.media_jobs())),
-                admin_image_stores: get(control::stores::stores)
-                    .with_state(db.image_stores())
-                    .merge(put(control::stores::set_store).with_state(db.media_jobs())),
-                admin_image_stores_check: post(control::stores::test_store)
-                    .with_state(db.media_jobs()),
-                inbox: get(control::signals::inbox).with_state(db.user_signals()),
-                availability: get(control::signals::availability).with_state(db.user_signals()),
-                admin_traffic: get(control::signals::traffic).with_state(db.monitoring()),
-                admin_alerts: get(control::signals::alerts)
-                    .with_state(db.monitoring())
-                    .merge(put(control::signals::set).with_state(db.signals())),
-                admin_alerts_id: post(control::signals::acknowledge)
-                    .with_state(db.signals())
-                    .merge(delete(control::metrics::disable).with_state(db.metrics())),
-                admin_operations_archive: post(control::finance::archive).with_state(db.rebuild()),
-                notices: get(control::finance::notices).with_state(db.user_signals()),
             }
             .bind(),
         )
@@ -423,31 +313,12 @@ pub(crate) fn routes(
                     .with_state((integrations.clone(), db.promotions())),
                 email_promotions_check: post(accounts::check_promotion)
                     .with_state((integrations.clone(), db.promotions())),
-                me_authenticator: get(control::factors::status)
-                    .with_state(db.factors())
-                    .merge(
-                        post(control::factors::configure)
-                            .with_state((confirmation.clone(), verification.clone())),
-                    ),
                 me_email: post(accounts::bind).with_state((
                     confirmation.clone(),
                     verification.clone(),
                     outbox.clone(),
                     db.presence(),
                 )),
-                admin_users_id_identities: get(control::members::identities).with_state(db.oauth()),
-                oauth_provider_start: post(federation::start).with_state((
-                    db.catalog(),
-                    db.identity(),
-                    providers.clone(),
-                )),
-                oauth_provider_callback: get(federation::callback).with_state((
-                    db.factors(),
-                    issuer.clone(),
-                    account_link.clone(),
-                )),
-                public_site: get(identity::public_site)
-                    .with_state((db.control(), integrations.clone())),
                 me: patch(accounts::update_profile).with_state(db.personal_profile()),
                 me_password: post(accounts::change_password).with_state((
                     verification.clone(),
@@ -455,8 +326,11 @@ pub(crate) fn routes(
                     db.identity(),
                     login_budget.clone(),
                 )),
-                me_identities_provider: delete(accounts::unlink)
-                    .with_state((verification.clone(), db.accounts())),
+                me_identities_provider: delete(accounts::unlink).with_state((
+                    verification.clone(),
+                    db.accounts(),
+                    integrations.clone(),
+                )),
                 email_invitations_check: post(accounts::check_invitation)
                     .with_state((db.community(), integrations.clone())),
                 email_requests: post(accounts::request_email).with_state((
@@ -474,97 +348,106 @@ pub(crate) fn routes(
                     issuer.clone(),
                     db.accounts(),
                 )),
-                me_identities: get(federation::identities).with_state(providers.clone()),
                 sessions: delete(accounts::end_all).with_state(db.accounts()),
-                keys: get(identity::list_keys)
-                    .with_state(db.identity())
-                    .merge(post(identity::create_key).with_state((db.identity(), db.routing()))),
-                keys_id: get(identity::get_key)
-                    .with_state(db.identity())
-                    .merge(patch(identity::update_key).with_state(db.identity()))
-                    .merge(delete(identity::revoke_key).with_state(db.identity())),
             }
             .bind(),
         )
-        .merge(
-            api::http::control::routes::Commerce {
-                me_referrals: get(control::referrals::mine)
-                    .with_state(db.affiliates())
-                    .merge(post(control::referrals::transfer).with_state(db.payouts())),
-                admin_affiliates: get(control::referrals::list)
-                    .with_state(db.affiliates())
-                    .merge(put(control::referrals::rules).with_state(db.affiliate_rules())),
-                admin_affiliates_payout: post(control::referrals::payout).with_state(db.payouts()),
-                admin_promotions: get(promotions::list)
-                    .with_state(db.promotions())
-                    .merge(post(promotions::create).with_state(db.promotions())),
-                admin_promotions_id: get(promotions::get)
-                    .with_state(db.promotions())
-                    .merge(put(promotions::edit).with_state(db.promotions()))
-                    .merge(delete(promotions::retire).with_state(db.promotions())),
-                admin_promotions_id_uses: get(promotions::uses).with_state(db.promotions()),
-                admin_vouchers: get(community::vouchers)
-                    .with_state(db.community())
-                    .merge(post(community::issue).with_state(db.voucher_admin())),
-                me_redemptions: get(community::redemptions).with_state(db.community()),
-                admin_vouchers_batch: put(community::batch).with_state(db.voucher_admin()),
-                admin_vouchers_stats: get(community::stats).with_state(db.community()),
-                admin_vouchers_export: get(community::export_vouchers).with_state(db.community()),
-                admin_vouchers_id: delete(community::revoke).with_state(db.voucher_admin()),
-                vouchers_redeem: post(community::redeem).with_state(db.redemptions()),
-                admin_products: get(control::products::list)
-                    .with_state((integrations.clone(), db.payments()))
-                    .merge(
-                        put(control::products::publish)
-                            .with_state((integrations.clone(), db.payments())),
-                    ),
-                admin_orders: get(commerce::list_admin_orders).with_state(db.orders()),
-                admin_orders_id_fulfill: post(commerce::retry_fulfillment).with_state(db.orders()),
-                orders_id_refund_requests: post(commerce::request_refund).with_state(db.refunds()),
-                admin_orders_id_refunds: get(commerce::pending_refunds).with_state(db.refunds()),
-                admin_refunds: post(commerce::approve_refund).with_state(refund_driver.clone()),
-                orders: post(commerce::create_order).with_state(checkout.clone()),
-                orders_id: get(commerce::get_order).with_state(checkout.clone()),
-                orders_id_cancel: post(commerce::cancel_order).with_state(checkout.clone()),
-                orders_id_confirm: post(commerce::confirm_order).with_state(checkout.clone()),
-            }
-            .bind(),
-        )
-        .merge(
-            api::http::control::routes::Billing {
-                admin_accounts_id_limits: get(control::finance::account_limits)
-                    .with_state(db.entitlements()),
-                admin_limits: post(control::finance::create_limit).with_state(db.hard_limits()),
-                admin_accounts_id_limits_limit_reset: post(control::finance::reset_account_limit)
-                    .with_state(db.hard_limits()),
-                admin_wallets_id_rebuild: post(control::finance::rebuild).with_state(db.rebuild()),
-                wallet: get(commerce::wallet).with_state(db.ledger()),
-                usage: get(usage::list_usage).with_state(db.usage()),
-                calls_id: get(usage::get_call).with_state(db.usage()),
-                admin_reconciliation: get(control::finance::reconcile)
-                    .with_state(db.reconciliation()),
-                admin_reconciliation_windows: get(control::finance::windows)
-                    .with_state(db.reconciliation()),
-                admin_windows_id_rebuild: post(control::finance::rebuild_window)
-                    .with_state(db.rebuild()),
-                admin_calls_id: get(usage::diagnose_call).with_state(db.usage()),
-                admin_reviews: get(usage::list_reviews).with_state(db.usage()),
-                admin_reviews_id_resolve: post(usage::resolve_review)
-                    .with_state((db.review(), waiting.clone())),
-            }
-            .bind(),
-        )
+        .merge(api::http::control::referrals::routes(
+            db.affiliates(),
+            db.affiliate_rules(),
+            db.payouts(),
+        ))
+        .merge(api::http::control::refunds::routes(
+            db.refunds(),
+            refund_driver,
+        ))
+        .merge(api::http::control::stores::routes(
+            db.image_stores(),
+            db.image_store_admin(),
+            {
+                let stores = db.image_stores();
+                move || {
+                    let stores = stores.clone();
+                    async move { stores.probe().await }
+                }
+            },
+        ))
+        .merge(api::http::control::metrics::routes(
+            db.monitoring(),
+            realtime_models,
+            api::http::control::metrics::LiveMetrics {
+                origin: integrations.as_ref().map(|cfg| cfg.origin.clone()),
+                budget: admission_budget.0.clone(),
+                shutdown: shutdown.clone(),
+            },
+            db.metrics(),
+        ))
+        .merge(api::http::control::signals::routes(
+            db.user_signals(),
+            db.monitoring(),
+            db.signals(),
+            db.metrics(),
+        ))
+        .merge(api::http::control::announcements::routes(
+            db.community(),
+            db.announcements(),
+        ))
+        .merge(federation::routes(db, issuer.clone()))
+        .merge(api::http::control::dispatch::routes(
+            db.routing(),
+            db.routing_admin(),
+            db.pricing(),
+            {
+                let model_routes = model_routes.clone();
+                move |name: &str| {
+                    model_routes
+                        .providers()
+                        .and_then(|providers| providers.get(name))
+                        .and_then(|provider| provider.upstream())
+                        .is_some()
+                }
+            },
+            {
+                let dispatch = db.dispatch();
+                move || {
+                    let dispatch = dispatch.clone();
+                    async move { dispatch.refresh_candidates(true).await.map_err(Into::into) }
+                }
+            },
+        ))
+        .merge(api::http::control::catalog::routes(
+            db.catalog(),
+            db.catalog_admin(),
+            model_routes.clone(),
+            runtime::routing::Discovery {
+                catalog: db.catalog(),
+                routes: model_routes.clone(),
+            },
+            db.account_batches(),
+            wake_account(waiting.clone()),
+        ))
+        .merge(api::http::control::keys::routes(db.keys()))
+        .merge(api::http::control::promotions::routes(db.promotions()))
+        .merge(api::http::control::vouchers::routes(
+            db.community(),
+            db.voucher_admin(),
+            db.redemptions(),
+        ))
+        .merge(api::http::control::wallet::routes(db.ledger()))
+        .merge(api::http::control::orders::routes(
+            runtime::checkout::orders::Checkout {
+                orders: db.orders(),
+                payments: db.payments(),
+                channel: payment_channel.clone(),
+            },
+            db.orders(),
+        ))
         .merge(api::http::payment::wechat::routes(
             runtime::checkout::wechat::Checkout {
                 orders: db.orders(),
                 payments: db.payments(),
                 identity: db.identity(),
-                channel: integrations
-                    .as_ref()
-                    .map(|cfg| runtime::checkout::wechat::Channel {
-                        rails: cfg.rails.clone(),
-                        sealing: cfg.sealing.clone(),
-                    }),
+                channel: payment_channel.clone(),
             },
             origin.clone(),
         ))
@@ -588,7 +471,79 @@ pub(crate) fn routes(
         ))
         .merge(api::http::control::adjustments::routes(db.adjustments()))
         .merge(api::http::control::receipts::routes(db.operation_results()))
+        .merge(api::http::control::products::routes(
+            integrations.as_ref().map(|config| {
+                config
+                    .rails
+                    .iter()
+                    .filter_map(::commerce::products::Product::from_rail)
+                    .collect()
+            }),
+            db.payments(),
+        ))
+        .merge(api::http::control::finance::routes(
+            db.reconciliation(),
+            db.rebuild(),
+            db.hard_limits(),
+            db.entitlements(),
+        ))
+        .merge(api::http::control::finance::archive_route(db.rebuild()))
+        .merge(api::http::control::finance::notices_route(
+            db.user_signals(),
+        ))
+        .merge(api::http::control::usage::routes(
+            db.usage(),
+            db.review(),
+            {
+                let waiting = waiting.clone();
+                move |account| {
+                    let waiting = waiting.clone();
+                    async move {
+                        waiting.wake(account).await;
+                    }
+                }
+            },
+        ))
+        .merge(api::http::federation::resets::routes(
+            runtime::checks::resets::Offers {
+                account_egress: db.account_egress(),
+                transport: integrations
+                    .as_ref()
+                    .map(|cfg| runtime::checks::resets::Transport {
+                        connections: cfg.connections.clone(),
+                        sealing: cfg.sealing.clone(),
+                    }),
+                proxy_routes: db.proxy_routes(),
+                resets: db.resets(),
+                results: db.operation_results(),
+            },
+        ))
+        .merge(api::http::federation::options::routes(
+            integrations
+                .as_deref()
+                .map(crate::config::integration_options::public)
+                .map(Arc::new),
+            db.payments(),
+            {
+                let payments = db.payments();
+                move || {
+                    let payments = payments.clone();
+                    async move { payments.billing_enabled().await.map_err(Into::into) }
+                }
+            },
+        ))
         .merge(api::http::control::overview::routes(db.overview()))
+        .merge(api::http::control::site::metadata(
+            db.control(),
+            integrations.as_ref().is_some_and(|cfg| {
+                application::site::registration_open(
+                    cfg.publication.admin_only,
+                    cfg.email
+                        .as_ref()
+                        .is_some_and(|mail| mail.config.registration_open),
+                )
+            }),
+        ))
         .merge(api::http::control::site::routes(
             {
                 let integrations = integrations.clone();
@@ -628,14 +583,29 @@ pub(crate) fn routes(
             proxy_policy.clone(),
             verification.clone(),
         ))
-        .merge(control::passkeys::routes(
-            db,
+        .merge(api::http::control::passkeys::routes(
+            runtime::identity::passkeys::Driver {
+                devices: db.passkeys(),
+                identity: db.identity(),
+                factors: db.factors(),
+                members: db.members(),
+                waiting: waiting.clone(),
+                origin: origin.clone(),
+                terms_revision: integrations.as_ref().map(|cfg| cfg.publication.revision()),
+                admin_only: integrations
+                    .as_ref()
+                    .is_some_and(|cfg| cfg.publication.admin_only),
+            },
             origin.clone(),
             verification.clone(),
-            issuer.clone(),
-            integrations.clone(),
-            waiting.clone(),
         ))
+        .merge(api::http::control::factors::routes(verification.clone(), {
+            let confirmation = confirmation.clone();
+            move |user, name, password| {
+                let confirmation = confirmation.clone();
+                async move { control::factors::confirm(&confirmation, user, name, password).await }
+            }
+        }))
         .merge(control::notifications::routes(
             db,
             outbox.clone(),
@@ -673,20 +643,28 @@ pub(crate) fn routes(
                 }
             }
         }))
+        .merge(api::http::control::proxies::routes(
+            db.resource_inventory(),
+            db.proxies(),
+            db.proxies(),
+            integrations.as_ref().map(|config| config.connections.proxies.iter()
+                .map(|(name, proxy)| (name.clone(), proxy.groups.clone())).collect()),
+        ))
         .merge(api::http::control::profiles::routes(db.profile_fields()))
         .merge(api::http::control::candidates::routes(db.candidates()))
-        .merge(control::moderation::routes(
-            db,
-            integrations.clone(),
-            moderation,
+        .merge(api::http::control::moderation::routes(
+            inspection.detectors.clone(),
             detector_probe,
+            db.operation_results(),
+            db.moderation(),
         ))
-        .merge(control::operations::routes(
-            db,
-            integrations
-                .as_ref()
-                .is_some_and(|config| config.email.is_some()),
+        .merge(api::http::control::operations::traffic_routes(db.traffic_reports(), db.telemetry()))
+        .merge(api::http::control::operations::settings_routes(db.operations(), db.operation_commands(), db.telemetry()))
+        .merge(api::http::control::operations::report_routes(
+            db.operations(), db.operation_commands(), db.operation_results(),
+            integrations.as_ref().is_some_and(|config| config.email.is_some()),
         ))
+        .merge(api::http::control::operations::probe_routes(db.operations(), db.operation_commands()))
         .merge(api::http::health::ingress_route(
             readiness.clone(),
             rejections.clone(),
@@ -797,4 +775,11 @@ pub(crate) fn routes(
         ))
         .merge(notices);
     api::http::router(routes, control, session, boundary, readiness, rejections)
+}
+
+fn wake_account(waiting: Arc<storage::RedisWaitRoom>) -> impl application::catalog::WakeAccount {
+    move |account| {
+        let waiting = waiting.clone();
+        async move { waiting.wake(account).await }
+    }
 }

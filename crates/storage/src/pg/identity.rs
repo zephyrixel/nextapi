@@ -55,36 +55,6 @@ pub(super) fn actor(row: &PgRow) -> sqlx::Result<Actor> {
     })
 }
 
-#[derive(sqlx::FromRow)]
-pub struct Grant {
-    pub address_policy: Vec<String>,
-    pub quota: Option<String>,
-    pub id: i64,
-    pub label: String,
-    pub group_id: i64,
-    pub active: bool,
-    pub expires_at: Option<Time>,
-    pub revision: i64,
-}
-
-pub struct NewGrant {
-    pub label: String,
-    pub group: i64,
-    pub expiry: Option<Time>,
-    pub quota: Option<core_types::Amount>,
-    pub address_policy: Vec<String>,
-}
-
-pub struct GrantChange {
-    pub address_policy: Option<Vec<String>>,
-    pub quota: Option<Option<core_types::Amount>>,
-    pub label: Option<String>,
-    pub active: Option<bool>,
-    pub group: Option<i64>,
-    pub expiry: Option<Option<Time>>,
-    pub revoke: bool,
-}
-
 impl PgIdentity {
     pub async fn login(&self, name: &str) -> Result<accounts::Login> {
         sqlx::query_as("SELECT id,revision,verifier,password_generation,verified_email FROM users WHERE name=$1 AND enabled")
@@ -134,73 +104,6 @@ impl PgIdentity {
             .execute(&self.ordinary)
             .await?;
         Ok(())
-    }
-
-    pub async fn keys(&self, user: i64, id: Option<i64>) -> Result<Vec<Grant>> {
-        Ok(sqlx::query_as("SELECT id,label,group_id,active,expires_at,revision,address_policy::text[] address_policy,(SELECT ceiling::text FROM quota_windows WHERE id=grants.window_id) quota FROM grants WHERE user_id=$1 AND ($2::bigint IS NULL OR id=$2::bigint) ORDER BY created_at DESC,id DESC")
-            .bind(user).bind(id).fetch_all(&self.ordinary).await?)
-    }
-
-    pub async fn create_key(
-        &self,
-        write: AuthenticatedWrite,
-        grant: NewGrant,
-        digest: &[u8],
-    ) -> Result<(i64, bool)> {
-        let cmd = Command::authenticated(write, "create_key", None);
-        let mut w = command::begin(&self.ordinary, cmd).await?;
-        if w.fresh {
-            let r=sqlx::query("INSERT INTO grants(id,user_id,group_id,label,expires_at,digest,address_policy)
-                SELECT $1,user_id,group_id,$4,$5,$6,$7::text[]::cidr[] FROM memberships WHERE user_id=$2 AND group_id=$3 AND ($5::timestamptz IS NULL OR $5>now())")
-                .bind(w.id).bind(w.command.actor).bind(grant.group).bind(grant.label).bind(grant.expiry).bind(digest).bind(grant.address_policy).execute(&mut *w.tx).await?;
-            if r.rows_affected() != 1 {
-                return Err(Error::Forbidden);
-            }
-        }
-        if w.fresh && grant.quota.is_some() {
-            entitlements::set_limit(&mut w.tx, w.id, grant.quota).await?
-        }
-        let fresh = w.fresh;
-        Ok((w.commit().await?, fresh))
-    }
-
-    pub async fn change_key(
-        &self,
-        write: AuthenticatedWrite,
-        grant: i64,
-        revision: i64,
-        change: GrantChange,
-    ) -> Result<i64> {
-        let cmd = Command::authenticated(
-            write,
-            if change.revoke {
-                "revoke_key"
-            } else {
-                "update_key"
-            },
-            Some(grant),
-        );
-        let mut w = command::begin(&self.ordinary, cmd).await?;
-        if w.fresh {
-            let (current, revoked): (i64, bool) = sqlx::query_as(
-                "SELECT revision,revoked FROM grants WHERE id=$1 AND user_id=$2 FOR UPDATE",
-            )
-            .bind(w.id)
-            .bind(w.command.actor)
-            .fetch_one(&mut *w.tx)
-            .await?;
-            if current != revision || revoked {
-                return Err(Error::Stale);
-            }
-            if let Some(quota) = change.quota {
-                entitlements::set_limit(&mut w.tx, w.id, quota).await?
-            }
-            sqlx::query("UPDATE grants SET label=coalesce($2,label),active=coalesce($3,active),group_id=coalesce($4,group_id),
-                expires_at=CASE WHEN $5 THEN $6 ELSE expires_at END, revoked=$7,address_policy=coalesce($8::text[]::cidr[],address_policy),revision=revision+1 WHERE id=$1")
-                .bind(w.id).bind(change.label).bind(change.active).bind(change.group).bind(change.expiry.is_some())
-                .bind(change.expiry.flatten()).bind(change.revoke).bind(change.address_policy).execute(&mut *w.tx).await?;
-        }
-        w.commit().await
     }
 }
 
@@ -278,4 +181,16 @@ pub(super) async fn provision_user(tx: &mut Tx<'_>, user: i64) -> Result<()> {
         .execute(&mut **tx)
         .await?;
     Ok(())
+}
+
+impl application::login::Delegations for PgDelegations {
+    async fn delegate(
+        &self,
+        write: AuthenticatedWrite,
+        user: i64,
+        expected: i64,
+        permissions: Permissions,
+    ) -> std::result::Result<i64, application::write::Failure> {
+        Ok(PgDelegations::delegate(self, write, user, expected, permissions).await?)
+    }
 }

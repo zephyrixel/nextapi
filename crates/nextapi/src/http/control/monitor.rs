@@ -67,7 +67,7 @@ pub async fn monitor(
                 proxies.push(ProxyOption {
                     name: r.name.clone(),
                     active: active.into(),
-                    expires_at: r.expires_at.map(|t| t.to_rfc3339()),
+                    expires_at: r.expires_at.and_then(|at| chrono::DateTime::from_timestamp_micros(at.as_micros())).map(|t| t.to_rfc3339()),
                 });
             }
         }

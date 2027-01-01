@@ -1,4 +1,5 @@
 //! Last-slot and settlement races against the same disposable database as D0.
+use application::usage::Resolve as _;
 use gateway::chat::{Finish, Invocation, Lease, Plan, Proof, ServiceTier, Start, Usage};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
@@ -497,7 +498,8 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
             Proof::Rejected,
             "confirmed no execution".into(),
         )
-        .await?;
+        .await
+        .map_err(StorageError::from)?;
 
     settlement
         .finish_native(
@@ -656,7 +658,9 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
             Some(owner.password_generation),
         )
         .await?;
-    let report = usage.diagnostic(&actor, first.lease().call.get()).await?;
+    let report = application::usage::Read::diagnostic(&usage, &actor, first.lease().call.get())
+        .await
+        .map_err(storage::StorageError::from)?;
     assert_eq!(report.attempts.len(), 2);
     for (attempt, lease) in report.attempts.iter().zip([first.lease(), second.lease()]) {
         assert_eq!(attempt.account_id, lease.account.get());

@@ -1,5 +1,5 @@
 //! Production accounting behavior before the ledger migration. Run via tools/m0/postgres.py.
-use application::write::WriteMeta;
+use application::{usage::Resolve as _, write::WriteMeta};
 use gateway::chat::{Finish, Lease, Proof, ServiceTier, Start, Usage};
 use serde_json::{Value, json};
 use sqlx::{ConnectOptions, PgPool, postgres::PgConnectOptions};
@@ -304,14 +304,17 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
         cache_written: None,
         tier: None,
     });
-    let resolve = || {
-        review.resolve(
-            &actor,
-            command("late decision"),
-            call,
-            proof,
-            "verified".into(),
-        )
+    let resolve = || async {
+        review
+            .resolve(
+                &actor,
+                command("late decision"),
+                call,
+                proof,
+                "verified".into(),
+            )
+            .await
+            .map_err(StorageError::from)
     };
 
     // Fail after finalizing the funds. The command and all postings roll back.
@@ -397,7 +400,8 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
                 Proof::Rejected,
                 "rejected".into()
             )
-            .await,
+            .await
+            .map_err(StorageError::from),
         Err(StorageError::Conflict)
     ));
     recovery.recover(call).await?;

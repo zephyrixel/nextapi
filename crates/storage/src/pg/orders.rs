@@ -18,6 +18,21 @@ pub struct Order {
     pub cancelled_at: Option<Time>,
 }
 
+impl From<Order> for commerce::order::Summary {
+    fn from(order: Order) -> Self {
+        Self {
+            id: order.id,
+            product: order.product,
+            minor_units: order.minor_units,
+            currency: order.currency,
+            created_at: order.created_at,
+            expires_at: order.expires_at,
+            paid_at: order.paid_at,
+            cancelled_at: order.cancelled_at,
+        }
+    }
+}
+
 /// Placement has no authority to confirm payments or issue refunds.
 ///
 /// ```compile_fail,E0599
@@ -344,51 +359,48 @@ impl PgPayments {
     }
 }
 
-impl PgOrders {
-    pub async fn orders(
+impl application::checkout::ManageOrders for PgOrders {
+    async fn orders(
         &self,
         actor: &access::Actor,
-        cursor: (Option<i64>, Time),
-        from: Option<Time>,
-        to: Option<Time>,
-        paid: Option<bool>,
-        limit: i64,
-    ) -> Result<Vec<Order>> {
-        Ok(sqlx::query_as("SELECT id,owner_id,orders.instance_id,product,coalesce(e.minor,minor_units) minor_units,
+        query: commerce::order::Query,
+    ) -> std::result::Result<Vec<commerce::order::Summary>, application::write::Failure> {
+        Ok(sqlx::query_as::<_, Order>("SELECT id,owner_id,orders.instance_id,product,coalesce(e.minor,minor_units) minor_units,
             coalesce(e.currency,orders.currency)::text currency,created_at,expires_at,paid_at,cancelled_at
             FROM orders LEFT JOIN external_checkouts e ON e.order_id=id WHERE ($1::bigint IS NULL OR id<$1) AND created_at<=$2
               AND ($3::timestamptz IS NULL OR created_at>=$3) AND ($4::timestamptz IS NULL OR created_at<$4)
               AND ($5::boolean IS NULL OR (paid_at IS NOT NULL)=$5)
               AND orders.instance_id IN (SELECT visible_order_instances($7,$8))
-            ORDER BY id DESC LIMIT $6").bind(cursor.0).bind(cursor.1).bind(from).bind(to).bind(paid).bind(limit)
+            ORDER BY id DESC LIMIT $6").bind(query.before).bind(query.at).bind(query.from).bind(query.to).bind(query.paid).bind(query.limit)
             .bind(actor.id).bind(actor.revision)
-            .fetch_all(&self.ordinary).await?)
+            .fetch_all(&self.ordinary).await.map_err(Error::from)?.into_iter().map(Into::into).collect())
     }
 
     /// Only reconnect a missing projection to the original receipt and
     /// settlement. Absence of a receipt is never payment confirmation.
-    pub async fn restore_fulfillment(
+    async fn restore_fulfillment(
         &self,
         actor: &access::Actor,
         meta: WriteMeta,
         order: i64,
-    ) -> Result<i64> {
+    ) -> std::result::Result<i64, application::write::Failure> {
         let cmd = Command::by(meta, actor, "fulfill", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT 1 FROM orders WHERE id=$1 FOR UPDATE")
                 .bind(order)
                 .fetch_one(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
             let settlement:i64=sqlx::query_scalar("SELECT s.id FROM orders o
                 JOIN receipts r ON r.order_id=o.id AND r.instance_id=o.instance_id AND r.minor_units=o.minor_units
                 JOIN settlements s ON s.business_kind='order' AND s.business_id=o.id AND s.fee_kind='principal'
                 JOIN entries e ON e.settlement_id=s.id AND e.owner_id=o.owner_id AND e.change=s.amount
                 WHERE o.id=$1 AND o.paid_at IS NOT NULL AND s.amount*100=o.minor_units")
-                .bind(order).fetch_optional(&mut *w.tx).await?.ok_or(Error::Conflict)?;
+                .bind(order).fetch_optional(&mut *w.tx).await.map_err(Error::from)?.ok_or(Error::Conflict)?;
             sqlx::query("INSERT INTO fulfillments VALUES($1,'principal',$2) ON CONFLICT(order_id,benefit_id) DO NOTHING")
-                .bind(order).bind(settlement).execute(&mut *w.tx).await?;
+                .bind(order).bind(settlement).execute(&mut *w.tx).await.map_err(Error::from)?;
         }
-        w.commit().await
+        Ok(w.commit().await?)
     }
 }

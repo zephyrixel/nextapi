@@ -1,3 +1,9 @@
+pub struct Pending {
+    pub id: i64,
+    pub minor: i64,
+    pub reason: String,
+}
+
 use crate::{
     Charge, PaidCharge, PaymentIssue, PaymentRail, RefundFact, RefundRef, RefundRequest, Tender,
     original, principal,

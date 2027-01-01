@@ -28,6 +28,12 @@ pub enum Error {
     Timeout,
 }
 
+impl From<access::Denial> for Error {
+    fn from(_: access::Denial) -> Self {
+        Self::Forbidden
+    }
+}
+
 impl From<Failure> for Error {
     fn from(failure: Failure) -> Self {
         match failure {

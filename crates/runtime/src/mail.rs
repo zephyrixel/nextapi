@@ -162,3 +162,5 @@ impl Challenges {
         Ok(())
     }
 }
+
+pub mod challenge;

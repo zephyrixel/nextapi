@@ -1,6 +1,7 @@
 //! Disposable databases for command and transaction boundaries.
 use super::*;
 use ::ledger::{Adjustment, MeterSpec, charge::usd};
+use application::finance::Reconciliation as _;
 use application::subscriptions::Write as _;
 use application::write::{Adjustments as _, OperationResults as _};
 use commerce::{Offers, Place, Placed, Quote};
@@ -174,7 +175,10 @@ async fn session_and_adjustment_authority() -> TestResult {
             .map_err(Error::from),
         Err(Error::Missing)
     ));
-    let wallets = reconciliation.reconcile(&actor).await?;
+    let wallets = reconciliation
+        .reconcile(&actor)
+        .await
+        .map_err(Error::from)?;
     assert_eq!(wallets.len(), 2);
     assert!(wallets.iter().all(|w| w.matched));
     sqlx::query("UPDATE users SET revision=revision+1 WHERE id=$1")
@@ -190,7 +194,8 @@ async fn session_and_adjustment_authority() -> TestResult {
         operation_results.replay(replay()).await,
         Err(Error::Stale)
     ));
-    let grant = identity::NewGrant {
+    use application::keys::{Keys, NewGrant};
+    let grant = NewGrant {
         group: 10,
         label: "old".into(),
         expiry: None,
@@ -199,14 +204,15 @@ async fn session_and_adjustment_authority() -> TestResult {
     };
     let cmd = || AuthenticatedWrite::new(&actor, operation("stale", 3));
     assert!(matches!(
-        identity.create_key(cmd(), grant, b"old").await,
-        Err(Error::Stale)
+        storage.keys().create_key(cmd(), grant, b"old").await,
+        Err(application::write::Failure::Stale)
     ));
+    use application::rebates::Payouts as _;
     assert!(matches!(
         payouts
-            .cash_out(cmd(), usd("1")?, affiliates::Destination::Wallet)
+            .cash_out(cmd(), usd("1")?, commerce::rebate::Destination::Wallet)
             .await,
-        Err(Error::Stale)
+        Err(application::write::Failure::Stale)
     ));
     assert!(matches!(
         adjustments
@@ -442,19 +448,46 @@ async fn reports_scope_before_pagination() -> TestResult {
     .execute(db)
     .await?;
 
+    use application::monitoring::{Capacity, Reports};
     let metrics = &storage.monitoring();
-    assert_eq!(metrics.load(None, &[]).await?.accounts, 2);
-    assert_eq!(metrics.load(Some(20.try_into()?), &[]).await?.accounts, 0);
+    assert_eq!(
+        metrics.load(None, &[]).await.map_err(Error::from)?.accounts,
+        2
+    );
+    assert_eq!(
+        metrics
+            .load(Some(20.try_into()?), &[])
+            .await
+            .map_err(Error::from)?
+            .accounts,
+        0
+    );
     assert!(matches!(
         metrics.load(Some(30.try_into()?), &[]).await,
-        Err(Error::Missing)
+        Err(application::write::Failure::Missing)
     ));
-    assert_eq!(metrics.samples(Some(group)).await?[0].capacity, 3);
-    assert_eq!(metrics.samples(None).await?[0].capacity, 9);
-    let inbox = storage.user_signals().signals(user).await?;
+    assert_eq!(
+        metrics.samples(Some(group)).await.map_err(Error::from)?[0].capacity,
+        3
+    );
+    assert_eq!(
+        metrics.samples(None).await.map_err(Error::from)?[0].capacity,
+        9
+    );
+    use application::signals::UserSignals;
+    let inbox = storage
+        .user_signals()
+        .signals(user)
+        .await
+        .map_err(Error::from)?;
     assert_eq!(inbox.len(), 1);
     assert_eq!(inbox[0].resource_id, member);
-    let channels = storage.members().member_channels(user).await?;
+    use application::members::MemberChannels;
+    let channels = storage
+        .members()
+        .member_channels(user)
+        .await
+        .map_err(Error::from)?;
     assert_eq!(channels[0].group_id.get(), 10);
     assert_eq!(storage.account_reports().cost_report(group).await?.len(), 2);
     Ok(())
@@ -966,6 +999,7 @@ async fn member_changes_preserve_distinct_grant_and_subscription_effects() -> Te
              CASE WHEN group_id=11 THEN now()-interval '1 day' ELSE now()+interval '1 day' END
          FROM memberships;",
     ).execute(db).await?;
+    use application::members::Manage;
     let member_admin = storage.member_admin();
     let write = |key| AuthenticatedWrite::new(&actor, operation(key, 1));
     let change = |revision, groups, capacity| {
@@ -996,16 +1030,19 @@ async fn member_changes_preserve_distinct_grant_and_subscription_effects() -> Te
     let revision = member.revision;
     member_admin
         .change_members(write("capacity"), change(revision, None, Some(1)))
-        .await?;
+        .await
+        .map_err(Error::from)?;
     assert_eq!(grant_state(111_i64).await?, (false, false, 1));
     assert!(!revoked(211_i64).await?);
     let replace = || change(revision + 1, Some(vec![10.try_into().unwrap()]), None);
     member_admin
         .change_members(write("replace"), replace())
-        .await?;
+        .await
+        .map_err(Error::from)?;
     member_admin
         .change_members(write("replace"), replace())
-        .await?;
+        .await
+        .map_err(Error::from)?;
     let retained: Vec<(i64, Option<i32>)> =
         sqlx::query_as("SELECT group_id,rpm_override FROM memberships WHERE user_id=$1")
             .bind(member.id)
@@ -1020,7 +1057,8 @@ async fn member_changes_preserve_distinct_grant_and_subscription_effects() -> Te
         .await?;
     member_admin
         .set_enabled(write("disable"), member.id, revision + 2, false)
-        .await?;
+        .await
+        .map_err(Error::from)?;
     assert!(matches!(
         identity.load(b"member").await,
         Err(Error::Authentication | Error::Missing)
@@ -1029,11 +1067,13 @@ async fn member_changes_preserve_distinct_grant_and_subscription_effects() -> Te
     assert!(!revoked(210).await?);
     member_admin
         .set_enabled(write("enable"), member.id, revision + 3, true)
-        .await?;
+        .await
+        .map_err(Error::from)?;
     assert_eq!(grant_state(110).await?, (false, false, 2));
     member_admin
         .maintain_member(write("delete"), member.id, revision + 4, None)
-        .await?;
+        .await
+        .map_err(Error::from)?;
     assert_eq!(grant_state(110).await?, (false, true, 3));
     assert!(!revoked(210).await?);
     Ok(())

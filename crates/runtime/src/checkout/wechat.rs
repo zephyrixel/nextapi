@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use application::write::Failure;
 use commerce::{PayerRail, PlaceOrder};
 use payments::Rail;
@@ -7,6 +5,7 @@ use rand::{Rng, rngs::OsRng};
 use sha2::{Digest, Sha256};
 use storage::{PgIdentity, PgOrders, PgPayments};
 
+use super::Channel;
 use crate::sealing::Sealer;
 
 #[derive(Clone)]
@@ -15,12 +14,6 @@ pub struct Checkout {
     pub payments: PgPayments,
     pub identity: PgIdentity,
     pub channel: Option<Channel>,
-}
-
-#[derive(Clone)]
-pub struct Channel {
-    pub rails: Arc<[Rail]>,
-    pub sealing: Arc<Sealer>,
 }
 
 impl application::checkout::BrowserCheckout for Checkout {

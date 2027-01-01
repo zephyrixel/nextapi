@@ -1,73 +1,81 @@
 use super::*;
 use gateway::ModerationDecision;
 use gateway::chat::Invocation;
-use gateway::moderation::{Event, Mode, Policy, ReviewAction};
-use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use gateway::moderation::{
+    Configuration, Event, EventSelection, Mode, Policy, RecordedEvent, Review, ReviewAction,
+};
 
-#[derive(sqlx::FromRow, Serialize, Deserialize, ToSchema, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct ModerationPolicy {
-    pub group_id: String,
-    pub revision: String,
-    pub mode: String,
-    pub detector: Option<String>,
-    pub model: Option<String>,
-    pub threshold: i32,
-    pub sample_bps: i32,
-    pub recent_turns: i32,
-    pub excluded: Vec<String>,
-    pub strikes: i32,
-    pub ban_minutes: i32,
-    pub session_minutes: i32,
-    pub retention_days: i32,
-    pub scan_images: bool,
-    pub notify: bool,
-    pub keyword_count: i32,
+pub struct Guard {
+    pub config: Configuration,
+    pub revision: i64,
+    pub sealed: Option<Vec<u8>>,
+    pub blocked: bool,
+    pub exempt: bool,
 }
 
-impl ModerationPolicy {
-    pub fn policy(&self) -> Result<Policy> {
-        Ok(Policy {
-            group: self
-                .group_id
-                .parse::<i64>()
-                .map_err(|_| Error::Invalid)?
-                .try_into()?,
-            mode: match self.mode.as_str() {
-                "off" => Mode::Off,
-                "block" => Mode::Block,
-                "observe" => Mode::Observe,
-                _ => return Err(Error::Invalid),
+#[derive(sqlx::FromRow)]
+struct PolicyRow {
+    group_id: i64,
+    revision: i64,
+    mode: String,
+    detector: Option<String>,
+    model: Option<String>,
+    threshold: i32,
+    sample_bps: i32,
+    recent_turns: i32,
+    excluded: Vec<i64>,
+    strikes: i32,
+    ban_minutes: i32,
+    session_minutes: i32,
+    retention_days: i32,
+    scan_images: bool,
+    notify: bool,
+    keyword_count: i32,
+    sealed: Option<Vec<u8>>,
+    blocked: bool,
+    exempt: bool,
+}
+
+impl TryFrom<PolicyRow> for Guard {
+    type Error = Error;
+
+    fn try_from(row: PolicyRow) -> Result<Self> {
+        Ok(Self {
+            config: Configuration {
+                policy: Policy {
+                    group: row.group_id.try_into()?,
+                    mode: Mode::parse(&row.mode).ok_or(Error::Invalid)?,
+                    threshold: row.threshold,
+                    sample_bps: row.sample_bps,
+                    excluded: row.excluded,
+                    scan_images: row.scan_images,
+                },
+                detector: row.detector,
+                model: row.model,
+                recent_turns: row.recent_turns,
+                strikes: row.strikes,
+                ban_minutes: row.ban_minutes,
+                session_minutes: row.session_minutes,
+                retention_days: row.retention_days,
+                notify: row.notify,
+                keyword_count: row.keyword_count,
             },
-            threshold: self.threshold,
-            sample_bps: self.sample_bps,
-            excluded: self
-                .excluded
-                .iter()
-                .map(|id| id.parse().map_err(|_| Error::Invalid))
-                .collect::<Result<_>>()?,
-            scan_images: self.scan_images,
+            revision: row.revision,
+            sealed: row.sealed,
+            blocked: row.blocked,
+            exempt: row.exempt,
         })
     }
 }
 
 #[derive(sqlx::FromRow)]
-pub struct Guard {
-    #[sqlx(flatten)]
-    pub policy: ModerationPolicy,
-    pub sealed: Option<Vec<u8>>,
-    pub blocked: bool,
-    pub exempt: bool,
-}
-#[derive(sqlx::FromRow, Serialize, ToSchema)]
-pub struct ModerationEvent {
-    id: String,
-    group_id: String,
-    user_id: String,
-    grant_id: String,
-    revision: String,
-    call_id: String,
+struct EventRow {
+    id: i64,
+    group_id: i64,
+    user_id: i64,
+    grant_id: i64,
+    revision: i64,
+    call_id: i64,
     kind: String,
     outcome: String,
     score: Option<i32>,
@@ -76,27 +84,16 @@ pub struct ModerationEvent {
     reversed: bool,
     session: bool,
 }
-#[derive(Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct EventFilter {
-    pub group_id: String,
-    pub user_id: Option<String>,
-    pub outcome: Option<String>,
-    pub before: Option<String>,
-    pub ids: Vec<String>,
-}
-pub struct EventSelection {
-    pub group: i64,
-    pub user: Option<i64>,
-    pub outcome: Option<String>,
-    pub before: Option<Time>,
-    pub ids: Vec<i64>,
-}
-pub struct Review {
-    pub group: i64,
-    pub events: Vec<i64>,
-    pub action: ReviewAction,
-    pub reason: String,
+
+impl From<EventRow> for RecordedEvent {
+    fn from(row: EventRow) -> Self {
+        Self {
+            id: row.id, group_id: row.group_id, user_id: row.user_id, grant_id: row.grant_id,
+            revision: row.revision, call_id: row.call_id, kind: row.kind, outcome: row.outcome,
+            score: row.score, created_at: row.created_at, expires_at: row.expires_at,
+            reversed: row.reversed, session: row.session,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -111,15 +108,15 @@ impl PgModeration {
         user: i64,
         session: Option<&[u8]>,
     ) -> Result<Option<Guard>> {
-        Ok(sqlx::query_as("SELECT p.group_id::text,p.revision::text,p.mode,p.detector,p.model,p.threshold,p.sample_bps,
-           p.recent_turns,p.excluded::text[] excluded,p.strikes,p.ban_minutes,p.session_minutes,p.retention_days,
+        sqlx::query_as::<_, PolicyRow>("SELECT p.group_id,p.revision,p.mode,p.detector,p.model,p.threshold,p.sample_bps,
+           p.recent_turns,p.excluded,p.strikes,p.ban_minutes,p.session_minutes,p.retention_days,
            p.scan_images,p.notify,p.keyword_count,w.sealed,
            EXISTS(SELECT FROM moderation_blocks WHERE group_id=$1 AND user_id=$2 AND until_at>now() AND NOT exempt
              AND (octet_length(scope)=0 OR scope=$3)) blocked,
            EXISTS(SELECT FROM moderation_blocks WHERE group_id=$1 AND user_id=$2 AND until_at>now() AND exempt AND scope=$3) exempt
            FROM moderation_policies p LEFT JOIN moderation_words w USING(group_id)
            WHERE p.group_id=$1 ORDER BY p.revision DESC LIMIT 1")
-          .bind(group).bind(user).bind(session).fetch_optional(&self.ordinary).await?)
+          .bind(group).bind(user).bind(session).fetch_optional(&self.ordinary).await?.map(Guard::try_from).transpose()
     }
     pub async fn checked_detector(&self, actor: i64, name: &str, ok: bool) -> Result<()> {
         sqlx::query("INSERT INTO moderation_checks(actor,detector,ok) VALUES($1,$2,$3)")
@@ -133,14 +130,14 @@ impl PgModeration {
     pub async fn publish_guard(
         &self,
         write: AuthenticatedWrite,
-        group: i64,
-        p: ModerationPolicy,
-        excluded: Vec<i64>,
+        expected: Option<i64>,
+        p: Configuration,
         words: Option<Vec<u8>>,
     ) -> Result<i64> {
         let cmd = Command::authenticated(write, command::MODERATION, None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
+            let group = p.policy.group.get();
             sqlx::query("SELECT id FROM groups WHERE id=$1 FOR UPDATE")
                 .bind(group)
                 .fetch_one(&mut *w.tx)
@@ -151,7 +148,7 @@ impl PgModeration {
             .bind(group)
             .fetch_one(&mut *w.tx)
             .await?;
-            if p.revision != current.to_string() {
+            if expected != Some(current) {
                 return Err(Error::Stale);
             }
             if let Some(bytes) = words {
@@ -168,9 +165,9 @@ impl PgModeration {
             sqlx::query("INSERT INTO moderation_policies SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16
               WHERE NOT EXISTS(SELECT FROM unnest($9::bigint[]) s(id) WHERE NOT EXISTS
               (SELECT FROM account_groups WHERE account_id=s.id AND group_id=$1)) RETURNING revision")
-              .bind(group).bind(current+1).bind(p.mode).bind(p.detector).bind(p.model).bind(p.threshold).bind(p.sample_bps)
-              .bind(p.recent_turns).bind(excluded).bind(p.strikes).bind(p.ban_minutes).bind(p.session_minutes)
-              .bind(p.retention_days).bind(p.scan_images).bind(p.notify).bind(p.keyword_count)
+              .bind(group).bind(current+1).bind(p.policy.mode.as_str()).bind(p.detector).bind(p.model).bind(p.policy.threshold).bind(p.policy.sample_bps)
+              .bind(p.recent_turns).bind(p.policy.excluded).bind(p.strikes).bind(p.ban_minutes).bind(p.session_minutes)
+              .bind(p.retention_days).bind(p.policy.scan_images).bind(p.notify).bind(p.keyword_count)
               .fetch_optional(&mut *w.tx).await?.ok_or(Error::Invalid)?;
         }
         w.commit().await
@@ -217,13 +214,16 @@ impl PgModeration {
         tx.commit().await?;
         Ok(())
     }
-    pub async fn moderation_events(&self, q: EventSelection) -> Result<Vec<ModerationEvent>> {
-        Ok(sqlx::query_as("SELECT id::text,group_id::text,user_id::text,grant_id::text,revision::text,call_id::text,
+    pub async fn moderation_events(&self, q: EventSelection) -> Result<Vec<RecordedEvent>> {
+        let before = q.before
+            .map(|at| Time::from_timestamp_micros(at.as_micros()).ok_or(Error::Invalid))
+            .transpose()?;
+        Ok(sqlx::query_as::<_, EventRow>("SELECT id,group_id,user_id,grant_id,revision,call_id,
             kind,outcome,score,created_at::text,expires_at::text,reversed_at IS NOT NULL reversed,session_hash IS NOT NULL session
             FROM moderation_events e WHERE group_id=$1 AND ($2::bigint IS NULL OR user_id=$2)
             AND ($3::text IS NULL OR outcome=$3) AND ($4::timestamptz IS NULL OR created_at<$4)
             AND (cardinality($5::bigint[])=0 OR id=ANY($5)) AND expires_at>now() ORDER BY e.id DESC LIMIT 100")
-          .bind(q.group).bind(q.user).bind(q.outcome).bind(q.before).bind(q.ids).fetch_all(&self.ordinary).await?)
+          .bind(q.group).bind(q.user).bind(q.outcome).bind(before).bind(q.ids).fetch_all(&self.ordinary).await?.into_iter().map(RecordedEvent::from).collect())
     }
     pub async fn moderate_action(&self, write: AuthenticatedWrite, review: Review) -> Result<i64> {
         let cmd = Command::authenticated(write, command::MODERATION, None);
@@ -310,5 +310,21 @@ impl PgModeration {
            DELETE FROM moderation_events WHERE id IN (SELECT id FROM moderation_events WHERE expires_at<=now() ORDER BY expires_at LIMIT 1000)")
           .execute(&self.ordinary).await?;
         Ok(())
+    }
+}
+
+impl application::moderation::Reviews for PgModeration {
+    async fn events(&self, filter: EventSelection) -> std::result::Result<Vec<RecordedEvent>, application::write::Failure> {
+        Ok(self.moderation_events(filter).await?)
+    }
+
+    async fn review(&self, write: AuthenticatedWrite, review: Review) -> std::result::Result<i64, application::write::Failure> {
+        Ok(self.moderate_action(write, review).await?)
+    }
+}
+
+impl application::moderation::Results for super::command::PgOperationResults {
+    async fn replay(&self, write: &AuthenticatedWrite) -> std::result::Result<Option<i64>, application::write::Failure> {
+        Ok(self.replay_moderation(write).await?)
     }
 }

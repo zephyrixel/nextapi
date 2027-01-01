@@ -63,18 +63,10 @@ impl Login {
         if let Some(revision) = attempt.terms_revision {
             self.members.login_consent(login.id, &revision).await?;
         }
-        let flow_id = hex::encode(OsRng.r#gen::<[u8; 32]>());
-        let factor = self
-            .factors
-            .start_factor(
-                login.id,
-                login.password_generation,
-                Sha256::digest(&flow_id).to_vec(),
-            )
-            .await?;
+        let factor = start_factor(&self.factors, login.id, login.password_generation).await?;
         let verified_email = login.verified_email.filter(|_| attempt.confirm_email);
         Ok(match next_login_step(factor, verified_email) {
-            LoginStep::Factor => Outcome::Factor { flow_id },
+            LoginStep::Factor(flow_id) => Outcome::Factor { flow_id },
             LoginStep::ConfirmEmail(address) => Outcome::ConfirmEmail {
                 address,
                 generation: login.password_generation,
@@ -86,6 +78,18 @@ impl Login {
             },
         })
     }
+}
+
+pub async fn start_factor(
+    factors: &PgFactors,
+    user: i64,
+    generation: i64,
+) -> Result<Option<String>, Failure> {
+    let flow_id = hex::encode(OsRng.r#gen::<[u8; 32]>());
+    let started = factors
+        .start_factor(user, generation, Sha256::digest(&flow_id).to_vec())
+        .await?;
+    Ok(started.then_some(flow_id))
 }
 
 pub async fn issue(

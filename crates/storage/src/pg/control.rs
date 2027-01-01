@@ -1,7 +1,10 @@
 use super::*;
 
-use application::site::Settings;
+use application::catalog::{Batches, Snapshot};
+use application::site::{PublicSite, PublicSiteStore, Settings};
 use application::write::{Failure, WriteMeta};
+use core_types::AccountId;
+use pool::resources::Scheduling;
 use sqlx::Row;
 
 #[derive(Clone)]
@@ -68,14 +71,15 @@ impl PgControl {
     }
 }
 
-#[derive(sqlx::FromRow)]
-pub struct Snapshot {
-    pub id: i64,
-    pub expires_at: Time,
-    pub ids: Vec<i64>,
-    pub revisions: Vec<i64>,
+impl PublicSiteStore for PgControl {
+    async fn public_site(&self) -> std::result::Result<PublicSite, Failure> {
+        let site = self.settings("site", None).await?;
+        Ok(PublicSite {
+            title: site.title.ok_or(Failure::Unavailable)?,
+            revision: site.revision,
+        })
+    }
 }
-pub use pool::resources::Scheduling;
 
 /// Keep each submitted account paired with its expected revision for SQL unnest.
 pub struct AccountSelection {
@@ -95,17 +99,21 @@ pub struct PgAccountBatches {
     pub(super) ordinary: PgPool,
 }
 
-impl PgAccountBatches {
-    pub async fn preview_schedule(
+impl Batches for PgAccountBatches {
+    async fn preview_schedule(
         &self,
         actor: &access::Actor,
-        accounts: &AccountSelection,
+        accounts: &[(AccountId, i64)],
         edit: Scheduling,
-    ) -> Result<Snapshot> {
+    ) -> std::result::Result<Snapshot, Failure> {
         if !edit.valid() {
-            return Err(Error::Invalid);
+            return Err(Failure::Invalid);
         }
-        let snapshot=sqlx::query_as("INSERT INTO account_batches(actor,revision,ids,revisions,enabled,ceiling)
+        let (ids, revisions): (Vec<_>, Vec<_>) = accounts
+            .iter()
+            .map(|(id, revision)| (id.get(), *revision))
+            .unzip();
+        let snapshot = sqlx::query_as("INSERT INTO account_batches(actor,revision,ids,revisions,enabled,ceiling)
             SELECT $1,$2,array_agg(id ORDER BY id),array_agg(revision ORDER BY id),$5,$6 FROM accounts
             WHERE (id,revision) IN (SELECT * FROM unnest($3::bigint[],$4::bigint[]))
               AND ($7 OR parent_id IS NULL)
@@ -113,28 +121,41 @@ impl PgAccountBatches {
               AND batch_in_scope($1,$2,$3)
             HAVING count(*)=cardinality($3) AND count(*) BETWEEN 1 AND 100
             RETURNING id,expires_at,ids,revisions")
-            .bind(actor.id).bind(actor.revision).bind(&accounts.ids).bind(&accounts.revisions)
-            .bind(edit.enabled).bind(edit.ceiling).bind(edit.allows_shadow()).fetch_optional(&self.ordinary).await?;
-        snapshot.ok_or(Error::Stale)
+            .bind(actor.id).bind(actor.revision).bind(ids).bind(revisions)
+            .bind(edit.enabled).bind(edit.ceiling).bind(edit.allows_shadow()).fetch_optional(&self.ordinary).await.map_err(Error::from)?;
+        snapshot
+            .map(|(id, expires_at, ids, revisions)| Snapshot {
+                id,
+                expires_at,
+                ids,
+                revisions,
+            })
+            .ok_or(Failure::Stale)
     }
 
-    pub async fn schedule(
+    async fn schedule(
         &self,
         write: AuthenticatedWrite,
         id: i64,
         edit: Scheduling,
-    ) -> Result<Snapshot> {
+    ) -> std::result::Result<Snapshot, Failure> {
         let cmd = Command::authenticated(write, "batch", None);
         if !edit.valid() {
-            return Err(Error::Invalid);
+            return Err(Failure::Invalid);
         }
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
-        let batch:Snapshot=sqlx::query_as("SELECT id,expires_at,ids,revisions FROM account_batches
+        let (id, expires_at, ids, revisions) = sqlx::query_as("SELECT id,expires_at,ids,revisions FROM account_batches
             WHERE id=$1 AND actor=$2 AND revision=$3 AND enabled IS NOT DISTINCT FROM $4
               AND ceiling IS NOT DISTINCT FROM $5 AND (applied_by=$6 OR (applied_by IS NULL AND expires_at>clock_timestamp()))
             FOR UPDATE")
             .bind(id).bind(w.command.actor).bind(w.command.revision).bind(edit.enabled).bind(edit.ceiling).bind(w.id)
-            .fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+            .fetch_optional(&mut *w.tx).await.map_err(Error::from)?.ok_or(Error::Stale)?;
+        let batch = Snapshot {
+            id,
+            expires_at,
+            ids,
+            revisions,
+        };
         if w.fresh {
             let tx = &mut *w.tx;
             // Same order as an individual edit. Validate the whole set before writing.
@@ -145,7 +166,8 @@ impl PgAccountBatches {
             .bind(&batch.ids)
             .bind(edit.allows_shadow())
             .fetch_all(&mut *tx)
-            .await?;
+            .await
+            .map_err(Error::from)?;
             // Association edits take the account lock too. Take a fresh
             // snapshot after waiting for them, before changing any group.
             let allowed: bool = sqlx::query_scalar("SELECT batch_in_scope($1,$2,$3)")
@@ -153,26 +175,27 @@ impl PgAccountBatches {
                 .bind(w.command.revision)
                 .bind(&batch.ids)
                 .fetch_one(&mut *tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
             if current != batch.revisions || !allowed {
-                return Err(Error::Stale);
+                return Err(Failure::Stale);
             }
             sqlx::query("WITH changed AS (
                 SELECT id FROM groups WHERE id IN(SELECT group_id FROM account_groups WHERE account_id=ANY($1))
                 ORDER BY id FOR NO KEY UPDATE)
                 UPDATE groups g SET revision=g.revision+1 FROM changed c WHERE g.id=c.id")
-                .bind(&batch.ids).execute(&mut *tx).await?;
+                .bind(&batch.ids).execute(&mut *tx).await.map_err(Error::from)?;
             sqlx::query("UPDATE accounts SET enabled=coalesce($2,enabled),revision=revision+1 WHERE id=ANY($1)")
-                .bind(&batch.ids).bind(edit.enabled).execute(&mut *tx).await?;
+                .bind(&batch.ids).bind(edit.enabled).execute(&mut *tx).await.map_err(Error::from)?;
             if let Some(ceiling) = edit.ceiling {
                 sqlx::query("WITH changed AS (
                     SELECT resource_id FROM capacity WHERE kind='account' AND resource_id=ANY($1)
                     ORDER BY resource_id FOR UPDATE)
                     UPDATE capacity c SET ceiling=$2 FROM changed WHERE c.kind='account' AND c.resource_id=changed.resource_id")
-                    .bind(&batch.ids).bind(ceiling).execute(&mut *tx).await?;
+                    .bind(&batch.ids).bind(ceiling).execute(&mut *tx).await.map_err(Error::from)?;
             }
             sqlx::query("UPDATE account_batches SET applied_by=$1 WHERE id=$2 AND expires_at>clock_timestamp() RETURNING id")
-                .bind(w.id).bind(id).fetch_optional(&mut *tx).await?.ok_or(Error::Stale)?;
+                .bind(w.id).bind(id).fetch_optional(&mut *tx).await.map_err(Error::from)?.ok_or(Error::Stale)?;
         }
         w.commit().await?;
         Ok(batch)

@@ -1,4 +1,5 @@
 use super::{Error, admission::Transport};
+use application::catalog::Read as _;
 use application::write::WriteMeta;
 use gateway::{
     chat::Invocation,

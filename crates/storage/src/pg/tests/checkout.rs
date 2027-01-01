@@ -146,25 +146,47 @@ async fn payment_and_refund_replay() -> TestResult {
     notify().await?;
     let row = orders.order(buyer.id, order.get()).await?;
     let at = chrono::Utc::now();
-    let list = orders
-        .orders(&admin, (None, at), None, None, Some(true), 10)
-        .await?;
-    for item in [&row, &list[0]] {
+    let list = application::checkout::ManageOrders::orders(
+        &orders,
+        &admin,
+        commerce::order::Query {
+            before: None,
+            at,
+            from: None,
+            to: None,
+            paid: Some(true),
+            limit: 10,
+        },
+    )
+    .await
+    .map_err(Error::from)?;
+    for item in [
+        commerce::order::Summary::from(row),
+        list.into_iter().next().unwrap(),
+    ] {
         assert_eq!(
             OrderState::at(item.paid_at, item.cancelled_at, item.expires_at, at),
             OrderState::Late
         );
     }
     let apply = |name: &str| {
-        refunds.request(
-            &buyer,
-            application::write::WriteMeta::console(name.into(), vec![2]),
-            RefundApplication {
-                order,
-                minor: 200,
-                reason: "return".into(),
-            },
-        )
+        let key = name.to_owned();
+        let buyer = &buyer;
+        let refunds = &refunds;
+        async move {
+            application::checkout::RefundRequests::request(
+                refunds,
+                buyer,
+                application::write::WriteMeta::console(key, vec![2]),
+                RefundApplication {
+                    order,
+                    minor: 200,
+                    reason: "return".into(),
+                },
+            )
+            .await
+            .map_err(Error::from)
+        }
     };
     let request = match tokio::join!(apply("a"), apply("b")) {
         (Ok(id), Err(Error::Conflict)) | (Err(Error::Conflict), Ok(id)) => id,

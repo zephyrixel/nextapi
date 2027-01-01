@@ -1,11 +1,13 @@
 use super::*;
+use application::write::Failure;
+use gateway::usage::{Attempt, Call, Diagnostic, Filter, Review};
 
 #[derive(Clone)]
 pub struct PgUsage {
     pub(super) ordinary: PgPool,
 }
 #[derive(sqlx::FromRow)]
-pub struct Call {
+struct CallRow {
     pub id: i64,
     pub model: String,
     #[sqlx(rename = "dimension", try_from = "String")]
@@ -21,7 +23,7 @@ pub struct Call {
     pub created_at: Time,
 }
 #[derive(sqlx::FromRow)]
-pub struct Attempt {
+struct AttemptRow {
     pub id: i64,
     pub account_id: i64,
     pub ordinal: i64,
@@ -32,7 +34,7 @@ pub struct Attempt {
     pub first_output_ms: Option<i64>,
 }
 #[derive(sqlx::FromRow)]
-pub struct Review {
+struct ReviewRow {
     pub call_id: i64,
     pub reason: String,
     pub created_at: Time,
@@ -43,57 +45,101 @@ pub struct Review {
     pub confirmed_tier: Option<String>,
     pub requires_input: bool,
 }
-pub struct Diagnostic {
-    pub call: Call,
-    pub attempts: Vec<Attempt>,
-    pub route: i64,
-    pub excluded: Vec<i64>,
-    pub review: Option<Review>,
-}
-#[derive(Default)]
-pub struct Filter {
-    pub from: Option<Time>,
-    pub until: Option<Time>,
-    pub group: Option<i64>,
-    pub model: Option<String>,
-    pub state: Option<String>,
-    pub before: Option<(Time, i64)>,
-    pub limit: i64,
+impl From<CallRow> for Call {
+    fn from(row: CallRow) -> Self {
+        Self {
+            id: row.id,
+            model: row.model,
+            meter: row.meter,
+            state: row.state,
+            amount: row.amount,
+            units: row.units,
+            input_units: row.input_units,
+            cached_input: row.cached_input,
+            service_tier: row.service_tier,
+            bound: row.bound,
+            ended: row.ended,
+            created_at: row.created_at,
+        }
+    }
 }
 
-impl PgUsage {
-    pub async fn usage(&self, user: i64, id: Option<i64>, f: Filter) -> Result<Vec<Call>> {
-        Ok(sqlx::query_as("SELECT * FROM metered_calls
+impl From<AttemptRow> for Attempt {
+    fn from(row: AttemptRow) -> Self {
+        Self {
+            id: row.id,
+            account_id: row.account_id,
+            ordinal: row.ordinal,
+            acceptance: row.acceptance,
+            cause: row.cause,
+            cost: row.cost,
+            duration_ms: row.duration_ms,
+            first_output_ms: row.first_output_ms,
+        }
+    }
+}
+
+impl From<ReviewRow> for Review {
+    fn from(row: ReviewRow) -> Self {
+        Self {
+            call_id: row.call_id,
+            reason: row.reason,
+            created_at: row.created_at,
+            resolved: row.resolved,
+            confirmed_units: row.confirmed_units,
+            confirmed_input: row.confirmed_input,
+            confirmed_cached_input: row.confirmed_cached_input,
+            confirmed_tier: row.confirmed_tier,
+            requires_input: row.requires_input,
+        }
+    }
+}
+impl application::usage::Read for PgUsage {
+    async fn usage(
+        &self,
+        user: i64,
+        id: Option<i64>,
+        f: Filter,
+    ) -> std::result::Result<Vec<Call>, Failure> {
+        Ok(sqlx::query_as::<_, CallRow>("SELECT * FROM metered_calls
             WHERE user_id=$1 AND ($2::bigint IS NULL OR id=$2)
             AND ($3::timestamptz IS NULL OR created_at>=$3) AND ($4::timestamptz IS NULL OR created_at<$4)
             AND ($5::bigint IS NULL OR group_id=$5) AND ($6::text IS NULL OR model=$6)
             AND ($7::text IS NULL OR state=$7) AND ($8::timestamptz IS NULL OR (created_at,id)<($8,$9))
             ORDER BY created_at DESC,id DESC LIMIT $10")
             .bind(user).bind(id).bind(f.from).bind(f.until).bind(f.group).bind(f.model).bind(f.state)
-            .bind(f.before.map(|v|v.0)).bind(f.before.map(|v|v.1)).bind(f.limit).fetch_all(&self.ordinary).await?)
+            .bind(f.before.map(|v|v.0)).bind(f.before.map(|v|v.1)).bind(f.limit).fetch_all(&self.ordinary).await.map_err(Error::from)?.into_iter().map(Into::into).collect())
     }
-    pub async fn reviews(&self, actor: &access::Actor) -> Result<Vec<Review>> {
-        Ok(sqlx::query_as("SELECT * FROM review_details
+    async fn reviews(&self, actor: &access::Actor) -> std::result::Result<Vec<Review>, Failure> {
+        Ok(sqlx::query_as::<_, ReviewRow>("SELECT * FROM review_details
             WHERE NOT resolved AND review_in_scope($1,$2,call_id) ORDER BY created_at DESC,call_id DESC")
-            .bind(actor.id).bind(actor.revision).fetch_all(&self.ordinary).await?)
+            .bind(actor.id).bind(actor.revision).fetch_all(&self.ordinary).await.map_err(Error::from)?.into_iter().map(Into::into).collect())
     }
-    pub async fn diagnostic(&self, actor: &access::Actor, id: i64) -> Result<Diagnostic> {
-        let mut tx = self.ordinary.begin().await?;
+    async fn diagnostic(
+        &self,
+        actor: &access::Actor,
+        id: i64,
+    ) -> std::result::Result<Diagnostic, Failure> {
+        let mut tx = self.ordinary.begin().await.map_err(Error::from)?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx)
-            .await?;
-        let call =
-            sqlx::query_as("SELECT * FROM metered_calls WHERE id=$1 AND review_in_scope($2,$3,id)")
-                .bind(id)
-                .bind(actor.id)
-                .bind(actor.revision)
-                .fetch_one(&mut *tx)
-                .await?;
+            .await
+            .map_err(Error::from)?;
+        let call = sqlx::query_as::<_, CallRow>(
+            "SELECT * FROM metered_calls WHERE id=$1 AND review_in_scope($2,$3,id)",
+        )
+        .bind(id)
+        .bind(actor.id)
+        .bind(actor.revision)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(Error::from)?;
         let (route, excluded) = sqlx::query_as("SELECT route_id,excluded FROM quotes WHERE id=$1")
             .bind(id)
             .fetch_one(&mut *tx)
-            .await?;
-        let attempts = sqlx::query_as(
+            .await
+            .map_err(Error::from)?;
+        let attempts = sqlx::query_as::<_, AttemptRow>(
             "SELECT id,account_id,ordinal,acceptance,cause,cost::text,
             (extract(epoch FROM (first_output_at-started_at))*1000)::bigint first_output_ms,
             (extract(epoch FROM (finished_at-started_at))*1000)::bigint duration_ms
@@ -101,18 +147,21 @@ impl PgUsage {
         )
         .bind(id)
         .fetch_all(&mut *tx)
-        .await?;
-        let review = sqlx::query_as("SELECT * FROM review_details WHERE call_id=$1")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
-        tx.commit().await?;
+        .await
+        .map_err(Error::from)?;
+        let review =
+            sqlx::query_as::<_, ReviewRow>("SELECT * FROM review_details WHERE call_id=$1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(Error::from)?;
+        tx.commit().await.map_err(Error::from)?;
         Ok(Diagnostic {
-            call,
-            attempts,
+            call: call.into(),
+            attempts: attempts.into_iter().map(Into::into).collect(),
             route,
             excluded,
-            review,
+            review: review.map(Into::into),
         })
     }
 }

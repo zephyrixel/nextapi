@@ -95,10 +95,7 @@ impl Publication {
     }
 
     pub fn check(&self, revision: Option<&str>) -> Result<(), crate::write::Failure> {
-        if self.login_revision.as_deref() != revision {
-            return Err(crate::write::Failure::Invalid);
-        }
-        Ok(())
+        check_terms(self.login_revision.as_deref(), revision)
     }
 
     pub fn published(&self) -> impl Iterator<Item = &Document> {
@@ -112,6 +109,16 @@ impl Publication {
     }
 }
 
+pub fn check_terms(
+    expected: Option<&str>,
+    presented: Option<&str>,
+) -> Result<(), crate::write::Failure> {
+    if expected != presented {
+        return Err(crate::write::Failure::Invalid);
+    }
+    Ok(())
+}
+
 pub struct PublicPrice {
     pub group_id: GroupId,
     pub platform: String,
@@ -121,4 +128,19 @@ pub struct PublicPrice {
     pub denominator: String,
     pub output: Option<String>,
     pub cached: Option<String>,
+}
+
+pub struct PublicSite {
+    pub title: String,
+    pub revision: i64,
+}
+
+pub fn registration_open(admin_only: bool, email_registration_open: bool) -> bool {
+    access::site::visible(admin_only, false) && email_registration_open
+}
+
+pub trait PublicSiteStore: Clone + Send + Sync + 'static {
+    fn public_site(
+        &self,
+    ) -> impl std::future::Future<Output = Result<PublicSite, crate::write::Failure>> + Send;
 }

@@ -120,6 +120,20 @@ pub enum ProbeFailure {
     Operation(Failure),
 }
 
+pub struct Notice {
+    pub id: i64,
+    pub call_id: i64,
+    pub kind: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub trait Notices: Clone + Send + Sync + 'static {
+    fn notices(
+        &self,
+        owner: core_types::UserId,
+    ) -> impl Future<Output = Result<Vec<Notice>, Failure>> + Send;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -38,9 +38,8 @@ impl Call {
         let sealed = self
             .execution
             .deployment
-            .integrations()
+            .sealer()
             .ok_or(Error::Unsatisfied)?
-            .sealing
             .seal(&aad, raw)?;
         self.history.set(sealed).map_err(|_| Error::Conflict)
     }

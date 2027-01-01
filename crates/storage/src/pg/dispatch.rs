@@ -2,62 +2,62 @@ use super::*;
 use core_types::{GroupId, UserId};
 use gateway::chat::Invocation;
 
-#[derive(sqlx::FromRow)]
-pub struct DispatchPolicy {
-    pub oauth_only: bool,
-    pub privacy_providers: Option<Vec<String>>,
-    pub antigravity_only: bool,
-    pub min_margin_bps: i32,
-    pub buffer_bps: i32,
-    pub revision: i64,
+use application::{
+    dispatch::{Edit, MemberFactors, Policy, Read},
+    write::Failure,
+};
+use gateway::invoke::PublicRule;
+use sqlx::Row;
+
+fn public_rule(row: sqlx::postgres::PgRow) -> std::result::Result<PublicRule, sqlx::Error> {
+    Ok(PublicRule {
+        cause: row.try_get("cause")?,
+        public_status: row.try_get("public_status")?,
+        retry_seconds: row.try_get("retry_seconds")?,
+    })
 }
 
-#[derive(sqlx::FromRow)]
-pub struct PublicRule {
-    pub cause: String,
-    pub public_status: i32,
-    pub retry_seconds: Option<i32>,
-}
-
-impl PgRouting {
-    pub async fn dispatch_policy(&self, group: GroupId) -> Result<DispatchPolicy> {
-        Ok(
+impl Read for PgRouting {
+    async fn dispatch_policy(&self, group: GroupId) -> std::result::Result<Policy, Failure> {
+        let (oauth_only, privacy_providers, antigravity_only, min_margin_bps, buffer_bps, revision) =
             sqlx::query_as("SELECT oauth_only,privacy_providers,antigravity_only,min_margin_bps,buffer_bps,revision FROM groups WHERE id=$1")
-                .bind(group.get())
-                .fetch_one(&self.ordinary)
-                .await?,
-        )
+                .bind(group.get()).fetch_one(&self.ordinary).await.map_err(Error::from)?;
+        Ok(Policy {
+            oauth_only,
+            privacy_providers,
+            antigravity_only,
+            min_margin_bps,
+            buffer_bps,
+            revision,
+        })
     }
 
-    pub async fn error_rules(&self, group: GroupId) -> Result<Vec<PublicRule>> {
-        Ok(
-            sqlx::query_as("SELECT * FROM error_rules WHERE group_id=$1 ORDER BY cause")
-                .bind(group.get())
-                .fetch_all(&self.ordinary)
-                .await?,
-        )
+    async fn error_rules(&self, group: GroupId) -> std::result::Result<Vec<PublicRule>, Failure> {
+        Ok(sqlx::query("SELECT cause,public_status,retry_seconds FROM error_rules WHERE group_id=$1 ORDER BY cause")
+            .bind(group.get()).try_map(public_rule).fetch_all(&self.ordinary).await.map_err(Error::from)?)
     }
 }
 
-impl PgRoutingAdmin {
-    pub async fn update_dispatch(
+impl Edit for PgRoutingAdmin {
+    async fn update_dispatch(
         &self,
         write: AuthenticatedWrite,
         group: i64,
-        policy: DispatchPolicy,
+        policy: Policy,
         rules: Vec<PublicRule>,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), Failure> {
         let cmd = Command::authenticated(write, "dispatch", Some(group));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE groups SET min_margin_bps=$2,buffer_bps=$3,oauth_only=$5,privacy_providers=$6,antigravity_only=$7,revision=revision+1 WHERE id=$1 AND revision=$4 RETURNING id")
                 .bind(w.id).bind(policy.min_margin_bps).bind(policy.buffer_bps).bind(policy.revision)
                 .bind(policy.oauth_only).bind(policy.privacy_providers).bind(policy.antigravity_only)
-                .fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+                .fetch_optional(&mut *w.tx).await.map_err(Error::from)?.ok_or(Error::Stale)?;
             sqlx::query("DELETE FROM error_rules WHERE group_id=$1")
                 .bind(w.id)
                 .execute(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
             for rule in rules {
                 sqlx::query("INSERT INTO error_rules VALUES($1,$2,$3,$4)")
                     .bind(w.id)
@@ -65,7 +65,8 @@ impl PgRoutingAdmin {
                     .bind(rule.public_status)
                     .bind(rule.retry_seconds)
                     .execute(&mut *w.tx)
-                    .await?;
+                    .await
+                    .map_err(Error::from)?;
             }
         }
         w.commit().await?;
@@ -73,14 +74,14 @@ impl PgRoutingAdmin {
     }
 }
 
-impl PgPricing {
-    pub async fn update_factors(
+impl MemberFactors for PgPricing {
+    async fn update_factors(
         &self,
         write: AuthenticatedWrite,
         group: i64,
         users: Vec<UserId>,
         factor: Option<core_types::Amount>,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), Failure> {
         let cmd = Command::authenticated(write, "price_factor", Some(group));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
@@ -88,7 +89,8 @@ impl PgPricing {
             sqlx::query("UPDATE groups SET revision=revision+1 WHERE id=$1")
                 .bind(w.id)
                 .execute(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
             let r = sqlx::query(
                 "UPDATE memberships SET price_factor=$3 WHERE group_id=$1 AND user_id=ANY($2)",
             )
@@ -96,9 +98,10 @@ impl PgPricing {
             .bind(&users)
             .bind(factor.as_ref().map(numeric))
             .execute(&mut *w.tx)
-            .await?;
+            .await
+            .map_err(Error::from)?;
             if r.rows_affected() != users.len() as u64 {
-                return Err(Error::Denied);
+                return Err(Failure::Denied);
             }
         }
         w.commit().await?;
@@ -153,10 +156,10 @@ impl PgDispatch {
         cause: &'static str,
         ms: i32,
     ) -> Result<Option<PublicRule>> {
-        Ok(sqlx::query_as("WITH recorded AS (INSERT INTO gateway_errors(call_id,user_id,grant_id,group_id,cause,duration_ms)
+        Ok(sqlx::query("WITH recorded AS (INSERT INTO gateway_errors(call_id,user_id,grant_id,group_id,cause,duration_ms)
             VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING)
-            SELECT * FROM error_rules WHERE group_id=$4 AND cause=$5")
+            SELECT cause,public_status,retry_seconds FROM error_rules WHERE group_id=$4 AND cause=$5")
             .bind(i.id.get()).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(cause).bind(ms)
-            .fetch_optional(&self.ordinary).await?)
+            .try_map(public_rule).fetch_optional(&self.ordinary).await?)
     }
 }

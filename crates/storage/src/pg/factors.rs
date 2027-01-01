@@ -1,12 +1,6 @@
 use super::*;
 
-#[derive(sqlx::FromRow)]
-pub struct Factor {
-    pub user_id: i64,
-    pub generation: i64,
-    pub sealed: Vec<u8>,
-    pub step: i64,
-}
+use application::factors::Factor;
 
 #[derive(Clone)]
 pub struct PgFactors {
@@ -43,10 +37,25 @@ impl PgFactors {
         flow: Option<&[u8]>,
         pending: bool,
     ) -> Result<Option<Factor>> {
-        Ok(sqlx::query_as("SELECT user_id,generation,sealed,floor(extract(epoch FROM now())/30)::bigint step
+        let row = sqlx::query_as("SELECT user_id,generation,sealed,floor(extract(epoch FROM now())/30)::bigint step
             FROM authenticators WHERE user_id=coalesce($1,(SELECT user_id FROM login_factors WHERE digest=$2 AND expires_at>now()))
               AND CASE WHEN $3 THEN pending_until>now() ELSE pending_until IS NULL END")
-            .bind(user).bind(flow).bind(pending).fetch_optional(&self.ordinary).await?)
+            .bind(user).bind(flow).bind(pending).fetch_optional(&self.ordinary).await?;
+        Ok(row.map(|(user_id, generation, sealed, step)| Factor {
+            user_id,
+            generation,
+            sealed,
+            step,
+        }))
+    }
+
+    pub async fn enabled(&self, user: i64) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM authenticators WHERE user_id=$1 AND pending_until IS NULL)",
+        )
+        .bind(user)
+        .fetch_one(&self.ordinary)
+        .await?)
     }
 
     pub async fn consume_factor(
