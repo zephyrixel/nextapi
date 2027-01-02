@@ -124,15 +124,15 @@ async fn payment_and_refund_replay() -> TestResult {
     let place = Place {
         buyer: buyer.id.try_into()?,
         authority_revision: buyer.revision,
-        method: "stripe",
-        product_id: "credit",
-        product_revision: "1",
+        method: "stripe".into(),
+        product_id: "credit".into(),
+        product_revision: "1".into(),
     };
     let buy = || {
         PlaceOrder::execute(
             &orders,
-            place,
-            async |offers| orders.place(operation("order", 1), place, offers).await,
+            &place,
+            async |offers| orders.place(operation("order", 1), &place, offers).await,
             Some(&rails),
             |_, _| Some(vec![1]),
         )

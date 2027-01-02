@@ -55,7 +55,7 @@ pub trait Orders: Clone + Send + Sync + 'static {
     fn place(
         &self,
         write: crate::write::WriteMeta,
-        place: commerce::Place<'_>,
+        place: commerce::Place,
     ) -> impl Future<Output = Result<PlacedOrder, Failure>> + Send;
     fn order(&self, owner: i64, id: i64) -> impl Future<Output = Result<Order, Failure>> + Send;
     fn cancel(&self, owner: i64, id: i64) -> impl Future<Output = Result<Order, Failure>> + Send;

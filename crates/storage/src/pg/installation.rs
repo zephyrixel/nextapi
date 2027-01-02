@@ -1,15 +1,10 @@
 use super::{Error, MIGRATIONS, PgPool, Result, identity::provision_user};
+use application::installation::Installation;
+use rand::{Rng, rngs::OsRng};
 
 #[derive(Clone)]
 pub struct PgInstallation {
     pub(super) ordinary: PgPool,
-}
-
-pub enum Installation {
-    Empty,
-    NeedsInit,
-    Ready,
-    Incompatible,
 }
 
 impl PgInstallation {
@@ -20,7 +15,7 @@ impl PgInstallation {
             .map_err(|_| Error::Unavailable)
     }
 
-    pub async fn initialize(&self, users: &[(String, String)], material: &[u8]) -> Result<bool> {
+    pub async fn initialize(&self, users: &[(String, String)]) -> Result<bool> {
         let mut tx = self.ordinary.begin().await?;
         sqlx::query("LOCK TABLE installation IN EXCLUSIVE MODE")
             .execute(&mut *tx)
@@ -47,7 +42,7 @@ impl PgInstallation {
             if index == 0 {
                 sqlx::query("INSERT INTO installation(administrator,rail_material) VALUES($1,$2)")
                     .bind(id)
-                    .bind(material)
+                    .bind(OsRng.r#gen::<[u8; 32]>().as_slice())
                     .execute(&mut *tx)
                     .await?;
                 sqlx::query("INSERT INTO audit(actor,action,subject) VALUES($1,'install',$1)")

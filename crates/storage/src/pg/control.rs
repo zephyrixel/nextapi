@@ -13,7 +13,7 @@ pub struct PgControl {
 }
 
 impl PgControl {
-    pub async fn settings(&self, section: &str, actor: Option<&access::Actor>) -> Result<Settings> {
+    async fn settings(&self, section: &str, actor: Option<&access::Actor>) -> Result<Settings> {
         sqlx::query(
             "SELECT revision,title,enabled FROM operator_settings WHERE section=$1
             AND (($2::bigint IS NULL AND section='site')
@@ -32,47 +32,6 @@ impl PgControl {
         .fetch_optional(&self.ordinary)
         .await?
         .ok_or(Error::Forbidden)
-    }
-
-    async fn configure(&self, cmd: Command, section: &str, edit: Settings) -> Result<()> {
-        let mut write = command::begin_admin(&self.ordinary, cmd).await?;
-        let visible: bool =
-            sqlx::query_scalar("SELECT $1 IN (SELECT visible_setting_sections($2,$3))")
-                .bind(section)
-                .bind(write.command.actor)
-                .bind(write.command.revision)
-                .fetch_one(&mut *write.tx)
-                .await?;
-        if !visible {
-            // Distinguish a stale authority from a live grant for another section.
-            write.command.check(&mut write.tx, true).await?;
-            return Err(Error::Forbidden);
-        }
-        if write.fresh {
-            let changed = sqlx::query(
-                "WITH prior AS (
-                    SELECT section,title,enabled FROM operator_settings
-                    WHERE section=$1 AND revision=$2 FOR UPDATE
-                ), changed AS (
-                    UPDATE operator_settings s SET revision=revision+1,title=$3,enabled=$4
-                    FROM prior p WHERE s.section=p.section
-                    RETURNING s.section,s.revision,p.title previous_title,s.title,
-                              p.enabled previous_enabled,s.enabled
-                ) INSERT INTO setting_changes SELECT $5,* FROM changed",
-            )
-            .bind(section)
-            .bind(edit.revision)
-            .bind(edit.title)
-            .bind(edit.enabled)
-            .bind(write.id)
-            .execute(&mut *write.tx)
-            .await?;
-            if changed.rows_affected() != 1 {
-                return Err(Error::Stale);
-            }
-        }
-        write.commit().await?;
-        Ok(())
     }
 
     pub async fn public_site(&self) -> Result<PublicSite> {
@@ -219,9 +178,48 @@ impl application::site::SettingsStore for PgControl {
         actor: &access::Actor,
         write: WriteMeta,
         section: &str,
-        settings: Settings,
+        edit: Settings,
     ) -> std::result::Result<(), Failure> {
         let cmd = Command::by(write, actor, "settings", None);
-        Ok(PgControl::configure(self, cmd, section, settings).await?)
+        let mut write = command::begin_admin(&self.ordinary, cmd).await?;
+        let visible: bool =
+            sqlx::query_scalar("SELECT $1 IN (SELECT visible_setting_sections($2,$3))")
+                .bind(section)
+                .bind(write.command.actor)
+                .bind(write.command.revision)
+                .fetch_one(&mut *write.tx)
+                .await
+                .map_err(Error::from)?;
+        if !visible {
+            // Distinguish a stale authority from a live grant for another section.
+            write.command.check(&mut write.tx, true).await?;
+            return Err(Failure::Forbidden);
+        }
+        if write.fresh {
+            let changed = sqlx::query(
+                "WITH prior AS (
+                    SELECT section,title,enabled FROM operator_settings
+                    WHERE section=$1 AND revision=$2 FOR UPDATE
+                ), changed AS (
+                    UPDATE operator_settings s SET revision=revision+1,title=$3,enabled=$4
+                    FROM prior p WHERE s.section=p.section
+                    RETURNING s.section,s.revision,p.title previous_title,s.title,
+                              p.enabled previous_enabled,s.enabled
+                ) INSERT INTO setting_changes SELECT $5,* FROM changed",
+            )
+            .bind(section)
+            .bind(edit.revision)
+            .bind(edit.title)
+            .bind(edit.enabled)
+            .bind(write.id)
+            .execute(&mut *write.tx)
+            .await
+            .map_err(Error::from)?;
+            if changed.rows_affected() != 1 {
+                return Err(Failure::Stale);
+            }
+        }
+        write.commit().await?;
+        Ok(())
     }
 }

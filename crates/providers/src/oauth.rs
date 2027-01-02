@@ -158,6 +158,34 @@ fn inference_client(
     }
 }
 
+pub fn configure(
+    configs: std::collections::BTreeMap<String, Config>,
+    origin: &str,
+    local: bool,
+    limits: &crate::adaptation::Limits,
+    profiles: &crate::adaptation::Clients,
+    callback_url: fn(&str, &str, bool) -> String,
+) -> Result<std::collections::BTreeMap<String, Provider>, &'static str> {
+    let mut oauth = std::collections::BTreeMap::new();
+    for (name, config) in configs {
+        if !(1..=40).contains(&name.len())
+            || !name
+                .bytes()
+                .all(|x| x.is_ascii_alphanumeric() || matches!(x, b'-' | b'_'))
+        {
+            return Err("invalid provider name");
+        }
+        let callback = callback_url(origin, &name, config.callback_alias);
+        let provider = Provider::configured(config, callback, local, limits, profiles)
+            .map_err(|_| "invalid authorization provider")?;
+        oauth.insert(name, provider);
+    }
+    if !crate::models::Directory::new(&oauth).unique_aliases() {
+        return Err("ambiguous inference model");
+    }
+    Ok(oauth)
+}
+
 impl Provider {
     pub fn new(config: Config, callback: String, local: bool) -> Result<Self, Error> {
         Self::configured(
@@ -169,7 +197,7 @@ impl Provider {
         )
     }
 
-    pub fn configured(
+    fn configured(
         mut config: Config,
         callback: String,
         local: bool,

@@ -79,7 +79,36 @@ pub struct Document {
     pub published: bool,
 }
 
+pub fn valid_terms(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= 32768
+}
+
 impl Publication {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let mut ids = std::collections::BTreeSet::new();
+        let valid = self.login_terms.as_deref().is_none_or(valid_terms)
+            && self
+                .contact
+                .as_deref()
+                .is_none_or(|s| s.len() <= 256 && !s.chars().any(char::is_control))
+            && self.icon.as_deref().is_none_or(|s| {
+                s.len() <= 512 && s.starts_with("https://") && url::Url::parse(s).is_ok()
+            })
+            && self.documents.len() <= 32
+            && self.documents.iter().all(|d| {
+                !d.title.trim().is_empty()
+                    && d.title.len() <= 128
+                    && d.body.len() <= 32768
+                    && (1..=64).contains(&d.id.len())
+                    && d.id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                    && ids.insert(&d.id)
+            })
+            && self.public_groups.len() <= 64;
+        valid.then_some(()).ok_or("invalid public content")
+    }
+
     pub fn revision(&self) -> Option<String> {
         self.login_revision.clone()
     }

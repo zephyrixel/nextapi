@@ -9,22 +9,11 @@ use serde_json::{Value, json};
 
 pub mod payment;
 
-pub async fn model() -> Result<std::net::SocketAddr, &'static str> {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .map_err(|_| "simulator unavailable")?;
-    let address = listener.local_addr().map_err(|_| "simulator unavailable")?;
-    tokio::spawn(async move {
-        let _ = axum::serve(
-            listener,
-            Router::new()
-                .route("/v1/chat/completions", post(chat))
-                .route("/compatible/v1/chat/completions", post(chat))
-                .route("/compatible/v1/messages", post(messages)),
-        )
-        .await;
-    });
-    Ok(address)
+pub fn model() -> Router {
+    Router::new()
+        .route("/v1/chat/completions", post(chat))
+        .route("/compatible/v1/chat/completions", post(chat))
+        .route("/compatible/v1/messages", post(messages))
 }
 
 // Both local protocols generate the same deterministic string arguments.

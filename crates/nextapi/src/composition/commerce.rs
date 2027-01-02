@@ -1,4 +1,3 @@
-use crate::integrations::Integrations;
 use api::http::{bind, control, federation, payment};
 use axum::Router;
 use runtime::{
@@ -10,31 +9,28 @@ use storage::PgPools;
 
 pub(super) fn bind_payments(
     db: &PgPools,
-    config: Option<&Integrations>,
+    channel: Option<Channel>,
+    options: Option<Arc<federation::options::Configured>>,
     origin: &str,
     refunds: Refunds,
+    tasks: tokio_util::task::TaskTracker,
     #[cfg(feature = "fixtures")] simulator: Option<Arc<payments::simulated::Simulated>>,
 ) -> (Router, Router) {
-    let channel = config.map(|cfg| Channel {
-        rails: cfg.rails.clone(),
-        sealing: cfg.sealing.clone(),
-    });
-    let rails = config.map(|cfg| cfg.rails.clone());
+    let rails = channel.as_ref().map(|c| c.rails.clone());
     let notices = payment::notices(bind((db.payments(), rails), checkout::orders::notice));
     let orders = checkout::orders::Checkout {
         orders: db.orders(),
         payments: db.payments(),
         channel: channel.clone(),
+        tasks: tasks.clone(),
     };
     let wechat = checkout::wechat::Checkout {
         orders: db.orders(),
         payments: db.payments(),
         identity: db.identity(),
         channel,
+        tasks,
     };
-    let options = config
-        .map(crate::config::integration_options::public)
-        .map(Arc::new);
     let console = control::orders::routes(orders, db.orders())
         .merge(payment::wechat::routes(wechat, origin.into()))
         .merge(control::products::routes(

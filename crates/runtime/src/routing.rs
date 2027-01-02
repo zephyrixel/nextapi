@@ -48,27 +48,19 @@ impl ModelRoutes {
         }
     }
 
+    fn directory(&self) -> Option<providers::models::Directory<'_>> {
+        self.providers().map(providers::models::Directory::new)
+    }
+
     pub fn realtime_models(&self) -> Vec<(String, String)> {
-        let mut models = Vec::new();
-        if let Some(directory) = self.providers() {
-            for (name, client) in directory.iter() {
-                models.extend(
-                    client
-                        .models()
-                        .keys()
-                        .filter(|model| client.route(model, "realtime").is_some())
-                        .map(|model| (name.clone(), model.clone())),
-                );
-            }
-        }
-        models
+        self.directory()
+            .map(|directory| directory.realtime_models())
+            .unwrap_or_default()
     }
 
     pub fn has_provider(&self, name: &str) -> bool {
-        self.providers()
-            .and_then(|providers| providers.get(name))
-            .and_then(|provider| provider.upstream())
-            .is_some()
+        self.directory()
+            .is_some_and(|directory| directory.has_upstream(name))
     }
 
     pub fn supports_platform(&self, name: &str) -> bool {
@@ -77,15 +69,13 @@ impl ModelRoutes {
 
     pub(crate) fn supports_in(providers: Option<&Providers>, name: &str) -> bool {
         match providers {
-            Some(providers) => providers
-                .values()
-                .any(|client| client.upstream() == Some(name)),
+            Some(providers) => providers::models::Directory::new(providers).supports_platform(name),
             None => pool::resources::local_platform(name),
         }
     }
 
     fn model(&self, platform: &str, alias: &str) -> Option<&Model> {
-        providers::models::Directory::new(self.providers()?).model(platform, alias)
+        self.directory()?.model(platform, alias)
     }
 
     fn route(&self, group: i64, platform: &str, alias: &str, operation: &str) -> Option<Route<'_>> {
@@ -150,15 +140,11 @@ impl<'a> Route<'a> {
                 let Input::Conversation(input, format) = input else {
                     return Err(Error::Denied);
                 };
-                if !providers::simulated::SimulatedConnector::supports_history(
+                let limit = providers::simulated::SimulatedConnector::context_limit(
                     _platform, *format, input,
-                ) {
-                    return Err(Error::Denied);
-                }
-                Ok((
-                    Target::Fixture(*format),
-                    input.max_tokens.unwrap_or(30).max(30),
-                ))
+                )
+                .ok_or(Error::Denied)?;
+                Ok((Target::Fixture(*format), limit))
             }
         }
     }

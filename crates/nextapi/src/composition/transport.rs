@@ -1,4 +1,3 @@
-use crate::integrations::Integrations;
 use api::http::{boundary::Boundary, health::Readiness};
 use std::sync::Arc;
 use storage::{PgPools, RedisWaitRoom};
@@ -7,40 +6,26 @@ use tokio_util::sync::CancellationToken;
 pub(super) fn bind_boundary(
     db: &PgPools,
     waiting: Arc<RedisWaitRoom>,
-    integrations: Option<&Integrations>,
+    provider_policy: bool,
+    protocol: Option<api::http::boundary::ProtocolPolicy>,
+    trusted_proxy: Option<std::net::IpAddr>,
     origin: &str,
     shutdown: CancellationToken,
 ) -> (Boundary, Readiness) {
     let inflating = api::http::boundary::InflationLimit(Arc::new(tokio::sync::Semaphore::new(32)));
     let boundary = api::http::boundary::Boundary {
-        inflating: inflating.clone(),
-        provider_policy: integrations.is_some(),
-        protocol: integrations
-            .as_ref()
-            .and_then(|config| config.protocol.clone()),
-        trusted_proxy: integrations
-            .as_ref()
-            .and_then(|config| config.trusted_proxy),
+        inflating,
+        provider_policy,
+        protocol,
+        trusted_proxy,
         origin: origin.into(),
         shutdown: shutdown.clone(),
-        throttle: Arc::new({
-            let waiting = waiting.clone();
-            move |ip, category, limit| {
-                let waiting = waiting.clone();
-                Box::pin(async move {
-                    waiting
-                        .throttle(ip, category, limit)
-                        .await
-                        .map_err(Into::into)
-                })
-            }
-        }),
-        reject_identity: Arc::new({
-            let waiting = waiting.clone();
-            move |ip| {
-                let waiting = waiting.clone();
-                Box::pin(async move { waiting.reject_identity(ip).await.map_err(Into::into) })
-            }
+        throttle: api::http::bind(
+            waiting.clone(),
+            |waiting, (ip, category, limit)| async move { waiting.throttle(ip, category, limit).await },
+        ),
+        reject_identity: api::http::bind(waiting.clone(), |waiting, ip| async move {
+            waiting.reject_identity(ip).await
         }),
     };
     let readiness = api::http::health::Readiness::new(shutdown.clone(), {

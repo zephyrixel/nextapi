@@ -5,7 +5,7 @@ use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 pub(crate) const OVERHEAD: usize = 28;
 
 #[derive(Debug, Clone, Copy)]
-pub enum Error {
+pub(crate) enum Error {
     Invalid,
     Unavailable,
 }
@@ -19,15 +19,15 @@ impl Sealer {
         )))
     }
 
-    pub fn seal_artifact(&self, id: i64, data: Vec<u8>) -> Result<Vec<u8>, Error> {
+    pub(crate) fn seal_artifact(&self, id: i64, data: Vec<u8>) -> Result<Vec<u8>, Error> {
         self.seal(format!("media/{id}").as_bytes(), data)
     }
 
-    pub fn open_artifact<'a>(&self, id: i64, data: &'a mut [u8]) -> Result<&'a [u8], Error> {
+    pub(crate) fn open_artifact<'a>(&self, id: i64, data: &'a mut [u8]) -> Result<&'a [u8], Error> {
         self.open(format!("media/{id}").as_bytes(), data)
     }
 
-    pub fn seal(&self, context: &[u8], mut data: Vec<u8>) -> Result<Vec<u8>, Error> {
+    pub(crate) fn seal(&self, context: &[u8], mut data: Vec<u8>) -> Result<Vec<u8>, Error> {
         let nonce = OsRng.r#gen::<[u8; 12]>();
         self.0
             .seal_in_place_append_tag(
@@ -39,7 +39,7 @@ impl Sealer {
         data.extend_from_slice(&nonce);
         Ok(data)
     }
-    pub fn open<'a>(&self, context: &[u8], data: &'a mut [u8]) -> Result<&'a [u8], Error> {
+    pub(crate) fn open<'a>(&self, context: &[u8], data: &'a mut [u8]) -> Result<&'a [u8], Error> {
         let (body, nonce) = data.split_at_mut(data.len().checked_sub(12).ok_or(Error::Invalid)?);
         let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| Error::Invalid)?;
         self.0

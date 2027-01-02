@@ -79,11 +79,11 @@ Redis 必需，负责登录及公共接口短时防滥用、跨副本等待登�
 | outbound | 无 | 共享 HTTP 直连和 DNS 地址约束，不持有业务凭据 |
 | providers | core-types、inference、wire、outbound | 模型适配器维护平台目录及推理协议，负责授权刷新、代理和探测，不自行换号或计费 |
 | payments | core-types、commerce、outbound | 渠道适配器实现 `PaymentRail`，负责下单、验签、查单和退款的渠道交互。返回核实的渠道事实，不决定订单状态或发放权益 |
-| application | access、core-types、pool、commerce、ledger、gateway | 成员批改、外部注册资格、通知对象与投递策略、共享写入材料和操作失败语义 |
-| api | access、application、commerce、core-types、gateway、inference、ledger、pool、wire | 路由、HTTP 与 MCP 协议、会话边界、DTO、OpenAPI、静态文件和流式响应 |
+| application | access、core-types、pool、commerce、ledger、gateway | 跨领域用例、必要业务端口、共享写入与安装契约。组合成员变更、注册、通知与报表规则。仅用纯库，版本契约使用 semver |
+| api | access、application、commerce、core-types、gateway、inference、ledger、pool、wire | CLI、路由、HTTP 与 MCP 协议、会话边界、DTO、OpenAPI、静态文件和流式响应。负责命令输入输出与契约导出 |
 | storage | core-types、access、ledger、pool、commerce、gateway、application | `pg`、`redis`、`objects`、`migration`。实现各消费方定义的存储端口与只读投影。接收 gateway 持久化摘要，不保存推理报文或依赖编解码 |
-| runtime | access、application、commerce、core-types、gateway、inference、ledger、outbound、payments、pool、providers、storage、wire | 凭据、外部授权、推理尝试、检测、退款、邮件投递和维护执行。邮件投递、站点验证与受控代理共用出站策略 |
-| nextapi | core-types、inference、wire、access、ledger、pool、commerce、gateway、providers、payments、storage、outbound、api、application、runtime | 唯一二进制。配置、组合根、启动 Axum 服务器、受控初始化、运维、CLI、后台任务启动和关停。只装配已绑定的路由组 |
+| runtime | access、application、commerce、core-types、gateway、inference、ledger、outbound、payments、pool、providers、storage、wire | 执行身份交互、推理、媒体、探测、收款退款、邮件、维护与候选程序预检。按操作持有客户端和存储句柄，执行领域决定并收尾 |
+| nextapi | core-types、inference、wire、access、ledger、pool、commerce、gateway、providers、payments、storage、outbound、api、application、runtime | 唯一二进制。读取部署输入，装配连接、客户端、预算、操作、路由组和驱动，管理进程模式、监督和排空 |
 
 ~~~rust
 // 仅列决定切换和计费的判别值。业务字段见第 3 节。

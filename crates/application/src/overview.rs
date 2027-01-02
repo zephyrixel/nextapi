@@ -17,16 +17,16 @@ impl UsageScope {
     }
 }
 
-pub struct Workspace<M, Q, U> {
-    pub groups: M,
-    pub platform_quotas: Q,
-    pub usage: U,
+pub struct Workspace {
+    pub groups: Vec<Member>,
+    pub platform_quotas: Vec<serde_json::Value>,
+    pub usage: Vec<UsageBucket>,
 }
 
-pub struct Operations<U, A, C> {
-    pub usage: U,
-    pub accounts: A,
-    pub cashflow: C,
+pub struct Operations {
+    pub usage: Vec<UsageBucket>,
+    pub accounts: Vec<ProviderActivity>,
+    pub cashflow: Vec<PaymentTotals>,
 }
 
 pub struct UsageBucket {
@@ -81,21 +81,18 @@ pub struct UserSummary {
     pub rpm: i32,
 }
 
-pub type WorkspaceReport = Workspace<Vec<Member>, Vec<serde_json::Value>, Vec<UsageBucket>>;
-pub type OperationsReport = Operations<Vec<UsageBucket>, Vec<ProviderActivity>, Vec<PaymentTotals>>;
-
 /// Read models shared by console and delegated clients.
 pub trait Reports: Clone + Send + Sync + 'static {
     fn workspace(
         &self,
         user: UserId,
         at: chrono::DateTime<chrono::Utc>,
-    ) -> impl Future<Output = Result<WorkspaceReport, Failure>> + Send;
+    ) -> impl Future<Output = Result<Workspace, Failure>> + Send;
 
     fn operations(
         &self,
         at: chrono::DateTime<chrono::Utc>,
-    ) -> impl Future<Output = Result<OperationsReport, Failure>> + Send;
+    ) -> impl Future<Output = Result<Operations, Failure>> + Send;
 
     fn users(
         &self,

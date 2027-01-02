@@ -181,9 +181,13 @@ async fn serve(
         match message {
             Message::Ping(_) | Message::Pong(_) => continue,
             Message::Text(text) => {
-                if let Err(error) =
-                    exchange(&mut socket, &mut mode, &operations, &material, &text).await
-                {
+                // Dropping the receiver stops delivery, never the driver's settlement.
+                let result = tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => continue,
+                    result = exchange(&mut socket, &mut mode, &operations, &material, &text) => result,
+                };
+                if let Err(error) = result {
                     send(
                         &mut socket,
                         json!({"type":"error","error":{"code":error}}).to_string(),

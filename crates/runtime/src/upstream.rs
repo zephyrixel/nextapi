@@ -3,15 +3,7 @@ use providers::{
     adaptation::Clients,
     oauth::{self, Provider},
 };
-use serde::Deserialize;
 use std::{collections::BTreeMap, sync::Arc};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Bridge {
-    pub transport: String,
-    pub percent: u8,
-}
 
 pub struct Proxy {
     profiles: Clients,
@@ -60,7 +52,7 @@ impl Connections {
             })
     }
 
-    pub async fn routed(
+    pub(crate) async fn routed(
         &self,
         routes: &storage::ProxyRoutes,
         provider: &Provider,

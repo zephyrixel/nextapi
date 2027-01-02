@@ -45,6 +45,50 @@ pub fn groups<'a>(
     Some(groups)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bridge {
+    transport: String,
+    percent: u8,
+}
+
+impl Bridge {
+    /// The cohort follows the physical authorization owner, including for shadows.
+    pub fn select(
+        &self,
+        explicit: Option<&str>,
+        platform: Option<&str>,
+        direct: bool,
+        owner: i64,
+    ) -> Option<&str> {
+        (explicit.is_none()
+            && platform == Some("openai")
+            && !direct
+            && owner.rem_euclid(100) < i64::from(self.percent))
+        .then_some(&self.transport)
+    }
+}
+
+pub fn validate<'a>(
+    transports: impl Iterator<Item = (&'a str, &'a Transport)>,
+    bridge: Option<&Bridge>,
+) -> Result<(), &'static str> {
+    let directory: BTreeMap<_, _> = transports.collect();
+    if bridge.is_some_and(|b| b.percent > 100 || !directory.contains_key(b.transport.as_str())) {
+        return Err("invalid OpenAI bridge");
+    }
+    for (&name, policy) in &directory {
+        if !valid_transport(name) || policy.groups.is_empty() {
+            return Err("invalid proxy");
+        }
+        groups(name, policy.fallback.as_deref(), |key| {
+            directory.get(key).map(|entry| entry.groups.as_slice())
+        })
+        .ok_or("invalid proxy fallback")?;
+    }
+    Ok(())
+}
+
 pub struct Quality {
     pub name: String,
     pub samples: i64,

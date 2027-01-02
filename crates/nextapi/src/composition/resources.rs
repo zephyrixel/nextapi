@@ -9,7 +9,6 @@ use runtime::{
         monitor::{Monitor, ProxyPolicy, Scheduling},
         transfer::{self, Imports},
     },
-    identity::factors::Verification,
     routing::Discovery,
 };
 use std::sync::Arc;
@@ -19,7 +18,7 @@ pub(super) fn bind_resources(
     db: &PgPools,
     checks: Checks,
     authorization: checks::Authorization,
-    verification: Verification,
+    verification: api::http::session::Sensitive,
     discovery: Discovery,
     waiting: Arc<RedisWaitRoom>,
 ) -> Router {

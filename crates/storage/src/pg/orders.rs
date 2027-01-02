@@ -47,7 +47,7 @@ impl PgOrders {
     pub async fn place(
         &self,
         write: application::write::WriteMeta,
-        place: Place<'_>,
+        place: &Place,
         offers: Offers,
     ) -> Result<Placed> {
         let cmd = Command::new(
@@ -71,13 +71,13 @@ impl PgOrders {
         .ok_or(Error::Denied)?;
         let instance: i64 =
             sqlx::query_scalar("SELECT id FROM simulated_instances WHERE method=$1 FOR UPDATE")
-                .bind(place.method)
+                .bind(&place.method)
                 .fetch_optional(&mut *w.tx)
                 .await?
                 .ok_or(Error::Invalid)?;
         let selected = match offers {
             Offers::Published(options) => {
-                Some(select_quote(&mut w.tx, &place, instance, options).await?)
+                Some(select_quote(&mut w.tx, place, instance, options).await?)
             }
             Offers::Simulated if place.accepts(top_up::PRODUCT, "1") => None,
             Offers::Simulated => return Err(Error::Denied),
@@ -93,7 +93,7 @@ impl PgOrders {
         .bind(w.id)
         .bind(w.command.actor)
         .bind(instance)
-        .bind(place.product_id)
+        .bind(&place.product_id)
         .bind(credit)
         .bind(minutes)
         .fetch_one(&mut *w.tx)
@@ -159,14 +159,14 @@ impl OrderWriter for PgOrders {
 
 async fn select_quote(
     tx: &mut Tx<'_>,
-    place: &Place<'_>,
+    place: &Place,
     instance: i64,
     options: Vec<(Quote, Option<i64>)>,
 ) -> Result<(usize, Quote)> {
     let publication =
         sqlx::query("SELECT * FROM product_publications WHERE method=$1 AND product=$2")
-            .bind(place.method)
-            .bind(place.product_id)
+            .bind(&place.method)
+            .bind(&place.product_id)
             .try_map(payments::publication)
             .fetch_optional(&mut **tx)
             .await?;

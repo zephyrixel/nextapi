@@ -7,7 +7,6 @@ publish.workspace = true
 [dependencies]
 aliyun-captcha-rust-sdk = { version = "0.1", default-features = false, features = ["rustls-tls"] }
 tencent-cloud-common = "0.2"
-semver = { version = "1", features = ["serde"] }
 access.workspace = true
 application.workspace = true
 argon2.workspace = true

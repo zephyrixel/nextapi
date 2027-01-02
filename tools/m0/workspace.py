@@ -27,8 +27,13 @@ def check(members):
             target = dep["name"]
             if name in {"nextapi", "storage"} and target == "utoipa":
                 raise ValueError(f"{name}: OpenAPI belongs in api")
+            if name == "nextapi" and dep["kind"] != "dev" and target in {"sqlx", "redis", "reqwest"}:
+                raise ValueError(f"{name}: bind an adapter instead of {target}")
             if target in members:
                 graph[name].add(target)
+            elif name == "application" and target == "semver":
+                # Release metadata uses SemVer ordering, with no process or filesystem access.
+                continue
             elif name == "access" and target == "ipnet":
                 # Pure address parsing for API key restrictions. No network I/O.
                 continue
@@ -36,7 +41,8 @@ def check(members):
                 raise ValueError(f"{name}: external {target} needs domain review")
     for start, blocked in [("providers", {"commerce", "ledger", "payments"}),
                            ("payments", {"inference", "wire", "providers", "pool", "gateway"}),
-                           ("api", {"storage", "providers", "payments", "outbound", "runtime", "nextapi"})]:
+                           ("api", {"storage", "providers", "payments", "outbound", "runtime", "nextapi"}),
+                           ("runtime", {"api", "nextapi"})]:
         if start not in graph:
             continue
         seen = set()
@@ -61,9 +67,10 @@ def check_sources():
     # Composition may merge already bound routers and start the server.
     forbidden = {
         "nextapi": r"\baxum\s*::\s*(?!(?:serve|Router)\b)|\butoipa\b|\bOpenApi\b"
-                   r"|\.\s*(?:route|route_service|nest|nest_service|fallback|route_layer)\s*\(",
+                   r"|\.\s*(?:route|route_service|nest|nest_service|fallback|route_layer)\s*\("
+                   r"|\benv::args(?:_os)?\s*\(|\b(?:stdin|stdout)\s*\(|\bprintln!",
         "storage": r"\b(?:utoipa|ToSchema)\b",
-        "runtime": r"\bstorage\s*::\s*(?:\{[^;]*?\b)?pg\b",
+        "runtime": r"\bstorage\s*::\s*(?:\{[^;]*?\b)?pg\b|\b(?:PgPools|DriverConfig|Integrations)\b",
     }
     for name, pattern in forbidden.items():
         for path in (ROOT / "crates" / name / "src").rglob("*.rs"):
@@ -85,10 +92,15 @@ if __name__ == "__main__":
     packages = {p["name"]: p["dependencies"] for p in data["packages"] if p["id"] in data["workspace_members"]}
     graph = check(packages)
     check_sources()
-    for src, dest, kind in [("providers", "payments", "dev"), ("payments", "wire", "build"),
-                            ("inference", "reqwest", None), ("gateway", "nextapi", None),
-                            ("wire", "sqlx", "dev"), ("pool", "ledger", "build"),
-                            ("storage", "utoipa", None), ("nextapi", "utoipa", None)]:
+    prohibited = [
+        ("providers", "payments", "dev"), ("payments", "wire", "build"),
+        ("inference", "reqwest", None), ("gateway", "nextapi", None),
+        ("wire", "sqlx", "dev"), ("pool", "ledger", "build"),
+        ("storage", "utoipa", None), ("nextapi", "utoipa", None),
+        ("nextapi", "sqlx", None), ("api", "runtime", "dev"),
+        ("runtime", "api", "build"),
+    ]
+    for src, dest, kind in prohibited:
         bad = dict(packages)
         bad[src] = [*bad[src], {"name": dest, "kind": kind, "optional": True, "rename": "alias"}]
         try:
@@ -96,4 +108,4 @@ if __name__ == "__main__":
         except ValueError:
             continue
         raise AssertionError((src, dest, kind))
-    print(f"{len(graph)} crates · {sum(map(len, graph.values()))} direct edges · 8 prohibited samples rejected")
+    print(f"{len(graph)} crates · {sum(map(len, graph.values()))} direct edges · {len(prohibited)} prohibited samples rejected")

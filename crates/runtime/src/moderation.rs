@@ -8,13 +8,11 @@ pub struct Settings {
     pub sealing: Arc<Sealer>,
 }
 
-pub type Configured = Option<Arc<Settings>>;
-
 #[derive(Clone)]
 pub struct Detectors {
-    pub integrations: Configured,
-    pub moderation_store: storage::PgModeration,
-    pub moderation: Arc<Semaphore>,
+    settings: Option<Arc<Settings>>,
+    moderation_store: storage::PgModeration,
+    moderation: Arc<Semaphore>,
 }
 
 #[derive(Clone)]
@@ -45,9 +43,8 @@ fn detection(error: DetectionError) -> Error {
         DetectionError::Upstream => Error::Upstream,
     }
 }
-fn detector<'a>(integrations: &'a Configured, name: &str) -> Result<&'a Detector> {
-    integrations
-        .as_ref()
+fn detector<'a>(settings: Option<&'a Settings>, name: &str) -> Result<&'a Detector> {
+    settings
         .and_then(|c| c.detectors.get(name))
         .ok_or(Error::Denied)
 }
@@ -55,15 +52,14 @@ fn word_context(group: i64) -> String {
     format!("moderation/{group}")
 }
 fn words(
-    integrations: &Configured,
+    settings: Option<&Settings>,
     group: i64,
     bytes: &mut Option<Vec<u8>>,
 ) -> Result<Vec<String>> {
     let Some(bytes) = bytes else {
         return Ok(vec![]);
     };
-    let plain = integrations
-        .as_ref()
+    let plain = settings
         .ok_or(Error::Unavailable)?
         .sealing
         .open(word_context(group).as_bytes(), bytes)
@@ -91,10 +87,11 @@ impl Scan {
 }
 
 pub(crate) async fn provider_refusal(
-    moderation_store: &storage::PgModeration,
+    detectors: &Detectors,
     i: &Invocation,
     session: Option<&[u8]>,
 ) -> Result<()> {
+    let moderation_store = &detectors.moderation_store;
     if let Some(g) = moderation_store
         .guard(i.group.get(), i.user.get(), session)
         .await?
@@ -156,11 +153,11 @@ pub(crate) async fn inspect(
     };
     let (text, image) = material.extract(guard.config.recent_turns as usize);
     let words = words(
-        &inspection.detectors.integrations,
+        inspection.detectors.settings.as_deref(),
         i.group.get(),
         &mut guard.sealed,
     )?;
-    let integrations = inspection.detectors.integrations.clone();
+    let settings = inspection.detectors.settings.clone();
     let store = inspection.detectors.moderation_store.clone();
     let task = async move {
         let _permit = permit;
@@ -172,7 +169,7 @@ pub(crate) async fn inspect(
             words: &words,
         };
 
-        let config = &integrations;
+        let config = settings.as_deref();
         let assessment = policy
             .inspect(input, detector_name.is_some(), |sample| async move {
                 let target = detector(config, detector_name.ok_or(Unavailable::Unsupported)?)
@@ -215,8 +212,14 @@ impl Scan {
     }
 }
 
-pub fn queue() -> Arc<Semaphore> {
-    Arc::new(Semaphore::new(16))
+impl Detectors {
+    pub fn new(settings: Option<Arc<Settings>>, moderation_store: storage::PgModeration) -> Self {
+        Self {
+            settings,
+            moderation_store,
+            moderation: Arc::new(Semaphore::new(16)),
+        }
+    }
 }
 pub(crate) enum Material<'a> {
     Prompt(&'a wire::native::Input),
@@ -246,7 +249,7 @@ impl application::moderation::Inspection for Detectors {
             .map_err(Error::from)?
             .map(|guard| (guard.revision, guard.config));
         let scanners = self
-            .integrations
+            .settings
             .iter()
             .flat_map(|config| config.detectors.iter())
             .map(|(name, detector)| application::moderation::Scanner {
@@ -269,7 +272,7 @@ impl application::moderation::Inspection for Detectors {
             .guard(group, actor, None)
             .await?
             .ok_or(Error::Missing)?;
-        let list = words(&self.integrations, group, &mut g.sealed)?;
+        let list = words(self.settings.as_deref(), group, &mut g.sealed)?;
         Ok(gateway::moderation::matches(sample, &list).collect())
     }
 }
@@ -284,7 +287,7 @@ impl application::moderation::Detector for DetectorProbe {
             .moderation
             .try_acquire()
             .map_err(|_| Error::Capacity)?;
-        let target = detector(&self.detectors.integrations, name)?;
+        let target = detector(self.detectors.settings.as_deref(), name)?;
         let result = target
             .detect(model, "Service availability check", None)
             .await;
@@ -318,7 +321,7 @@ impl application::moderation::Detector for DetectorProbe {
             .await?;
         let before = if remove.is_some() {
             words(
-                &self.detectors.integrations,
+                self.detectors.settings.as_deref(),
                 group,
                 &mut current.as_mut().ok_or(Error::Missing)?.sealed,
             )?
@@ -333,7 +336,9 @@ impl application::moderation::Detector for DetectorProbe {
         )?;
         let target = p.probe_target()?;
         let images = target
-            .map(|(name, _)| detector(&self.detectors.integrations, name).map(Detector::images))
+            .map(|(name, _)| {
+                detector(self.detectors.settings.as_deref(), name).map(Detector::images)
+            })
             .transpose()?;
         p.validate_detector(images)?;
         if let Some((name, model)) = target {
@@ -346,7 +351,7 @@ impl application::moderation::Detector for DetectorProbe {
                 let plain = serde_json::to_vec(&list).map_err(|_| Error::Invalid)?;
                 Some(
                     self.detectors
-                        .integrations
+                        .settings
                         .as_ref()
                         .ok_or(Error::Unavailable)?
                         .sealing

@@ -1,4 +1,7 @@
-use futures_util::{StreamExt, future::BoxFuture};
+use futures_util::{
+    FutureExt, StreamExt,
+    future::{BoxFuture, Shared},
+};
 use pool::{WaitError, WaitPlan, WaitRoom, Wake};
 use redis::{AsyncCommands, Script, aio::MultiplexedConnection};
 use std::{collections::HashMap, sync::Arc};
@@ -11,7 +14,8 @@ type Subscribers = Arc<Mutex<HashMap<i64, Arc<Notify>>>>;
 pub struct RedisWaitRoom {
     connection: MultiplexedConnection,
     subscribers: Subscribers,
-    reader: tokio::task::JoinHandle<()>,
+    reader: Shared<BoxFuture<'static, ()>>,
+    subscription: tokio::task::AbortHandle,
 }
 
 pub struct Ticket {
@@ -64,12 +68,18 @@ impl RedisWaitRoom {
         Ok(Self {
             connection,
             subscribers,
-            reader,
+            subscription: reader.abort_handle(),
+            reader: reader.map(drop).boxed().shared(),
         })
     }
 
+    /// The subscription cannot terminate normally while the deployment is live.
+    pub async fn disconnected(&self) {
+        self.reader.clone().await;
+    }
+
     pub async fn ping(&self) -> Result<(), Error> {
-        if self.reader.is_finished() {
+        if self.subscription.is_finished() {
             return Err(Error::Unavailable);
         }
         self.connection
@@ -163,7 +173,7 @@ impl WaitRoom for RedisWaitRoom {
     type Ticket = Ticket;
 
     async fn join(&self, plan: WaitPlan) -> Result<Self::Ticket, WaitError> {
-        if self.reader.is_finished() {
+        if self.subscription.is_finished() {
             return Err(WaitError::Unavailable);
         }
         let ttl = plan
@@ -199,7 +209,7 @@ impl WaitRoom for RedisWaitRoom {
         ticket: &mut Ticket,
         until: std::time::Instant,
     ) -> Result<Wake, WaitError> {
-        if self.reader.is_finished() {
+        if self.subscription.is_finished() {
             return Err(WaitError::Unavailable);
         }
         tokio::select! {
@@ -218,7 +228,7 @@ impl WaitRoom for RedisWaitRoom {
 
 impl Drop for RedisWaitRoom {
     fn drop(&mut self) {
-        self.reader.abort()
+        self.subscription.abort()
     }
 }
 

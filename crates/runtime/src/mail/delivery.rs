@@ -31,13 +31,26 @@ pub(super) fn envelope(
 }
 
 impl Transactional {
-    pub fn new(client: reqwest::Client, endpoint: String, api_key: String, sender: String) -> Self {
-        Self {
+    pub fn new(
+        client: reqwest::Client,
+        endpoint: String,
+        api_key: String,
+        sender: String,
+        local: bool,
+    ) -> Result<Self, &'static str> {
+        if outbound::endpoint(&endpoint, local).is_none_or(|u| u.query().is_some())
+            || sender.trim().is_empty()
+            || sender.chars().any(char::is_control)
+            || api_key.trim().is_empty()
+        {
+            return Err("invalid mail configuration");
+        }
+        Ok(Self {
             client,
             endpoint,
             api_key,
             sender,
-        }
+        })
     }
 
     /// Enqueueing needs the sender identity, never the HTTP client.

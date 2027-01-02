@@ -287,7 +287,7 @@ impl Call {
         let limit = self
             .relay
             .deployment
-            .integrations()
+            .credentials()
             .map(|_| self.plan.bound());
         relay::forward(&mut stream, bound, limit).await
     }

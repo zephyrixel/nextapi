@@ -1,12 +1,10 @@
 use super::sessions::login_response;
+use crate::http::session::Sensitive;
 use crate::http::{
     error::Error,
     session::{User, authenticator_code, digest, session_digest},
 };
-use application::{
-    factors::Sensitive,
-    passkeys::{Flow, Passkeys, device_name},
-};
+use application::passkeys::{Flow, Passkeys, device_name};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -19,18 +17,17 @@ use serde_json::{Value, json};
 
 type Result<T> = std::result::Result<T, Error>;
 
-pub fn routes<P, V>(passkeys: P, origin: String, verify: V) -> Router
+pub fn routes<P>(passkeys: P, origin: String, verify: Sensitive) -> Router
 where
     P: Passkeys,
     P::Registration: DeserializeOwned,
     P::Assertion: DeserializeOwned,
-    V: Sensitive,
 {
     Router::new()
         .route("/me/passkeys", get(list::<P>).with_state(passkeys.clone()))
         .route(
             "/me/passkeys/register",
-            post(register::<P, V>).with_state((passkeys.clone(), verify.clone())),
+            post(register::<P>).with_state((passkeys.clone(), verify.clone())),
         )
         .route(
             "/me/passkeys/finish",
@@ -38,9 +35,9 @@ where
         )
         .route(
             "/me/passkeys/{id}",
-            put(rename::<P>).with_state(passkeys.clone()).merge(
-                axum::routing::delete(remove::<P, V>).with_state((passkeys.clone(), verify)),
-            ),
+            put(rename::<P>)
+                .with_state(passkeys.clone())
+                .merge(axum::routing::delete(remove::<P>).with_state((passkeys.clone(), verify))),
         )
         .route(
             "/passkeys/login",
@@ -73,18 +70,15 @@ async fn list<P: Passkeys>(
     ))
 }
 
-async fn register<P, V>(
-    State((passkeys, verify)): State<(P, V)>,
+async fn register<P>(
+    State((passkeys, verify)): State<(P, Sensitive)>,
     User(actor): User,
     headers: HeaderMap,
 ) -> Result<Json<Value>>
 where
     P: Passkeys,
-    V: Sensitive,
 {
-    verify
-        .sensitive(actor.id, authenticator_code(&headers))
-        .await?;
+    verify((actor.id, authenticator_code(&headers).map(str::to_owned))).await?;
     Ok(flow(
         passkeys.register(&actor, session_digest(&headers)?).await?,
     ))
@@ -167,19 +161,16 @@ async fn rename<P: Passkeys>(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn remove<P, V>(
-    State((passkeys, verify)): State<(P, V)>,
+async fn remove<P>(
+    State((passkeys, verify)): State<(P, Sensitive)>,
     User(actor): User,
     headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> Result<StatusCode>
 where
     P: Passkeys,
-    V: Sensitive,
 {
-    verify
-        .sensitive(actor.id, authenticator_code(&headers))
-        .await?;
+    verify((actor.id, authenticator_code(&headers).map(str::to_owned))).await?;
     passkeys.edit(actor.id, id, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }

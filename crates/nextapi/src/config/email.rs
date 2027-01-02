@@ -41,20 +41,13 @@ pub struct Configured {
 impl Input {
     pub fn load(self, local: bool) -> Result<Configured, &'static str> {
         let config = self;
-        if config
+        if !config
             .registration_terms
-            .as_ref()
-            .is_some_and(|text| text.trim().is_empty() || text.len() > 32768)
-            || (config.captcha.is_some() && (local || config.turnstile.is_some()))
-            || config.turnstile.as_ref().is_some_and(|t| !t.valid(local))
-            || outbound::endpoint(&config.endpoint, local).is_none_or(|u| u.query().is_some())
-            || config.sender.trim().is_empty()
-            || config.sender.chars().any(char::is_control)
-            || config.api_key.trim().is_empty()
+            .as_deref()
+            .is_none_or(application::site::valid_terms)
         {
             return Err("invalid mail configuration");
         }
-        use sha2::{Digest, Sha256};
         let policy = application::registration::email::Policy {
             domains: Domains {
                 allowed: config.allowed_domains,
@@ -67,7 +60,7 @@ impl Input {
             terms_revision: config
                 .registration_terms
                 .as_deref()
-                .map(|terms| hex::encode(Sha256::digest(terms))),
+                .map(super::publication::revision),
             default_group: config.default_group_id,
             confirm_login: config.confirm_login,
             requires_challenge: config.turnstile.is_some() || config.captcha.is_some(),
@@ -77,7 +70,8 @@ impl Input {
         }
         let client =
             outbound::client(Duration::from_secs(8)).map_err(|_| "mail client unavailable")?;
-        let challenge = challenge::Signup::new(client.clone(), config.turnstile, config.captcha)?;
+        let challenge =
+            challenge::Signup::new(client.clone(), config.turnstile, config.captcha, local)?;
         Ok(Configured {
             policy: Arc::new(policy),
             challenge: Arc::new(challenge),
@@ -88,7 +82,8 @@ impl Input {
                 config.endpoint,
                 config.api_key,
                 config.sender,
-            )),
+                local,
+            )?),
         })
     }
 }

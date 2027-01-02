@@ -1,4 +1,4 @@
-use application::write::Failure;
+use super::Operation;
 use axum::{
     body::{Body, HttpBody, to_bytes},
     extract::{ConnectInfo, Request, State},
@@ -8,10 +8,8 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    future::Future,
     io::Read,
     net::{IpAddr, SocketAddr},
-    pin::Pin,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -176,12 +174,25 @@ pub struct ProtocolPolicy {
     pub required: bool,
 }
 
+impl ProtocolPolicy {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.minimum.cmp_precedence(&self.recommended).is_gt()
+            || self.recommended.cmp_precedence(&self.maximum).is_gt()
+            || self.capabilities.iter().any(|v| {
+                !matches!(
+                    v.as_str(),
+                    "json" | "sse" | "ws" | "tools" | "history" | "images" | "embeddings"
+                )
+            })
+        {
+            return Err("invalid protocol policy");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct InflationLimit(pub Arc<Semaphore>);
-
-type Checked = Pin<Box<dyn Future<Output = Result<(), Failure>> + Send>>;
-pub type Throttle = Arc<dyn Fn(IpAddr, &'static str, i64) -> Checked + Send + Sync>;
-pub type RejectIdentity = Arc<dyn Fn(IpAddr) -> Checked + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Boundary {
@@ -191,8 +202,8 @@ pub struct Boundary {
     pub trusted_proxy: Option<IpAddr>,
     pub origin: String,
     pub shutdown: CancellationToken,
-    pub throttle: Throttle,
-    pub reject_identity: RejectIdentity,
+    pub throttle: Operation<(IpAddr, &'static str, i64), ()>,
+    pub reject_identity: Operation<IpAddr, ()>,
 }
 
 fn inflate(bytes: &[u8]) -> Result<Body, StatusCode> {
@@ -363,7 +374,7 @@ pub async fn enforce(
         return Ok(next.run(request).await);
     };
     let ip = source(peer.ip().to_canonical(), boundary.trusted_proxy, headers)?;
-    (boundary.throttle)(ip, category, limit).await?;
+    (boundary.throttle)((ip, category, limit)).await?;
     request.extensions_mut().insert(ip);
     if let Some(intent) = intent {
         request.extensions_mut().insert(intent);

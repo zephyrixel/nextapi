@@ -14,6 +14,7 @@ pub struct Checkout {
     pub payments: PgPayments,
     pub identity: PgIdentity,
     pub channel: Option<Channel>,
+    pub tasks: tokio_util::task::TaskTracker,
 }
 
 impl application::checkout::BrowserCheckout for Checkout {
@@ -52,15 +53,20 @@ impl application::checkout::BrowserCheckout for Checkout {
         let actor = self.identity.load(&session).await?;
         self.orders.order(actor.id, id).await?;
         if let Some(code) = callback.code {
-            let (rail, sealing) = self.original(id).await?;
-            PlaceOrder::prepay(
-                &self.orders,
-                rail,
-                id.try_into().map_err(|_| Failure::Invalid)?,
-                &code,
-                &session,
-                |id, action| super::seal(sealing, id, action),
-            )
+            let checkout = self.clone();
+            crate::run_tracked(&self.tasks, async move {
+                let (rail, sealing) = checkout.original(id).await?;
+                PlaceOrder::prepay(
+                    &checkout.orders,
+                    rail,
+                    id.try_into().map_err(|_| Failure::Invalid)?,
+                    &code,
+                    &session,
+                    |id, action| super::seal(sealing, id, action),
+                )
+                .await?;
+                Ok(())
+            })
             .await?;
         }
         Ok(id)

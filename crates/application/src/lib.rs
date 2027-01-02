@@ -18,6 +18,7 @@ pub mod dispatch;
 pub mod factors;
 pub mod finance;
 pub mod image_stores;
+pub mod installation;
 pub mod keys;
 pub mod login;
 pub mod moderation;

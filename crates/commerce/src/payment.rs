@@ -52,7 +52,7 @@ pub struct PlaceOrder;
 impl PlaceOrder {
     pub async fn execute<S: OrderWriter, R: PaymentRail>(
         store: &S,
-        place: Place<'_>,
+        place: &Place,
         persist: impl AsyncFnOnce(Offers) -> Result<Placed, S::Error>,
         rails: Option<&[R]>,
         seal: impl FnOnce(OrderId, CheckoutAction) -> Option<Vec<u8>>,

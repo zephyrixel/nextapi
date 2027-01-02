@@ -4,7 +4,7 @@ pub mod tools;
 
 use access::{Actor, delegation::Binding};
 use application::{
-    mcp::{Access, Store},
+    mcp::{Access, Sessions},
     write::Failure,
 };
 use axum::{
@@ -25,19 +25,16 @@ type ToolResponse = Pin<Box<dyn Future<Output = Result<Value, Value>> + Send>>;
 pub type Dispatch =
     Arc<dyn Fn(Actor, Binding, tools::Operation, tools::Arguments) -> ToolResponse + Send + Sync>;
 
-type ThrottleResponse = Pin<Box<dyn Future<Output = Result<(), Failure>> + Send>>;
-pub type Throttle = Arc<dyn Fn(i64) -> ThrottleResponse + Send + Sync>;
-
 #[derive(Clone)]
 pub struct Connection<S> {
     pub mcp: S,
-    pub throttle: Throttle,
+    pub throttle: super::session::Throttle,
     pub origin: String,
     pub admin_only: bool,
     pub version: &'static str,
 }
 
-pub fn routes<S: Store>(
+pub fn routes<S: Sessions>(
     connection: Connection<S>,
     shutdown: CancellationToken,
     dispatch: Dispatch,
@@ -96,7 +93,7 @@ pub fn rpc_error(id: Value, code: i32, message: &str) -> Response {
     Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})).into_response()
 }
 
-async fn access<S: Store>(
+async fn access<S: Sessions>(
     connection: &Connection<S>,
     h: &HeaderMap,
 ) -> Result<(Access, Vec<u8>), Response> {
@@ -115,7 +112,7 @@ async fn access<S: Store>(
     if !access::site::visible(connection.admin_only, a.actor.admin) {
         return Err(Error::Forbidden.into_response());
     }
-    (connection.throttle)(a.actor.id)
+    (connection.throttle)(("mcp", a.actor.id, access::delegation::MCP_LIMIT))
         .await
         .map_err(|e| Error::from(e).into_response())?;
     Ok((a, hash))
@@ -133,7 +130,7 @@ fn session(h: &HeaderMap) -> Result<Vec<u8>> {
         header(h, "mcp-session-id")?.ok_or(Error::InvalidInput)?,
     ))
 }
-async fn stream<S: Store>(
+async fn stream<S: Sessions>(
     State((connection, shutdown)): State<(Connection<S>, tokio_util::sync::CancellationToken)>,
     h: HeaderMap,
 ) -> Result<Response, Response> {
@@ -167,7 +164,7 @@ async fn stream<S: Store>(
     );
     Ok(axum::response::Sse::new(events).into_response())
 }
-async fn close<S: Store>(
+async fn close<S: Sessions>(
     State(connection): State<Connection<S>>,
     h: HeaderMap,
 ) -> Result<StatusCode, Response> {
@@ -185,7 +182,7 @@ async fn close<S: Store>(
         .map_err(|e| Error::from(e).into_response())?;
     Ok(StatusCode::NO_CONTENT)
 }
-async fn message<S: Store>(
+async fn message<S: Sessions>(
     State((connection, dispatch_tools)): State<(Connection<S>, Dispatch)>,
     h: HeaderMap,
     Json(msg): Json<Message>,

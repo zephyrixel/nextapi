@@ -95,6 +95,7 @@ pub struct LiveMetrics {
     pub origin: Option<String>,
     pub budget: Arc<Semaphore>,
     pub shutdown: CancellationToken,
+    pub tasks: tokio_util::task::TaskTracker,
 }
 
 #[utoipa::path(get,path="/api/v2/admin/metrics",tag="metrics",operation_id="operatingMetrics",params(("group_id"=Option<String>,Query)),
@@ -160,12 +161,15 @@ pub async fn live<M: Reports>(
         .budget
         .try_acquire_owned()
         .map_err(|_| Error::Capacity)?;
+    let pending = live.tasks.token();
     Ok(ws.max_message_size(1024).on_upgrade(move |mut socket| async move {
+        let _pending = pending;
         let _permit = slot;
         let mut timer = tokio::time::interval(Duration::from_secs(2));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
+                biased;
                 _ = live.shutdown.cancelled() => break,
                 frame = socket.recv() => {
                     if !matches!(frame, Some(Ok(Message::Ping(_) | Message::Pong(_)))) {

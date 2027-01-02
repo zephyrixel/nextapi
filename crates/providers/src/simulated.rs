@@ -29,7 +29,12 @@ impl SimulatedConnector {
     }
 
     // Chat has no way to place text between or after parallel calls.
-    pub fn supports_history(platform: &str, format: Format, input: &Chat) -> bool {
+    pub fn context_limit(platform: &str, format: Format, input: &Chat) -> Option<u32> {
+        Self::supports_history(platform, format, input)
+            .then(|| input.max_tokens.unwrap_or(30).max(30))
+    }
+
+    fn supports_history(platform: &str, format: Format, input: &Chat) -> bool {
         if !matches!(platform, "compatible" | "simulated") {
             return false;
         }

@@ -55,6 +55,11 @@ pub fn endpoint(value: &str, local: bool) -> Option<Url> {
     validated_url(value, local, false)
 }
 
+/// Proxy clients accept a transport endpoint without an application path or query.
+pub fn proxy_endpoint(value: &str, local: bool) -> Option<Url> {
+    endpoint(value, local).filter(|url| url.path() == "/" && url.query().is_none())
+}
+
 /// The WebAuthn relying party may use localhost in a local browser. This host
 /// must never become a permitted network destination for the server.
 pub fn browser_url(value: &str, local: bool) -> Option<Url> {

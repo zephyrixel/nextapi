@@ -1,7 +1,7 @@
 use crate::sealing::Sealer;
 use access::Actor;
 use application::{
-    factors::{Authenticator, Factor, Sensitive},
+    factors::{Authenticator, Factor},
     write::Failure,
 };
 use std::sync::Arc;
@@ -43,18 +43,20 @@ impl Authenticator for Verification {
     }
 }
 
-impl Sensitive for Verification {
-    async fn sensitive(&self, user: i64, code: Option<&str>) -> Result<(), Failure> {
+impl Verification {
+    pub async fn sensitive(&self, user: i64, code: Option<&str>) -> Result<(), Failure> {
         if let Some(factor) = self.factors.factor(Some(user), None, false).await? {
             self.consume(factor, code.ok_or(Failure::Authentication)?, None, false)
                 .await?;
         }
         Ok(())
     }
-}
 
-impl Verification {
-    pub async fn verify(&self, key: Vec<u8>, code: &str) -> Result<(i64, i64, i64), Failure> {
+    pub(super) async fn verify(
+        &self,
+        key: Vec<u8>,
+        code: &str,
+    ) -> Result<(i64, i64, i64), Failure> {
         let factor = self
             .factors
             .factor(None, Some(&key), false)

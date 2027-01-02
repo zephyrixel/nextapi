@@ -197,7 +197,11 @@ impl Generate for MediaLaunch {
         meta: Result<WriteMeta, Error>,
         input: Read,
     ) -> Result<(String, Vec<u8>), Error> {
-        let slot = self.downloads.try_acquire().map_err(|_| Error::Capacity)?;
+        let slot = self
+            .downloads
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Capacity)?;
         let transport = self.outbound.transport.as_ref();
         let bytes = artifacts::staged(&self.media_jobs, transport, i, input.file).await?;
         let intent = begin(
@@ -214,20 +218,24 @@ impl Generate for MediaLaunch {
             },
         )
         .await?;
-        if let Some((job, c)) = intent.dispatch {
-            let sealing = &transport.ok_or(Error::Unavailable)?.sealing;
-            understand(
-                &self.media_jobs,
-                sealing,
-                &job,
-                c,
-                &input.prompt,
-                &bytes,
-                input.max_output_tokens,
-            )
+        if let Some(dispatch) = intent.dispatch {
+            crate::run_tracked(&self.tasks, async move {
+                let _slot = slot;
+                understand(
+                    &dispatch.jobs,
+                    &dispatch.sealing,
+                    &dispatch.job,
+                    dispatch.client,
+                    &input.prompt,
+                    &bytes,
+                    input.max_output_tokens,
+                )
+                .await
+            })
             .await?;
+        } else {
+            drop(slot);
         }
-        drop(slot);
         self.download(i, intent.id, "video_read").await
     }
 
@@ -240,8 +248,13 @@ impl Generate for MediaLaunch {
         wait: bool,
     ) -> Result<Generated, Error> {
         let grok = matches!(plan.operation, MediaOperation::GrokVideo);
-        let _slot = (!grok)
-            .then(|| self.downloads.try_acquire().map_err(|_| Error::Capacity))
+        let slot = (!grok)
+            .then(|| {
+                self.downloads
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| Error::Capacity)
+            })
             .transpose()?;
         let transport = self.outbound.transport.as_ref();
         let file = if let Some(id) = plan.file {
@@ -267,11 +280,24 @@ impl Generate for MediaLaunch {
         )
         .await?;
         let id = intent.id;
-        if let Some((job, c)) = intent.dispatch {
-            let sealing = &transport.ok_or(Error::Unavailable)?.sealing;
-            let input = video::encode(plan.input, &plan.prompt, plan.height, plan.duration, file);
-            submit(&self.media_jobs, sealing, &job, c, input).await?;
-        }
+        let _slot = if let Some(dispatch) = intent.dispatch {
+            crate::run_tracked(&self.tasks, async move {
+                let input =
+                    video::encode(plan.input, &plan.prompt, plan.height, plan.duration, file);
+                submit(
+                    &dispatch.jobs,
+                    &dispatch.sealing,
+                    &dispatch.job,
+                    dispatch.client,
+                    input,
+                )
+                .await?;
+                Ok(slot)
+            })
+            .await?
+        } else {
+            slot
+        };
         let deadline = Instant::now() + policy::SYNC_TIMEOUT;
         loop {
             let artifact = self.media_jobs.artifact(i, id, false).await?.status;
@@ -316,6 +342,7 @@ impl Generate for MediaLaunch {
             Some(&job.upstream),
         )
         .await?;
-        cancel(&self.media_jobs, &job, &c).await
+        let jobs = self.media_jobs.clone();
+        crate::run_tracked(&self.tasks, async move { cancel(&jobs, &job, &c).await }).await
     }
 }

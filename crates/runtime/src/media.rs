@@ -9,7 +9,7 @@ use providers::media::Client;
 use std::sync::Arc;
 use storage::{PgMediaJobs, ProxyRoutes};
 use tokio::time::{Duration, sleep, timeout};
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio_util::sync::CancellationToken;
 
 pub mod admission;
 pub mod artifacts;
@@ -29,15 +29,20 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub fn start(self, tasks: &TaskTracker) {
-        let runtime = Arc::new(self);
-        if providers::models::Directory::new(&runtime.config.oauth).has_images() {
-            for _ in 0..2 {
-                tasks.spawn(runtime.clone().run(Work::Image));
-            }
-            tasks.spawn(runtime.clone().run(Work::Batch));
+    pub fn workers(self) -> impl Iterator<Item = (&'static str, impl Future<Output = ()>)> {
+        let mut work = vec![Work::Video];
+        if providers::models::Directory::new(&self.config.oauth).has_images() {
+            work.extend([Work::Image, Work::Image, Work::Batch]);
         }
-        tasks.spawn(runtime.run(Work::Video));
+        let runtime = Arc::new(self);
+        work.into_iter().map(move |work| {
+            let name = match work {
+                Work::Image => "image producer",
+                Work::Batch => "image batch poller",
+                Work::Video => "video poller",
+            };
+            (name, runtime.clone().run(work))
+        })
     }
 
     async fn run(self: Arc<Self>, work: Work) {

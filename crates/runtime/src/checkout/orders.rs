@@ -16,19 +16,26 @@ pub struct Checkout {
     pub orders: PgOrders,
     pub payments: PgPayments,
     pub channel: Option<Channel>,
+    pub tasks: tokio_util::task::TaskTracker,
 }
 
 impl Orders for Checkout {
-    async fn place(&self, write: WriteMeta, place: Place<'_>) -> Result<PlacedOrder, Failure> {
-        let id = PlaceOrder::execute(
-            &self.orders,
-            place,
-            async |offers| self.orders.place(write, place, offers).await,
-            self.rails(),
-            |id, action| super::seal(&self.channel.as_ref()?.sealing, id, action),
-        )
+    async fn place(&self, write: WriteMeta, place: Place) -> Result<PlacedOrder, Failure> {
+        let owner = place.buyer;
+        let checkout = self.clone();
+        let id = crate::run_tracked(&self.tasks, async move {
+            let id = PlaceOrder::execute(
+                &checkout.orders,
+                &place,
+                async |offers| checkout.orders.place(write, &place, offers).await,
+                checkout.rails(),
+                |id, action| super::seal(&checkout.channel.as_ref()?.sealing, id, action),
+            )
+            .await?;
+            Ok(id)
+        })
         .await?;
-        let order = self.order(place.buyer.get(), id.get()).await?;
+        let order = self.order(owner.get(), id.get()).await?;
         Ok(order.placed(self.channel.is_some()))
     }
 

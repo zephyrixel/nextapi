@@ -144,10 +144,11 @@ async fn write(
         expires: datetime(&p.expires_at)?,
         revision: rev,
     };
+    let revision = publication.published_revision();
     let key = announcements.publish(cmd, target, publication).await?;
     Ok(Json(Reference {
         id: key.to_string(),
-        revision: rev.unwrap_or(0).saturating_add(1).to_string(),
+        revision: revision.to_string(),
     }))
 }
 

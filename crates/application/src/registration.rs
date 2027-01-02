@@ -183,6 +183,20 @@ impl ExternalLogin {
 }
 
 impl ExternalPolicy {
+    /// Hidden providers must not be advertised even when registration is disabled.
+    pub fn login_option(
+        &self,
+        direct: bool,
+        upstream: bool,
+        enabled: bool,
+        social: bool,
+    ) -> Option<bool> {
+        BrowserProvider::select(direct, upstream)
+            .ok()?
+            .visible(self.admin_only)
+            .then(|| provider_registration(enabled, social, self.email_registration_restricted))
+    }
+
     pub fn purpose(
         &self,
         purpose: Purpose,

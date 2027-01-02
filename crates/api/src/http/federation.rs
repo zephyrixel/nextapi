@@ -135,6 +135,14 @@ pub async fn start(
         .into_response())
 }
 
+pub fn callback_url(origin: &str, name: &str, alias: bool) -> String {
+    if alias {
+        format!("{origin}/api/v2/auth/callback/{name}")
+    } else {
+        format!("{origin}/api/v2/oauth/{name}/callback")
+    }
+}
+
 async fn callback(
     State((origin, finish)): State<(String, Finish)>,
     Path(name): Path<String>,

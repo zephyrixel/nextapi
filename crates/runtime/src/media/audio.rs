@@ -1,6 +1,6 @@
+use super::admission::Dispatch;
 use super::{Error, admission::MediaLaunch, artifacts, failure};
-use gateway::media::jobs::Job;
-use providers::media::{Client, audio};
+use providers::media::audio;
 
 pub(super) fn duration(data: &[u8]) -> Option<u32> {
     use gateway::meter::{self, CallOperation};
@@ -11,50 +11,50 @@ pub(super) fn duration(data: &[u8]) -> Option<u32> {
 }
 
 async fn synthesize(
-    launch: &MediaLaunch,
-    job: &Job,
-    client: &Client,
-    text: &str,
-    voice: &str,
-    language: Option<&str>,
-    units: u32,
+    dispatch: Dispatch,
+    speech: Speech,
+    voice: Option<voices::Voice>,
 ) -> Result<(), Error> {
-    let sealing = &launch
-        .outbound
-        .transport
+    let Dispatch {
+        job,
+        client,
+        jobs,
+        sealing,
+    } = dispatch;
+    let remote = voice
         .as_ref()
-        .ok_or(Error::Unavailable)?
-        .sealing;
-    let outcome = audio::speech(client, &job.upstream, text, voice, language)
-        .await
-        .map(|(mime, data)| artifacts::output(sealing, job.claim.call.get(), units, mime, data))
-        .map_err(failure);
-    artifacts::complete(&launch.media_jobs, job, outcome).await
+        .and_then(|v| v.remote_id.as_deref())
+        .unwrap_or(&speech.voice_id);
+    let outcome = audio::speech(
+        &client,
+        &job.upstream,
+        &speech.text,
+        remote,
+        speech.language.as_deref(),
+    )
+    .await
+    .map(|(mime, data)| artifacts::output(&sealing, job.claim.call.get(), speech.units, mime, data))
+    .map_err(failure);
+    artifacts::complete(&jobs, &job, outcome).await
 }
 
-async fn transcribe(
-    launch: &MediaLaunch,
-    job: &Job,
-    client: &Client,
-    audio: Vec<u8>,
-    milliseconds: u32,
-) -> Result<(), Error> {
+async fn transcribe(dispatch: Dispatch, audio: Vec<u8>, milliseconds: u32) -> Result<(), Error> {
     use gateway::media::Failure;
-    let sealing = &launch
-        .outbound
-        .transport
-        .as_ref()
-        .ok_or(Error::Unavailable)?
-        .sealing;
+    let Dispatch {
+        job,
+        client,
+        jobs,
+        sealing,
+    } = dispatch;
     let outcome = async {
-        let transcript = audio::transcribe(client, &job.upstream, audio)
+        let transcript = audio::transcribe(&client, &job.upstream, audio)
             .await
             .map_err(failure)?;
         let data =
             serde_json::to_vec(&serde_json::json!({"text":transcript,"duration_ms":milliseconds}))
                 .map_err(|_| Failure::Unknown)?;
         Ok(artifacts::output(
-            sealing,
+            &sealing,
             job.claim.call.get(),
             milliseconds,
             "application/json",
@@ -62,7 +62,7 @@ async fn transcribe(
         ))
     }
     .await;
-    artifacts::complete(&launch.media_jobs, job, outcome).await
+    artifacts::complete(&jobs, &job, outcome).await
 }
 
 use super::admission::{Request, begin};
@@ -103,21 +103,8 @@ impl application::audio::Audio for Audio {
             },
         )
         .await?;
-        if let Some((job, c)) = intent.dispatch {
-            let remote = voice
-                .as_ref()
-                .and_then(|v| v.remote_id.as_deref())
-                .unwrap_or(&speech.voice_id);
-            synthesize(
-                &self.launch,
-                &job,
-                &c,
-                &speech.text,
-                remote,
-                speech.language.as_deref(),
-                speech.units,
-            )
-            .await?;
+        if let Some(dispatch) = intent.dispatch {
+            crate::run_tracked(&self.launch.tasks, synthesize(dispatch, speech, voice)).await?;
         }
         self.launch.download(i, intent.id, "tts").await
     }
@@ -143,8 +130,8 @@ impl application::audio::Audio for Audio {
             },
         )
         .await?;
-        if let Some((job, c)) = intent.dispatch {
-            transcribe(&self.launch, &job, &c, bytes, ms).await?;
+        if let Some(dispatch) = intent.dispatch {
+            crate::run_tracked(&self.launch.tasks, transcribe(dispatch, bytes, ms)).await?;
         }
         Ok(intent.id)
     }

@@ -1,5 +1,6 @@
 use super::*;
 use application::notifications::reports::REVIEW;
+use application::write::Failure;
 use gateway::chat::Invocation;
 use gateway::moderation::{
     Configuration, Event, EventSelection, Guard, Mode, ModerationDecision, Policy, RecordedEvent,
@@ -208,7 +209,17 @@ impl PgModeration {
         tx.commit().await?;
         Ok(())
     }
-    pub async fn moderation_events(&self, q: EventSelection) -> Result<Vec<RecordedEvent>> {
+    pub async fn expire_moderation(&self) -> Result<()> {
+        sqlx::query("WITH old_blocks AS (DELETE FROM moderation_blocks WHERE until_at<=now()),
+           checks AS (DELETE FROM moderation_checks WHERE created_at<now()-interval '30 days')
+           DELETE FROM moderation_events WHERE id IN (SELECT id FROM moderation_events WHERE expires_at<=now() ORDER BY expires_at LIMIT 1000)")
+          .execute(&self.ordinary).await?;
+        Ok(())
+    }
+}
+
+impl application::moderation::Reviews for PgModeration {
+    async fn events(&self, q: EventSelection) -> std::result::Result<Vec<RecordedEvent>, Failure> {
         let before = q
             .before
             .map(|at| Time::from_timestamp_micros(at.as_micros()).ok_or(Error::Invalid))
@@ -220,9 +231,14 @@ impl PgModeration {
             AND (cardinality($5::bigint[])=0 OR id=ANY($5)) AND expires_at>now() ORDER BY e.id DESC LIMIT 100")
           .bind(q.group).bind(q.user).bind(q.outcome).bind(before).bind(q.ids)
             .try_map(read_event)
-            .fetch_all(&self.ordinary).await?)
+            .fetch_all(&self.ordinary).await.map_err(Error::from)?)
     }
-    pub async fn moderate_action(&self, write: AuthenticatedWrite, review: Review) -> Result<i64> {
+
+    async fn review(
+        &self,
+        write: AuthenticatedWrite,
+        review: Review,
+    ) -> std::result::Result<i64, Failure> {
         let cmd = Command::authenticated(write, command::MODERATION, None);
         let Review {
             group,
@@ -237,12 +253,13 @@ impl PgModeration {
             )
             .bind(w.command.actor)
             .fetch_optional(&mut *w.tx)
-            .await?
+            .await
+            .map_err(Error::from)?
             .ok_or(Error::Forbidden)?;
         }
         if w.fresh {
             sqlx::query("SELECT id FROM users WHERE id IN (SELECT user_id FROM moderation_events WHERE group_id=$1 AND id=ANY($2))
-               ORDER BY id FOR UPDATE").bind(group).bind(&events).execute(&mut *w.tx).await?;
+               ORDER BY id FOR UPDATE").bind(group).bind(&events).execute(&mut *w.tx).await.map_err(Error::from)?;
             let rows: Vec<(i64, i64, Option<Vec<u8>>)> = sqlx::query_as(
                 "SELECT id,user_id,session_hash FROM moderation_events
                WHERE group_id=$1 AND id=ANY($2) AND expires_at>now() ORDER BY id FOR UPDATE",
@@ -250,9 +267,10 @@ impl PgModeration {
             .bind(group)
             .bind(&events)
             .fetch_all(&mut *w.tx)
-            .await?;
+            .await
+            .map_err(Error::from)?;
             if rows.len() != events.len() || rows.is_empty() {
-                return Err(Error::Stale);
+                return Err(Failure::Stale);
             }
             match action {
                 ReviewAction::Purge => {
@@ -261,23 +279,25 @@ impl PgModeration {
                     )
                     .bind(&events)
                     .fetch_optional(&mut *w.tx)
-                    .await?
+                    .await
+                    .map_err(Error::from)?
                     .map_or(Ok(()), |_| Err(Error::Conflict))?;
                     sqlx::query("DELETE FROM moderation_events WHERE id=ANY($1)")
                         .bind(&events)
                         .execute(&mut *w.tx)
-                        .await?;
+                        .await
+                        .map_err(Error::from)?;
                 }
                 ReviewAction::Reverse | ReviewAction::Unblock | ReviewAction::Exempt(_) => {
                     for (event, user, session) in rows {
                         if let ReviewAction::Exempt(minutes) = action {
                             sqlx::query("INSERT INTO moderation_blocks VALUES($1,$2,$3,true,now()+make_interval(mins=>$4),$5)
                               ON CONFLICT(group_id,user_id,scope) DO UPDATE SET exempt=true,until_at=excluded.until_at,event_id=$5")
-                              .bind(group).bind(user).bind(session.ok_or(Error::Invalid)?).bind(minutes).bind(event).execute(&mut *w.tx).await?;
+                              .bind(group).bind(user).bind(session.ok_or(Error::Invalid)?).bind(minutes).bind(event).execute(&mut *w.tx).await.map_err(Error::from)?;
                         } else {
                             if action == ReviewAction::Reverse {
                                 sqlx::query("UPDATE moderation_events SET reversed_at=now() WHERE id=$1 AND outcome='blocked' AND reversed_at IS NULL RETURNING id")
-                                  .bind(event).fetch_optional(&mut *w.tx).await?.ok_or(Error::Conflict)?;
+                                  .bind(event).fetch_optional(&mut *w.tx).await.map_err(Error::from)?.ok_or(Error::Conflict)?;
                             }
                             sqlx::query("DELETE FROM moderation_blocks WHERE group_id=$1 AND user_id=$2 AND NOT exempt
                                AND ($3 OR event_id=$4 OR (octet_length(scope)=0 AND NOT EXISTS(
@@ -285,7 +305,7 @@ impl PgModeration {
                                  WHERE e.id=moderation_blocks.event_id AND p.strikes>0 AND p.strikes<=(
                                   SELECT count(DISTINCT call_id) FROM moderation_events WHERE group_id=$1 AND user_id=$2 AND outcome='blocked'
                                     AND reversed_at IS NULL AND created_at>now()-interval '24 hours' AND expires_at>now()))))")
-                             .bind(group).bind(user).bind(action==ReviewAction::Unblock).bind(event).execute(&mut *w.tx).await?;
+                             .bind(group).bind(user).bind(action==ReviewAction::Unblock).bind(event).execute(&mut *w.tx).await.map_err(Error::from)?;
                         }
                     }
                 }
@@ -297,32 +317,9 @@ impl PgModeration {
                 .bind(action.name())
                 .bind(&events)
                 .execute(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
         }
-        w.commit().await
-    }
-    pub async fn expire_moderation(&self) -> Result<()> {
-        sqlx::query("WITH old_blocks AS (DELETE FROM moderation_blocks WHERE until_at<=now()),
-           checks AS (DELETE FROM moderation_checks WHERE created_at<now()-interval '30 days')
-           DELETE FROM moderation_events WHERE id IN (SELECT id FROM moderation_events WHERE expires_at<=now() ORDER BY expires_at LIMIT 1000)")
-          .execute(&self.ordinary).await?;
-        Ok(())
-    }
-}
-
-impl application::moderation::Reviews for PgModeration {
-    async fn events(
-        &self,
-        filter: EventSelection,
-    ) -> std::result::Result<Vec<RecordedEvent>, application::write::Failure> {
-        Ok(self.moderation_events(filter).await?)
-    }
-
-    async fn review(
-        &self,
-        write: AuthenticatedWrite,
-        review: Review,
-    ) -> std::result::Result<i64, application::write::Failure> {
-        Ok(self.moderate_action(write, review).await?)
+        w.commit().await.map_err(Into::into)
     }
 }

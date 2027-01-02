@@ -158,10 +158,7 @@ async fn admit(
     let material = rand::random::<[u8; 32]>();
     assert!(
         installation
-            .initialize(
-                &[("owner".into(), hex::encode(rand::random::<[u8; 32]>()))],
-                &material
-            )
+            .initialize(&[("owner".into(), "synthetic-disabled".into())])
             .await?
     );
     seed(&db, funding, &material).await?;

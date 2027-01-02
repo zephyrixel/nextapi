@@ -9,7 +9,6 @@ use access::{
     session::{self, SessionRequest},
 };
 use application::{
-    factors::Sensitive,
     registration::{AccountSecurity, Binding},
     write::{AuthenticatedWrite, Failure},
 };

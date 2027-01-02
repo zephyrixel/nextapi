@@ -21,7 +21,7 @@ pub struct Turnstile {
 }
 
 impl Turnstile {
-    pub fn valid(&self, local: bool) -> bool {
+    fn valid(&self, local: bool) -> bool {
         !self.site_key.trim().is_empty()
             && !self.secret.trim().is_empty()
             && match self.verify_url.as_deref() {
@@ -31,7 +31,7 @@ impl Turnstile {
     }
 
     /// Siteverify consumes a token once. Accept the registration action for the site host.
-    pub async fn verify_signup(
+    async fn verify_signup(
         &self,
         client: &reqwest::Client,
         origin: &str,
@@ -104,7 +104,7 @@ impl From<ConfigRegion> for Region {
     }
 }
 
-pub enum Verifier {
+enum Verifier {
     Tencent {
         client: SdkClient,
         app_id: u64,
@@ -121,7 +121,7 @@ pub enum Verifier {
 const INVALID: &str = "invalid registration challenge";
 
 impl Cloud {
-    pub fn configure(self, http: &reqwest::Client) -> Result<Verifier, &'static str> {
+    fn configure(self, http: &reqwest::Client) -> Result<Verifier, &'static str> {
         match self {
             Self::Tencent {
                 app_id,
@@ -188,14 +188,14 @@ impl Cloud {
 }
 
 impl Verifier {
-    pub async fn verify_signup(&self, response: Option<&str>, ip: IpAddr) -> bool {
+    async fn verify_signup(&self, response: Option<&str>, ip: IpAddr) -> bool {
         let Some(proof) = response.filter(|s| !s.trim().is_empty() && s.len() <= 8192) else {
             return false;
         };
         self.verify(proof, ip).await
     }
 
-    pub fn widget(&self) -> ChallengeProvider {
+    fn widget(&self) -> ChallengeProvider {
         match self {
             Self::Tencent { app_id, .. } => ChallengeProvider::Tencent {
                 app_id: app_id.to_string(),
@@ -279,7 +279,13 @@ impl Signup {
         client: reqwest::Client,
         turnstile: Option<Turnstile>,
         captcha: Option<Cloud>,
+        local: bool,
     ) -> Result<Self, &'static str> {
+        if (captcha.is_some() && (local || turnstile.is_some()))
+            || turnstile.as_ref().is_some_and(|t| !t.valid(local))
+        {
+            return Err("invalid mail configuration");
+        }
         let captcha = captcha.map(|c| c.configure(&client)).transpose()?;
         Ok(Self {
             client,

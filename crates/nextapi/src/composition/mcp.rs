@@ -11,7 +11,8 @@ pub(super) fn bind_tools(
     origin: String,
     admin_only: bool,
     shutdown: CancellationToken,
-    model_routes: crate::routing::ModelRoutes,
+    model_routes: runtime::routing::ModelRoutes,
+    throttle: api::http::session::Throttle,
     waiting: Arc<RedisWaitRoom>,
 ) -> Router {
     use mcp::dispatch::{self, CatalogTools, CommerceTools, KeyTools, MemberTools, ReportsTools};
@@ -43,15 +44,7 @@ pub(super) fn bind_tools(
         origin: origin.clone(),
         admin_only,
         version: env!("CARGO_PKG_VERSION"),
-        throttle: Arc::new(move |user| {
-            let waiting = waiting.clone();
-            Box::pin(async move {
-                waiting
-                    .throttle_subject("mcp", user, access::delegation::MCP_LIMIT)
-                    .await
-                    .map_err(Into::into)
-            })
-        }),
+        throttle,
     };
     mcp::routes(connection, shutdown, dispatch).merge(mcp::oauth::public_routes(origin, db.mcp()))
 }

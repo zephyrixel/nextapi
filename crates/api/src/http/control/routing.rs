@@ -87,32 +87,34 @@ mod tests {
 
     #[tokio::test]
     async fn policy_put_shares_the_existing_path_and_protection() {
-        let session = Session::new(
-            |digest| async move {
-                let admin = digest == crate::http::session::digest("operator");
-                Ok(Actor {
-                    avatar: None,
-                    id: 8,
-                    name: String::new(),
-                    display_name: None,
-                    password_generation: 0,
-                    revision: 1,
-                    admin,
-                    scopes: vec![],
-                    batch_groups: vec![],
-                    review_groups: vec![],
-                    order_instances: vec![],
-                    reconciliation_owners: vec![],
-                    setting_sections: vec![],
-                    groups: vec![],
+        let session = Session {
+            load: Arc::new(|digest| {
+                Box::pin(async move {
+                    let admin = digest == crate::http::session::digest("operator");
+                    Ok(Actor {
+                        avatar: None,
+                        id: 8,
+                        name: String::new(),
+                        display_name: None,
+                        password_generation: 0,
+                        revision: 1,
+                        admin,
+                        scopes: vec![],
+                        batch_groups: vec![],
+                        review_groups: vec![],
+                        order_instances: vec![],
+                        reconciliation_owners: vec![],
+                        setting_sections: vec![],
+                        groups: vec![],
+                    })
                 })
-            },
-            |_, _, _| async { Ok(()) },
-            ConsolePolicy {
+            }),
+            throttle: Arc::new(|_| Box::pin(async { Ok(()) })),
+            policy: ConsolePolicy {
                 admin_only: false,
                 exempt_admin_control: false,
             },
-        );
+        };
         let writes = Arc::new(AtomicUsize::new(0));
         let count = writes.clone();
         let controls = routes(

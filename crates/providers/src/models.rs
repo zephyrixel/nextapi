@@ -12,7 +12,7 @@ impl<'a> Directory<'a> {
         Self(providers)
     }
 
-    pub fn unique_aliases(&self) -> bool {
+    pub(crate) fn unique_aliases(&self) -> bool {
         let mut aliases = BTreeSet::new();
         self.0.values().all(|provider| {
             provider
@@ -20,6 +20,29 @@ impl<'a> Directory<'a> {
                 .keys()
                 .all(|alias| aliases.insert((provider.upstream(), alias)))
         })
+    }
+
+    pub fn realtime_models(&self) -> Vec<(String, String)> {
+        self.0
+            .iter()
+            .flat_map(|(name, provider)| {
+                provider
+                    .models()
+                    .keys()
+                    .filter(|model| provider.route(model, "realtime").is_some())
+                    .map(|model| (name.clone(), model.clone()))
+            })
+            .collect()
+    }
+
+    pub fn has_upstream(&self, name: &str) -> bool {
+        self.0.get(name).and_then(Provider::upstream).is_some()
+    }
+
+    pub fn supports_platform(&self, name: &str) -> bool {
+        self.0
+            .values()
+            .any(|provider| provider.upstream() == Some(name))
     }
 
     fn matching(

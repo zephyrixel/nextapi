@@ -13,17 +13,27 @@ async fn assembled_router_preserves_methods_and_boundaries()
 -> Result<(), Box<dyn std::error::Error>> {
     let postgres = std::env::var("M0_PG_PORT")?;
     let redis = std::env::var("M0_REDIS_PORT")?;
-    let db = PgPools::connect(&format!(
+    let admin = sqlx::PgPool::connect(&format!(
         "postgresql://postgres@127.0.0.1:{postgres}/postgres"
     ))
     .await?;
+    sqlx::query("CREATE DATABASE assembled_router TEMPLATE template0")
+        .execute(&admin)
+        .await?;
+    let db = PgPools::connect(&format!(
+        "postgresql://postgres@127.0.0.1:{postgres}/assembled_router"
+    ))
+    .await?;
+    let installation = db.installation();
+    installation.migrate().await?;
+    installation
+        .initialize(&[("synthetic-operator".into(), "synthetic-disabled".into())])
+        .await?;
     let waiting = RedisWaitRoom::connect(&format!("redis://127.0.0.1:{redis}")).await?;
-    let deployment = Deployment::Fixtures {
-        models: providers::simulated::SimulatedConnector::local("127.0.0.1:0".parse()?)?,
-        rail: Arc::new(payments::simulated::Simulated::new(&[1; 32])),
-    };
+    let deployment = Deployment::Fixtures(None);
     let origin = "http://127.0.0.1:8080";
-    let (router, _) = application(&db, waiting, deployment, origin.into());
+    let (router, mut server) =
+        application(&db, waiting, deployment, "127.0.0.1:8080".parse()?).await?;
     let peer: SocketAddr = "127.0.0.1:40000".parse()?;
     use StatusCode as Status;
     check_contract(&router, peer).await?;
@@ -83,6 +93,22 @@ async fn assembled_router_preserves_methods_and_boundaries()
         assert_eq!(response.status(), expected, "{method} {path}");
         assert!(response.headers().contains_key("x-request-id"));
     }
+    // A completed resident loop is a deployment failure. Its peers must drain
+    // before serve returns, even with active recovery and a model listener.
+    let shutdown = server.shutdown.clone();
+    let tasks = server.tasks.clone();
+    server
+        .workers
+        .push(Worker::new("synthetic early exit", async {}));
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        server.serve(listener, router),
+    )
+    .await?;
+    assert_eq!(result, Err(cli::SERVER_FAILED));
+    assert!(shutdown.is_cancelled());
+    assert!(tasks.is_closed() && tasks.is_empty());
     Ok(())
 }
 

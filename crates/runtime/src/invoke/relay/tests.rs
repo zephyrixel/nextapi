@@ -24,10 +24,7 @@ async fn invoke_without_http() -> Result<(), Box<dyn std::error::Error>> {
     storage.installation().migrate().await?;
     storage
         .installation()
-        .initialize(
-            &[("owner".into(), hex::encode(rand::random::<[u8; 32]>()))],
-            &material,
-        )
+        .initialize(&[("owner".into(), "synthetic-disabled".into())])
         .await?;
     sqlx::raw_sql(include_str!(
         "../../../../storage/tests/fixtures/accounting.sql"
@@ -55,11 +52,7 @@ async fn invoke_without_http() -> Result<(), Box<dyn std::error::Error>> {
             waiting: std::sync::Arc::new(waiting),
             lanes: AdmissionLanes::default(),
             inspection: crate::moderation::Inspection {
-                detectors: crate::moderation::Detectors {
-                    integrations: None,
-                    moderation_store: storage.moderation(),
-                    moderation: crate::moderation::queue(),
-                },
+                detectors: crate::moderation::Detectors::new(None, storage.moderation()),
                 tasks: tokio_util::task::TaskTracker::new(),
             },
             leases: storage.leases(),

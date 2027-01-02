@@ -8,7 +8,6 @@ publish.workspace = true
 bigdecimal.workspace = true
 num-rational.workspace = true
 num-traits.workspace = true
-thiserror.workspace = true
 core-types.workspace = true
 
 [lints]

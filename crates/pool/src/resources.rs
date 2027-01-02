@@ -78,22 +78,6 @@ pub fn covers_groups(configured: &[i64], requested: &[i64]) -> bool {
     !requested.is_empty() && requested.iter().all(|group| configured.contains(group))
 }
 
-/// A cohort is keyed by the physical authorization owner, including for shadows.
-pub fn bridge_transport<'a>(
-    explicit: Option<&str>,
-    platform: Option<&str>,
-    direct: bool,
-    owner: i64,
-    transport: &'a str,
-    percent: u8,
-) -> Option<&'a str> {
-    (explicit.is_none()
-        && platform == Some("openai")
-        && !direct
-        && owner.rem_euclid(100) < i64::from(percent))
-    .then_some(transport)
-}
-
 pub fn valid_group_models(
     mixed: bool,
     platform: Option<&str>,

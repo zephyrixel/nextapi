@@ -112,9 +112,9 @@ pub async fn create_order<S: Orders>(
     let place = commerce::Place {
         buyer: actor.id.try_into()?,
         authority_revision: actor.revision,
-        method,
-        product_id: &body.product_id,
-        product_revision: &body.product_revision,
+        method: method.to_owned(),
+        product_id: body.product_id,
+        product_revision: body.product_revision,
     };
     let placed = checkout.place(write, place).await?;
     let status = if placed.pending_external_action {

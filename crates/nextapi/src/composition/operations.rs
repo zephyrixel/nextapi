@@ -1,4 +1,3 @@
-use crate::integrations::Integrations;
 use api::http::{
     bind,
     control::{self, metrics::LiveMetrics, operations, templates},
@@ -11,35 +10,36 @@ use runtime::{
 use std::sync::Arc;
 use storage::{PgOperations, PgPools, PgTrafficReports, RedisWaitRoom};
 
+pub(super) struct Publication {
+    pub site: Option<Arc<application::site::Publication>>,
+    pub registration_open: bool,
+    pub compliance_notice: Option<String>,
+    pub submission: Option<Arc<runtime::mail::Submission>>,
+    pub mail_enabled: bool,
+}
+
 pub(super) fn bind_operations(
     db: &PgPools,
-    config: Option<&Integrations>,
+    publication: Publication,
     origin: &str,
     models: ModelRoutes,
     waiting: Arc<RedisWaitRoom>,
     detectors: Detectors,
     metrics: LiveMetrics,
 ) -> Router {
-    let mail = config.and_then(|cfg| cfg.email.as_ref());
-    let submission = mail.and_then(|mailer| mailer.smtp.clone());
-    let registration_open = application::site::registration_open(
-        config.is_some_and(|cfg| cfg.publication.admin_only),
-        mail.is_some_and(|m| m.policy.registration_open),
-    );
     let probe = DetectorProbe {
         results: db.operation_results(),
         detectors: detectors.clone(),
         waiting: waiting.clone(),
     };
-    let publication = config.map(|cfg| cfg.publication.clone());
     let realtime = models.realtime_models();
     let site = control::site::routes(
-        publication,
+        publication.site,
         bind((db.members(), models), routing::public_prices),
         bind(db.control(), |store, ()| async move {
             store.public_site().await
         }),
-        registration_open,
+        publication.registration_open,
     );
     let stores = control::stores::routes(db.image_stores(), db.image_store_admin());
     let usage = control::usage::routes(
@@ -47,7 +47,10 @@ pub(super) fn bind_operations(
         bind(db.review(), storage::PgReview::resolve),
         super::wake_account(waiting.clone()),
     );
-    let mail_probe = templates::probe_route(bind((submission, waiting), runtime::mail::probe));
+    let mail_probe = templates::probe_route(bind(
+        (publication.submission, waiting),
+        runtime::mail::probe,
+    ));
     site.merge(control::profiles::routes(db.profile_fields()))
         .merge(control::candidates::routes(bind(
             db.candidates(),
@@ -74,7 +77,7 @@ pub(super) fn bind_operations(
         .merge(usage)
         .merge(control::audit::routes(
             db.audit(),
-            config.and_then(|cfg| cfg.compliance_notice.clone()),
+            publication.compliance_notice,
         ))
         .merge(templates::routes(db.mail_templates(), origin.into()))
         .merge(mail_probe)
@@ -95,7 +98,7 @@ pub(super) fn bind_operations(
         .merge(operations::reports::routes(
             bind(db.operations(), PgOperations::report_settings),
             db.operation_commands(),
-            mail.is_some(),
+            publication.mail_enabled,
         ))
         .merge(operations::probes::routes(
             db.operations(),

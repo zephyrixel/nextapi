@@ -59,8 +59,9 @@ pub(crate) async fn password_hash(
 
 use crate::{
     sealing::{self, Sealer},
-    upstream::{Bridge, Connections},
+    upstream::Connections,
 };
+use pool::resources::proxies::Bridge;
 use providers::{
     adaptation::AttemptFacts,
     oauth::{self, Provider},
@@ -94,7 +95,7 @@ impl InferenceCredentials {
         }
     }
 
-    pub async fn credentials(
+    pub(crate) async fn credentials(
         &self,
         access: &storage::PgInferenceAccess,
         routes: &storage::ProxyRoutes,
@@ -113,13 +114,11 @@ impl InferenceCredentials {
             .await
             .map_err(|_| oauth::Error::Unavailable)?;
         if let Some(bridge) = &self.openai_bridge
-            && let Some(transport) = pool::resources::bridge_transport(
+            && let Some(transport) = bridge.select(
                 egress.proxy.as_deref(),
                 client.upstream(),
                 client.direct(),
                 root,
-                &bridge.transport,
-                bridge.percent,
             )
         {
             egress.proxy = Some(transport.to_owned());
@@ -165,7 +164,7 @@ impl InferenceCredentials {
 }
 
 impl Sealer {
-    pub fn tokens(
+    pub(crate) fn tokens(
         &self,
         account: i64,
         provider: &Provider,

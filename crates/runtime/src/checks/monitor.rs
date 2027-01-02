@@ -1,4 +1,5 @@
 use crate::{Error, error::oauth, upstream::Connections};
+use application::proxies::Inventory as _;
 use application::resources::PolicyChange;
 use pool::resources::{
     checks::{self, ProxyOption, Report},
@@ -64,7 +65,7 @@ impl Monitor {
         if let Some(config) = &self.connections {
             let routes = self
                 .inventory
-                .proxy_routes()
+                .routes()
                 .await?
                 .into_iter()
                 .map(Target::Route);
@@ -129,10 +130,7 @@ impl Scheduling {
                     .filter(|(_, proxy)| proxy.policy.available(now, &groups))
                     .map(|(name, _)| name.clone())
                     .collect();
-                Some(
-                    proxies::fastest(self.inventory.proxy_quality(&names).await?)
-                        .ok_or(Error::Denied)?,
-                )
+                Some(proxies::fastest(self.inventory.quality(&names).await?).ok_or(Error::Denied)?)
             }
             Selection::Named(name) => Some(name),
             Selection::None => None,

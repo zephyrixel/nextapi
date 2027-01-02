@@ -18,7 +18,7 @@ mod grants;
 mod grok;
 mod identity;
 mod installation;
-pub use installation::{Installation, PgInstallation};
+pub use installation::PgInstallation;
 mod image_stores;
 mod import;
 mod jobs;

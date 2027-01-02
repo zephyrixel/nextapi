@@ -1,4 +1,5 @@
 use super::*;
+use application::proxies::Inventory as _;
 use application::resources::{
     Policy, Replacement,
     transfer::{ImportAccount, ImportProxy, Preview, Transfer},
@@ -45,7 +46,7 @@ impl PgResourceInventory {
         .map(|j| j.0)
         .collect();
         let proxies = self
-            .proxy_routes()
+            .routes()
             .await?
             .into_iter()
             .map(|p| ImportProxy {

@@ -1,42 +1,29 @@
-mod bootstrap;
 mod composition;
 mod config;
-mod integrations;
 mod lifecycle;
+
+use api::cli::{self, Command};
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
-    if let Err(problem) = run().await {
-        eprintln!("{problem}");
-        return std::process::ExitCode::FAILURE;
-    }
-    std::process::ExitCode::SUCCESS
+    cli::exit(run().await)
 }
-
-pub(crate) use runtime::{invoke, moderation, routing};
 
 async fn run() -> Result<(), &'static str> {
-    use api::cli::{Command, print_json};
-    match Command::parse(std::env::args().skip(1))? {
-        Command::Version => print_json(&release()?),
-        Command::ExportContract => print_json(&api::contract::export()),
+    let release = || {
+        cli::release(
+            env!("CARGO_PKG_VERSION"),
+            storage::schema_version(),
+            cfg!(feature = "embed-web"),
+        )
+    };
+    match Command::read()? {
+        Command::Version => cli::print_json(&release()?),
+        Command::ExportContract => cli::print_json(&api::contract::export()),
         Command::Releases(paths) => {
-            if paths.is_empty() {
-                return Err("expected at least one trusted release binary");
-            }
-            print_json(&runtime::releases::check(release()?, paths)?)
+            cli::releases(release()?, paths.into_iter().map(runtime::releases::check))
         }
         Command::Process(mode) => composition::run(mode).await,
-        Command::Maintenance(command, args) => {
-            print_json(&composition::maintenance(command, args).await?)
-        }
+        Command::Maintenance(command, args) => composition::maintenance(command, args).await,
     }
-}
-
-fn release() -> Result<runtime::releases::Release, &'static str> {
-    runtime::releases::Release::new(
-        env!("CARGO_PKG_VERSION"),
-        storage::schema_version().ok_or("no migrations")?,
-        cfg!(feature = "embed-web"),
-    )
 }

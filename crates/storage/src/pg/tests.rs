@@ -43,10 +43,7 @@ async fn setup(name: &str) -> TestResult<PgPools> {
     storage.installation().migrate().await?;
     storage
         .installation()
-        .initialize(
-            &[("admin".into(), "a".into()), ("member".into(), "b".into())],
-            &[1; 32],
-        )
+        .initialize(&[("admin".into(), "a".into()), ("member".into(), "b".into())])
         .await?;
     Ok(storage)
 }
@@ -540,26 +537,28 @@ async fn placement_serializes_quota_and_replays_before_repricing() -> TestResult
     let place = Place {
         buyer: member.id.try_into()?,
         authority_revision: member.revision,
-        product_id: "credit",
-        product_revision: "11:1",
-        method: "stripe",
+        product_id: "credit".into(),
+        product_revision: "11:1".into(),
+        method: "stripe".into(),
     };
     let offers = |limit| Offers::Published(vec![(quote(), limit)]);
     let base = Place {
-        product_revision: "1",
-        ..place
+        product_revision: "1".into(),
+        ..place.clone()
     };
     assert!(matches!(
-        orders.place(operation("base", 1), base, offers(None)).await,
+        orders
+            .place(operation("base", 1), &base, offers(None))
+            .await,
         Err(Error::Denied)
     ));
     assert!(matches!(
         orders
-            .place(operation("empty", 1), place, Offers::Published(vec![]))
+            .place(operation("empty", 1), &place, Offers::Published(vec![]))
             .await,
         Err(Error::Denied)
     ));
-    let buy = |key| orders.place(operation(key, 1), place, offers(Some(200)));
+    let buy = |key| orders.place(operation(key, 1), &place, offers(Some(200)));
     let (a, b) = tokio::join!(buy("a"), buy("b"));
     let (key, won, lost) = if a.is_ok() { ("a", a, b) } else { ("b", b, a) };
     assert!(matches!(lost, Err(Error::Denied)));
@@ -576,30 +575,32 @@ async fn placement_serializes_quota_and_replays_before_repricing() -> TestResult
         .await?;
     assert!(matches!(
         orders
-            .place(operation("closed", 1), place, offers(None))
+            .place(operation("closed", 1), &place, offers(None))
             .await,
         Err(Error::Denied)
     ));
     assert_eq!(
         orders
-            .place(operation(key, 1), place, Offers::Published(vec![]))
+            .place(operation(key, 1), &place, Offers::Published(vec![]))
             .await?,
         Placed::Existing(order)
     );
     let other = Place {
-        product_id: "other",
-        ..place
+        product_id: "other".into(),
+        ..place.clone()
     };
     let stale = Place {
         authority_revision: 0,
-        ..place
+        ..place.clone()
     };
     assert!(matches!(
-        orders.place(operation(key, 2), other, offers(None)).await,
+        orders.place(operation(key, 2), &other, offers(None)).await,
         Err(Error::Conflict)
     ));
     assert!(matches!(
-        orders.place(operation("old", 1), stale, offers(None)).await,
+        orders
+            .place(operation("old", 1), &stale, offers(None))
+            .await,
         Err(Error::Stale)
     ));
     let frozen: Vec<(i64, i64, String, String)> = sqlx::query_as(
@@ -926,6 +927,7 @@ async fn media_handoff_and_uncertain_submission() -> TestResult {
 #[tokio::test]
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn delegated_replay_keeps_its_scope_across_tasks() -> TestResult {
+    use application::mcp::{self, Grants, Sessions};
     const TOOL: &str = "admin_update_user_balance";
     let storage = setup("delegations").await?;
     let admission = storage.admission();
@@ -945,7 +947,9 @@ async fn delegated_replay_keeps_its_scope_across_tasks() -> TestResult {
         .await?;
     let owner = identity.login("member").await?.id.try_into()?;
     let redirect = "https://example.invalid/callback";
-    mcp.register_mcp("test", "test", &[redirect.into()]).await?;
+    mcp.register_mcp("test", "test", &[redirect.into()])
+        .await
+        .map_err(Error::from)?;
     let grant = async |n: u8| -> Result<i64> {
         mcp.approve_mcp(
             &admin,
@@ -997,7 +1001,9 @@ async fn delegated_replay_keeps_its_scope_across_tasks() -> TestResult {
             .fetch_one(&admission.ordinary)
             .await?;
     assert_eq!(one.get(), previous);
-    mcp.revoke_mcp(Some((admin.id, a)), None, None).await?;
+    mcp.revoke_mcp(Some((admin.id, a)), None, None)
+        .await
+        .map_err(Error::from)?;
     assert!(matches!(post(a, 1).await?, Err(Error::Forbidden)));
     assert_eq!(post(b, 2).await??, two);
     Ok(())

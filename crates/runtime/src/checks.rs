@@ -82,7 +82,7 @@ pub struct Checks {
     pub tasks: TaskTracker,
 }
 
-pub use pool::resources::checks::Mode as Check;
+use pool::resources::checks::Mode as Check;
 
 async fn probe(
     checks: &storage::PgAccountChecks,
@@ -224,7 +224,11 @@ impl Checks {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tokio::select! { _=self.shutdown.cancelled()=>break, _=tick.tick()=>{} }
+            tokio::select! {
+                biased;
+                _ = self.shutdown.cancelled() => break,
+                _ = tick.tick() => {}
+            }
             if let Ok(accounts) = self.checks.due_authorizations().await {
                 let mut checks = tokio::task::JoinSet::new();
                 for account in accounts {

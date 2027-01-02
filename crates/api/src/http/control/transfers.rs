@@ -1,3 +1,4 @@
+use crate::http::session::Sensitive;
 use crate::http::{
     Operation,
     error::Error,
@@ -5,7 +6,6 @@ use crate::http::{
     write::{authenticated, id},
 };
 use application::{
-    factors::Sensitive,
     resources::{
         Authorization,
         transfer::{Preview, Transfer},
@@ -25,11 +25,11 @@ type Plan = Operation<(AuthenticatedWrite, Transfer), Preview>;
 type Import = Operation<(AuthenticatedWrite, i64, Transfer), i64>;
 type Replace<M> = Operation<(AuthenticatedWrite, Vec<Authorization<M>>), i64>;
 
-pub fn routes<S: Sensitive, M: Serialize + DeserializeOwned + Send + 'static>(
+pub fn routes<M: Serialize + DeserializeOwned + Send + 'static>(
     export_op: Export,
     plan: Plan,
     apply: Import,
-    verification: S,
+    verification: Sensitive,
     replace: Replace<M>,
 ) -> Router {
     Router::new()
@@ -42,7 +42,7 @@ pub fn routes<S: Sensitive, M: Serialize + DeserializeOwned + Send + 'static>(
         .route("/admin/resources/preview", post(preview).with_state(plan))
         .route(
             "/admin/resources/authorizations",
-            post(authorizations::<S, M>).with_state((verification, replace)),
+            post(authorizations::<M>).with_state((verification, replace)),
         )
 }
 async fn export(State(export): State<Export>, Admin(_): Admin) -> Result<Json<Transfer>, Error> {
@@ -80,13 +80,13 @@ async fn import(
 }
 
 // Keep the material opaque and fingerprint its provider-defined serialization.
-async fn authorizations<S: Sensitive, M: Serialize + DeserializeOwned + Send>(
-    State((verify, replace)): State<(S, Replace<M>)>,
+async fn authorizations<M: Serialize + DeserializeOwned + Send>(
+    State((verify, replace)): State<(Sensitive, Replace<M>)>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(batch): Json<Vec<Authorization<M>>>,
 ) -> Result<Json<String>, Error> {
-    verify.sensitive(actor.id, authenticator_code(&h)).await?;
+    verify((actor.id, authenticator_code(&h).map(str::to_owned))).await?;
     let write = authenticated(&actor, &h, None, &batch)?;
     Ok(Json(replace((write, batch)).await?.to_string()))
 }

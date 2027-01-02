@@ -22,6 +22,12 @@ pub struct Publication {
     pub revision: Option<i64>,
 }
 
+impl Publication {
+    pub fn published_revision(&self) -> i64 {
+        self.revision.unwrap_or_default().saturating_add(1)
+    }
+}
+
 pub fn validate_body(body: &str) -> Result<(), Failure> {
     if body.trim().is_empty() || body.len() > 8192 {
         return Err(Failure::Invalid);

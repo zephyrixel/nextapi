@@ -18,7 +18,7 @@ pub(super) fn bind_calls(
     inflating: InflationLimit,
     shutdown: CancellationToken,
 ) -> (Router, Router) {
-    let tasks = launch.screening.tasks.clone();
+    let tasks = launch.tasks.clone();
     let gate = bind(
         invoke::Access {
             admission: db.admission(),
@@ -67,7 +67,6 @@ pub(super) fn bind_calls(
     );
     let realtime = realtime::Realtime {
         launch: launch.clone(),
-        tasks: tasks.clone(),
         shutdown: shutdown.clone(),
     };
     let api = inference::routes(
@@ -84,7 +83,7 @@ pub(super) fn bind_calls(
     .merge(inference::socket::routes(
         calls.clone(),
         tasks.clone(),
-        shutdown,
+        shutdown.clone(),
     ))
     .merge(media::images::routes(
         gate.clone(),
@@ -107,6 +106,7 @@ pub(super) fn bind_calls(
         gate,
         voices::VoiceService {
             outbound: launch.outbound.clone(),
+            tasks: tasks.clone(),
             voices: db.voices(),
         },
         slots.clone(),
@@ -122,6 +122,7 @@ pub(super) fn bind_calls(
     .merge(media::realtime::routes(
         calls,
         tasks,
+        shutdown,
         move |i, meta, model, seconds, input| {
             realtime.clone().connect(i, meta, model, seconds, input)
         },

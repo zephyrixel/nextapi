@@ -27,7 +27,7 @@ pub struct Access {
     pub tools: Vec<String>,
 }
 /// Persistence operations shared by OAuth and the MCP HTTP transport.
-pub trait Store: Clone + Send + Sync + 'static {
+pub trait Grants: Clone + Send + Sync + 'static {
     fn register_mcp(
         &self,
         id: &str,
@@ -62,7 +62,9 @@ pub trait Store: Clone + Send + Sync + 'static {
         client: Option<&str>,
         hash: Option<&[u8]>,
     ) -> impl Future<Output = Result<(), Failure>> + Send;
+}
 
+pub trait Sessions: Clone + Send + Sync + 'static {
     fn mcp_access(&self, hash: &[u8]) -> impl Future<Output = Result<Access, Failure>> + Send;
 
     fn open_mcp(

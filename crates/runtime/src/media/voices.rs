@@ -14,6 +14,7 @@ type Result<T, E = Error> = std::result::Result<T, E>;
 pub struct VoiceService {
     pub outbound: MediaClient,
     pub voices: storage::PgVoices,
+    pub tasks: tokio_util::task::TaskTracker,
 }
 async fn load(voices: &storage::PgVoices, i: &Invocation, key: i64) -> Result<Voice> {
     voices
@@ -108,16 +109,22 @@ async fn change(
     {
         return Ok(());
     }
-    let result = async {
-        let c = connect(voices, i, key, &v.model)
-            .await
-            .map_err(|_| Failure::NotSent)?;
-        let remote = v.remote_id.ok_or(Failure::NotSent)?;
-        media::voices::change(&c, &remote, name).await?;
-        Ok(None)
-    }
-    .await;
-    finish(&voices.voices, key, revision + 1, name, result).await
+    let service = voices.clone();
+    let invocation = i.clone();
+    let name = name.map(str::to_owned);
+    crate::run_tracked(&voices.tasks, async move {
+        let result = async {
+            let c = connect(&service, &invocation, key, &v.model)
+                .await
+                .map_err(|_| Failure::NotSent)?;
+            let remote = v.remote_id.ok_or(Failure::NotSent)?;
+            media::voices::change(&c, &remote, name.as_deref()).await?;
+            Ok(None)
+        }
+        .await;
+        finish(&service.voices, key, revision + 1, name.as_deref(), result).await
+    })
+    .await
 }
 
 async fn preview(
@@ -151,7 +158,12 @@ impl application::audio::Voices for VoiceService {
         bytes: Vec<u8>,
     ) -> Result<Voice> {
         super::audio::duration(&bytes).ok_or(Error::Invalid)?;
-        create(self, i, meta, model, name, bytes).await
+        let (service, invocation, model, name) =
+            (self.clone(), i.clone(), model.to_owned(), name.to_owned());
+        crate::run_tracked(&self.tasks, async move {
+            create(&service, &invocation, meta, &model, &name, bytes).await
+        })
+        .await
     }
     async fn rename(&self, i: &Invocation, meta: WriteMeta, key: i64, name: &str) -> Result<Voice> {
         change(self, meta, i, key, Some(name)).await?;

@@ -1,3 +1,33 @@
+mod installation;
+mod releases;
+
+use core_types::GroupId;
+pub use installation::{initialization, local_users, preflight};
+pub use releases::{release, releases};
+use std::process::ExitCode;
+
+pub const DATABASE_MISSING: &str = "missing database";
+pub const DATABASE_UNAVAILABLE: &str = "database unavailable";
+pub const WAIT_UNAVAILABLE: &str = "wait service unavailable";
+pub const MIGRATION_FAILED: &str = "migration failed";
+pub const UNKNOWN_INSTALLATION: &str = "unrecognized installation";
+pub const INCOMPATIBLE: &str = "incompatible installation";
+pub const INIT_REQUIRED: &str = "run init before serving";
+pub const INIT_FAILED: &str = "initialization failed";
+pub const LISTEN_FAILED: &str = "listen failed";
+pub const SIGNAL_FAILED: &str = "signal registration failed";
+pub const SERVER_FAILED: &str = "server failed";
+
+pub fn exit(result: Result<(), &'static str>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(problem) => {
+            eprintln!("{problem}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub enum Command {
     Version,
     ExportContract,
@@ -19,12 +49,13 @@ pub enum Maintenance {
 }
 
 pub enum MaintenanceAction {
-    ProfitPreview(i64),
+    ProfitPreview(GroupId),
     CleanupIngress { apply: bool },
 }
 
 impl Command {
-    pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, &'static str> {
+    pub fn read() -> Result<Self, &'static str> {
+        let mut args = std::env::args().skip(1);
         let command = args
             .next()
             .ok_or("expected version, releases, preflight, init, serve or export-contract")?;
@@ -41,7 +72,13 @@ impl Command {
                     args.collect(),
                 ));
             }
-            "releases" => return Ok(Self::Releases(args.collect())),
+            "releases" => {
+                let paths: Vec<_> = args.collect();
+                if paths.is_empty() {
+                    return Err("expected at least one trusted release binary");
+                }
+                return Ok(Self::Releases(paths));
+            }
             _ => {}
         }
         if args.next().is_some() {
@@ -65,7 +102,7 @@ impl Maintenance {
             (Self::ProfitPreview, [id]) => id
                 .parse::<i64>()
                 .ok()
-                .filter(|id| *id > 0)
+                .and_then(|id| GroupId::try_from(id).ok())
                 .map(MaintenanceAction::ProfitPreview)
                 .ok_or("invalid group"),
             (Self::CleanupIngress, []) => Ok(MaintenanceAction::CleanupIngress { apply: false }),
@@ -83,4 +120,28 @@ pub fn print_json(value: &impl serde::Serialize) -> Result<(), &'static str> {
         serde_json::to_string(value).map_err(|_| "JSON export failed")?
     );
     Ok(())
+}
+
+pub fn profit_preview<E>(rows: Result<Vec<serde_json::Value>, E>) -> Result<(), &'static str> {
+    print_json(&rows.map_err(|_| "cost report unavailable")?)
+}
+
+pub fn cleanup_ingress<E>(apply: bool, result: Result<i64, E>) -> Result<(), &'static str> {
+    let buckets = result.map_err(|_| "cleanup unavailable")?;
+    print_json(&serde_json::json!({"applied": apply, "buckets": buckets}))
+}
+
+pub fn ready(integration: bool) {
+    println!(
+        "{}",
+        if integration {
+            "integration ready"
+        } else {
+            "simulation ready"
+        }
+    );
+}
+
+pub fn print_preflight(state: application::installation::Installation) {
+    println!("{}", preflight(state));
 }

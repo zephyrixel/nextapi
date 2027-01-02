@@ -162,10 +162,10 @@ pub enum Backend {
 
 impl Backend {
     fn sealer(&self) -> Option<&crate::sealing::Sealer> {
-        self.integrations().map(|config| config.sealing.as_ref())
+        self.credentials().map(|config| config.sealing.as_ref())
     }
 
-    fn integrations(&self) -> Option<&crate::credentials::InferenceCredentials> {
+    fn credentials(&self) -> Option<&crate::credentials::InferenceCredentials> {
         match self {
             Self::Configured(config) => Some(config),
             #[cfg(feature = "fixtures")]
@@ -316,7 +316,7 @@ impl Request<'_> {
             .admission_budget
             .try_acquire()
             .map_err(|_| Error::Capacity)?;
-        let config = app.relay.deployment.integrations().ok_or(Error::Denied)?;
+        let config = app.relay.deployment.credentials().ok_or(Error::Denied)?;
         let (plan, route) = command.count_plan(&mut self).await?;
         let (provider, platform, protocol, model) = match route {
             Route::Remote {
@@ -453,7 +453,7 @@ impl Request<'_> {
 impl Runtime for Call {
     async fn refusal(&self) {
         let _ = crate::moderation::provider_refusal(
-            &self.admission.inspection.detectors.moderation_store,
+            &self.admission.inspection.detectors,
             self.plan.invocation(),
             self.plan.affinity(),
         )

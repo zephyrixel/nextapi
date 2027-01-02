@@ -31,13 +31,13 @@ impl OrderState {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Place<'a> {
+#[derive(Clone)]
+pub struct Place {
     pub buyer: UserId,
     pub authority_revision: i64,
-    pub product_id: &'a str,
-    pub product_revision: &'a str,
-    pub method: &'a str,
+    pub product_id: String,
+    pub product_revision: String,
+    pub method: String,
 }
 
 pub struct Publication {
@@ -96,7 +96,7 @@ pub enum Offers {
     Published(Vec<(Quote, Option<i64>)>),
 }
 
-impl Place<'_> {
+impl Place {
     pub fn accepts(&self, product: &str, revision: &str) -> bool {
         self.product_id == product && self.product_revision == revision
     }

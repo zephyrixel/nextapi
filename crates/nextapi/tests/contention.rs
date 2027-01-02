@@ -42,10 +42,7 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
     installation.migrate().await?;
     let material = rand::random::<[u8; 32]>();
     installation
-        .initialize(
-            &[("owner".into(), hex::encode(rand::random::<[u8; 32]>()))],
-            &material,
-        )
+        .initialize(&[("owner".into(), "synthetic-disabled".into())])
         .await?;
     sqlx::raw_sql(
         "UPDATE wallets SET booked=100;

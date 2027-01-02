@@ -1,7 +1,5 @@
 //! Share the login budget, session issuer and configured mail policy across entry points.
-use crate::integrations::Integrations;
 use api::http::{bind, control, federation, mcp};
-use application::registration::ExternalPolicy;
 use axum::Router;
 use runtime::{
     checks::Authorization,
@@ -9,50 +7,37 @@ use runtime::{
     mail,
 };
 use std::sync::Arc;
-use storage::{PgPools, RedisWaitRoom};
+use storage::PgPools;
 use tokio::sync::Semaphore;
 
 pub(super) fn bind_identity(
     db: &PgPools,
-    config: Option<&Integrations>,
+    federation: Option<Arc<identity::Federation>>,
+    mail: Option<&crate::config::email::Configured>,
     origin: &str,
-    waiting: Arc<RedisWaitRoom>,
     verification: factors::Verification,
+    sensitive: api::http::session::Sensitive,
     authorization: Authorization,
 ) -> Router {
+    let waiting = verification.waiting.clone();
     let budget = Arc::new(Semaphore::new(4));
-    let admin_only = config.is_some_and(|cfg| cfg.publication.admin_only);
-    let terms = config
-        .map(|cfg| application::login::Terms::Published(cfg.publication.revision()))
+    let admin_only = federation.as_ref().is_some_and(|f| f.policy.admin_only);
+    let terms = federation
+        .as_ref()
+        .map(|f| application::login::Terms::Published(f.policy.terms_revision.clone()))
         .unwrap_or_default();
-    let sealing = config.map(|cfg| cfg.sealing.clone());
-    let email = config.and_then(|cfg| {
-        cfg.email.as_ref().map(|mail| registration::Email {
+    let sealing = verification.sealing.clone();
+    let email = mail
+        .zip(sealing.as_ref())
+        .map(|(mail, sealing)| registration::Email {
             policy: mail.policy.clone(),
             challenges: mail.delivery.challenges(
                 db.accounts(),
                 db.mail_templates(),
-                cfg.sealing.clone(),
+                sealing.clone(),
                 origin.into(),
             ),
-        })
-    });
-    let federation = config.map(|cfg| {
-        Arc::new(identity::Federation {
-            connections: cfg.connections.clone(),
-            sealing: cfg.sealing.clone(),
-            policy: ExternalPolicy {
-                admin_only,
-                terms_revision: cfg.publication.revision(),
-                external_group: cfg.external_groups.registration,
-                first_binding_group: cfg.external_groups.first_binding,
-                email_registration_restricted: email
-                    .as_ref()
-                    .is_some_and(|mail| mail.policy.restricts_external()),
-            },
-            origin: origin.into(),
-        })
-    });
+        });
     let issuers = federation.as_ref().map(|f| f.issuers());
     let issuer = sessions::Issuer {
         identity: db.identity(),
@@ -86,9 +71,7 @@ pub(super) fn bind_identity(
     };
     let registration = registration::RegistrationDriver {
         email: email.clone(),
-        challenge: config
-            .and_then(|cfg| cfg.email.as_ref())
-            .map(|mail| mail.challenge.clone()),
+        challenge: mail.map(|mail| mail.challenge.clone()),
         admin_only,
         promotions: db.promotions(),
         community: db.community(),
@@ -139,7 +122,7 @@ pub(super) fn bind_identity(
         .merge(control::passkeys::routes(
             passkeys,
             origin.into(),
-            verification.clone(),
+            sensitive,
         ))
         .merge(federation::routes(
             origin.into(),

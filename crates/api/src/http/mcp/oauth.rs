@@ -1,14 +1,14 @@
 use super::*;
 use crate::http::session::User;
 use access::delegation::{Consent as ToolConsent, Review};
-use application::mcp::{Approval, Exchange};
+use application::mcp::{Approval, Exchange, Grants};
 use axum::{Form, extract::Path};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use url::Url;
 
 type Confirm = crate::http::Operation<(i64, String, String, Option<String>), ()>;
 
-pub fn public_routes<S: Store>(origin: String, store: S) -> Router {
+pub fn public_routes<S: Grants>(origin: String, store: S) -> Router {
     Router::new()
         .route(
             "/.well-known/oauth-protected-resource",
@@ -36,7 +36,7 @@ pub fn public_routes<S: Store>(origin: String, store: S) -> Router {
         )
 }
 
-pub fn control_routes<S: Store>(origin: String, store: S, confirm: Confirm) -> Router {
+pub fn control_routes<S: Grants>(origin: String, store: S, confirm: Confirm) -> Router {
     Router::new()
         .route(
             "/me/mcp",
@@ -99,7 +99,7 @@ struct Registration {
 fn failure(code: &str) -> Response {
     (StatusCode::BAD_REQUEST, Json(json!({"error":code}))).into_response()
 }
-async fn register<S: Store>(State(mcp): State<S>, Json(b): Json<Registration>) -> Response {
+async fn register<S: Grants>(State(mcp): State<S>, Json(b): Json<Registration>) -> Response {
     let name = b.client_name.unwrap_or_else(|| "MCP client".into());
     if name.trim().is_empty()
         || name.len() > 128
@@ -138,7 +138,7 @@ struct Consent {
 fn audience(site_origin: &str, resource: Option<&str>) -> bool {
     resource.is_none_or(|s| s == format!("{}/api/v2/mcp", site_origin))
 }
-async fn consent<S: Store>(
+async fn consent<S: Grants>(
     State((site_origin, mcp, confirm)): State<(String, S, Confirm)>,
     User(actor): User,
     h: HeaderMap,
@@ -214,7 +214,7 @@ struct Token {
     refresh_token: Option<String>,
     scope: Option<String>,
 }
-async fn token<S: Store>(
+async fn token<S: Grants>(
     State((site_origin, mcp)): State<(String, S)>,
     Form(b): Form<Token>,
 ) -> Response {
@@ -267,12 +267,12 @@ struct Revoke {
     client_id: Option<String>,
     token: String,
 }
-async fn revoke<S: Store>(State(mcp): State<S>, Form(b): Form<Revoke>) -> Result<StatusCode> {
+async fn revoke<S: Grants>(State(mcp): State<S>, Form(b): Form<Revoke>) -> Result<StatusCode> {
     mcp.revoke_mcp(None, b.client_id.as_deref(), Some(&digest(b.token)))
         .await?;
     Ok(StatusCode::OK)
 }
-async fn connections<S: Store>(
+async fn connections<S: Grants>(
     State((mcp, site_origin)): State<(S, String)>,
     User(actor): User,
 ) -> Result<Json<Value>> {
@@ -280,11 +280,11 @@ async fn connections<S: Store>(
         json!({"endpoint":format!("{}/api/v2/mcp",site_origin),"connections":mcp.connections(actor.id).await?,"scopes":tools::scopes().filter(|s|s.available(actor.admin)).map(|s|s.name).collect::<Vec<_>>()}),
     ))
 }
-async fn purge<S: Store>(State(mcp): State<S>, User(actor): User) -> Result<Json<Value>> {
+async fn purge<S: Grants>(State(mcp): State<S>, User(actor): User) -> Result<Json<Value>> {
     Ok(Json(json!({"removed":mcp.purge_mcp(actor.id).await?})))
 }
 
-async fn remove<S: Store>(
+async fn remove<S: Grants>(
     State(mcp): State<S>,
     User(actor): User,
     Path(id): Path<i64>,

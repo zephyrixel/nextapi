@@ -31,6 +31,7 @@ pub struct MediaLaunch {
     pub media_jobs: storage::PgMediaJobs,
     pub screening: crate::moderation::Inspection,
     pub downloads: Arc<Semaphore>,
+    pub tasks: tokio_util::task::TaskTracker,
 }
 
 pub(super) async fn client(
@@ -62,14 +63,20 @@ pub(super) struct Request<'a> {
     pub prompt: Option<&'a str>,
 }
 
-type Intent = media::Launch<(Job, Client)>;
+/// Only a newly committed intent gets the resources for a single dispatch.
+pub(super) struct Dispatch {
+    pub job: Job,
+    pub client: Client,
+    pub jobs: storage::PgMediaJobs,
+    pub sealing: Arc<crate::sealing::Sealer>,
+}
 
 pub(super) async fn begin(
     launch: &MediaLaunch,
     i: &Invocation,
     meta: WriteMeta,
     r: Request<'_>,
-) -> Result<Intent> {
+) -> Result<media::Launch<Dispatch>> {
     let _permit = launch
         .admission_budget
         .try_acquire()
@@ -144,7 +151,12 @@ pub(super) async fn begin(
             Some(&job.upstream),
         )
         .await?;
-        Ok((job, c))
+        Ok(Dispatch {
+            job,
+            client: c,
+            jobs: launch.media_jobs.clone(),
+            sealing: config.sealing.clone(),
+        })
     })
     .await
 }

@@ -64,6 +64,34 @@ pub struct Rail {
     channel: Channel,
 }
 
+/// Only one revision may accept new purchases of a given product per method.
+/// Older revisions remain available to verify notifications and issue refunds.
+pub fn configure(
+    configs: Vec<Config>,
+    origin: &str,
+    local: bool,
+) -> Result<std::sync::Arc<[Rail]>, &'static str> {
+    let mut rails = Vec::new();
+    let mut revisions = std::collections::BTreeSet::new();
+    let mut active = BTreeMap::new();
+    for item in configs {
+        let rail = Rail::new(item, origin, local).map_err(|_| "invalid payment configuration")?;
+        if !revisions.insert((rail.method, rail.instance.revision))
+            || (rail.instance.accepts_new
+                && active
+                    .insert(
+                        (rail.method, rail.product.id.clone()),
+                        rail.product_revision.clone(),
+                    )
+                    .is_some_and(|old| old != rail.product_revision))
+        {
+            return Err("ambiguous payment configuration");
+        }
+        rails.push(rail);
+    }
+    Ok(rails.into())
+}
+
 impl Rail {
     pub fn new(config: Config, origin: &str, local: bool) -> Result<Self, Failure> {
         let (id, method, kind) = match &config.channel {

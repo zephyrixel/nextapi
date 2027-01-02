@@ -1,11 +1,10 @@
+use super::Operation;
 use access::{Actor, session::ConsolePolicy};
-use application::write::Failure;
 use axum::{
     extract::FromRequestParts,
     http::{HeaderMap, request::Parts},
 };
 use sha2::{Digest, Sha256};
-use std::{future::Future, pin::Pin, sync::Arc};
 
 use super::{boundary::Heavy, error::Error};
 
@@ -46,36 +45,18 @@ pub fn session_digest(headers: &HeaderMap) -> Result<Vec<u8>, Error> {
         .map(digest)
         .ok_or(Error::Unauthenticated)
 }
-type Load =
-    dyn Fn(Vec<u8>) -> Pin<Box<dyn Future<Output = Result<Actor, Failure>> + Send>> + Send + Sync;
-type Throttle = dyn Fn(&'static str, i64, i64) -> Pin<Box<dyn Future<Output = Result<(), Failure>> + Send>>
-    + Send
-    + Sync;
+
+pub type Sensitive = Operation<(i64, Option<String>), ()>;
+pub type Throttle = Operation<(&'static str, i64, i64), ()>;
 
 #[derive(Clone)]
 pub struct Session {
-    load: Arc<Load>,
-    throttle: Arc<Throttle>,
-    policy: ConsolePolicy,
+    pub load: Operation<Vec<u8>, Actor>,
+    pub throttle: Throttle,
+    pub policy: ConsolePolicy,
 }
 
 impl Session {
-    pub fn new<L, LF, T, TF>(load: L, throttle: T, policy: ConsolePolicy) -> Self
-    where
-        L: Fn(Vec<u8>) -> LF + Send + Sync + 'static,
-        LF: Future<Output = Result<Actor, Failure>> + Send + 'static,
-        T: Fn(&'static str, i64, i64) -> TF + Send + Sync + 'static,
-        TF: Future<Output = Result<(), Failure>> + Send + 'static,
-    {
-        Self {
-            load: Arc::new(move |digest| Box::pin(load(digest))),
-            throttle: Arc::new(move |category, subject, limit| {
-                Box::pin(throttle(category, subject, limit))
-            }),
-            policy,
-        }
-    }
-
     pub(super) async fn still_admin(&self, digest: Vec<u8>, previous: &Actor) -> bool {
         (self.load)(digest)
             .await
@@ -86,7 +67,7 @@ impl Session {
         let actor = (self.load)(session_digest(&parts.headers)?).await?;
         let heavy = parts.extensions.get::<Heavy>().is_some();
         if let Some((category, limit)) = self.policy.throttle(&actor, heavy)? {
-            (self.throttle)(category, actor.id, limit).await?;
+            (self.throttle)((category, actor.id, limit)).await?;
         }
         Ok(actor)
     }

@@ -9,14 +9,6 @@ pub struct Factor {
     pub step: i64,
 }
 
-pub trait Sensitive: Clone + Send + Sync + 'static {
-    fn sensitive(
-        &self,
-        actor: i64,
-        code: Option<&str>,
-    ) -> impl Future<Output = Result<(), Failure>> + Send;
-}
-
 pub trait Authenticator: Clone + Send + Sync + 'static {
     fn enabled(&self, actor: i64) -> impl Future<Output = Result<bool, Failure>> + Send;
     fn enroll(&self, actor: &Actor) -> impl Future<Output = Result<String, Failure>> + Send;

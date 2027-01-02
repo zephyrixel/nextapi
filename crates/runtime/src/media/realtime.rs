@@ -1,11 +1,9 @@
+use super::admission::Dispatch;
 use super::failure;
-use gateway::media::jobs::Job;
 use gateway::{
     invoke::delivery::DeliveryError,
     media::{ResultData, VideoQueue, realtime},
 };
-use providers::media::Client;
-use storage::PgMediaJobs;
 use tokio::{
     sync::mpsc,
     time::{Duration, Instant, interval, timeout},
@@ -14,15 +12,14 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 fn start(
     tasks: TaskTracker,
-    jobs: PgMediaJobs,
-    job: Job,
-    client: Client,
+    dispatch: Dispatch,
     seconds: u32,
     shutdown: CancellationToken,
     mut input: mpsc::Receiver<String>,
 ) -> mpsc::Receiver<Result<Vec<u8>, DeliveryError>> {
     let (output, replies) = mpsc::channel(8);
     tasks.spawn(async move {
+        let Dispatch {job, client, jobs, ..} = dispatch;
         let claim = job.claim;
         let result = match providers::media::realtime::connect(&client, &job.upstream).await {
             Ok(mut remote) => {
@@ -68,7 +65,6 @@ use gateway::{
 #[derive(Clone)]
 pub struct Realtime {
     pub launch: MediaLaunch,
-    pub tasks: TaskTracker,
     pub shutdown: CancellationToken,
 }
 impl Realtime {
@@ -88,15 +84,13 @@ impl Realtime {
             voice: None,
             prompt: None,
         };
-        let (job, client) = begin(&self.launch, &i, meta, request)
+        let dispatch = begin(&self.launch, &i, meta, request)
             .await
             .ok()?
             .dispatch?;
         Some(start(
-            self.tasks,
-            self.launch.media_jobs,
-            job,
-            client,
+            self.launch.tasks,
+            dispatch,
             seconds,
             self.shutdown,
             input,
