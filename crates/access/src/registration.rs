@@ -106,6 +106,9 @@ pub enum Challenge {
 }
 
 impl Challenge {
+    pub const LIFETIME_MINUTES: i32 = 10;
+    pub const RESEND_SECONDS: i32 = 60;
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Registration(Purpose::Register) => "register",
@@ -129,6 +132,17 @@ impl Challenge {
             _ => None,
         }
     }
+    pub fn requires_account(self) -> bool {
+        !matches!(self, Self::Registration(Purpose::Register))
+    }
+
+    pub fn requires_unused_address(self) -> bool {
+        matches!(
+            self,
+            Self::Registration(Purpose::Register) | Self::Bind { .. }
+        )
+    }
+
     pub fn must_issue(self) -> bool {
         matches!(self, Self::Login { .. } | Self::Notify { .. })
     }

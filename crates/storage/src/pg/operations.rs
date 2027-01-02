@@ -1,6 +1,6 @@
 use super::*;
 use access::Actor;
-use application::notifications::ReportMail;
+use application::notifications::reports::{self, TEST};
 use application::operations::{
     LogLevel, Preference, ProbeEffect, ProbeTemplate, ReportDelivery, TemplateChange,
 };
@@ -63,7 +63,7 @@ impl application::operations::ProbeTemplates for PgOperations {
 
 impl PgOperations {
     pub async fn report_settings(self, actor: Actor) -> Result<(Preference, Vec<ReportDelivery>)> {
-        application::operations::report_scope(&actor)?;
+        reports::preference_scope(&actor)?;
         let user = actor.id;
         let p = sqlx::query_as("SELECT enabled,hour_utc FROM report_preferences WHERE owner_id=$1")
             .bind(user)
@@ -77,47 +77,9 @@ impl PgOperations {
             .fetch_all(&self.ordinary).await?;
         Ok((p, log))
     }
-    pub async fn schedule_reports(&self) -> Result<()> {
-        sqlx::query("WITH due AS (SELECT r.owner_id,date_trunc('day',now(),'UTC') d FROM report_preferences r
-            JOIN users u ON u.id=r.owner_id AND u.enabled AND (u.admin OR 'operations'=ANY(u.scopes))
-            WHERE r.enabled AND r.hour_utc<=extract(hour FROM now() AT TIME ZONE 'UTC') AND NOT EXISTS (
-             SELECT FROM ops_mail m WHERE m.owner_id=r.owner_id AND kind='daily' AND source=extract(epoch FROM date_trunc('day',now(),'UTC'))::bigint))
-          INSERT INTO ops_mail(owner_id,kind,source,detail)
-          SELECT owner_id,'daily',extract(epoch FROM d)::bigint,(SELECT format($1::text,
-            coalesce(sum(requests),0),coalesce(sum(requests) FILTER(WHERE outcome<>'ok'),0)) FROM traffic_minutes
-            WHERE bucket>=d-interval '1 day' AND bucket<d AND source='passive') FROM due ON CONFLICT DO NOTHING")
-          .bind(application::notifications::PREVIOUS_DAY_REPORT).execute(&self.ordinary).await?;
-        sqlx::query("SELECT notify_operators('slow',extract(epoch FROM bucket)::bigint,format($1::text,max(max_ms)))
-          FROM traffic_minutes CROSS JOIN ops_policy WHERE bucket>=now()-interval '5 minutes' AND max_ms>=slow_ms GROUP BY bucket")
-          .bind(application::notifications::PEAK_LATENCY_REPORT).execute(&self.ordinary).await?;
-        Ok(())
-    }
-    pub async fn next_notice(&self) -> Result<Option<ReportMail>> {
-        Ok(sqlx::query("WITH selected AS (SELECT m.id,u.verified_email recipient FROM ops_mail m
-           JOIN report_preferences r USING(owner_id) JOIN users u ON u.id=r.owner_id
-           WHERE m.state='waiting' AND m.next_attempt<=now() AND r.enabled AND u.enabled AND u.verified_email IS NOT NULL
-           AND (u.admin OR (CASE WHEN m.kind='moderation' THEN 'moderation' ELSE 'operations' END)=ANY(u.scopes))
-           ORDER BY m.next_attempt LIMIT 1 FOR UPDATE OF m SKIP LOCKED)
-          UPDATE ops_mail m SET attempts=attempts+1,next_attempt=now()+make_interval(secs=>$1::integer)
-          FROM selected s WHERE s.id=m.id RETURNING m.id,s.recipient,m.kind,m.detail,m.attempts")
-          .bind(application::notifications::OPS_MAIL_LEASE_SECONDS).try_map(|row| Ok(ReportMail { id: row.try_get("id")?, recipient: row.try_get("recipient")?, kind: row.try_get("kind")?, detail: row.try_get("detail")?, attempts: row.try_get("attempts")? })).fetch_optional(&self.ordinary).await?)
-    }
-    pub async fn sent_notice(&self, notice: &ReportMail, ok: bool) -> Result<()> {
-        sqlx::query(
-            "UPDATE ops_mail SET state=$3
-           WHERE id=$1 AND attempts=$2 AND state='waiting'",
-        )
-        .bind(notice.id)
-        .bind(notice.attempts)
-        .bind(application::notifications::delivery_state(
-            ok,
-            notice.attempts,
-        ))
-        .execute(&self.ordinary)
-        .await?;
-        Ok(())
-    }
 }
+
+mod mail;
 
 #[derive(Clone)]
 pub struct PgOperationCommands {
@@ -244,9 +206,9 @@ impl application::operations::ReportCommands for PgOperationCommands {
             meta,
             actor,
             if preference.is_some() {
-                application::operations::report_scope(actor)?
+                reports::preference_scope(actor)?
             } else {
-                command::OPERATIONS
+                TEST.scope
             },
             None,
         );
@@ -262,8 +224,8 @@ impl application::operations::ReportCommands for PgOperationCommands {
                 }
             } else {
                 sqlx::query("INSERT INTO ops_mail(owner_id,kind,source,detail)
-                 SELECT owner_id,'test',$2,'Notification test' FROM report_preferences WHERE owner_id=$1 AND enabled RETURNING id")
-                 .bind(w.command.actor).bind(w.id).fetch_optional(&mut *w.tx).await.map_err(Error::from)?.ok_or(Error::Denied)?;
+                 SELECT owner_id,$3,$2,$4 FROM report_preferences WHERE owner_id=$1 AND enabled RETURNING id")
+                 .bind(w.command.actor).bind(w.id).bind(TEST.kind).bind(TEST.summary).fetch_optional(&mut *w.tx).await.map_err(Error::from)?.ok_or(Error::Denied)?;
             }
         }
         w.commit().await.map_err(Into::into)
@@ -274,7 +236,7 @@ impl application::operations::ReportCommands for PgOperationCommands {
         actor: &Actor,
         meta: WriteMeta,
     ) -> std::result::Result<Option<i64>, Failure> {
-        let command = Command::by(meta, actor, command::OPERATIONS, None);
+        let command = Command::by(meta, actor, TEST.scope, None);
         Ok(command::replay_admin(&self.ordinary, command).await?)
     }
 }

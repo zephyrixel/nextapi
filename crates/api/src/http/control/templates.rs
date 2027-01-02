@@ -63,9 +63,13 @@ impl From<Template> for MailTemplate {
 }
 
 fn view(template: MailTemplate, origin: &str) -> Result<TemplateView, Error> {
-    let defaults = Template::defaults(&template.event, &template.locale)?;
-    let preview =
-        notifications::render_template(&template.title, &template.body, origin, "••••••")?;
+    let (defaults, preview) = notifications::preview(
+        &template.event,
+        &template.locale,
+        &template.title,
+        &template.body,
+        origin,
+    )?;
     Ok(TemplateView {
         template,
         defaults: defaults.into(),
@@ -100,8 +104,6 @@ pub async fn save<S: Templates>(
     Json(body): Json<MailTemplate>,
 ) -> Result<StatusCode, Error> {
     let cmd = write::authenticated(&actor, &headers, None, &body)?;
-    Template::defaults(&body.event, &body.locale)?;
-    notifications::validate_template(&body.title, &body.body)?;
     let template = Template {
         event: body.event,
         locale: body.locale,
@@ -123,7 +125,6 @@ pub async fn restore<S: Templates>(
     headers: HeaderMap,
     Json(body): Json<RestoreTemplate>,
 ) -> Result<StatusCode, Error> {
-    Template::defaults(&event, &locale)?;
     let expected = write::nonnegative(&body.revision)?;
     let cmd = write::authenticated(
         &actor,

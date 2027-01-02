@@ -4,6 +4,9 @@ use chrono::{DateTime, Duration, Utc};
 use core_types::{CallId, GrantId, GroupId, UserId};
 use std::future::Future;
 
+pub const BUCKET_MINUTES: i32 = 5;
+pub const CAPACITY_RETENTION_DAYS: i32 = 7;
+
 pub struct Notice {
     pub id: i64,
     pub call_id: i64,

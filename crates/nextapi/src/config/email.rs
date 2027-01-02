@@ -1,7 +1,6 @@
 //! Decode the flat deployment input once. Delivery clients do not carry registration policy.
-use super::Mailer;
 use access::registration::Domains;
-use runtime::{mail::challenge, sealing::Sealer};
+use runtime::mail::{Transactional, challenge};
 use serde::Deserialize;
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
@@ -36,16 +35,11 @@ pub struct Configured {
     pub challenge: Arc<challenge::Signup>,
     pub registration_terms: Option<String>,
     pub smtp: Option<Arc<runtime::mail::Submission>>,
-    pub delivery: Arc<Mailer>,
+    pub delivery: Arc<Transactional>,
 }
 
 impl Input {
-    pub fn load(
-        self,
-        local: bool,
-        origin: String,
-        sealing: Arc<Sealer>,
-    ) -> Result<Configured, &'static str> {
+    pub fn load(self, local: bool) -> Result<Configured, &'static str> {
         let config = self;
         if config
             .registration_terms
@@ -89,14 +83,12 @@ impl Input {
             challenge: Arc::new(challenge),
             registration_terms: config.registration_terms,
             smtp: config.smtp.map(Arc::new),
-            delivery: Arc::new(Mailer {
-                origin,
-                sealing,
-                sender: config.sender,
-                endpoint: config.endpoint,
-                api_key: config.api_key,
+            delivery: Arc::new(Transactional::new(
                 client,
-            }),
+                config.endpoint,
+                config.api_key,
+                config.sender,
+            )),
         })
     }
 }

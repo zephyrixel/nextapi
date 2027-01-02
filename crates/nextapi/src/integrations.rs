@@ -27,7 +27,7 @@ struct File {
     #[serde(default)]
     proxies: BTreeMap<String, ProxyConfig>,
     sealing_key: String,
-    email: Option<crate::mail::config::Input>,
+    email: Option<crate::config::email::Input>,
     #[serde(default)]
     oauth: BTreeMap<String, oauth::Config>,
     #[serde(default)]
@@ -55,7 +55,7 @@ pub struct Integrations {
     pub compliance_notice: Option<String>,
     pub trusted_proxy: Option<std::net::IpAddr>,
     pub exempt_admin_control: bool,
-    pub email: Option<crate::mail::config::Configured>,
+    pub email: Option<crate::config::email::Configured>,
     pub rails: std::sync::Arc<[payments::Rail]>,
 }
 
@@ -202,10 +202,7 @@ impl Integrations {
                 })
                 .collect::<Result<_, &str>>()?,
         });
-        let email = file
-            .email
-            .map(|input| input.load(local, file.origin.clone(), sealing.clone()))
-            .transpose()?;
+        let email = file.email.map(|input| input.load(local)).transpose()?;
         Ok(Self {
             connections,
             sealing,

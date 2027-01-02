@@ -1,5 +1,8 @@
 use crate::{identity::registration::Email, sealing::Sealer};
-use application::{notifications::Verification, write::Failure};
+use application::{
+    notifications::{Verification, inbox::InboxMail},
+    write::Failure,
+};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -29,7 +32,7 @@ impl Mailboxes {
                     .throttle_subject(
                         "mailbox",
                         actor.id,
-                        application::notifications::MAILBOX_LIMIT,
+                        application::notifications::MAILBOX_REQUEST_LIMIT,
                     )
                     .await?;
                 email
@@ -50,12 +53,29 @@ impl Mailboxes {
     }
 }
 
+const UNSUBSCRIBE: &[u8] = b"unsubscribe";
+
+pub(super) fn unsubscribe_url(
+    sealer: &Sealer,
+    origin: &str,
+    job: &InboxMail,
+) -> Result<String, Failure> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let proof =
+        serde_json::to_vec(&(job.destination, job.verified)).map_err(|_| Failure::Unavailable)?;
+    let sealed = sealer.seal(UNSUBSCRIBE, proof)?;
+    Ok(format!(
+        "{origin}/api/v2/notifications/unsubscribe?proof={}",
+        URL_SAFE_NO_PAD.encode(sealed)
+    ))
+}
+
 pub async fn unsubscribe(
     (sealing, presence): (Option<Arc<Sealer>>, storage::PgPresence),
     mut proof: Vec<u8>,
 ) -> Result<(), Failure> {
     let sealer = sealing.ok_or(Failure::Unavailable)?;
-    let data = sealer.open(b"unsubscribe", &mut proof)?;
+    let data = sealer.open(UNSUBSCRIBE, &mut proof)?;
     let (id, at) = serde_json::from_slice(data).map_err(|_| Failure::Invalid)?;
     Ok(presence.unsubscribe(id, at).await?)
 }

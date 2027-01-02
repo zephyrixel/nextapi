@@ -1,4 +1,5 @@
 use super::*;
+use application::notifications::reports::REVIEW;
 use gateway::chat::Invocation;
 use gateway::moderation::{
     Configuration, Event, EventSelection, Guard, Mode, ModerationDecision, Policy, RecordedEvent,
@@ -191,8 +192,18 @@ impl PgModeration {
                 .bind(group).bind(revision).bind(user).bind(session).bind(event).execute(&mut *tx).await?;
         }
         if fact.decision.notifiable() {
-            sqlx::query("SELECT notify_operators('moderation',$3,format('Moderation event %s',$3::bigint)) FROM moderation_policies
-                WHERE group_id=$1 AND revision=$2 AND notify").bind(group).bind(revision).bind(event).execute(&mut *tx).await?;
+            sqlx::query(
+                "SELECT notify_operators($4,$3,format($5::text,$3::bigint),$6)
+                 FROM moderation_policies WHERE group_id=$1 AND revision=$2 AND notify",
+            )
+            .bind(group)
+            .bind(revision)
+            .bind(event)
+            .bind(REVIEW.kind)
+            .bind(REVIEW.summary)
+            .bind(REVIEW.scope)
+            .execute(&mut *tx)
+            .await?;
         }
         tx.commit().await?;
         Ok(())

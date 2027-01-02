@@ -10,6 +10,7 @@ use gateway::media::{PollClaim, ResultData, VideoQueue};
 
 mod catalog_boundaries;
 mod checkout;
+mod notifications;
 
 fn quote() -> Quote {
     Quote {
@@ -1123,7 +1124,7 @@ async fn operator_reports_keep_one_daily_mail_and_stop_after_the_fifth_attempt()
     let storage = setup("daily_operator_notice").await?;
     let db = &storage.admission().ordinary;
     let admin = storage.identity().login("admin").await?;
-    sqlx::query("UPDATE users SET verified_email='operator@example.org' WHERE id=$1")
+    sqlx::query("UPDATE users SET verified_email='operator@synthetic.invalid' WHERE id=$1")
         .bind(admin.id)
         .execute(db)
         .await?;

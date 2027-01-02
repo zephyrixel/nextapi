@@ -267,16 +267,6 @@ pub trait Telemetry: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Result<i64, Failure>> + Send;
 }
 
-pub fn report_scope(actor: &Actor) -> Result<&'static str, Failure> {
-    if actor.require("operations").is_ok() {
-        return Ok("operations");
-    }
-    actor
-        .require("moderation")
-        .map_err(|_| Failure::Forbidden)?;
-    Ok("moderation")
-}
-
 pub trait ReportCommands: Clone + Send + Sync + 'static {
     fn change_report(
         &self,
@@ -303,7 +293,7 @@ pub async fn test_report(
         commands.change_report(actor, meta, None).await
     } else {
         actor
-            .require("operations")
+            .require(crate::notifications::reports::TEST.scope)
             .map_err(|_| Failure::Forbidden)?;
         commands
             .replay_test_report(actor, meta)

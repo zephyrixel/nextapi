@@ -3,7 +3,6 @@ mod composition;
 mod config;
 mod integrations;
 mod lifecycle;
-mod mail;
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {

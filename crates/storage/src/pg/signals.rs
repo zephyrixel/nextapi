@@ -3,9 +3,10 @@ use core_types::{CallId, GrantId, GroupId, UserId};
 use sqlx::Row;
 
 use application::{
+    notifications::{self, inbox},
     signals::{
-        Alert, AlertAction, AlertCommands, AlertReport, Availability, Fault, Monitoring, Notice,
-        Recent, Rule, RuleChange, Signal, Traffic, TrafficReport, UserFailure, UserSignals,
+        self, Alert, AlertAction, AlertCommands, AlertReport, Availability, Fault, Monitoring,
+        Notice, Recent, Rule, RuleChange, Signal, Traffic, TrafficReport, UserFailure, UserSignals,
     },
     write::Failure,
 };
@@ -228,31 +229,55 @@ impl Monitoring for PgMonitoring {
 impl PgSignals {
     pub async fn maintain_signals(&self) -> Result<()> {
         let mut tx = self.ordinary.begin().await?;
-        if !sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock(829145)")
-            .fetch_one(&mut *tx)
-            .await?
-        {
+        let (locked, now): (bool, Time) =
+            sqlx::query_as("SELECT pg_try_advisory_xact_lock(829145),now()")
+                .fetch_one(&mut *tx)
+                .await?;
+        if !locked {
             return Ok(());
         }
-        sqlx::query("INSERT INTO capacity_samples SELECT date_bin('5 min',now(),'epoch'),f.* FROM fleet_capacity f ON CONFLICT DO NOTHING").execute(&mut *tx).await?;
-        sqlx::query("DELETE FROM capacity_samples WHERE bucket<now()-interval '7 days'")
+        sqlx::query(
+            "INSERT INTO capacity_samples SELECT date_bin(make_interval(mins=>$1),now(),'epoch'),f.*
+             FROM fleet_capacity f ON CONFLICT DO NOTHING",
+        ).bind(signals::BUCKET_MINUTES).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM capacity_samples WHERE bucket<now()-make_interval(days=>$1)")
+            .bind(signals::CAPACITY_RETENTION_DAYS)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("INSERT INTO alert_events(rule_id,bucket,failures)
-            SELECT r.id,date_bin('5 min',e.observed_at,'epoch'),count(*)
-            FROM alert_rules r JOIN gateway_errors e ON e.group_id=r.group_id
-            WHERE r.enabled AND (r.muted_until IS NULL OR r.muted_until<=e.observed_at)
-              AND e.observed_at>=date_bin('5 min',now(),'epoch')-interval '5 minutes'
-            GROUP BY r.id,date_bin('5 min',e.observed_at,'epoch') HAVING count(*)>=r.threshold
-            ON CONFLICT(rule_id,bucket) DO UPDATE SET failures=excluded.failures WHERE alert_events.failures<excluded.failures")
-            .execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO inbox(owner_id,kind,resource_id,bucket)
-            SELECT user_id,'subscription_ending',id,valid_until FROM subscriptions WHERE revoked_at IS NULL AND valid_until BETWEEN now() AND now()+make_interval(days=>$1)
-            UNION ALL SELECT u.id,'quota_low',s.account_id,date_trunc('day',now(),'UTC') FROM users u CROSS JOIN
-            (SELECT DISTINCT ON(account_id) account_id,remaining,resets_at FROM probe_samples
-              WHERE sampled_at>now()-interval '10 minutes' ORDER BY account_id,id DESC) s
-            WHERE u.admin AND u.enabled AND s.remaining<=$2 AND (s.resets_at IS NULL OR s.resets_at>now())
-            ON CONFLICT DO NOTHING").bind(application::notifications::SUBSCRIPTION_NOTICE_DAYS).bind(application::notifications::QUOTA_LOW_REMAINING).execute(&mut *tx).await?;
+        sqlx::query(
+            "WITH period AS (SELECT make_interval(mins=>$1) AS width)
+             INSERT INTO alert_events(rule_id,bucket,failures)
+             SELECT r.id,date_bin(p.width,e.observed_at,'epoch'),count(*)
+             FROM alert_rules r JOIN gateway_errors e ON e.group_id=r.group_id CROSS JOIN period p
+             WHERE r.enabled AND (r.muted_until IS NULL OR r.muted_until<=e.observed_at)
+               AND e.observed_at>=date_bin(p.width,now(),'epoch')-p.width
+             GROUP BY r.id,2 HAVING count(*)>=r.threshold
+             ON CONFLICT(rule_id,bucket) DO UPDATE SET failures=excluded.failures
+             WHERE alert_events.failures<excluded.failures",
+        )
+        .bind(signals::BUCKET_MINUTES)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO inbox(owner_id,kind,resource_id,bucket)
+             SELECT user_id,$1,id,valid_until FROM subscriptions
+             WHERE revoked_at IS NULL AND valid_until BETWEEN now() AND now()+make_interval(days=>$2)
+             UNION ALL
+             SELECT u.owner_id,$3,s.account_id,$4 FROM notification_operators($5) u CROSS JOIN
+               (SELECT DISTINCT ON(account_id) account_id,remaining,resets_at FROM probe_samples
+                WHERE sampled_at>now()-make_interval(mins=>$6) ORDER BY account_id,id DESC) s
+             WHERE s.remaining<=$7 AND (s.resets_at IS NULL OR s.resets_at>now())
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(inbox::SUBSCRIPTION_ENDING)
+        .bind(inbox::SUBSCRIPTION_NOTICE_DAYS)
+        .bind(inbox::QUOTA_LOW)
+        .bind(notifications::day_start(now))
+        .bind(inbox::QUOTA_SCOPE)
+        .bind(inbox::QUOTA_SAMPLE_MINUTES)
+        .bind(inbox::QUOTA_LOW_REMAINING)
+        .execute(&mut *tx)
+        .await?;
         // Publish notices and expire the source samples in the same transaction.
         sqlx::query("SELECT cleanup_page((SELECT id FROM cleanup_tasks WHERE status IN ('pending','running') ORDER BY id LIMIT 1))")
             .execute(&mut *tx).await?;

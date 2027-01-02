@@ -190,7 +190,7 @@ pub struct Registration<'a> {
     pub terms: Option<&'a str>,
 }
 
-pub struct Challenge<'a> {
+pub struct NewChallenge<'a> {
     pub kind: access::registration::Challenge,
     pub address: &'a str,
     pub digest: &'a [u8],

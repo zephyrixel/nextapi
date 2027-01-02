@@ -1,24 +1,18 @@
-pub const MAILBOX_LIMIT: i64 = 5;
-pub const SMTP_PROBE_LIMIT: i64 = 3;
-pub const OPS_MAIL_LEASE_SECONDS: i32 = 120;
-pub const SUBSCRIPTION_NOTICE_DAYS: i32 = 3;
-pub const QUOTA_LOW_REMAINING: i32 = 10;
-
-pub fn delivery_state(delivered: bool, attempts: i32) -> &'static str {
-    if delivered {
-        "sent"
-    } else if attempts >= 5 {
-        "failed"
-    } else {
-        "waiting"
-    }
-}
-
-pub const PREVIOUS_DAY_REPORT: &str = "Previous UTC day, %s requests, %s errors";
-pub const PEAK_LATENCY_REPORT: &str = "Peak latency %s ms";
-
 use crate::write::{AuthenticatedWrite, Failure};
+use access::registration::Challenge;
+use chrono::{DateTime, Utc};
 use std::future::Future;
+
+pub mod inbox;
+pub mod reports;
+
+pub const MAILBOX_REQUEST_LIMIT: i64 = 5;
+pub const SMTP_PROBE_LIMIT: i64 = 3;
+
+/// Inbox quota notices and daily reports share the database clock's UTC day.
+pub fn day_start(now: DateTime<Utc>) -> DateTime<Utc> {
+    now.date_naive().and_time(chrono::NaiveTime::MIN).and_utc()
+}
 
 pub struct Template {
     pub event: String,
@@ -29,8 +23,8 @@ pub struct Template {
 }
 
 impl Template {
-    pub fn defaults(event: &str, locale: &str) -> Result<Self, Failure> {
-        let title = match (event, locale) {
+    fn title(event: &str, locale: &str) -> Result<&'static str, Failure> {
+        Ok(match (event, locale) {
             ("register", "en") => "Verify your email",
             ("reset", "en") => "Reset your password",
             ("login", "en") => "Confirm your sign-in",
@@ -38,19 +32,33 @@ impl Template {
             ("reset", "zh") => "重置登录密码",
             ("login", "zh") => "确认登录",
             _ => return Err(Failure::Invalid),
-        };
+        })
+    }
+
+    pub fn defaults(event: &str, locale: &str) -> Result<Self, Failure> {
+        let title = Self::title(event, locale)?;
+        let minutes = Challenge::LIFETIME_MINUTES;
         let body = if locale == "zh" {
-            "{origin} 的验证码将在 10 分钟后失效。如非本人操作，请忽略此邮件。\n\n{code}"
+            format!(
+                "{{origin}} 的验证码将在 {minutes} 分钟后失效。如非本人操作，请忽略此邮件。\n\n{{code}}"
+            )
         } else {
-            "Your code for {origin} expires in 10 minutes. If you did not request it, ignore this message.\n\n{code}"
+            format!(
+                "Your code for {{origin}} expires in {minutes} minutes. If you did not request it, ignore this message.\n\n{{code}}"
+            )
         };
         Ok(Self {
             event: event.into(),
             locale: locale.into(),
             title: title.into(),
-            body: body.into(),
+            body,
             revision: 0,
         })
+    }
+
+    pub fn validate(&self) -> Result<(), Failure> {
+        Self::title(&self.event, &self.locale)?;
+        validate_template(&self.title, &self.body)
     }
 
     pub fn render(&self, origin: &str, code: &str) -> Result<String, Failure> {
@@ -58,7 +66,7 @@ impl Template {
     }
 }
 
-pub fn validate_template(title: &str, body: &str) -> Result<(), Failure> {
+fn validate_template(title: &str, body: &str) -> Result<(), Failure> {
     if title.trim().is_empty()
         || title.len() > 160
         || title.contains(['{', '}'])
@@ -76,14 +84,22 @@ pub fn validate_template(title: &str, body: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-pub fn render_template(
+fn render_template(title: &str, body: &str, origin: &str, code: &str) -> Result<String, Failure> {
+    validate_template(title, body)?;
+    Ok(body.replace("{origin}", origin).replace("{code}", code))
+}
+
+pub fn preview(
+    event: &str,
+    locale: &str,
     title: &str,
     body: &str,
     origin: &str,
-    code: &str,
-) -> Result<String, Failure> {
-    validate_template(title, body)?;
-    Ok(body.replace("{origin}", origin).replace("{code}", code))
+) -> Result<(Template, String), Failure> {
+    Ok((
+        Template::defaults(event, locale)?,
+        render_template(title, body, origin, "••••••")?,
+    ))
 }
 
 pub trait Templates: Clone + Send + Sync + 'static {
@@ -111,12 +127,14 @@ pub async fn template(
     event: &str,
     locale: &str,
 ) -> Result<Template, Failure> {
-    let default = Template::defaults(event, locale)?;
-    Ok(store.template(event, locale).await?.unwrap_or(default))
+    Template::title(event, locale)?;
+    match store.template(event, locale).await? {
+        Some(template) => Ok(template),
+        None => Template::defaults(event, locale),
+    }
 }
 
-pub fn challenge_template(kind: access::registration::Challenge) -> &'static str {
-    use access::registration::Challenge;
+pub fn challenge_template(kind: Challenge) -> &'static str {
     match kind {
         Challenge::Bind { .. } | Challenge::Notify { .. } => "register",
         _ => kind.name(),
@@ -172,20 +190,11 @@ pub struct ChallengeMail {
     pub attempts: i32,
 }
 
-pub struct InboxMail {
-    pub inbox_id: i64,
-    pub destination: i64,
-    pub address: String,
-    pub kind: String,
-    pub verified: chrono::DateTime<chrono::Utc>,
-}
-
-pub struct ReportMail {
-    pub id: i64,
-    pub recipient: String,
-    pub kind: String,
-    pub detail: String,
-    pub attempts: i32,
+impl ChallengeMail {
+    /// Index by the number of attempts already made, before the atomic claim.
+    pub fn retry_seconds() -> [i32; 5] {
+        std::array::from_fn(|attempt| 15 << attempt)
+    }
 }
 
 #[cfg(test)]

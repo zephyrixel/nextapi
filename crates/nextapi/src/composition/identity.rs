@@ -29,13 +29,12 @@ pub(super) fn bind_identity(
     let email = config.and_then(|cfg| {
         cfg.email.as_ref().map(|mail| registration::Email {
             policy: mail.policy.clone(),
-            challenges: mail::Challenges {
-                accounts: db.accounts(),
-                mail_templates: db.mail_templates(),
-                sealing: cfg.sealing.clone(),
-                sender: mail.delivery.sender.clone(),
-                origin: origin.into(),
-            },
+            challenges: mail.delivery.challenges(
+                db.accounts(),
+                db.mail_templates(),
+                cfg.sealing.clone(),
+                origin.into(),
+            ),
         })
     });
     let federation = config.map(|cfg| {

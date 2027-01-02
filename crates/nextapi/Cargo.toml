@@ -8,9 +8,7 @@ publish.workspace = true
 api.workspace = true
 application.workspace = true
 url.workspace = true
-futures-util = { workspace = true, features = ["sink"] }
 outbound.workspace = true
-reqwest = { workspace = true, features = ["json"] }
 base64.workspace = true
 
 runtime.workspace = true
@@ -31,6 +29,7 @@ serde.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+futures-util.workspace = true
 core-types.workspace = true
 gateway.workspace = true
 ledger.workspace = true

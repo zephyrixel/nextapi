@@ -43,6 +43,6 @@ impl Config {
     }
 }
 
-pub(crate) mod publication;
-
+pub(crate) mod email;
 pub(crate) mod integration_options;
+pub(crate) mod publication;

@@ -1,8 +1,9 @@
 use super::*;
-use application::notifications::ChallengeMail;
+use access::registration::Challenge;
+use application::notifications::{ChallengeMail, Template, Templates};
 use sqlx::Row as _;
 
-use application::registration::email::{Challenge, Registration};
+use application::registration::email::{NewChallenge, Registration};
 
 #[derive(Clone)]
 pub struct PgAccounts {
@@ -13,20 +14,31 @@ pub struct PgAccounts {
 impl PgAccounts {
     /// No account existence result is exposed to the requester. A resend
     /// after the cooldown replaces the verifier and fences the old worker.
-    pub async fn challenge(&self, c: Challenge<'_>) -> Result<()> {
-        let result = sqlx::query("INSERT INTO email_challenges(purpose,address,subject,generation,digest,sealed)
-            SELECT $1,$2,u.id,u.password_generation,$4,$5
-            FROM (VALUES(1)) seed(n) LEFT JOIN users u ON CASE WHEN $1 IN ('bind','notify') THEN u.id=$6 ELSE u.verified_email=$2 END
-            WHERE ($1='register' AND u.id IS NULL AND NOT EXISTS (SELECT FROM users WHERE lower(name)=$2))
-               OR ($1='notify' AND u.enabled AND u.password_generation=$3)
-               OR ($1='bind' AND u.enabled AND u.password_generation=$3 AND NOT EXISTS(SELECT FROM users WHERE verified_email=$2 OR lower(name)=$2))
-               OR ($1 IN ('login','reset') AND u.enabled AND ($3::bigint IS NULL OR u.password_generation=$3))
-            ON CONFLICT(address,purpose) DO UPDATE SET id=excluded.id,subject=excluded.subject,
+    pub async fn challenge(&self, c: NewChallenge<'_>) -> Result<()> {
+        let result = sqlx::query(
+            "INSERT INTO email_challenges(purpose,address,subject,generation,digest,sealed)
+             SELECT $1,$2,u.id,u.password_generation,$4,$5
+             FROM (VALUES(1)) seed(n) LEFT JOIN users u
+               ON CASE WHEN $6::bigint IS NULL THEN u.verified_email=$2 ELSE u.id=$6 END
+             WHERE CASE WHEN $7 THEN u.enabled AND ($3::bigint IS NULL OR u.password_generation=$3)
+                        ELSE u.id IS NULL END
+               AND (NOT $8 OR NOT EXISTS(SELECT FROM users WHERE verified_email=$2 OR lower(name)=$2))
+             ON CONFLICT(address,purpose) DO UPDATE SET id=excluded.id,subject=excluded.subject,
                 generation=excluded.generation,digest=excluded.digest,sealed=excluded.sealed,
                 attempts=0,due_at=now(),issued_at=now()
-            WHERE email_challenges.issued_at < now()-interval '60 seconds'")
-            .bind(c.kind.name()).bind(c.address).bind(c.kind.generation()).bind(c.digest).bind(c.sealed).bind(c.kind.owner())
-            .execute(&self.ordinary).await?;
+             WHERE email_challenges.issued_at < now()-make_interval(secs=>$9::int)",
+        )
+        .bind(c.kind.name())
+        .bind(c.address)
+        .bind(c.kind.generation())
+        .bind(c.digest)
+        .bind(c.sealed)
+        .bind(c.kind.owner())
+        .bind(c.kind.requires_account())
+        .bind(c.kind.requires_unused_address())
+        .bind(Challenge::RESEND_SECONDS)
+        .execute(&self.ordinary)
+        .await?;
         if c.kind.must_issue() && result.rows_affected() == 0 {
             return Err(Error::Rate);
         }
@@ -36,15 +48,17 @@ impl PgAccounts {
     pub async fn due_mail(&self) -> Result<Vec<ChallengeMail>> {
         Ok(sqlx::query(
             "WITH expired AS (
-            DELETE FROM email_challenges WHERE issued_at<=now()-interval '10 minutes'
+            DELETE FROM email_challenges WHERE issued_at<=now()-make_interval(mins=>$1)
         ), due AS (
             SELECT id FROM email_challenges WHERE sealed IS NOT NULL AND due_at<=now()
-              AND issued_at>now()-interval '10 minutes' AND attempts<5
-            ORDER BY due_at LIMIT 8 FOR UPDATE SKIP LOCKED
+              AND issued_at>now()-make_interval(mins=>$1) AND attempts<cardinality($2::int[])
+            ORDER BY due_at,id LIMIT 8 FOR UPDATE SKIP LOCKED
         ) UPDATE email_challenges c SET attempts=attempts+1,
-            due_at=now()+interval '15 seconds'*(1<<attempts)
+            due_at=now()+make_interval(secs=>($2::int[])[c.attempts+1])
             FROM due WHERE due.id=c.id RETURNING c.id,c.digest,c.sealed,c.attempts",
         )
+        .bind(Challenge::LIFETIME_MINUTES)
+        .bind(ChallengeMail::retry_seconds().as_slice())
         .try_map(|row: sqlx::postgres::PgRow| {
             Ok(ChallengeMail {
                 id: row.try_get("id")?,
@@ -87,13 +101,14 @@ impl PgAccounts {
         let user: i64 = sqlx::query_scalar(
             "WITH verified AS (
             DELETE FROM email_challenges WHERE digest=$1 AND purpose='register' AND address=$2
-              AND issued_at>clock_timestamp()-interval '10 minutes' RETURNING address
+              AND issued_at>clock_timestamp()-make_interval(mins=>$4) RETURNING address
         ) INSERT INTO users(name,verified_email,verifier)
           SELECT address,address,$3 FROM verified RETURNING id",
         )
         .bind(digest)
         .bind(address)
         .bind(verifier)
+        .bind(Challenge::LIFETIME_MINUTES)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(Error::Authentication)?;
@@ -132,17 +147,17 @@ impl PgAccounts {
 
     pub async fn verify_login(&self, digest: &[u8]) -> Result<(i64, i64, i64)> {
         sqlx::query_as("DELETE FROM email_challenges c USING users u
-            WHERE c.digest=$1 AND c.purpose='login' AND c.issued_at>clock_timestamp()-interval '10 minutes'
+            WHERE c.digest=$1 AND c.purpose='login' AND c.issued_at>clock_timestamp()-make_interval(mins=>$2)
             AND u.id=c.subject AND u.enabled AND u.verified_email=c.address AND u.password_generation=c.generation
             RETURNING u.id,u.revision,u.password_generation")
-            .bind(digest).fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)
+            .bind(digest).bind(Challenge::LIFETIME_MINUTES).fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)
     }
 
     pub async fn reset_password(&self, digest: &[u8], address: &str, verifier: &str) -> Result<()> {
         let mut tx = self.ordinary.begin().await?;
         let (user,generation): (i64,i64) = sqlx::query_as("DELETE FROM email_challenges
-            WHERE purpose='reset' AND address=$1 AND digest=$2 AND issued_at>clock_timestamp()-interval '10 minutes'
-            RETURNING subject,generation").bind(address).bind(digest)
+            WHERE purpose='reset' AND address=$1 AND digest=$2 AND issued_at>clock_timestamp()-make_interval(mins=>$3)
+            RETURNING subject,generation").bind(address).bind(digest).bind(Challenge::LIFETIME_MINUTES)
             .fetch_optional(&mut *tx).await?.ok_or(Error::Authentication)?;
         Self::replace_password(tx, user, generation, Some(verifier)).await
     }
@@ -241,20 +256,17 @@ pub struct PgMailTemplates {
     pub(super) ordinary: PgPool,
 }
 
-impl application::notifications::Templates for PgMailTemplates {
+impl Templates for PgMailTemplates {
     async fn template(
         &self,
         event: &str,
         locale: &str,
-    ) -> std::result::Result<
-        Option<application::notifications::Template>,
-        application::write::Failure,
-    > {
+    ) -> std::result::Result<Option<Template>, application::write::Failure> {
         Ok(sqlx::query(
             "SELECT event,locale,title,body,revision FROM mail_templates WHERE event=$1 AND locale=$2",
         )
         .bind(event).bind(locale)
-        .try_map(|row| Ok(application::notifications::Template {
+        .try_map(|row| Ok(Template {
             event: row.try_get("event")?,
             locale: row.try_get("locale")?,
             title: row.try_get("title")?,
@@ -266,8 +278,9 @@ impl application::notifications::Templates for PgMailTemplates {
     async fn set_template(
         &self,
         write: AuthenticatedWrite,
-        t: application::notifications::Template,
+        t: Template,
     ) -> std::result::Result<(), application::write::Failure> {
+        t.validate()?;
         let cmd = Command::authenticated(write, "save_template", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
@@ -291,6 +304,7 @@ impl application::notifications::Templates for PgMailTemplates {
         locale: &str,
         expected: i64,
     ) -> std::result::Result<(), application::write::Failure> {
+        Template::defaults(event, locale)?;
         let cmd = Command::authenticated(write, "restore_template", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
@@ -334,8 +348,8 @@ impl PgAccounts {
         let mut tx = self.ordinary.begin().await?;
         lock_domain(&mut tx, address, limit, Some(user)).await?;
         let generation:i64=sqlx::query_scalar("DELETE FROM email_challenges WHERE purpose='bind' AND address=$1
-            AND digest=$2 AND subject=$3 AND issued_at>clock_timestamp()-interval '10 minutes' RETURNING generation")
-           .bind(address).bind(digest).bind(user).fetch_optional(&mut *tx).await?.ok_or(Error::Authentication)?;
+            AND digest=$2 AND subject=$3 AND issued_at>clock_timestamp()-make_interval(mins=>$4) RETURNING generation")
+           .bind(address).bind(digest).bind(user).bind(Challenge::LIFETIME_MINUTES).fetch_optional(&mut *tx).await?.ok_or(Error::Authentication)?;
         sqlx::query("UPDATE users SET verified_email=$2,name=CASE WHEN name=verified_email THEN $2 ELSE name END,
             password_generation=password_generation+1,revision=revision+1 WHERE id=$1 AND enabled AND password_generation=$3
             AND NOT EXISTS(SELECT FROM users WHERE id<>$1 AND lower(name)=$2) RETURNING id")

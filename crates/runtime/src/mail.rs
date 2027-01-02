@@ -1,5 +1,10 @@
+pub mod challenge;
+mod delivery;
+pub mod mailboxes;
+
 use access::registration::domain_ok;
-use application::{registration::email::Challenge, write::Failure};
+use application::{registration::email::NewChallenge, write::Failure};
+pub use delivery::Transactional;
 use rand::{Rng, rngs::OsRng};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -81,11 +86,11 @@ pub async fn probe(
 
 #[derive(Clone)]
 pub struct Challenges {
-    pub accounts: storage::PgAccounts,
-    pub mail_templates: storage::PgMailTemplates,
-    pub sealing: std::sync::Arc<crate::sealing::Sealer>,
-    pub sender: String,
-    pub origin: String,
+    pub(crate) accounts: storage::PgAccounts,
+    mail_templates: storage::PgMailTemplates,
+    sealing: Arc<crate::sealing::Sealer>,
+    sender: String,
+    pub(crate) origin: String,
 }
 
 /// Match the persisted flow/code encoding, including the leading slash for
@@ -100,7 +105,7 @@ pub(crate) fn challenge_digest(flow: &str, code: &str) -> [u8; 32] {
 }
 
 impl Challenges {
-    pub async fn queue(
+    pub(crate) async fn queue(
         &self,
         kind: access::registration::Challenge,
         address: &str,
@@ -116,16 +121,10 @@ impl Challenges {
         .await?;
         let message = template.render(&self.origin, &code)?;
         let digest = challenge_digest(flow, &code);
-        let body = serde_json::json!({
-            "from":self.sender,"to":[address],"subject":template.title,
-            "text":message
-        });
-        let sealed = self.sealing.seal(
-            &digest,
-            serde_json::to_vec(&body).map_err(|_| Failure::Unavailable)?,
-        )?;
+        let body = delivery::envelope(&self.sender, address, &template.title, &message)?;
+        let sealed = self.sealing.seal(&digest, body)?;
         self.accounts
-            .challenge(Challenge {
+            .challenge(NewChallenge {
                 kind,
                 address,
                 digest: &digest,
@@ -135,9 +134,6 @@ impl Challenges {
         Ok(())
     }
 }
-
-pub mod challenge;
-pub mod mailboxes;
 
 #[cfg(test)]
 mod tests {

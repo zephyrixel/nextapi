@@ -102,7 +102,7 @@ impl PublicationInput {
                 .as_deref()
                 .is_none_or(|s| s.len() <= 256 && !s.chars().any(char::is_control))
             && self.icon.as_deref().is_none_or(|s| {
-                s.len() <= 512 && s.starts_with("https://") && reqwest::Url::parse(s).is_ok()
+                s.len() <= 512 && s.starts_with("https://") && url::Url::parse(s).is_ok()
             })
             && self.documents.len() <= 32
             && self.documents.iter().all(|d| {

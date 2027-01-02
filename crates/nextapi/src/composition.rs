@@ -247,27 +247,19 @@ pub(crate) fn application(
         telemetry: storage.telemetry(),
         shutdown: shutdown.clone(),
     };
-    let report_store = storage.operations();
-    let reports = integrations
-        .as_ref()
-        .and_then(|cfg| cfg.email.as_ref())
-        .map(|email| email.delivery.clone());
     let rejection_counts = rejections.clone();
-    let maintenance = Box::pin(runtime::maintenance::maintain(
-        maintenance,
-        move || rejection_counts.snapshot(),
-        api::http::request_log::update,
-        async move || {
-            if let Some(mailer) = &reports {
-                report_store.schedule_reports().await.map_err(|_| ())?;
-                mailer
-                    .deliver_notices(&report_store)
-                    .await
-                    .map_err(|_| ())?;
-            }
-            Ok(())
-        },
-    ));
+    let mut workers: Vec<lifecycle::Worker> = vec![
+        Box::pin(runtime::maintenance::maintain(
+            maintenance,
+            move || rejection_counts.snapshot(),
+            api::http::request_log::update,
+        )),
+        Box::pin(runtime::maintenance::refresh(
+            storage.dispatch(),
+            storage.signals(),
+            shutdown.clone(),
+        )),
+    ];
     let refund_driver = runtime::refunds::Refunds::new(
         storage.refunds(),
         integrations.as_ref().map(|config| config.rails.clone()),
@@ -385,29 +377,39 @@ pub(crate) fn application(
         readiness,
         rejections,
     );
-    let external = integrations.map(|config| lifecycle::External {
-        media: runtime::media::Runtime {
+    let media = integrations.map(|config| {
+        workers.push(Box::pin(checks.maintain()));
+        workers.push(Box::pin(refund_driver.maintain(shutdown.clone())));
+        if let Some(email) = &config.email {
+            workers.push(Box::pin(email.delivery.clone().deliver(
+                storage.accounts(),
+                storage.presence(),
+                config.sealing.clone(),
+                config.origin.clone(),
+                shutdown.clone(),
+            )));
+            workers.push(Box::pin(
+                email
+                    .delivery
+                    .clone()
+                    .reports(storage.operations(), shutdown.clone()),
+            ));
+        }
+        runtime::media::Runtime {
             config: config.connections.clone(),
             sealing: config.sealing.clone(),
             jobs: storage.media_jobs(),
             routes: storage.proxy_routes(),
             downloads,
             shutdown: shutdown.clone(),
-        },
-        checks,
-        refunds: refund_driver,
-        accounts: storage.accounts(),
-        presence: storage.presence(),
-        mailer: config.email.as_ref().map(|email| email.delivery.clone()),
+        }
     });
     let server = lifecycle::Server {
         tasks,
         shutdown,
-        maintenance,
-        external,
+        workers,
+        media,
         recovery: storage.recovery(),
-        dispatch: storage.dispatch(),
-        signals: storage.signals(),
     };
     (router, server)
 }
