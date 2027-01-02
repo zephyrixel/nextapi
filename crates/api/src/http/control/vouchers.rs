@@ -17,7 +17,8 @@ use utoipa::ToSchema;
 
 type Result<T> = std::result::Result<T, Error>;
 
-use application::vouchers::{List, Manage, Redeem as RedeemVoucher};
+use application::vouchers::{List, Manage};
+type RedeemVoucher = crate::http::Operation<(application::write::AuthenticatedWrite, Vec<u8>), i64>;
 use commerce::voucher::{self, VoucherOffer};
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -55,29 +56,27 @@ pub async fn issue<S: Manage>(
     Json(body): Json<VoucherIssue>,
 ) -> Result<(StatusCode, Json<Voucher>)> {
     let cmd = authenticated(&actor, &headers, None, &body)?;
-    if !voucher::valid_issue(
+    let beneficiary = body.beneficiary.as_deref().map(typed_id).transpose()?;
+    let benefit = voucher::Benefit::issue(
         body.registration_only,
-        body.beneficiary.is_some(),
-        body.group_id.is_some(),
+        beneficiary,
+        body.group_id.as_deref().map(typed_id).transpose()?,
         body.days,
         body.concurrency,
         &body.amount.amount,
-    ) {
-        return Err(Error::InvalidInput);
-    }
+    )
+    .ok_or(Error::InvalidInput)?;
     let delivery = random_value();
     let (key, fresh) = vouchers
         .issue_voucher(
             cmd,
             VoucherOffer {
                 digest: &digest(&delivery),
-                beneficiary: body.beneficiary.as_deref().map(typed_id).transpose()?,
+                beneficiary,
                 amount: usd_amount(body.amount)?,
                 expires: datetime(&body.expires_at)?,
                 registration_only: body.registration_only,
-                concurrency: body.concurrency,
-                group_id: body.group_id.as_deref().map(typed_id).transpose()?,
-                days: body.days,
+                benefit,
             },
         )
         .await?;
@@ -105,8 +104,8 @@ pub async fn revoke<S: Manage>(
 
 #[utoipa::path(post,path="/api/v2/vouchers/redeem",tag="community",operation_id="redeemVoucher",request_body=Redeem,
     params(("Idempotency-Key"=String,Header)),responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
-pub async fn redeem<S: RedeemVoucher>(
-    State(redemptions): State<S>,
+pub async fn redeem(
+    State(redemptions): State<RedeemVoucher>,
     User(actor): User,
     headers: HeaderMap,
     Json(body): Json<Redeem>,
@@ -116,7 +115,7 @@ pub async fn redeem<S: RedeemVoucher>(
     }
     let hash = digest(body.code);
     let cmd = authenticated(&actor, &headers, None, &hash)?;
-    let key = redemptions.redeem(cmd, &hash).await?;
+    let key = redemptions((cmd, hash)).await?;
     Ok(Json(Reference {
         id: key.to_string(),
         revision: "1".into(),
@@ -280,7 +279,7 @@ pub async fn stats<S: List>(
     }))
 }
 
-pub fn routes<L: List, M: Manage, R: RedeemVoucher>(list: L, manage: M, redeem_port: R) -> Router {
+pub fn routes<L: List, M: Manage>(list: L, manage: M, redeem_port: RedeemVoucher) -> Router {
     Router::new()
         .route(
             "/admin/vouchers",
@@ -308,8 +307,5 @@ pub fn routes<L: List, M: Manage, R: RedeemVoucher>(list: L, manage: M, redeem_p
             "/admin/vouchers/{id}",
             delete(revoke::<M>).with_state(manage),
         )
-        .route(
-            "/vouchers/redeem",
-            post(redeem::<R>).with_state(redeem_port),
-        )
+        .route("/vouchers/redeem", post(redeem).with_state(redeem_port))
 }

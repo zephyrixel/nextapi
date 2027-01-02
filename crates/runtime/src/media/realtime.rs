@@ -12,7 +12,7 @@ use tokio::{
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-pub fn start(
+fn start(
     tasks: TaskTracker,
     jobs: PgMediaJobs,
     job: Job,
@@ -23,7 +23,7 @@ pub fn start(
 ) -> mpsc::Receiver<Result<Vec<u8>, DeliveryError>> {
     let (output, replies) = mpsc::channel(8);
     tasks.spawn(async move {
-        let Ok(claim) = job.poll_claim() else { return };
+        let claim = job.claim;
         let result = match providers::media::realtime::connect(&client, &job.upstream).await {
             Ok(mut remote) => {
                 let start = Instant::now();
@@ -33,7 +33,7 @@ pub fn start(
                         tokio::select! {
                             _ = shutdown.cancelled() => break,
                             _ = output.closed() => break,
-                            _ = check.tick() => if jobs.media_job(job.id).await.is_err() { break },
+                            _ = check.tick() => if jobs.media_job(job.claim.call.get()).await.is_err() { break },
                             frame = input.recv() => {
                                 let Some(frame) = frame else { break };
                                 if remote.send(&frame).await.is_none() { break }

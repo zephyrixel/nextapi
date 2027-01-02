@@ -6,7 +6,7 @@ WITH q AS (
   SELECT id,$7,$8,$9,$10,$11,'running',1,$12,$13 FROM q RETURNING id
 ), h AS (INSERT INTO holds(id) SELECT id FROM c RETURNING id), lines AS (
 INSERT INTO hold_lines(hold_id,line_no,owner_id,amount,window_id)
-SELECT h.id,1,$7,$3,NULL FROM h WHERE $14::bigint IS NULL AND NOT $19
+SELECT h.id,1,$22,$3,NULL FROM h WHERE $22::bigint IS NOT NULL
 UNION ALL SELECT h.id,ordinality::int+1,NULL,$3,window_id
   FROM h,unnest($15::bigint[]) WITH ORDINALITY w(window_id,ordinality)
 RETURNING 1) SELECT id FROM h

@@ -9,12 +9,12 @@ use crate::{
     routing::{Route, Target},
 };
 use core_types::{AccountId, CallId, GroupId};
-use gateway::invoke::delivery::{DeliveryError, FailureCode};
+use gateway::invoke::delivery::DeliveryError;
 use gateway::{
     Invoke,
     call::{self as chat, Admit, Finish, Invocation, Lease, Permit, Plan, Proof, Start},
     invoke::admission::{CommitError, Outcome, Runtime},
-    invoke::{self, Binding, Catalog, Failure, Planner, Targets},
+    invoke::{self, Binding, Catalog, Planner, Targets},
 };
 use pool::WaitRoom;
 use providers::adaptation::{Intent, Purpose};
@@ -82,55 +82,71 @@ impl Timing {
 
 type Delivery = Result<Vec<u8>, DeliveryError>;
 
+// Catalog access, task creation and the admission budget end at the driver.
+// A running call shares the scoped handles without cloning every pool.
 #[derive(Clone)]
-pub struct Driver(std::sync::Arc<Services>);
-
-struct Services {
-    planning: Planning,
-    execution: Execution,
+pub struct Driver {
+    planning: std::sync::Arc<Planning>,
+    admission: std::sync::Arc<Admission>,
+    relay: std::sync::Arc<Relay>,
+    records: std::sync::Arc<CallRecords>,
     tasks: tokio_util::task::TaskTracker,
     admission_budget: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
-struct Planning {
-    catalog: storage::PgCatalog,
-    model_routes: crate::routing::ModelRoutes,
+pub struct Planning {
+    pub catalog: storage::PgCatalog,
+    pub model_routes: crate::routing::ModelRoutes,
+}
+
+pub struct Admission {
+    pub store: storage::PgAdmission,
+    pub waiting: std::sync::Arc<storage::RedisWaitRoom>,
+    pub lanes: AdmissionLanes,
+    pub inspection: crate::moderation::Inspection,
+    pub leases: storage::PgLeases,
+    pub shutdown: tokio_util::sync::CancellationToken,
+}
+
+pub struct Relay {
+    pub deployment: Backend,
+    pub inference_access: storage::PgInferenceAccess,
+    pub proxy_routes: storage::ProxyRoutes,
+    pub account_checks: storage::PgAccountChecks,
+    pub provider_objects: storage::PgProviderObjects,
+    pub search: storage::PgSearch,
+}
+
+pub struct CallRecords {
+    pub dispatch: storage::PgDispatch,
+    pub output_binding: storage::PgOutputBinding,
+    pub settlement: storage::PgSettlement,
+    #[cfg(feature = "fixtures")]
+    pub hold_changes: storage::PgHoldChanges,
 }
 
 impl Driver {
-    pub fn new(dependencies: DriverConfig) -> Self {
-        Self(std::sync::Arc::new(Services {
-            tasks: dependencies.tasks,
-            admission_budget: dependencies.admission_budget,
-            planning: Planning {
-                catalog: dependencies.catalog,
-                model_routes: dependencies.model_routes,
-            },
-            execution: Execution {
-                deployment: dependencies.deployment,
-                admission: dependencies.admission,
-                dispatch: dependencies.dispatch,
-                account_checks: dependencies.account_checks,
-                inference_access: dependencies.inference_access,
-                proxy_routes: dependencies.proxy_routes,
-                provider_objects: dependencies.provider_objects,
-                search: dependencies.search,
-                leases: dependencies.leases,
-                output_binding: dependencies.output_binding,
-                settlement: dependencies.settlement,
-                waiting: dependencies.waiting,
-                shutdown: dependencies.shutdown,
-                #[cfg(feature = "fixtures")]
-                hold_changes: dependencies.hold_changes,
-                lanes: dependencies.lanes,
-                inspection: dependencies.inspection,
-            },
-        }))
+    pub fn new(
+        planning: Planning,
+        admission: Admission,
+        relay: Relay,
+        records: CallRecords,
+        tasks: tokio_util::task::TaskTracker,
+        admission_budget: std::sync::Arc<tokio::sync::Semaphore>,
+    ) -> Self {
+        Self {
+            planning: planning.into(),
+            admission: admission.into(),
+            relay: relay.into(),
+            records: records.into(),
+            tasks,
+            admission_budget,
+        }
     }
 
     fn request(&self, input: Input, intent: Intent) -> Request<'_> {
         Request {
-            app: &self.0,
+            app: self,
             input,
             intent,
         }
@@ -142,30 +158,6 @@ pub enum Backend {
     Configured(std::sync::Arc<crate::credentials::InferenceCredentials>),
     #[cfg(feature = "fixtures")]
     Fixture(providers::simulated::SimulatedConnector),
-}
-
-pub struct DriverConfig {
-    pub deployment: Backend,
-    pub admission: storage::PgAdmission,
-    pub catalog: storage::PgCatalog,
-    pub dispatch: storage::PgDispatch,
-    pub account_checks: storage::PgAccountChecks,
-    pub inference_access: storage::PgInferenceAccess,
-    pub proxy_routes: storage::ProxyRoutes,
-    pub provider_objects: storage::PgProviderObjects,
-    pub search: storage::PgSearch,
-    pub leases: storage::PgLeases,
-    pub output_binding: storage::PgOutputBinding,
-    pub settlement: storage::PgSettlement,
-    pub model_routes: crate::routing::ModelRoutes,
-    pub waiting: std::sync::Arc<storage::RedisWaitRoom>,
-    pub tasks: tokio_util::task::TaskTracker,
-    pub shutdown: tokio_util::sync::CancellationToken,
-    #[cfg(feature = "fixtures")]
-    pub hold_changes: storage::PgHoldChanges,
-    pub lanes: AdmissionLanes,
-    pub admission_budget: std::sync::Arc<tokio::sync::Semaphore>,
-    pub inspection: crate::moderation::Inspection,
 }
 
 impl Backend {
@@ -182,34 +174,13 @@ impl Backend {
     }
 }
 
-// A running call retains execution handles only. Routing and task creation
-// stay on the driver.
-#[derive(Clone)]
-struct Execution {
-    deployment: Backend,
-    admission: storage::PgAdmission,
-    dispatch: storage::PgDispatch,
-    account_checks: storage::PgAccountChecks,
-    inference_access: storage::PgInferenceAccess,
-    proxy_routes: storage::ProxyRoutes,
-    provider_objects: storage::PgProviderObjects,
-    search: storage::PgSearch,
-    leases: storage::PgLeases,
-    output_binding: storage::PgOutputBinding,
-    settlement: storage::PgSettlement,
-    waiting: std::sync::Arc<storage::RedisWaitRoom>,
-    shutdown: tokio_util::sync::CancellationToken,
-    #[cfg(feature = "fixtures")]
-    hold_changes: storage::PgHoldChanges,
-    lanes: AdmissionLanes,
-    inspection: crate::moderation::Inspection,
-}
-
 struct Call {
     object: OnceLock<invoke::objects::Change>,
     audio: Option<tokio::sync::Mutex<mpsc::Receiver<String>>>,
     history: OnceLock<Vec<u8>>,
-    execution: Execution,
+    admission: std::sync::Arc<Admission>,
+    relay: std::sync::Arc<Relay>,
+    records: std::sync::Arc<CallRecords>,
     plan: Plan,
     input: Input,
     target: Targets<Target>,
@@ -219,9 +190,9 @@ struct Call {
 }
 
 struct Request<'a> {
-    app: &'a std::sync::Arc<Services>,
-    pub input: Input,
-    pub intent: Intent,
+    app: &'a Driver,
+    input: Input,
+    intent: Intent,
 }
 
 impl<'a> Planner for Request<'a> {
@@ -252,8 +223,8 @@ impl<'a> Planner for Request<'a> {
 
     async fn object(&mut self, invocation: &Invocation) -> Result<Option<Binding>> {
         objects::resolve(
-            &self.app.execution.provider_objects,
-            self.app.execution.deployment.sealer(),
+            &self.app.relay.provider_objects,
+            self.app.relay.deployment.sealer(),
             invocation,
             &mut self.input,
         )
@@ -316,16 +287,11 @@ impl<'a> Planner for Request<'a> {
         let call = call.get();
         let mut sealed = self
             .app
-            .execution
+            .records
             .dispatch
             .conversation(invocation, call, model)
             .await?;
-        let sealing = self
-            .app
-            .execution
-            .deployment
-            .sealer()
-            .ok_or(Error::Denied)?;
+        let sealing = self.app.relay.deployment.sealer().ok_or(Error::Denied)?;
         let raw = sealing
             .open(&history::context(call, operation, upstream), &mut sealed)
             .map_err(|_| Error::Denied)?;
@@ -344,17 +310,13 @@ impl<'a> Planner for Request<'a> {
 }
 
 impl Request<'_> {
-    pub async fn count(mut self, command: Invoke, local: bool) -> Result<u32> {
+    async fn count(mut self, command: Invoke, local: bool) -> Result<u32> {
         let app = self.app;
         let _permit = app
             .admission_budget
             .try_acquire()
             .map_err(|_| Error::Capacity)?;
-        let config = app
-            .execution
-            .deployment
-            .integrations()
-            .ok_or(Error::Denied)?;
+        let config = app.relay.deployment.integrations().ok_or(Error::Denied)?;
         let (plan, route) = command.count_plan(&mut self).await?;
         let (provider, platform, protocol, model) = match route {
             Route::Remote {
@@ -383,8 +345,8 @@ impl Request<'_> {
         }
         let (client, tokens, facts) = config
             .credentials(
-                &app.execution.inference_access,
-                &app.execution.proxy_routes,
+                &app.relay.inference_access,
+                &app.relay.proxy_routes,
                 &plan,
                 account,
                 provider,
@@ -416,7 +378,9 @@ impl Request<'_> {
             object: OnceLock::new(),
             audio: audio.map(tokio::sync::Mutex::new),
             history: OnceLock::new(),
-            execution: self.app.execution.clone(),
+            admission: self.app.admission.clone(),
+            relay: self.app.relay.clone(),
+            records: self.app.records.clone(),
             plan,
             input: self.input,
             target,
@@ -426,7 +390,7 @@ impl Request<'_> {
         }
     }
 
-    pub fn start(
+    fn start(
         self,
         command: Invoke,
         diagnostics: bool,
@@ -467,19 +431,10 @@ impl Request<'_> {
                 )
                 .await;
             if let Err(failure) = result {
-                let (cause, mut error) = match failure {
-                    Failure::Selection(error) if error.code == FailureCode::Unsatisfied => {
-                        ("no_candidate", error)
-                    }
-                    Failure::Selection(error) | Failure::Admission(error) => ("admission", error),
-                    Failure::Content(error) => ("content", error),
-                    Failure::Relay(cause, error) => {
-                        (gateway::invoke::relay_error_cause(cause), error)
-                    }
-                };
+                let (cause, mut error) = failure.for_delivery();
                 let ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
                 match services
-                    .execution
+                    .records
                     .dispatch
                     .report_error(&audit, cause, ms)
                     .await
@@ -498,7 +453,7 @@ impl Request<'_> {
 impl Runtime for Call {
     async fn refusal(&self) {
         let _ = crate::moderation::provider_refusal(
-            &self.execution.inspection.detectors.moderation_store,
+            &self.admission.inspection.detectors.moderation_store,
             self.plan.invocation(),
             self.plan.affinity(),
         )
@@ -506,11 +461,11 @@ impl Runtime for Call {
     }
 
     async fn record_retry(&self, lease: Lease, cause: &'static str) {
-        let _ = self.execution.dispatch.record_retry(lease, cause).await;
+        let _ = self.records.dispatch.record_retry(lease, cause).await;
     }
 
     async fn finish(&self, cmd: Finish) -> Result<(), CommitError<DeliveryError>> {
-        self.execution
+        self.records
             .settlement
             .finish_native(
                 cmd,
@@ -545,13 +500,13 @@ impl Runtime for Call {
                 } else {
                     body
                 }));
-                let _ = self.execution.settlement.delivered(lease).await;
+                let _ = self.records.settlement.delivered(lease).await;
             }
         };
         tokio::join!(
             deliver,
-            self.execution.waiting.wake(lease.account.get()),
-            self.execution
+            self.admission.waiting.wake(lease.account.get()),
+            self.admission
                 .waiting
                 .wake(self.plan.invocation().user.get())
         );

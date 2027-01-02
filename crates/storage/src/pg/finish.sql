@@ -1,3 +1,5 @@
+-- Caller holds the call root. A newer checkpoint incompatible with final
+-- evidence yields no row and rolls back all debits in this transaction.
 WITH attempt AS (
     UPDATE attempts SET acceptance=$2,cost=$3,cause=$4,finished_at=coalesce(finished_at,clock_timestamp())
     WHERE id=$1 AND ($5::bigint IS NULL OR NOT $14 OR NOT EXISTS (
@@ -11,7 +13,7 @@ WITH attempt AS (
     SELECT id,$10,1,$5,$6,$13,$15,$16,$17 FROM attempt WHERE $5::bigint IS NOT NULL
 ), done AS (
     UPDATE calls c SET state=$7,units=$5,amount=$8,
-        output_attempt=CASE WHEN $5 IS NOT NULL AND NOT $9 AND $10<>'images' THEN a.id ELSE c.output_attempt END
+        output_attempt=CASE WHEN $9 THEN a.id ELSE c.output_attempt END
     FROM attempt a WHERE c.id=a.call_id
     RETURNING c.id,c.generation
 ), freed AS (

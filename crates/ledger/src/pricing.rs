@@ -34,6 +34,10 @@ pub struct Rate {
 }
 
 impl Rate {
+    pub fn requires_input(&self) -> bool {
+        self.output_unit.is_some()
+    }
+
     pub fn with_factor(mut self, factor: &str) -> Self {
         self.factors.push(factor.to_owned());
         self
@@ -120,7 +124,7 @@ impl Rate {
             cached_input: None,
             cache_written: None,
         })?;
-        if self.output_unit.is_some() {
+        if self.requires_input() {
             let output = self.charge(Usage {
                 tier: None,
                 total: bound,

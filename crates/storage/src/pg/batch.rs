@@ -59,8 +59,7 @@ pub(super) async fn bind(pool: &PgPool, call: CallId, remote: &str) -> Result<()
 }
 
 impl BatchQueue for PgMediaJobs {
-    type Access = Remote;
-    async fn remote_batch(&self) -> Result<Option<BatchJob<Remote>>> {
+    async fn remote_batch(&self) -> Result<Option<BatchJob>> {
         let Some(row)=sqlx::query("WITH due AS (
             SELECT call_id FROM batch_files WHERE next_poll<=now() OR cleanup_at<=now()
              ORDER BY least(next_poll,cleanup_at) LIMIT 1 FOR UPDATE SKIP LOCKED
@@ -80,7 +79,7 @@ impl BatchQueue for PgMediaJobs {
         let instant =
             |t: Time| InstantUtc::from_micros(t.timestamp_micros()).map_err(|_| Error::Invalid);
         let remote = Remote {
-            id: row.try_get("id")?,
+            call: row.try_get::<i64, _>("id")?.try_into()?,
             model: row.try_get("model")?,
             protocol: row.try_get("protocol")?,
             access: production::access(&row)?,
@@ -102,11 +101,7 @@ impl BatchQueue for PgMediaJobs {
                 )?,
             }
         };
-        Ok(Some(BatchJob {
-            call: remote.id.try_into()?,
-            task,
-            access: remote,
-        }))
+        Ok(Some(BatchJob { task, remote }))
     }
 
     async fn batch_output(&self, call: CallId, until: InstantUtc, output: &str) -> Result<()> {

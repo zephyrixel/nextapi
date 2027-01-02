@@ -1,8 +1,6 @@
 use super::*;
 use application::write::Failure;
-use gateway::usage::{
-    Attempt, Call, Diagnostic, Filter, GrantLimit, GrantRate, GrantUsage, Review,
-};
+use gateway::usage::{Attempt, Call, Diagnostic, Filter, GrantUsage, Review};
 use sqlx::{Row as _, postgres::PgRow};
 
 #[derive(Clone)]
@@ -86,11 +84,7 @@ impl application::usage::Read for PgUsage {
         actor: &access::Actor,
         id: i64,
     ) -> std::result::Result<Diagnostic, Failure> {
-        let mut tx = self.ordinary.begin().await.map_err(Error::from)?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .execute(&mut *tx)
-            .await
-            .map_err(Error::from)?;
+        let mut tx = super::connections::read_snapshot(&self.ordinary).await?;
         let call =
             sqlx::query("SELECT * FROM metered_calls WHERE id=$1 AND review_in_scope($2,$3,id)")
                 .bind(id)
@@ -133,20 +127,6 @@ impl application::usage::Read for PgUsage {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct GrantRow {
-    channel_supported: bool,
-    pub rates: Vec<GrantRate>,
-    pub price_factor: String,
-    pub rpm: i32,
-    pub grant_id: i64,
-    pub as_of: Time,
-    pub since: Time,
-    pub calls: i64,
-    pub amount: String,
-    pub limits: Vec<GrantLimit>,
-}
-
 impl PgUsage {
     /// One snapshot for eligibility, today's settled charges and current
     /// limits. Never include a shared wallet, platform or account balance.
@@ -156,18 +136,12 @@ impl PgUsage {
         source: std::net::IpAddr,
         dedicated: bool,
     ) -> Result<(GrantUsage, ::ledger::pricing::tariff::Tariff, String)> {
-        #[derive(sqlx::FromRow)]
-        struct Row {
-            #[sqlx(flatten)]
-            usage: GrantRow,
-            #[sqlx(flatten)]
-            tariff: tariffs::Snapshot,
-        }
-        let Row { usage, tariff } = sqlx::query_as(concat!(
+        let scope = access::keys::Subject::Presented { dedicated }.scope(source);
+        let row = sqlx::query(concat!(
             "WITH auth AS (SELECT * FROM active_grant($1,$2::text::inet,$3)), rules AS (
-                SELECT h.*, CASE h.dimension WHEN '5h' THEN interval '5 hours'
-                    WHEN 'day' THEN interval '24 hours' ELSE interval '168 hours' END AS span
+                SELECT h.*, make_interval(hours=>p.hours) AS span
                 FROM hard_limits h JOIN auth g ON h.scope_kind='invocation' AND h.scope_id=g.id
+                JOIN unnest($4::text[], $5::integer[]) p(dimension,hours) ON p.dimension=h.dimension
             ), limits AS (
                 SELECT w.dimension,w.ceiling,w.used,w.held,w.ends_at
                 FROM quota_windows w JOIN auth g ON w.id=g.window_id
@@ -197,26 +171,27 @@ impl PgUsage {
             CROSS JOIN LATERAL (", include_str!("tariff_snapshot.sql"), ") t"
         ))
         .bind(digest)
-        .bind(source.to_canonical().to_string())
-        .bind(dedicated)
+        .bind(scope.address.to_string())
+        .bind(pool::routes::required_channel(scope.dedicated))
+        .bind(&::ledger::HARD_PERIODS.map(|(name, _)| name)[..])
+        .bind(&::ledger::HARD_PERIODS.map(|(_, hours)| hours)[..])
         .fetch_optional(&self.ordinary)
         .await?
         .ok_or(Error::Authentication)?;
-        if !usage.channel_supported {
-            return Err(Error::Denied);
-        }
+        grants::check_channel(row.try_get("channel_supported")?)?;
+        let tariff: tariffs::Snapshot = sqlx::FromRow::from_row(&row)?;
         let exact_factor = tariff.factors()?.exact("1").map_err(|_| Error::Invalid)?;
         Ok((
             GrantUsage {
-                rates: usage.rates,
-                price_factor: usage.price_factor,
-                rpm: usage.rpm,
-                grant_id: usage.grant_id,
-                as_of: usage.as_of,
-                since: usage.since,
-                calls: usage.calls,
-                amount: usage.amount,
-                limits: usage.limits,
+                rates: row.try_get("rates")?,
+                price_factor: row.try_get("price_factor")?,
+                rpm: row.try_get("rpm")?,
+                grant_id: row.try_get("grant_id")?,
+                as_of: row.try_get("as_of")?,
+                since: row.try_get("since")?,
+                calls: row.try_get("calls")?,
+                amount: row.try_get("amount")?,
+                limits: row.try_get("limits")?,
             },
             tariff.into_tariff(),
             exact_factor,

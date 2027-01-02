@@ -45,37 +45,45 @@ async fn invoke_without_http() -> Result<(), Box<dyn std::error::Error>> {
     sqlx::query("INSERT INTO grants(id,user_id,group_id,digest,label) SELECT 14,id,10,$1,'local' FROM users")
         .bind(material.as_slice()).execute(&db).await?;
     let admission = storage.admission().clone();
-    let inference = Driver::new(DriverConfig {
-        deployment: Backend::Fixture(providers::simulated::SimulatedConnector::local(
-            (Ipv4Addr::LOCALHOST, 0).into(),
-        )?),
-        admission: admission.clone(),
-        catalog: storage.catalog(),
-        dispatch: storage.dispatch(),
-        account_checks: storage.account_checks(),
-        inference_access: storage.inference_access(),
-        proxy_routes: storage.proxy_routes(),
-        provider_objects: storage.provider_objects(),
-        search: storage.search(),
-        leases: storage.leases(),
-        output_binding: storage.output_binding(),
-        settlement: storage.settlement(),
-        model_routes: crate::routing::ModelRoutes::Fixtures,
-        waiting: std::sync::Arc::new(waiting),
-        tasks: tokio_util::task::TaskTracker::new(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        hold_changes: storage.hold_changes(),
-        lanes: AdmissionLanes::default(),
-        admission_budget: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
-        inspection: crate::moderation::Inspection {
-            detectors: crate::moderation::Detectors {
-                integrations: None,
-                moderation_store: storage.moderation(),
-                moderation: crate::moderation::queue(),
-            },
-            tasks: tokio_util::task::TaskTracker::new(),
+    let inference = Driver::new(
+        Planning {
+            catalog: storage.catalog(),
+            model_routes: crate::routing::ModelRoutes::Fixtures,
         },
-    });
+        Admission {
+            store: admission.clone(),
+            waiting: std::sync::Arc::new(waiting),
+            lanes: AdmissionLanes::default(),
+            inspection: crate::moderation::Inspection {
+                detectors: crate::moderation::Detectors {
+                    integrations: None,
+                    moderation_store: storage.moderation(),
+                    moderation: crate::moderation::queue(),
+                },
+                tasks: tokio_util::task::TaskTracker::new(),
+            },
+            leases: storage.leases(),
+            shutdown: tokio_util::sync::CancellationToken::new(),
+        },
+        Relay {
+            deployment: Backend::Fixture(providers::simulated::SimulatedConnector::local(
+                (Ipv4Addr::LOCALHOST, 0).into(),
+            )?),
+            inference_access: storage.inference_access(),
+            proxy_routes: storage.proxy_routes(),
+            account_checks: storage.account_checks(),
+            provider_objects: storage.provider_objects(),
+            search: storage.search(),
+        },
+        CallRecords {
+            dispatch: storage.dispatch(),
+            output_binding: storage.output_binding(),
+            settlement: storage.settlement(),
+            hold_changes: storage.hold_changes(),
+        },
+        tokio_util::task::TaskTracker::new(),
+        std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+    );
     for interrupt in [false, true] {
         let invocation = admission
             .authenticate(&material, Ipv4Addr::LOCALHOST.into(), false)

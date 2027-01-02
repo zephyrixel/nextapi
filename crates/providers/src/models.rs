@@ -35,6 +35,29 @@ impl<'a> Directory<'a> {
         })
     }
 
+    /// Image producers and new submissions must agree on protocol support.
+    fn image_protocol(provider: &Provider, model: &Model) -> Option<&'static str> {
+        ["images", "gemini_batch", "vertex_batch"]
+            .into_iter()
+            .find(|op| provider.model_protocol(model, op).is_some())
+    }
+
+    pub fn has_images(&self) -> bool {
+        self.0.values().any(|provider| {
+            provider
+                .models()
+                .values()
+                .any(|model| Self::image_protocol(provider, model).is_some())
+        })
+    }
+
+    pub fn image(&self, platform: &str, alias: &str) -> Option<(&'a str, &'static str, &'a Model)> {
+        self.matching(platform, alias)
+            .find_map(|(name, provider, model)| {
+                Some((name, Self::image_protocol(provider, model)?, model))
+            })
+    }
+
     pub fn direct(&self, platform: &str, alias: &str) -> bool {
         self.matching(platform, alias)
             .any(|(_, provider, _)| provider.direct())

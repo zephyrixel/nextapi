@@ -5,7 +5,7 @@ use crate::http::{
     session::Admin,
     write::WriteRequest,
 };
-use application::write::Adjustments;
+
 use axum::{
     Json, Router,
     extract::State,
@@ -25,8 +25,8 @@ type Result<T> = std::result::Result<T, Error>;
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn adjust_balance<S: Adjustments>(
-    State(adjustments): State<S>,
+pub async fn adjust_balance(
+    State(adjustments): State<Adjustments>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<Adjustment>,
@@ -35,9 +35,9 @@ pub async fn adjust_balance<S: Adjustments>(
     Ok((StatusCode::CREATED, Json(result)))
 }
 
-pub fn routes<S: Adjustments>(adjustments: S) -> Router {
+pub fn routes(adjustments: Adjustments) -> Router {
     Router::new().route(
         "/admin/adjustments",
-        post(adjust_balance::<S>).with_state(adjustments),
+        post(adjust_balance).with_state(adjustments),
     )
 }

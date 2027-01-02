@@ -106,11 +106,7 @@ impl Monitoring for PgMonitoring {
         let group = group.map(GroupId::get);
         let user = user.map(UserId::get);
         let grant = grant.map(GrantId::get);
-        let mut tx = self.ordinary.begin().await.map_err(Error::from)?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .execute(&mut *tx)
-            .await
-            .map_err(Error::from)?;
+        let mut tx = super::connections::read_snapshot(&self.ordinary).await?;
         let recent=sqlx::query_as::<_, (i64, i64, i64, String, String, Time, Option<String>, i64, i64, String)>("SELECT id call_id,user_id,grant_id,model,state,created_at,amount::text,generation attempts,
                 count(*) OVER() total,coalesce(sum(amount) OVER(),0)::text charged
             FROM calls WHERE created_at>=now()-interval '24 hours' AND ($1::bigint IS NULL OR group_id=$1)

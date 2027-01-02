@@ -6,23 +6,13 @@ pub struct PgMembers {
     pub(super) ordinary: PgPool,
 }
 
-#[derive(sqlx::FromRow)]
-struct PublicPriceRow {
-    pub group_id: i64,
-    pub platform: String,
-    pub model: String,
-    pub dimension: String,
-    pub price: String,
-    pub denominator: String,
-    pub output: Option<String>,
-    pub cached: Option<String>,
-}
 use application::site::PublicPrice;
+use sqlx::Row;
 
 impl PgMembers {
     pub async fn public_prices(&self, groups: &[GroupId]) -> Result<Vec<PublicPrice>> {
         let groups = groups.iter().map(|group| group.get()).collect::<Vec<_>>();
-        let rows: Vec<PublicPriceRow> = sqlx::query_as("SELECT DISTINCT p.group_id,coalesce(r.adapter,c.platform) platform,p.model,p.dimension,p.unit_price::text price,p.denominator::text denominator,
+        let rows = sqlx::query("SELECT DISTINCT p.group_id,coalesce(r.adapter,c.platform) platform,p.model,p.dimension,p.unit_price::text price,p.denominator::text denominator,
             p.output_unit_price::text output,p.cached_input_unit_price::text cached FROM prices p JOIN channels c ON c.group_id=p.group_id
             JOIN routes r ON r.group_id=p.group_id AND r.model=p.model
             WHERE p.group_id=ANY($1) AND p.starts_at<=now() AND p.ends_at>now() ORDER BY platform,p.model,p.dimension LIMIT 500")
@@ -30,14 +20,14 @@ impl PgMembers {
         rows.into_iter()
             .map(|row| {
                 Ok(PublicPrice {
-                    group_id: row.group_id.try_into()?,
-                    platform: row.platform,
-                    model: row.model,
-                    dimension: row.dimension,
-                    price: row.price,
-                    denominator: row.denominator,
-                    output: row.output,
-                    cached: row.cached,
+                    group_id: row.try_get::<i64, _>("group_id")?.try_into()?,
+                    platform: row.try_get("platform")?,
+                    model: row.try_get("model")?,
+                    dimension: row.try_get("dimension")?,
+                    price: row.try_get("price")?,
+                    denominator: row.try_get("denominator")?,
+                    output: row.try_get("output")?,
+                    cached: row.try_get("cached")?,
                 })
             })
             .collect()
@@ -65,21 +55,12 @@ impl PgMembers {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct ChannelRow {
-    group_id: i64,
-    name: String,
-    platform: String,
-    models: Vec<String>,
-}
-
-impl application::members::MemberChannels for PgMembers {
-    async fn member_channels(
-        &self,
+impl PgMembers {
+    pub async fn member_channels(
+        self,
         user: UserId,
-    ) -> std::result::Result<Vec<application::members::MemberChannel>, application::write::Failure>
-    {
-        let rows: Vec<ChannelRow> = sqlx::query_as(
+    ) -> Result<Vec<application::members::MemberChannel>> {
+        let rows = sqlx::query(
             "SELECT g.id group_id,g.name,c.platform,
                 ARRAY(SELECT model FROM routes WHERE group_id=g.id ORDER BY model) models
              FROM memberships m JOIN groups g ON g.id=m.group_id JOIN channels c ON c.group_id=g.id
@@ -92,10 +73,10 @@ impl application::members::MemberChannels for PgMembers {
         rows.into_iter()
             .map(|row| {
                 Ok(application::members::MemberChannel {
-                    group_id: row.group_id.try_into().map_err(Error::from)?,
-                    name: row.name,
-                    platform: row.platform,
-                    models: row.models,
+                    group_id: row.try_get::<i64, _>("group_id")?.try_into()?,
+                    name: row.try_get("name")?,
+                    platform: row.try_get("platform")?,
+                    models: row.try_get("models")?,
                 })
             })
             .collect()

@@ -74,23 +74,6 @@ pub enum Failure {
     Unavailable,
 }
 
-pub trait OperationResults: Clone + Send + Sync + 'static {
-    fn operation(
-        &self,
-        actor: core_types::UserId,
-        operation: &str,
-        identifier: &str,
-    ) -> impl std::future::Future<Output = Result<i64, Failure>> + Send;
-}
-
-pub trait Adjustments: Clone + Send + Sync + 'static {
-    fn adjust(
-        &self,
-        write: WriteMeta,
-        adjustment: ledger::Adjustment,
-    ) -> impl std::future::Future<Output = Result<ledger::AdjustmentId, Failure>> + Send;
-}
-
 use gateway::{invoke::Rejection, moderation::InvalidPolicy};
 impl From<core_types::IdError> for Failure {
     fn from(_: core_types::IdError) -> Self {

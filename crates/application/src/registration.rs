@@ -94,6 +94,14 @@ pub mod email;
 
 pub type Issuers = std::sync::Arc<[(String, String)]>;
 
+pub fn linked_providers(issuers: &[(String, String)], linked: &[String]) -> Vec<String> {
+    issuers
+        .iter()
+        .filter(|(_, issuer)| linked.contains(issuer))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
 pub fn issuer<'a>(issuers: &'a [(String, String)], provider: &str) -> Result<&'a str, Failure> {
     issuers
         .iter()

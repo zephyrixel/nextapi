@@ -136,15 +136,13 @@ async fn account_batch_rechecks_scope_before_applying() -> TestResult {
     sqlx::query("INSERT INTO account_groups VALUES (16,20)")
         .execute(db)
         .await?;
-    use application::profiles::Candidates as _;
+    let cmd = AuthenticatedWrite::new(&actor, operation("batch", 2));
     let visible = s
         .candidates()
-        .scoped(&actor, 10.try_into()?, "media".into())
-        .await
-        .map_err(Error::from)?;
+        .scoped((actor, 10.try_into()?, "media".into()))
+        .await?;
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].account_id, 13);
-    let cmd = AuthenticatedWrite::new(&actor, operation("batch", 2));
     assert!(matches!(
         s.account_batches().schedule(cmd, preview.id, edit()).await,
         Err(application::write::Failure::Stale)

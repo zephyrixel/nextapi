@@ -36,7 +36,7 @@ impl Call {
             upstream,
         );
         let sealed = self
-            .execution
+            .relay
             .deployment
             .sealer()
             .ok_or(Error::Denied)?

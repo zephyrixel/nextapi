@@ -74,3 +74,17 @@ impl From<pool::WaitError> for DeliveryError {
 pub(super) fn retry_seconds(status: i32, seconds: i32) -> Option<u32> {
     (matches!(status, 429 | 503) && (1..=3600).contains(&seconds)).then_some(seconds as u32)
 }
+
+impl super::Failure<DeliveryError> {
+    pub fn for_delivery(self) -> (&'static str, DeliveryError) {
+        use super::Failure;
+        match self {
+            Failure::Selection(error) if error.code == FailureCode::Unsatisfied => {
+                ("no_candidate", error)
+            }
+            Failure::Selection(error) | Failure::Admission(error) => ("admission", error),
+            Failure::Content(error) => ("content", error),
+            Failure::Relay(cause, error) => (super::relay_error_cause(cause), error),
+        }
+    }
+}

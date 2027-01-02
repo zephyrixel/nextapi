@@ -6,9 +6,7 @@ pub struct VoucherOffer<'a> {
     pub amount: core_types::Amount,
     pub expires: chrono::DateTime<chrono::Utc>,
     pub registration_only: bool,
-    pub concurrency: Option<i32>,
-    pub group_id: Option<GroupId>,
-    pub days: Option<i32>,
+    pub benefit: Benefit,
 }
 
 pub struct VoucherRecord {
@@ -32,20 +30,49 @@ pub struct VoucherCounts {
     pub expired: i64,
 }
 
-pub fn valid_issue(
-    registration_only: bool,
-    beneficiary: bool,
-    group: bool,
-    days: Option<i32>,
-    concurrency: Option<i32>,
-    amount: &str,
-) -> bool {
-    !(registration_only && (beneficiary || concurrency.is_some() || days.is_some()))
-        && group == days.is_some()
-        && days.is_none_or(|count| (1..=366).contains(&count))
-        && concurrency.is_none_or(|count| {
-            days.is_none() && (1..=1000).contains(&count) && count.to_string() == amount
-        })
+pub enum Benefit {
+    Capacity(i32),
+    Subscription { group: GroupId, days: i32 },
+    Wallet,
+}
+
+impl Benefit {
+    /// A historical grant keeps the terms recorded at issue time.
+    pub fn from_terms(
+        capacity: Option<i32>,
+        group: Option<GroupId>,
+        days: Option<i32>,
+    ) -> Option<Self> {
+        match (capacity, group, days) {
+            (Some(delta), None, None) => Some(Self::Capacity(delta)),
+            (None, Some(group), Some(days)) => Some(Self::Subscription { group, days }),
+            (None, None, None) => Some(Self::Wallet),
+            _ => None,
+        }
+    }
+
+    pub fn issue(
+        registration_only: bool,
+        beneficiary: Option<UserId>,
+        group: Option<GroupId>,
+        days: Option<i32>,
+        concurrency: Option<i32>,
+        amount: &str,
+    ) -> Option<Self> {
+        let benefit = Self::from_terms(concurrency, group, days)?;
+        if registration_only && (beneficiary.is_some() || !matches!(benefit, Self::Wallet)) {
+            return None;
+        }
+        match benefit {
+            Self::Capacity(n) if !(1..=1000).contains(&n) || n.to_string() != amount => None,
+            Self::Subscription { days, .. }
+                if !ledger::windows::SUBSCRIPTION_DAYS.contains(&days) =>
+            {
+                None
+            }
+            _ => Some(benefit),
+        }
+    }
 }
 
 pub const BATCH_SIZE: std::ops::RangeInclusive<usize> = 1..=100;
@@ -58,7 +85,15 @@ mod tests {
     #[test]
     fn concurrency_uses_the_exact_count_and_excludes_subscription_terms() {
         let valid = |amount, days: Option<i32>| {
-            valid_issue(false, false, days.is_some(), days, Some(3), amount)
+            Benefit::issue(
+                false,
+                None,
+                days.map(|_| GroupId::try_from(1).unwrap()),
+                days,
+                Some(3),
+                amount,
+            )
+            .is_some()
         };
         assert!(valid("3", None));
         assert!(!valid("3.0", None));

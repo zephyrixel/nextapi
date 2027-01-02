@@ -2,8 +2,8 @@
 //! acknowledged. Reuse the challenge id for provider-side deduplication.
 pub mod config;
 
+use application::notifications::{ChallengeMail, InboxMail};
 use std::{sync::Arc, time::Duration};
-use storage::pg::accounts::Mail;
 
 pub struct Mailer {
     origin: String,
@@ -14,7 +14,7 @@ pub struct Mailer {
     client: reqwest::Client,
 }
 impl Mailer {
-    async fn send(&self, accounts: &storage::PgAccounts, mut mail: Mail) {
+    async fn send(&self, accounts: &storage::PgAccounts, mut mail: ChallengeMail) {
         let Ok(body) = self.sealing.open(&mail.digest, &mut mail.sealed) else {
             return;
         };
@@ -32,7 +32,7 @@ impl Mailer {
         }
     }
 
-    async fn notify(&self, presence: &storage::PgPresence, n: storage::pg::presence::Notice) {
+    async fn notify(&self, presence: &storage::PgPresence, n: InboxMail) {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
         let title = match n.kind.as_str() {
             "low_balance" => "余额不足",

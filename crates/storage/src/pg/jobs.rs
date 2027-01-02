@@ -1,84 +1,75 @@
 //! Owner-scoped image operations. External jobs are never replayed by the
 //! local producer, including after an interrupted handoff.
 use super::*;
-use gateway::chat::{Finish, Invocation, Lease, Proof};
+use gateway::chat::{Finish, Invocation, Lease};
+use gateway::media::images::{Image, Task};
 use gateway::{
     MediaJobs,
     media::{ImageAction, ImageChange, ImageState},
 };
+use sqlx::{Row, postgres::PgRow};
 
-#[derive(sqlx::FromRow)]
-pub struct Image {
-    pub call_id: i64,
-    pub batch_id: i64,
-    pub platform: String,
-    pub state: String,
-    pub retain_until: Time,
-    pub output: Option<Vec<u8>>,
+pub(super) fn task(row: &PgRow) -> sqlx::Result<Task> {
+    Ok(Task {
+        call_id: row.try_get("call_id")?,
+        batch_id: row.try_get("batch_id")?,
+        state: row
+            .try_get::<&str, _>("state")?
+            .parse()
+            .map_err(|_| sqlx::Error::Decode("invalid image state".into()))?,
+        retain_until: row.try_get("retain_until")?,
+    })
 }
 
 impl PgMediaJobs {
     pub async fn image(&self, inv: &Invocation, job: i64, action: ImageAction) -> Result<Image> {
         let mut tx = self.ordinary.begin().await?;
-        let image = Image::act(&mut tx, inv, job, action, false).await?;
+        let image = act(&mut tx, inv, job, action, false).await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         Ok(image)
     }
 }
 
-impl Image {
-    pub(super) async fn act(
-        tx: &mut Tx<'_>,
-        inv: &Invocation,
-        job: i64,
-        action: ImageAction,
-        batch: bool,
-    ) -> Result<Self> {
-        let root = finish::Root::lock(tx, job).await?;
-        let mut image = Image::load(tx, inv, job, matches!(action, ImageAction::Content)).await?;
-        let state = image
-            .state
-            .parse::<ImageState>()
-            .map_err(|_| Error::Invalid)?;
-        match MediaJobs::change(state, action, batch).ok_or(Error::Conflict)? {
-            ImageChange::Keep => {}
-            ImageChange::Cancel => {
-                sqlx::query("UPDATE image_jobs SET state='cancelled',sealed=NULL WHERE call_id=$1 AND expires_at>clock_timestamp() RETURNING call_id")
-                    .bind(job).fetch_optional(&mut **tx).await?.ok_or(Error::Conflict)?;
-                finish::apply(
-                    tx,
-                    &root,
-                    Finish {
-                        lease: root.lease,
-                        proof: Proof::Rejected,
-                        cause: "cancelled",
-                    },
-                    gateway::FinishSource::Attempt,
-                )
-                .await?;
-                image.state = "cancelled".into();
-            }
-            ImageChange::Delete => {
-                sqlx::query("UPDATE image_jobs SET state='deleted',output=NULL WHERE call_id=$1")
-                    .bind(job)
-                    .execute(&mut **tx)
-                    .await?;
-                image.output = None;
-                image.state = "deleted".into();
-            }
+pub(super) async fn act(
+    tx: &mut Tx<'_>,
+    inv: &Invocation,
+    job: i64,
+    action: ImageAction,
+    batch: bool,
+) -> Result<Image> {
+    let root = finish::Root::lock(tx, job).await?;
+    let mut image = load(tx, inv, job, matches!(action, ImageAction::Content)).await?;
+    let state = image.task.state;
+    match MediaJobs::change(root.lease, state, action, batch).ok_or(Error::Conflict)? {
+        ImageChange::Keep => {}
+        ImageChange::Cancel(cmd) => {
+            image.task.state = ImageState::Cancelled;
+            sqlx::query("UPDATE image_jobs SET state=$2,sealed=NULL WHERE call_id=$1 AND expires_at>clock_timestamp() RETURNING call_id")
+                    .bind(job).bind(image.task.state.name()).fetch_optional(&mut **tx).await?.ok_or(Error::Conflict)?;
+            finish::apply(tx, &root, cmd, gateway::FinishSource::Attempt).await?;
         }
-        Ok(image)
+        ImageChange::Delete => {
+            image.task.state = ImageState::Deleted;
+            sqlx::query("UPDATE image_jobs SET state=$2,output=NULL WHERE call_id=$1")
+                .bind(job)
+                .bind(image.task.state.name())
+                .execute(&mut **tx)
+                .await?;
+            image.output = None;
+        }
     }
+    Ok(image)
+}
 
-    pub(super) async fn load(
-        tx: &mut Tx<'_>,
-        inv: &Invocation,
-        job: i64,
-        content: bool,
-    ) -> Result<Self> {
-        // Scheduling and available balance do not govern access to paid
-        // results. The producing attempt and its original scope still do.
-        Ok(sqlx::query_as(
+pub(super) async fn load(
+    tx: &mut Tx<'_>,
+    inv: &Invocation,
+    job: i64,
+    content: bool,
+) -> Result<Image> {
+    // Scheduling and available balance do not govern access to paid
+    // results. The producing attempt and its original scope still do.
+    Ok(sqlx::query(
             "SELECT j.call_id,j.batch_id,j.platform,j.state,j.retain_until,CASE WHEN $6 THEN j.output END AS output
             FROM image_jobs j
             JOIN calls c ON c.id=j.call_id AND c.dimension='images'
@@ -100,20 +91,23 @@ impl Image {
         .bind(inv.group.get())
         .bind(inv.revision)
         .bind(content)
+        .try_map(|row| Ok(Image {
+            task: task(&row)?,
+            platform: row.try_get("platform")?,
+            output: row.try_get("output")?,
+        }))
         .fetch_one(&mut **tx)
         .await?)
-    }
 }
 
 pub(super) async fn expire(tx: &mut Tx<'_>, lease: Lease) -> Result<Option<Finish>> {
-    const CARD:&[u8]=br##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" fill="#172554"/><circle cx="32" cy="32" r="19" fill="#5eead4"/></svg>"##;
     let id = lease.call.get();
     let row:Option<(String,bool)>=sqlx::query_as(
         "SELECT state,provider IS NOT NULL FROM image_jobs WHERE call_id=$1 AND expires_at<=clock_timestamp() FOR UPDATE"
     ).bind(id).fetch_optional(&mut **tx).await?;
     if let Some((state, external)) = row {
         let state = state.parse::<ImageState>().map_err(|_| Error::Invalid)?;
-        if let Some(plan) = MediaJobs::expire_image(lease, state, external, CARD) {
+        if let Some(plan) = MediaJobs::expire_image(lease, state, external) {
             sqlx::query("UPDATE image_jobs SET output=$2,state=$3,sealed=NULL WHERE call_id=$1")
                 .bind(id)
                 .bind(plan.output)

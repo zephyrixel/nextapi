@@ -144,7 +144,7 @@ pub(super) fn bind_identity(
         ))
         .merge(federation::routes(
             origin.into(),
-            db.oauth(),
+            bind(db.oauth(), storage::PgOAuth::identity_issuers),
             issuers,
             bind(start, identity::Start::run),
             bind(finish, identity::Callback::run),
@@ -162,7 +162,7 @@ pub(super) fn bind_identity(
         .merge(control::members::routes(
             bind((db.member_admin(), budget), registration::create_member),
             db.member_admin(),
-            db.oauth(),
+            bind(db.oauth(), storage::PgOAuth::identity_issuers),
         ))
         .merge(control::permissions::routes(bind(
             db.delegations(),

@@ -3,7 +3,7 @@ use core_types::{GroupId, UserId};
 use gateway::chat::Invocation;
 
 use application::{
-    dispatch::{Edit, MemberFactors, Policy, Read},
+    dispatch::{Factors, Policy, Read, Update},
     write::Failure,
 };
 use gateway::invoke::PublicRule;
@@ -38,13 +38,15 @@ impl Read for PgRouting {
     }
 }
 
-impl Edit for PgRoutingAdmin {
-    async fn update_dispatch(
-        &self,
-        write: AuthenticatedWrite,
-        group: i64,
-        policy: Policy,
-        rules: Vec<PublicRule>,
+impl PgRoutingAdmin {
+    pub async fn update_dispatch(
+        self,
+        Update {
+            write,
+            group,
+            policy,
+            rules,
+        }: Update,
     ) -> std::result::Result<(), Failure> {
         let cmd = Command::authenticated(write, "dispatch", Some(group));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
@@ -74,13 +76,15 @@ impl Edit for PgRoutingAdmin {
     }
 }
 
-impl MemberFactors for PgPricing {
-    async fn update_factors(
-        &self,
-        write: AuthenticatedWrite,
-        group: i64,
-        users: Vec<UserId>,
-        factor: Option<core_types::Amount>,
+impl PgPricing {
+    pub async fn update_factors(
+        self,
+        Factors {
+            write,
+            group,
+            users,
+            factor,
+        }: Factors,
     ) -> std::result::Result<(), Failure> {
         let cmd = Command::authenticated(write, "price_factor", Some(group));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;

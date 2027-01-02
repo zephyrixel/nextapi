@@ -1,62 +1,65 @@
-pub mod accounts;
-pub mod affiliates;
-pub mod audit;
-pub mod batch;
+mod accounts;
+mod affiliates;
+mod audit;
+mod batch;
 mod billing;
-pub mod catalog;
+mod catalog;
 mod checkout;
 mod command;
-pub mod community;
+mod community;
 mod connections;
-pub mod control;
-pub mod dispatch;
-pub mod entitlements;
-pub mod factors;
+mod control;
+mod dispatch;
+mod entitlements;
+mod factors;
 mod finish;
 mod governance;
+mod grants;
 mod grok;
-pub mod identity;
-pub mod installation;
-pub use installation::PgInstallation;
-pub mod image_stores;
-pub mod import;
-pub mod jobs;
+mod identity;
+mod installation;
+pub use installation::{Installation, PgInstallation};
+mod image_stores;
+mod import;
+mod jobs;
 mod keys;
-pub mod ledger;
+mod ledger;
 mod management;
-pub mod mcp;
-pub mod media;
-pub mod members;
-pub mod metrics;
-pub mod moderation;
-pub mod monitor;
-pub mod oauth;
-pub mod operations;
-pub mod orders;
+mod mcp;
+mod media;
+mod members;
+mod metrics;
+#[cfg(test)]
+mod migration_tests;
+mod moderation;
+mod monitor;
+mod oauth;
+mod operations;
+mod orders;
 mod passkeys;
-pub mod payments;
-pub mod presence;
-pub mod production;
-pub mod profiles;
-pub mod promotions;
-pub mod provider_objects;
-pub mod proxies;
-pub mod rebuild;
+mod payments;
+mod presence;
+mod production;
+mod profiles;
+mod promotions;
+mod provider_objects;
+mod proxies;
+mod rebuild;
 mod recovery;
 mod refunds;
-pub mod reports;
-pub mod resets;
-pub mod routing;
-pub mod runs;
-pub mod search;
-pub mod signals;
+mod reports;
+mod resets;
+mod routing;
+mod runs;
+mod search;
+mod signals;
 mod slots;
 mod tariffs;
-pub mod telemetry;
+mod telemetry;
 #[cfg(test)]
 mod tests;
-pub mod usage;
-pub mod voices;
+mod usage;
+mod voices;
 
 use StorageError as Error;
 pub use accounts::{PgAccounts, PgMailTemplates, PgPersonalProfile};
@@ -203,8 +206,15 @@ impl From<sqlx::Error> for Error {
     }
 }
 
-pub static MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!();
+static MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!();
 
-pub fn numeric(amount: &core_types::Amount) -> sqlx::types::BigDecimal {
+fn numeric(amount: &core_types::Amount) -> sqlx::types::BigDecimal {
     sqlx::types::BigDecimal::new(amount.atoms().into(), core_types::Amount::SCALE)
+}
+
+pub fn schema_version() -> Option<i64> {
+    MIGRATIONS
+        .iter()
+        .next_back()
+        .map(|migration| migration.version)
 }

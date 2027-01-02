@@ -16,7 +16,7 @@ pub mod artifacts;
 pub mod audio;
 pub mod images;
 pub mod realtime;
-pub mod video;
+mod video;
 pub mod voices;
 
 pub struct Runtime {
@@ -31,14 +31,7 @@ pub struct Runtime {
 impl Runtime {
     pub fn start(self, tasks: &TaskTracker) {
         let runtime = Arc::new(self);
-        let i = &runtime.config;
-        if i.oauth.values().any(|p| {
-            p.models().keys().any(|alias| {
-                ["images", "gemini_batch", "vertex_batch"]
-                    .iter()
-                    .any(|op| p.route(alias, op).is_some())
-            })
-        }) {
+        if providers::models::Directory::new(&runtime.config.oauth).has_images() {
             for _ in 0..2 {
                 tasks.spawn(runtime.clone().run(Work::Image));
             }
@@ -87,7 +80,14 @@ enum Work {
     Video,
 }
 
-pub fn failure(error: providers::media::Failure) -> Failure {
+fn download_error(error: gateway::media::DownloadError) -> Error {
+    match error {
+        gateway::media::DownloadError::Pending => Error::Conflict,
+        gateway::media::DownloadError::Missing => Error::Missing,
+    }
+}
+
+fn failure(error: providers::media::Failure) -> Failure {
     use providers::media::Failure as Source;
     match error {
         Source::NotSent => Failure::NotSent,
@@ -96,7 +96,7 @@ pub fn failure(error: providers::media::Failure) -> Failure {
     }
 }
 
-pub async fn client(
+async fn client(
     config: &Connections,
     sealing: &Sealer,
     routes: &ProxyRoutes,
@@ -117,7 +117,7 @@ pub async fn client(
             std::mem::take(&mut access.sealed),
         )
         .map_err(crate::error::oauth)?;
-    if tokens.expires_at.is_none_or(|at| at <= chrono::Utc::now()) {
+    if !tokens.valid_at(chrono::Utc::now()) {
         return Err(Error::Forbidden);
     }
     let (provider, _) = config
@@ -155,18 +155,23 @@ async fn produce(app: &Runtime, mut job: Pending) -> Result<ImageSubmission, Fai
         .tokens(root, &client, sealed)
         .map_err(|_| Failure::NotSent)?;
     let client = client
-        .with_overrides(&headers, job.account, job.id)
+        .with_overrides(&headers, job.account, job.call.get())
         .map_err(|_| Failure::NotSent)?;
     if job.protocol != "images" {
         let client = providers::media::Client::new(client, tokens);
         let batch = client
-            .batch(&job.protocol, job.id)
+            .batch(&job.protocol, job.call.get())
             .map_err(|_| Failure::NotSent)?;
         let input = batch
             .upload(prompt, source)
             .await
             .map_err(|_| Failure::NotSent)?;
-        if app.jobs.index_batch_input(job.id, &input).await.is_err() {
+        if app
+            .jobs
+            .index_batch_input(job.call.get(), &input)
+            .await
+            .is_err()
+        {
             let _ = batch.delete(&input).await;
             return Err(Failure::NotSent);
         }
@@ -188,7 +193,7 @@ async fn produce(app: &Runtime, mut job: Pending) -> Result<ImageSubmission, Fai
         .ok_or(Failure::Unknown)?;
     Ok(ImageSubmission::Output(images::seal_image(
         &app.sealing,
-        job.id,
+        job.call.get(),
         output,
     )?))
 }
@@ -217,7 +222,7 @@ async fn open(app: &Runtime, remote: Remote) -> Result<Reader, ()> {
     Ok(Reader {
         client,
         protocol: remote.protocol,
-        id: remote.id,
+        id: remote.call.get(),
         sealing: app.sealing.clone(),
     })
 }

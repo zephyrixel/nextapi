@@ -133,8 +133,9 @@ impl RegistrationService for RegistrationDriver {
         self.preview(&address, &code).await
     }
     async fn domain(&self, raw: &str) -> Result<(Domain, i64), Failure> {
-        let domain = self.email()?.policy.domain(raw)?;
-        let count = self.promotions.domain_users(&domain.name).await?;
+        let email = self.email()?;
+        let domain = email.policy.domain(raw)?;
+        let count = email.challenges.accounts.domain_users(&domain.name).await?;
         Ok((domain, count))
     }
 }

@@ -70,6 +70,10 @@ pub struct Domains {
     pub limit: Option<u32>,
 }
 impl Domains {
+    pub fn admits_user(current_users: i64, limit: u32) -> bool {
+        current_users < i64::from(limit)
+    }
+
     pub fn valid(&self) -> bool {
         self.limit != Some(0)
             && self

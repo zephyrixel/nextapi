@@ -4,7 +4,7 @@ use crate::http::{
     session::{Admin, Session, session_digest},
     write::{authenticated, typed_id},
 };
-use application::monitoring::{Capacity, Events, Load, Reports, Settings};
+use application::monitoring::{Events, Load, Reports, Settings};
 use axum::{
     Extension, Json, Router,
     extract::{
@@ -142,7 +142,7 @@ pub async fn metrics<M: Reports>(
     }))
 }
 
-pub async fn live<M: Capacity>(
+pub async fn live<M: Reports>(
     State((monitoring, realtime, live)): State<(M, RealtimeModels, LiveMetrics)>,
     Extension(session): Extension<Session>,
     Admin(actor): Admin,

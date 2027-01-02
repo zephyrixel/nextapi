@@ -15,14 +15,14 @@ pub struct VoiceService {
     pub outbound: MediaClient,
     pub voices: storage::PgVoices,
 }
-pub async fn load(voices: &storage::PgVoices, i: &Invocation, key: i64) -> Result<Voice> {
+async fn load(voices: &storage::PgVoices, i: &Invocation, key: i64) -> Result<Voice> {
     voices
         .voices(i, Some(key))
         .await?
         .pop()
         .ok_or(Error::Missing)
 }
-pub async fn ready(voices: &storage::PgVoices, i: &Invocation, key: i64) -> Result<Voice> {
+pub(super) async fn ready(voices: &storage::PgVoices, i: &Invocation, key: i64) -> Result<Voice> {
     let v = load(voices, i, key).await?;
     if !v.ready() {
         return Err(Error::Conflict);
@@ -56,7 +56,7 @@ async fn finish(
     result.map(|_| ()).map_err(|_| Error::Upstream)
 }
 
-pub async fn create(
+async fn create(
     voices: &VoiceService,
     i: &Invocation,
     cmd: WriteMeta,
@@ -92,7 +92,7 @@ pub async fn create(
     load(&voices.voices, i, key).await
 }
 
-pub async fn change(
+async fn change(
     voices: &VoiceService,
     cmd: WriteMeta,
     i: &Invocation,
@@ -120,7 +120,7 @@ pub async fn change(
     finish(&voices.voices, key, revision + 1, name, result).await
 }
 
-pub async fn preview(
+async fn preview(
     voices: &VoiceService,
     i: &Invocation,
     key: i64,

@@ -4,7 +4,6 @@ use ::ledger::{Adjustment, MeterSpec, charge::usd};
 use application::finance::Reconciliation as _;
 use application::operations::{ReportCommands as _, SettingsCommands as _};
 use application::subscriptions::Write as _;
-use application::write::{Adjustments as _, OperationResults as _};
 use commerce::{Offers, Place, Placed, Quote};
 use gateway::AcceptedJob;
 use gateway::media::{PollClaim, ResultData, VideoQueue};
@@ -254,7 +253,11 @@ async fn write_operations_bind_their_own_permission_and_replay_namespace() -> Te
     );
     assert_eq!(
         results
-            .operation(member.id.try_into()?, "moderation", "same-key")
+            .operation((
+                member.id.try_into()?,
+                "moderation".into(),
+                "same-key".into()
+            ))
             .await
             .map_err(Error::from)?,
         saved
@@ -295,7 +298,7 @@ async fn session_and_adjustment_authority() -> TestResult {
         )
         .await?;
     let actor = identity.load(b"session").await?;
-    let change = |who: &accounts::Login, owner: i64, amount: &str| Adjustment {
+    let change = |who: &access::session::Login, owner: i64, amount: &str| Adjustment {
         actor: who.id.try_into().unwrap(),
         authority_revision: who.revision,
         owner: owner.try_into().unwrap(),
@@ -305,7 +308,8 @@ async fn session_and_adjustment_authority() -> TestResult {
     };
     let adjust = |input| async {
         adjustments
-            .adjust(operation("credit", 1), input)
+            .clone()
+            .adjust((operation("credit", 1), input))
             .await
             .map_err(Error::from)
     };
@@ -328,7 +332,8 @@ async fn session_and_adjustment_authority() -> TestResult {
     wrong_owner.original = Some(settlement.try_into()?);
     assert!(matches!(
         adjustments
-            .adjust(operation("undo", 2), wrong_owner)
+            .clone()
+            .adjust((operation("undo", 2), wrong_owner))
             .await
             .map_err(Error::from),
         Err(Error::Missing)
@@ -336,7 +341,8 @@ async fn session_and_adjustment_authority() -> TestResult {
     let different = change(&admin, member.id, "2");
     assert!(matches!(
         adjustments
-            .adjust(operation("credit", 2), different)
+            .clone()
+            .adjust((operation("credit", 2), different))
             .await
             .map_err(Error::from),
         Err(Error::Conflict)
@@ -344,8 +350,9 @@ async fn session_and_adjustment_authority() -> TestResult {
     let replay = || Command::by(operation("credit", 1), &actor, "adjust", None);
     assert_eq!(operation_results.replay(replay()).await?, Some(id.get()));
     assert!(matches!(
-        operation_results
-            .operation(member.id.try_into()?, "adjust", "credit")
+        storage
+            .operation_results()
+            .operation((member.id.try_into()?, "adjust".into(), "credit".into()))
             .await
             .map_err(Error::from),
         Err(Error::Missing)
@@ -382,16 +389,16 @@ async fn session_and_adjustment_authority() -> TestResult {
         storage.keys().create_key(cmd(), grant, b"old").await,
         Err(application::write::Failure::Stale)
     ));
-    use application::rebates::Payouts as _;
     assert!(matches!(
         payouts
-            .cash_out(cmd(), usd("1")?, commerce::rebate::Destination::Wallet)
+            .cash_out((cmd(), usd("1")?, commerce::rebate::Destination::Wallet))
             .await,
         Err(application::write::Failure::Stale)
     ));
     assert!(matches!(
         adjustments
-            .adjust(operation("stale", 3), change(&admin, member.id, "2"))
+            .clone()
+            .adjust((operation("stale", 3), change(&admin, member.id, "2")))
             .await
             .map_err(Error::from),
         Err(Error::Stale)
@@ -448,7 +455,7 @@ async fn subscription_replay_keeps_the_original_plan() -> TestResult {
     .execute(&admission.ordinary)
     .await?;
     let daily = usd("2")?;
-    let grant = async |actor: &accounts::Login, key: &str, days: u8| {
+    let grant = async |actor: &access::session::Login, key: &str, days: u8| {
         let command = AuthenticatedWrite {
             actor: actor.id,
             revision: actor.revision,
@@ -492,6 +499,25 @@ async fn subscription_replay_keeps_the_original_plan() -> TestResult {
     .fetch_one(&admission.ordinary)
     .await?;
     assert_eq!(counts, (2, 2, 2));
+
+    use application::subscriptions::Read as _;
+    let read = storage.entitlements();
+    let plans = read
+        .subscriptions(Some(user), Some(group), None)
+        .await
+        .map_err(Error::from)?;
+    assert_eq!(plans.len(), 1);
+    assert_eq!((plans[0].id, plans[0].revision), first);
+    let detail = read.subscription_detail(id).await.map_err(Error::from)?;
+    assert_eq!(detail.windows.len(), 1);
+    assert_eq!(plans[0].windows[0].ends_at, detail.windows[0].ends_at);
+    assert!(detail.valid_until > detail.windows[0].ends_at);
+    assert!(
+        read.subscriptions(None, None, Some(id))
+            .await
+            .map_err(Error::from)?
+            .is_empty()
+    );
     Ok(())
 }
 
@@ -630,7 +656,7 @@ async fn reports_scope_before_pagination() -> TestResult {
     .execute(db)
     .await?;
 
-    use application::monitoring::{Capacity, Reports};
+    use application::monitoring::Reports;
     let metrics = &storage.monitoring();
     assert_eq!(
         metrics.load(None, &[]).await.map_err(Error::from)?.accounts,
@@ -664,12 +690,7 @@ async fn reports_scope_before_pagination() -> TestResult {
         .map_err(Error::from)?;
     assert_eq!(inbox.len(), 1);
     assert_eq!(inbox[0].resource_id, member);
-    use application::members::MemberChannels;
-    let channels = storage
-        .members()
-        .member_channels(user)
-        .await
-        .map_err(Error::from)?;
+    let channels = storage.members().member_channels(user).await?;
     assert_eq!(channels[0].group_id.get(), 10);
     assert_eq!(storage.account_reports().cost_report(group).await?.len(), 2);
     Ok(())
@@ -736,7 +757,7 @@ async fn single_connection_batch_is_atomic() -> TestResult {
     let call = first.try_into()?;
     assert!(
         gateway::MediaJobs::produce(&media_jobs, async |job| {
-            assert_eq!(job.id, first);
+            assert_eq!(job.call, call);
             media_jobs.index_batch_input(first, "input").await.unwrap();
             Ok(ImageSubmission::Batch("remote".into()))
         })
@@ -782,7 +803,7 @@ async fn single_connection_batch_is_atomic() -> TestResult {
         .batch(&inv, first, gateway::media::ImageAction::Cancel)
         .await?;
     assert_eq!(
-        [jobs[0].state.as_str(), jobs[1].state.as_str()],
+        [jobs[0].task.state.name(), jobs[1].task.state.name()],
         ["completed", "cancelled"]
     );
     Ok(())
@@ -964,7 +985,7 @@ async fn delegated_replay_keeps_its_scope_across_tasks() -> TestResult {
             original: None,
         };
         let writer = adjustments.clone();
-        tokio::spawn(async move { writer.adjust(op, input).await.map_err(Error::from) })
+        tokio::spawn(async move { writer.adjust((op, input)).await.map_err(Error::from) })
     };
     let (one, two) = tokio::try_join!(post(a, 1), post(b, 2))?;
     let (one, two) = (one?, two?);
@@ -1172,6 +1193,51 @@ async fn tariff_projection_preserves_the_distinct_discovery_and_grant_amounts() 
     assert_eq!(usage.price_factor, "1.25000000");
     assert_eq!(tariff.revision, Some(7));
     assert_eq!(exact, "1.0000000200000001");
+    let ip = std::net::Ipv4Addr::LOCALHOST.into();
+    assert!(matches!(
+        storage.admission().authenticate(material, ip, true).await,
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        storage.usage().grant_usage(material, ip, true).await,
+        Err(Error::Denied)
+    ));
+    sqlx::query("INSERT INTO routes(id,group_id,model,adapter) VALUES (41,10,'synthetic-route','antigravity')")
+        .execute(db).await?;
+    assert!(
+        storage
+            .admission()
+            .authenticate(material, ip, true)
+            .await?
+            .dedicated
+    );
+    assert_eq!(
+        storage
+            .usage()
+            .grant_usage(material, ip, true)
+            .await?
+            .0
+            .grant_id,
+        14
+    );
+    sqlx::query("DELETE FROM routes WHERE id=41")
+        .execute(db)
+        .await?;
+    sqlx::query("UPDATE grants SET address_policy=ARRAY['192.0.2.0/24'::cidr] WHERE id=14")
+        .execute(db)
+        .await?;
+    assert!(matches!(
+        storage.admission().authenticate(material, ip, true).await,
+        Err(Error::Authentication)
+    ));
+    assert!(matches!(
+        storage.usage().grant_usage(material, ip, false).await,
+        Err(Error::Authentication)
+    ));
+    assert!(matches!(
+        application::images::Jobs::owner(&storage.media_jobs(), member.id, 14, ip).await,
+        Err(application::write::Failure::Missing)
+    ));
     let models = storage
         .catalog()
         .models(member.id, &[10], MeterSpec::TOKENS)

@@ -1,5 +1,6 @@
 use crate::{Error, sealing::Sealer, upstream::Transport};
 use application::catalog::Read as _;
+use application::images::Jobs as _;
 use application::write::WriteMeta;
 use gateway::{
     chat::Invocation,
@@ -62,17 +63,10 @@ impl application::images::Generate for Submission {
             if !images::accepts_source(&platform, input.source.is_some()) {
                 return Err(Error::Denied);
             }
-            let (provider, protocol, model) = config
-                .connections
-                .oauth
-                .iter()
-                .filter(|(_, p)| p.upstream() == Some(platform.as_str()))
-                .find_map(|(name, p)| {
-                    ["images", "gemini_batch", "vertex_batch"]
-                        .into_iter()
-                        .find_map(|op| p.route(&alias, op).map(|(_, model)| (name, op, model)))
-                })
-                .ok_or(Error::Denied)?;
+            let (provider, protocol, model) =
+                providers::models::Directory::new(&config.connections.oauth)
+                    .image(&platform, &alias)
+                    .ok_or(Error::Denied)?;
             let context = format!("image/{}/{provider}", inv.id.get());
             ImageSource::Provider {
                 provider,
@@ -143,9 +137,9 @@ impl Downloads {
         id: i64,
         shutdown: &tokio_util::sync::CancellationToken,
     ) -> Result<Option<Vec<u8>>, Error> {
-        use gateway::media::{ImageAction, ImageState};
+        use gateway::media::{Delivery, ImageAction};
         use tokio::time::{Duration, Instant, sleep};
-        let deadline = Instant::now() + Duration::from_secs(125);
+        let deadline = Instant::now() + images::SYNC_TIMEOUT;
         loop {
             tokio::select! {
                 _ = shutdown.cancelled() => return Ok(None),
@@ -154,26 +148,19 @@ impl Downloads {
             if Instant::now() >= deadline {
                 return Ok(None);
             }
-            let job = self.jobs.image(invocation, id, ImageAction::Read).await?;
-            match job.state.parse() {
-                Ok(ImageState::Queued | ImageState::Sending) => continue,
-                Ok(ImageState::Completed) => {
+            let task = self.jobs.task(invocation, id, ImageAction::Read).await?;
+            match task.state.delivery() {
+                Delivery::Wait => continue,
+                Delivery::Accepted => return Ok(None),
+                Delivery::Content => {
                     let _slot = self.slots.try_acquire().map_err(|_| Error::Capacity)?;
                     let (_, output) =
                         application::images::Download::content(self, invocation, id).await?;
                     return Ok(Some(output));
                 }
-                _ => return Err(Error::Upstream),
+                Delivery::Failed => return Err(Error::Upstream),
             }
         }
-    }
-}
-
-fn mime(platform: &str) -> (&'static str, &'static str) {
-    if matches!(platform, "openai" | "grok" | "gemini") {
-        ("image/png", "png")
-    } else {
-        ("image/svg+xml", "svg")
     }
 }
 
@@ -183,16 +170,17 @@ impl application::images::Download for Downloads {
         invocation: &Invocation,
         id: i64,
     ) -> Result<(&'static str, Vec<u8>), Error> {
-        let task = self
+        let image = self
             .jobs
             .image(invocation, id, gateway::media::ImageAction::Content)
             .await?;
+        let mime = image.format().0;
         let data = open_image(
             self.sealing.as_deref(),
-            task.call_id,
-            task.output.ok_or(Error::Missing)?,
+            image.task.call_id,
+            image.output.ok_or(Error::Missing)?,
         )?;
-        Ok((mime(&task.platform).0, data))
+        Ok((mime, data))
     }
 
     async fn archive(
@@ -205,23 +193,11 @@ impl application::images::Download for Downloads {
             .jobs
             .batch(invocation, id, ImageAction::Content)
             .await?;
-        if items.iter().any(|item| images::pending(&item.state)) {
-            return Err(Error::Conflict);
-        }
-        let mut files = Vec::new();
-        for item in items {
-            if let Some(output) = item.output {
-                let name = format!("{}.{}", item.call_id, mime(&item.platform).1);
-                files.push((
-                    name,
-                    open_image(self.sealing.as_deref(), item.call_id, output)?,
-                ));
-            }
-        }
-        if files.is_empty() {
-            return Err(Error::Missing);
-        }
-        Ok(files)
+        images::archive(items)
+            .map_err(super::download_error)?
+            .into_iter()
+            .map(|(id, name, bytes)| Ok((name, open_image(self.sealing.as_deref(), id, bytes)?)))
+            .collect()
     }
 }
 
@@ -232,7 +208,7 @@ pub async fn authorize(
     grant: i64,
     ip: std::net::IpAddr,
 ) -> Result<Invocation, Error> {
-    let inv = jobs.owned_grant(user, grant, ip).await?;
+    let inv = jobs.owner(user, grant, ip).await?;
     let (category, limit) = gateway::invoke::entry::Scope::Images.budget();
     waiting
         .throttle_subject(category, inv.grant.get(), limit)

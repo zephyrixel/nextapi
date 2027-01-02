@@ -1,11 +1,10 @@
 use super::*;
-use application::{
-    rebates::{Payouts, Read, Rules},
-    write::Failure,
-};
+use ::ledger::WalletSource;
+use application::{rebates::Read, write::Failure};
 use commerce::rebate::{Affiliate, Destination, Earning, Rule};
-use commerce::rebate::{Withdrawal, WithdrawalError, rebate};
+use commerce::rebate::{rebate, reward_base};
 use core_types::UserId;
+use sqlx::Row as _;
 
 #[derive(Clone)]
 pub struct PgAffiliates {
@@ -22,9 +21,8 @@ pub(super) async fn accrue(tx: &mut Tx<'_>, member: i64, order: i64, minor: i64)
     )
     .bind(order)
     .fetch_optional(&mut **tx)
-    .await?
-    .unwrap_or(minor);
-    let reward = rebate(base, rate).ok_or(Error::Invalid)?;
+    .await?;
+    let reward = rebate(reward_base(minor, base), rate).ok_or(Error::Invalid)?;
     sqlx::query("INSERT INTO affiliate_entries(owner_id,kind,source_id,amount,order_id,basis_points,available_at)
         VALUES($1,'reward',$2,$3,$2,$4,clock_timestamp()+make_interval(hours=>$5))")
         .bind(owner).bind(order).bind(numeric(&reward)).bind(rate).bind(hours).execute(&mut **tx).await?;
@@ -32,15 +30,17 @@ pub(super) async fn accrue(tx: &mut Tx<'_>, member: i64, order: i64, minor: i64)
 }
 
 pub(super) async fn reverse(tx: &mut Tx<'_>, refund: i64, minor: i64) -> Result<()> {
-    let Some((owner,order,rate,at,remaining))=sqlx::query_as::<_,(i64,i64,i32,Time,i64)>(
+    let Some((owner,order,rate,at,credit,principal,refunded))=sqlx::query_as::<_,(i64,i64,i32,Time,i64,Option<i64>,i64)>(
         "SELECT a.owner_id,e.order_id,e.basis_points,e.available_at,
-        coalesce((SELECT principal_minor FROM external_checkouts WHERE order_id=r.order_id),
-          (SELECT minor_units FROM orders WHERE id=r.order_id))
-          - (SELECT coalesce(sum(minor_units),0)::bigint FROM refunds WHERE order_id=r.order_id AND approved_at IS NOT NULL) FROM affiliate_entries e
-        JOIN affiliates a USING(owner_id) JOIN refunds r USING(order_id)
+        o.minor_units,x.principal_minor,
+        (SELECT coalesce(sum(minor_units),0)::bigint FROM refunds WHERE order_id=r.order_id AND approved_at IS NOT NULL)
+        FROM affiliate_entries e JOIN affiliates a USING(owner_id) JOIN refunds r USING(order_id)
+        JOIN orders o ON o.id=r.order_id LEFT JOIN external_checkouts x ON x.order_id=r.order_id
         WHERE r.id=$1 AND e.kind='reward' AND e.source_id=r.order_id FOR UPDATE OF a")
         .bind(refund).fetch_optional(&mut **tx).await? else {return Ok(())};
-    let Some(change) = commerce::rebate::refund(minor, remaining, rate)? else {
+    let Some(change) =
+        commerce::rebate::refund(minor, reward_base(credit, principal), refunded, rate)?
+    else {
         return Ok(());
     };
     sqlx::query("INSERT INTO affiliate_entries(owner_id,kind,source_id,amount,order_id,basis_points,available_at)
@@ -56,38 +56,21 @@ impl Read for PgAffiliates {
         after: Option<UserId>,
         search: &str,
     ) -> std::result::Result<Vec<Affiliate>, Failure> {
-        let rows = sqlx::query_as("SELECT user_id::bigint,name,code,basis_points,freeze_hours,revision::bigint,invited,available,frozen,earnings FROM affiliate_summary WHERE ($1::bigint IS NULL OR user_id=$1::text)
+        Ok(sqlx::query("SELECT user_id::bigint,name,code,basis_points,freeze_hours,revision::bigint,invited,available,frozen,earnings FROM affiliate_summary WHERE ($1::bigint IS NULL OR user_id=$1::text)
           AND user_id::bigint>coalesce($2,0) AND ($3='' OR user_id=$3 OR position(lower($3) in lower(name))>0 OR code=upper($3))
           ORDER BY user_id::bigint LIMIT 50")
-          .bind(owner.map(UserId::get)).bind(after.map(UserId::get)).bind(search).fetch_all(&self.ordinary).await.map_err(Error::from)?;
-        Ok(rows
-            .into_iter()
-            .map(
-                |(
-                    user_id,
-                    name,
-                    code,
-                    basis_points,
-                    freeze_hours,
-                    revision,
-                    invited,
-                    available,
-                    frozen,
-                    earnings,
-                )| Affiliate {
-                    user_id,
-                    name,
-                    code,
-                    basis_points,
-                    freeze_hours,
-                    revision,
-                    invited,
-                    available,
-                    frozen,
-                    earnings,
-                },
-            )
-            .collect())
+          .bind(owner.map(UserId::get)).bind(after.map(UserId::get)).bind(search).try_map(|row| Ok(Affiliate {
+                user_id: row.try_get("user_id")?,
+                name: row.try_get("name")?,
+                code: row.try_get("code")?,
+                basis_points: row.try_get("basis_points")?,
+                freeze_hours: row.try_get("freeze_hours")?,
+                revision: row.try_get("revision")?,
+                invited: row.try_get("invited")?,
+                available: row.try_get("available")?,
+                frozen: row.try_get("frozen")?,
+                earnings: row.try_get("earnings")?,
+            })).fetch_all(&self.ordinary).await.map_err(Error::from)?)
     }
     async fn earnings(
         &self,
@@ -115,12 +98,10 @@ pub struct PgAffiliateRules {
     pub(super) ordinary: PgPool,
 }
 
-impl Rules for PgAffiliateRules {
-    async fn affiliate_rules(
-        &self,
-        write: AuthenticatedWrite,
-        rules: Vec<Rule>,
-        reason: String,
+impl PgAffiliateRules {
+    pub async fn affiliate_rules(
+        self,
+        (write, rules, reason): (AuthenticatedWrite, Vec<Rule>, String),
     ) -> std::result::Result<i64, Failure> {
         let cmd = Command::authenticated(write, "affiliates", None);
         let rules = commerce::rebate::order_rules(rules).ok_or(Failure::Invalid)?;
@@ -161,39 +142,32 @@ pub struct PgPayouts {
     pub(super) ordinary: PgPool,
 }
 
-impl Payouts for PgPayouts {
-    async fn cash_out(
-        &self,
-        write: AuthenticatedWrite,
-        value: core_types::Amount,
-        destination: Destination,
+impl PgPayouts {
+    pub async fn cash_out(
+        self,
+        (write, value, destination): (AuthenticatedWrite, core_types::Amount, Destination),
     ) -> std::result::Result<i64, Failure> {
-        let cmd = Command::authenticated(
-            write,
-            match &destination {
-                Destination::Wallet => "transfer_rebate",
-                Destination::Offline { .. } => "payout",
-            },
-            None,
-        );
-        let (user, receipt, withdrawal, mut w) = match destination {
-            Destination::Wallet => (
-                cmd.actor,
-                None,
-                Withdrawal::Wallet,
-                command::begin(&self.ordinary, cmd).await?,
-            ),
-            Destination::Offline { owner, receipt } => (
-                owner.get(),
-                Some(receipt),
-                Withdrawal::Offline,
-                command::begin_admin(&self.ordinary, cmd).await?,
-            ),
+        let mut w = match &destination {
+            Destination::Wallet => {
+                command::begin(
+                    &self.ordinary,
+                    Command::authenticated(write, "transfer_rebate", None),
+                )
+                .await?
+            }
+            Destination::Offline { .. } => {
+                command::begin_admin(
+                    &self.ordinary,
+                    Command::authenticated(write, "payout", None),
+                )
+                .await?
+            }
         };
         if w.fresh {
-            if !Withdrawal::valid_amount(&value) {
-                return Err(Failure::Invalid);
-            }
+            let withdrawal = destination
+                .withdrawal(w.command.actor, value)
+                .ok_or(Failure::Invalid)?;
+            let user = withdrawal.owner;
             // Serialize both destinations with awards and refunds, then read a fresh snapshot.
             sqlx::query("SELECT 1 FROM affiliates WHERE owner_id=$1 FOR UPDATE")
                 .bind(user)
@@ -202,29 +176,25 @@ impl Payouts for PgPayouts {
                 .map_err(Error::from)?
                 .ok_or(Error::Denied)?;
             let allowed: bool = sqlx::query_scalar(
-                "SELECT coalesce(sum(amount),0)>=$2 FROM affiliate_entries
+                "SELECT coalesce(sum(amount),0)+$2>=0 FROM affiliate_entries
                 WHERE owner_id=$1 AND available_at<=clock_timestamp()",
             )
             .bind(user)
-            .bind(numeric(&value))
+            .bind(numeric(&withdrawal.debit))
             .fetch_one(&mut *w.tx)
             .await
             .map_err(Error::from)?;
-            let credit =
-                withdrawal
-                    .wallet_credit(&value, allowed)
-                    .map_err(|error| match error {
-                        WithdrawalError::InvalidAmount => Error::Invalid,
-                        WithdrawalError::Insufficient => Error::Denied,
-                    })?;
-            let settlement = if let Some(amount) = credit {
-                Some(ledger::post(&mut w.tx, user, "affiliate", w.id, "transfer", amount).await?)
+            if !allowed {
+                return Err(Failure::Denied);
+            }
+            let settlement = if let Some(amount) = &withdrawal.wallet_credit {
+                Some(ledger::post(&mut w.tx, user, WalletSource::Affiliate(w.id), amount).await?)
             } else {
                 None
             };
             sqlx::query("INSERT INTO affiliate_entries(owner_id,kind,source_id,amount,available_at,receipt,settlement_id)
-               VALUES($1,$2,$3,-$4::numeric,clock_timestamp(),$5,$6)").bind(user).bind(withdrawal.label()).bind(w.id)
-               .bind(numeric(&value)).bind(receipt).bind(settlement).execute(&mut *w.tx).await.map_err(Error::from)?;
+               VALUES($1,$2,$3,$4,clock_timestamp(),$5,$6)").bind(user).bind(withdrawal.kind).bind(w.id)
+               .bind(numeric(&withdrawal.debit)).bind(withdrawal.receipt).bind(settlement).execute(&mut *w.tx).await.map_err(Error::from)?;
         }
         Ok(w.commit().await?)
     }

@@ -1,9 +1,11 @@
 use super::*;
+use ::ledger::WalletSource;
 use application::write::AuthenticatedWrite;
 use commerce::{
     Approval, ProcessRefund, RefundApplication, RefundDispatch, RefundWriter, Resolution,
 };
 use core_types::RefundId;
+use sqlx::Row;
 
 #[derive(Clone)]
 pub struct PgRefunds {
@@ -127,16 +129,11 @@ impl PgRefunds {
             .ok_or(Error::Conflict)?;
             // Already consumed funds require a manual adjustment. An
             // approval cannot seize a live call's reservation.
-            let hold = ::ledger::charge::usd_minor(minor).map_err(|_| Error::Invalid)?;
-            sqlx::query(
-                "UPDATE wallets SET held=held+$2::numeric
-                 WHERE owner_id=$1 AND booked-held>=$2::numeric RETURNING owner_id",
-            )
-            .bind(user)
-            .bind(numeric(&hold))
-            .fetch_optional(&mut *w.tx)
-            .await?
-            .ok_or(Error::Conflict)?;
+            let hold = ProcessRefund::hold(minor)?;
+            billing::hold_wallet(&mut w.tx, user, &hold)
+                .await?
+                .then_some(())
+                .ok_or(Error::Conflict)?;
             sqlx::query(
                 "INSERT INTO work(action_kind,business_id,step,available_at,status)
                 VALUES('refund',$1,1,clock_timestamp()+interval '15 minutes','uncertain')",
@@ -174,23 +171,21 @@ impl RefundWriter for PgRefunds {
         let Some((order, minor, total, send)) = pending else {
             return Ok(None);
         };
-        let checkout: checkout::Checkout =
-            sqlx::query_as("SELECT * FROM external_checkouts WHERE order_id=$1")
-                .bind(order)
-                .fetch_one(&mut *tx)
-                .await?;
+        let checkout = sqlx::query("SELECT * FROM external_checkouts WHERE order_id=$1")
+            .bind(order)
+            .fetch_one(&mut *tx)
+            .await?;
         sqlx::query("UPDATE refunds SET dispatched_at=clock_timestamp() WHERE action_id=$1")
             .bind(action)
             .execute(&mut *tx)
             .await?;
+        let charge = checkout::charge(&checkout)?;
         let mut job = RefundDispatch {
-            amount: ProcessRefund::amount(total, 0, minor, Some(checkout.quote.minor))?,
-            transaction: checkout.transaction_ref.ok_or(Error::Denied)?,
-            charge: commerce::Charge {
-                order: order.try_into()?,
-                quote: checkout.quote,
-                remote: checkout.remote,
-            },
+            amount: ProcessRefund::amount(total, 0, minor, Some(charge.quote.minor))?,
+            transaction: checkout
+                .try_get::<Option<String>, _>("transaction_ref")?
+                .ok_or(Error::Denied)?,
+            charge,
             send,
         };
         if tx.commit().await.is_err() {
@@ -243,12 +238,6 @@ impl PgRefunds {
     }
 }
 
-impl PgRecovery {
-    pub(super) async fn recover_refund(&self, action: i64) -> Result<()> {
-        recover_refund(&self.recovery, action).await
-    }
-}
-
 /// Both replicas can observe the same result. Serialize on the order, then
 /// read the outstanding request in a new snapshot.
 pub(super) async fn recover_refund(pool: &PgPool, action: i64) -> Result<()> {
@@ -279,7 +268,7 @@ pub(super) async fn recover_refund(pool: &PgPool, action: i64) -> Result<()> {
         .await?;
         return tx.commit().await.map_err(|_| Error::CommitUnknown);
     }
-    let hold = ::ledger::charge::usd_minor(minor).map_err(|_| Error::Invalid)?;
+    let hold = ProcessRefund::hold(minor)?;
     sqlx::query("UPDATE wallets SET held=held-$2::numeric WHERE owner_id=$1")
         .bind(user)
         .bind(numeric(&hold))
@@ -287,7 +276,7 @@ pub(super) async fn recover_refund(pool: &PgPool, action: i64) -> Result<()> {
         .await?;
     let kind = if let Resolution::Reverse(change) = plan {
         let settlement =
-            ledger::post(&mut tx, user, "refund", request, "principal", &change).await?;
+            ledger::post(&mut tx, user, WalletSource::Refund(request), &change).await?;
         affiliates::reverse(&mut tx, request, minor).await?;
         sqlx::query("UPDATE refunds SET approved_at=now(),settlement_id=$2 WHERE id=$1")
             .bind(request)

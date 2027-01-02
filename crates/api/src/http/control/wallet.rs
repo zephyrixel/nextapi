@@ -2,7 +2,7 @@ use crate::http::{
     error::{Error, ErrorEnvelope},
     session::User,
 };
-use application::finance::Wallets;
+type Wallet = crate::http::Operation<core_types::UserId, ledger::reconciliation::Wallet>;
 use axum::{Json, Router, extract::State, routing::get};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -16,11 +16,8 @@ pub struct WalletView {
     pub currency: String,
 }
 #[utoipa::path(get,path="/api/v2/wallet",operation_id="getWallet", tag = "commerce",responses((status=200,body=WalletView),(status="default",body=ErrorEnvelope)))]
-pub async fn wallet<S: Wallets>(
-    State(ledger): State<S>,
-    User(actor): User,
-) -> Result<Json<WalletView>> {
-    let w = ledger.wallet(actor.id.try_into()?).await?;
+pub async fn wallet(State(ledger): State<Wallet>, User(actor): User) -> Result<Json<WalletView>> {
+    let w = ledger(actor.id.try_into()?).await?;
     Ok(Json(WalletView {
         booked: w.booked,
         held: w.held,
@@ -29,6 +26,6 @@ pub async fn wallet<S: Wallets>(
     }))
 }
 
-pub fn routes<S: Wallets>(wallets: S) -> Router {
-    Router::new().route("/wallet", get(wallet::<S>).with_state(wallets))
+pub fn routes(wallets: Wallet) -> Router {
+    Router::new().route("/wallet", get(wallet).with_state(wallets))
 }

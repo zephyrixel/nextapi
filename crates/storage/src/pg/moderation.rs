@@ -1,18 +1,10 @@
 use super::*;
 use gateway::chat::Invocation;
 use gateway::moderation::{
-    Configuration, Event, EventSelection, Mode, ModerationDecision, Policy, RecordedEvent, Review,
-    ReviewAction,
+    Configuration, Event, EventSelection, Guard, Mode, ModerationDecision, Policy, RecordedEvent,
+    Review, ReviewAction,
 };
 use sqlx::{Row as _, postgres::PgRow};
-
-pub struct Guard {
-    pub config: Configuration,
-    pub revision: i64,
-    pub sealed: Option<Vec<u8>>,
-    pub blocked: bool,
-    pub exempt: bool,
-}
 
 #[derive(sqlx::FromRow)]
 struct PolicyRow {

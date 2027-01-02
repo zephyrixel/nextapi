@@ -1,7 +1,9 @@
 use super::*;
-use application::vouchers::{List, Manage, Redeem};
-use commerce::voucher::{VoucherCounts, VoucherOffer, VoucherRecord};
+use ::ledger::WalletSource;
+use application::vouchers::{List, Manage};
+use commerce::voucher::{Benefit, VoucherCounts, VoucherOffer, VoucherRecord};
 use core_types::{GroupId, UserId};
+use sqlx::Row as _;
 
 use application::{
     announcements::{Announcement, BulletinBoard, Publication, Publish},
@@ -139,6 +141,11 @@ impl Manage for PgVoucherAdmin {
         let cmd = Command::authenticated(write, "issue_voucher", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
+            let (capacity, group, days) = match offer.benefit {
+                Benefit::Capacity(n) => (Some(n), None, None),
+                Benefit::Subscription { group, days } => (None, Some(group.get()), Some(days)),
+                Benefit::Wallet => (None, None, None),
+            };
             sqlx::query(
                 "INSERT INTO credit_vouchers(id,digest,beneficiary,value,expires_at,registration_only,concurrency,group_id,days)
                 SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 WHERE $5>now() AND $4>0 RETURNING id",
@@ -148,7 +155,7 @@ impl Manage for PgVoucherAdmin {
             .bind(offer.beneficiary.map(UserId::get))
             .bind(numeric(&offer.amount))
             .bind(offer.expires)
-            .bind(offer.registration_only).bind(offer.concurrency).bind(offer.group_id.map(GroupId::get)).bind(offer.days)
+            .bind(offer.registration_only).bind(capacity).bind(group).bind(days)
             .fetch_optional(&mut *w.tx)
             .await.map_err(Error::from)?
             .ok_or(Error::Invalid)?;
@@ -210,19 +217,15 @@ pub struct PgRedemptions {
     pub(super) ordinary: PgPool,
 }
 
-impl Redeem for PgRedemptions {
-    async fn redeem(
-        &self,
-        write: AuthenticatedWrite,
-        digest: &[u8],
-    ) -> std::result::Result<i64, Failure> {
+impl PgRedemptions {
+    pub async fn redeem(self, (write, digest): (AuthenticatedWrite, Vec<u8>)) -> Result<i64> {
         let cmd = Command::authenticated(write, "redeem_voucher", None);
         let mut w = command::begin(&self.ordinary, cmd).await?;
         if w.fresh {
             let owner = w.command.actor;
-            redeem_credit(&mut w.tx, owner, digest, false).await?;
+            redeem_credit(&mut w.tx, owner, &digest, false).await?;
         }
-        Ok(w.commit().await?)
+        w.commit().await
     }
 }
 
@@ -247,16 +250,16 @@ pub(super) async fn redeem_credit(
     let amount = ::ledger::charge::usd(&value).map_err(|_| Error::Invalid)?;
     let mut settlement = None;
     let mut subscription = None;
-    use commerce::fulfillment::Voucher;
-    match Voucher::from_terms(concurrency, group, days).ok_or(Error::Invalid)? {
-        Voucher::Capacity(delta) => {
-            sqlx::query("UPDATE capacity SET ceiling=ceiling+$2 WHERE kind='user' AND resource_id=$1 AND ceiling+$2<=10000 RETURNING resource_id")
-                .bind(owner).bind(delta).fetch_optional(&mut **tx).await?.ok_or(Error::Denied)?;
+    let group = group.map(GroupId::try_from).transpose()?;
+    match Benefit::from_terms(concurrency, group, days).ok_or(Error::Invalid)? {
+        Benefit::Capacity(delta) => {
+            sqlx::query("UPDATE capacity SET ceiling=ceiling+$2 WHERE kind='user' AND resource_id=$1 AND ceiling+$2<=$3 RETURNING resource_id")
+                .bind(owner).bind(delta).bind(pool::capacity::MAX_USER_CAPACITY).fetch_optional(&mut **tx).await?.ok_or(Error::Denied)?;
         }
-        Voucher::Subscription { group, days } => {
+        Benefit::Subscription { group, days } => {
             sqlx::query("SELECT 1 FROM memberships WHERE user_id=$1 AND group_id=$2 FOR SHARE")
                 .bind(owner)
-                .bind(group)
+                .bind(group.get())
                 .fetch_optional(&mut **tx)
                 .await?
                 .ok_or(Error::Denied)?;
@@ -264,21 +267,13 @@ pub(super) async fn redeem_credit(
                 entitlements::grant_subscription(
                     tx,
                     id,
-                    commerce::subscription::Grant {
-                        user: owner.try_into()?,
-                        group: group.try_into()?,
-                        days,
-                        timezone: "UTC".into(),
-                        daily: amount,
-                        weekly: None,
-                        monthly: None,
-                    },
+                    commerce::subscription::Grant::voucher(owner.try_into()?, group, days, amount),
                 )
                 .await?,
             );
         }
-        Voucher::Wallet => {
-            settlement = Some(ledger::post(tx, owner, "voucher", id, "credit", &amount).await?)
+        Benefit::Wallet => {
+            settlement = Some(ledger::post(tx, owner, WalletSource::Voucher(id), &amount).await?)
         }
     }
     sqlx::query("UPDATE credit_vouchers SET redeemed_by=$2,settlement_id=$3,subscription_id=$4,redeemed_at=clock_timestamp()
@@ -293,7 +288,7 @@ impl List for PgCommunity {
         owner: Option<i64>,
         before: Option<i64>,
     ) -> std::result::Result<Vec<VoucherRecord>, Failure> {
-        let rows = sqlx::query_as(
+        Ok(sqlx::query(
             "SELECT id,registration_only,concurrency,group_id,days,value::text,beneficiary,redeemed_by,redeemed_at,expires_at,
                 CASE WHEN redeemed_at IS NOT NULL THEN 'redeemed'
                      WHEN revoked_at IS NOT NULL THEN 'revoked'
@@ -303,38 +298,19 @@ impl List for PgCommunity {
         )
         .bind(owner)
         .bind(before)
-        .fetch_all(&self.ordinary)
-        .await.map_err(Error::from)?;
-        Ok(rows
-            .into_iter()
-            .map(
-                |(
-                    id,
-                    registration_only,
-                    concurrency,
-                    group_id,
-                    days,
-                    value,
-                    beneficiary,
-                    redeemed_by,
-                    redeemed_at,
-                    expires_at,
-                    state,
-                )| VoucherRecord {
-                    id,
-                    registration_only,
-                    concurrency,
-                    group_id,
-                    days,
-                    value,
-                    beneficiary,
-                    redeemed_by,
-                    redeemed_at,
-                    expires_at,
-                    state,
-                },
-            )
-            .collect())
+        .try_map(|row| Ok(VoucherRecord {
+                id: row.try_get("id")?,
+                registration_only: row.try_get("registration_only")?,
+                concurrency: row.try_get("concurrency")?,
+                group_id: row.try_get("group_id")?,
+                days: row.try_get("days")?,
+                value: row.try_get("value")?,
+                beneficiary: row.try_get("beneficiary")?,
+                redeemed_by: row.try_get("redeemed_by")?,
+                redeemed_at: row.try_get("redeemed_at")?,
+                expires_at: row.try_get("expires_at")?,
+                state: row.try_get("state")?,
+            })).fetch_all(&self.ordinary).await.map_err(Error::from)?)
     }
 
     async fn voucher_counts(&self) -> std::result::Result<VoucherCounts, Failure> {

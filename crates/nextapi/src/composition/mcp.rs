@@ -1,4 +1,5 @@
 //! Bind the MCP transport to the console and the PostgreSQL delegation store.
+use api::http::bind;
 use api::http::mcp::{self, Connection};
 use axum::Router;
 use std::sync::Arc;
@@ -17,7 +18,7 @@ pub(super) fn bind_tools(
     let dispatch = dispatch::dispatcher(
         MemberTools {
             manage: db.member_admin(),
-            channels: db.members(),
+            channels: bind(db.members(), storage::PgMembers::member_channels),
         },
         KeyTools { keys: db.keys() },
         CatalogTools {
@@ -34,7 +35,7 @@ pub(super) fn bind_tools(
         CommerceTools {
             entitlements: db.entitlements(),
             subscriptions: db.subscriptions(),
-            adjustments: db.adjustments(),
+            adjustments: bind(db.adjustments(), storage::PgAdjustments::adjust),
         },
     );
     let connection = Connection {

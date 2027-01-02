@@ -5,6 +5,7 @@ use wire::chat::Part;
 use wire::native::action::{Cache, Kind};
 
 use gateway::invoke::{
+    admission::{ADMISSION_TIMEOUT, LEASE_DEADLINE, RENEW_INTERVAL},
     evidence::{self, Interrupted},
     relay,
 };
@@ -29,9 +30,9 @@ impl Call {
         // latency must never extend an unconfirmed lease.
         let checked = Instant::from_std(permit.checked());
         if self.output.is_closed()
-            || self.execution.shutdown.is_cancelled()
-            || checked.elapsed() >= Duration::from_secs(27)
-            || self.started.elapsed() >= Duration::from_secs(40)
+            || self.admission.shutdown.is_cancelled()
+            || checked.elapsed() >= LEASE_DEADLINE
+            || self.started.elapsed() >= ADMISSION_TIMEOUT
         {
             return Outcome::Interrupted {
                 proof: Proof::NotSent,
@@ -45,7 +46,7 @@ impl Call {
             result=self.forward(permit,&mut bound,&mut sent)=>result,
             _=self.output.closed()=>Err(Interrupted::unknown("client_gone")),
             _=async {
-                self.execution.shutdown.cancelled().await;
+                self.admission.shutdown.cancelled().await;
                 tokio::time::sleep(Duration::from_secs(15)).await;
             }=>Err(Interrupted::unknown("shutdown")),
             _=sleep_until(self.started+Duration::from_secs(120))=>Err(evidence::interpret(inference::failure::Evidence::Timeout)),
@@ -76,14 +77,10 @@ impl Call {
 
     async fn keep_alive(&self, lease: Lease, mut base: Instant) {
         loop {
-            sleep_until(base + Duration::from_secs(10)).await;
+            sleep_until(base + RENEW_INTERVAL).await;
             let started = Instant::now();
             if !matches!(
-                timeout_at(
-                    base + Duration::from_secs(27),
-                    self.execution.leases.renew(lease)
-                )
-                .await,
+                timeout_at(base + LEASE_DEADLINE, self.admission.leases.renew(lease)).await,
                 Ok(Ok(()))
             ) {
                 return;
@@ -98,14 +95,14 @@ impl Call {
         let account = permit.consume();
         let stale = || Interrupted::new(Proof::NotSent, "authorization_changed", Error::Denied);
         match (
-            &self.execution.deployment,
+            &self.relay.deployment,
             self.target.for_account(account).map_err(|_| stale())?,
         ) {
             (Backend::Configured(config), Target::Remote { provider, request }) => {
                 let (client, tokens, facts) = config
                     .credentials(
-                        &self.execution.inference_access,
-                        &self.execution.proxy_routes,
+                        &self.relay.inference_access,
+                        &self.relay.proxy_routes,
                         &self.plan,
                         account,
                         provider,
@@ -116,8 +113,8 @@ impl Call {
                     .bind(&tokens, request, &facts)
                     .map_err(|_| Interrupted::new(Proof::NotSent, "adaptation", Error::Denied))?;
                 if self.output.is_closed()
-                    || self.execution.shutdown.is_cancelled()
-                    || checked.elapsed() >= Duration::from_secs(27)
+                    || self.admission.shutdown.is_cancelled()
+                    || checked.elapsed() >= LEASE_DEADLINE
                 {
                     return Err(Interrupted::new(
                         Proof::NotSent,
@@ -150,7 +147,7 @@ impl Call {
                 for registration in registrations {
                     match registration {
                         Registration::Search(search) => self
-                            .execution
+                            .relay
                             .search
                             .search_start(i, provider, search)
                             .await
@@ -158,13 +155,13 @@ impl Call {
                                 Interrupted::new(Proof::NotSent, "search_limit", Error::from(e))
                             })?,
                         Registration::ModifyObject { id, version } => self
-                            .execution
+                            .relay
                             .provider_objects
                             .lock_object(id, version, lease)
                             .await
                             .map_err(|_| stale())?,
                         Registration::Credits => self
-                            .execution
+                            .relay
                             .provider_objects
                             .credit_permission(lease)
                             .await
@@ -208,14 +205,14 @@ impl Call {
                                 vec![model.clone()]
                             };
                             let _ = self
-                                .execution
+                                .relay
                                 .account_checks
                                 .pause_models(account.get(), generation, &affected, pause)
                                 .await;
                         }
                         FailureAction::Recheck => {
                             let _ = self
-                                .execution
+                                .relay
                                 .account_checks
                                 .recheck_authorization(account.get(), generation)
                                 .await;
@@ -288,7 +285,7 @@ impl Call {
             end: self.started + Duration::from_secs(120),
         };
         let limit = self
-            .execution
+            .relay
             .deployment
             .integrations()
             .map(|_| self.plan.bound());
@@ -368,7 +365,7 @@ impl relay::Stream for Stream<'_> {
 
     async fn bind(&mut self) -> Result<(), Interrupted> {
         self.call
-            .execution
+            .records
             .output_binding
             .bind(self.lease)
             .await
@@ -400,7 +397,7 @@ impl relay::Stream for Stream<'_> {
         {
             Ok(self
                 .call
-                .execution
+                .records
                 .hold_changes
                 .extend_hold(self.lease, next, Some(units))
                 .await
@@ -415,7 +412,7 @@ impl relay::Stream for Stream<'_> {
 
     async fn resume(&mut self, next: u32) -> Result<(), Interrupted> {
         #[cfg(feature = "fixtures")]
-        if let Backend::Fixture(models) = &self.call.execution.deployment
+        if let Backend::Fixture(models) = &self.call.relay.deployment
             && let Source::Exchange(exchange) = &mut self.source
         {
             return models
@@ -436,7 +433,7 @@ impl relay::Stream for Stream<'_> {
             && let Some(credits) = exchange.credits_consumed()
         {
             self.call
-                .execution
+                .relay
                 .provider_objects
                 .credit_observation(lease, credits)
                 .await

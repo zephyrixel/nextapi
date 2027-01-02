@@ -1,19 +1,13 @@
 use super::*;
+use application::notifications::InboxMail;
 use serde_json::Value;
+use sqlx::Row as _;
 
 #[derive(Clone)]
 pub struct PgPresence {
     pub(super) ordinary: PgPool,
 }
 
-#[derive(sqlx::FromRow)]
-pub struct Notice {
-    pub inbox_id: i64,
-    pub destination: i64,
-    pub address: String,
-    pub kind: String,
-    pub verified: Time,
-}
 impl PgPresence {
     pub async fn verify_mailbox(&self, user: i64, address: &str, hash: &[u8]) -> Result<()> {
         let mut tx = self.ordinary.begin().await?;
@@ -35,21 +29,32 @@ impl PgPresence {
         .bind(id).bind(verified).execute(&self.ordinary).await?;
         Ok(())
     }
-    pub async fn due_notifications(&self) -> Result<Vec<Notice>> {
+    pub async fn due_notifications(&self) -> Result<Vec<InboxMail>> {
         sqlx::query("DELETE FROM notification_deliveries d WHERE (attempts>=5 AND due_at<=now())
         OR NOT EXISTS (SELECT FROM notification_addresses n JOIN users u ON u.id=n.user_id JOIN inbox i ON i.owner_id=u.id
             WHERE n.id=d.destination AND n.enabled AND u.enabled AND i.id=d.inbox_id AND i.created_at>=n.verified_at AND i.created_at>now()-interval '24 hours')")
          .execute(&self.ordinary).await?;
-        Ok(sqlx::query_as("WITH due AS (
+        Ok(sqlx::query("WITH due AS (
         SELECT d.inbox_id,d.destination FROM notification_deliveries d WHERE due_at<=now() AND attempts<5
         ORDER BY due_at LIMIT 8 FOR UPDATE SKIP LOCKED)
         UPDATE notification_deliveries d SET attempts=attempts+1,due_at=now()+interval '2 minutes'*(attempts+1)
         FROM due,notification_addresses n,inbox i,users u WHERE (d.inbox_id,d.destination)=(due.inbox_id,due.destination)
          AND i.id=d.inbox_id AND n.id=d.destination AND n.user_id=i.owner_id AND n.enabled AND u.id=n.user_id AND u.enabled
          AND i.created_at>=n.verified_at AND i.created_at>now()-interval '24 hours'
-        RETURNING d.inbox_id,d.destination,n.address,i.kind,n.verified_at verified").fetch_all(&self.ordinary).await?)
+        RETURNING d.inbox_id,d.destination,n.address,i.kind,n.verified_at verified")
+        .try_map(|row: sqlx::postgres::PgRow| {
+            Ok(InboxMail {
+                inbox_id: row.try_get("inbox_id")?,
+                destination: row.try_get("destination")?,
+                address: row.try_get("address")?,
+                kind: row.try_get("kind")?,
+                verified: row.try_get("verified")?,
+            })
+        })
+        .fetch_all(&self.ordinary)
+        .await?)
     }
-    pub async fn complete_notification(&self, n: &Notice) -> Result<()> {
+    pub async fn complete_notification(&self, n: &InboxMail) -> Result<()> {
         sqlx::query("DELETE FROM notification_deliveries WHERE inbox_id=$1 AND destination=$2")
             .bind(n.inbox_id)
             .bind(n.destination)

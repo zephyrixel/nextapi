@@ -125,7 +125,7 @@ impl InferenceCredentials {
             egress.proxy = Some(transport.to_owned());
         }
         let tokens = self.sealing.tokens(root, client, sealed)?;
-        if tokens.expires_at.is_none_or(|at| at <= chrono::Utc::now()) {
+        if !tokens.valid_at(chrono::Utc::now()) {
             return Err(oauth::Error::Denied);
         }
         // Fixed-width components prevent ambiguous concatenations. The physical

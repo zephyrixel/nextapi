@@ -1,4 +1,5 @@
 use access::policy::Permissions;
+use access::session::Login;
 pub(super) mod delegation;
 pub(super) mod members;
 
@@ -56,10 +57,10 @@ pub(super) fn actor(row: &PgRow) -> sqlx::Result<Actor> {
 }
 
 impl PgIdentity {
-    pub async fn login(&self, name: &str) -> Result<accounts::Login> {
-        sqlx::query_as("SELECT id,revision,verifier,password_generation,verified_email FROM users WHERE name=$1 AND enabled")
+    pub async fn login(&self, name: &str) -> Result<Login> {
+        sqlx::query("SELECT id,revision,verifier,password_generation,verified_email FROM users WHERE name=$1 AND enabled")
             .bind(name)
-            .fetch_optional(&self.ordinary)
+            .try_map(|row| Ok(Login { id: row.try_get("id")?, revision: row.try_get("revision")?, verifier: row.try_get("verifier")?, password_generation: row.try_get("password_generation")?, verified_email: row.try_get("verified_email")? })).fetch_optional(&self.ordinary)
             .await?
             .ok_or(Error::Authentication)
     }

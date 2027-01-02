@@ -68,15 +68,13 @@ impl Events {
     }
 }
 
-pub trait Capacity: Clone + Send + Sync + 'static {
+pub trait Reports: Clone + Send + Sync + 'static {
     fn load(
         &self,
         group: Option<GroupId>,
         realtime: &[(String, String)],
     ) -> impl Future<Output = Result<Load, Failure>> + Send;
-}
 
-pub trait Reports: Capacity {
     fn samples(
         &self,
         group: Option<GroupId>,

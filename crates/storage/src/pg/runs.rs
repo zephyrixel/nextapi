@@ -1,8 +1,8 @@
 use super::*;
 use ::ledger::{FundingMode, HoldChange, HoldPlan, MeterSpec};
-use core_types::{AccountId, CallId, GrantId, GroupId, UserId};
-use gateway::chat::{Admit, Invocation, Lease, Permit, Plan, Start};
-use sqlx::{Connection, Row};
+use core_types::AccountId;
+use gateway::chat::{Admit, Lease, Permit, Plan, Start};
+use sqlx::Connection;
 use tokio::time::Instant;
 
 /// Online admission issues a permit only after commit is acknowledged.
@@ -128,7 +128,7 @@ impl std::ops::Deref for Checked {
 
 impl Checked {
     fn frozen_rate(&self) -> ::ledger::Rate {
-        self.rate.domain().with_factor(&self.price_factor)
+        self.rate.0.clone().with_factor(&self.price_factor)
     }
 }
 
@@ -205,10 +205,6 @@ async fn reserve(
         &hold,
     )
     .await?;
-    let subscription = match reserved.funding {
-        ::ledger::Funding::Subscription { root, .. } => Some(root.get()),
-        _ => None,
-    };
     let lines = sqlx::query(include_str!("reserve.sql"))
         .bind(i.id.get())
         .bind(plan.route().price_id.get())
@@ -228,7 +224,12 @@ async fn reserve(
         .bind(plan.stream())
         .bind(until)
         .bind(plan.route().meter.name())
-        .bind(subscription)
+        .bind(
+            reserved
+                .funding
+                .subscription()
+                .map(core_types::SubscriptionId::get),
+        )
         .bind(reserved.windows)
         .bind(&checked.price_factor)
         .bind(i.revision)
@@ -236,64 +237,13 @@ async fn reserve(
         .bind(hold.funding == FundingMode::MeterOnly)
         .bind(checked.tariff.revision)
         .bind(checked.tariff.enforce_grant_window)
+        .bind(reserved.funding.wallet().map(core_types::UserId::get))
         .fetch_optional(&mut **tx)
         .await?;
     if lines.is_none() {
         return Err(Error::Denied);
     }
     Ok(())
-}
-
-/// Caller has locked the call and policy roots. The database locks and
-/// adjusts the original lines, including when only the account changes.
-pub(super) async fn adjust_hold(
-    tx: &mut Tx<'_>,
-    id: CallId,
-    rate: &::ledger::Rate,
-    bound: u32,
-    change: HoldChange,
-) -> Result<()> {
-    let plan = ::ledger::change_hold(rate, bound, change).map_err(|_| Error::Invalid)?;
-    billing::adjust(tx, id.get(), plan).await
-}
-
-impl PgAdmission {
-    pub async fn authenticate(
-        &self,
-        digest: &[u8],
-        source: std::net::IpAddr,
-        dedicated: bool,
-    ) -> Result<Invocation> {
-        let row = sqlx::query(
-            "SELECT nextval('entity_id') call_id,k.user_id,k.id,k.group_id,k.revision,
-                    k.channel_supported,c.platform
-             FROM active_grant($1,$2::text::inet,$3) k
-             LEFT JOIN channels c ON c.group_id=k.group_id",
-        )
-        .bind(digest)
-        .bind(source.to_canonical().to_string())
-        .bind(dedicated)
-        .fetch_optional(&self.ordinary)
-        .await?
-        .ok_or(Error::Authentication)?;
-        if !row.try_get::<bool, _>("channel_supported")? {
-            return Err(Error::Denied);
-        }
-        invocation(row, dedicated)
-    }
-}
-
-pub(super) fn invocation(row: sqlx::postgres::PgRow, dedicated: bool) -> Result<Invocation> {
-    let platform: Option<&str> = row.try_get("platform")?;
-    Ok(Invocation {
-        id: CallId::try_from(row.try_get::<i64, _>("call_id")?)?,
-        user: UserId::try_from(row.try_get::<i64, _>("user_id")?)?,
-        grant: GrantId::try_from(row.try_get::<i64, _>("id")?)?,
-        group: GroupId::try_from(row.try_get::<i64, _>("group_id")?)?,
-        channel: platform.and_then(|name| name.parse().ok()),
-        revision: row.try_get("revision")?,
-        dedicated,
-    })
 }
 
 /// Online attempts and queued media share the same lock order.
@@ -303,17 +253,15 @@ pub(super) async fn stage(
     cmd: Admit<'_>,
     mut timing: Option<&mut AdmissionTiming>,
 ) -> Result<Staged> {
+    let lease = cmd.next_lease()?.ok_or(Error::Denied)?;
     let Admit { plan, previous } = cmd;
     let i = plan.invocation();
     let user = i.user.get();
     let id = i.id.get();
-    let account = plan.candidate(previous).ok_or(Error::Denied)?;
+    let account = lease.account;
     let mut ids = vec![account.get()];
     let mut waiting = false;
     if let Some(old) = previous {
-        if old.call != i.id || old.generation != 1 || old.account == account {
-            return Err(Error::Conflict);
-        }
         waiting=sqlx::query_scalar("SELECT c.state='waiting' FROM calls c JOIN attempts a ON a.call_id=c.id AND a.ordinal=c.generation
                 WHERE c.id=$1 AND c.generation=$2 AND c.state IN ('running','waiting') AND c.output_attempt IS NULL
                  AND a.account_id=$3 AND c.grant_id=$4 AND c.user_id=$5
@@ -346,23 +294,22 @@ pub(super) async fn stage(
         t.locked = Some(Instant::now());
     }
     let base = std::time::Instant::now();
-    let (u, a) = slots::snapshot(
+    let capacity = slots::snapshot(
         tx,
         user,
         account.get(),
         checked.membership,
         checked.group_rpm,
-        if previous.is_some() {
-            pool::capacity::Admission::Switch
-        } else {
-            pool::capacity::Admission::First
-        },
+        cmd.capacity(),
     )
     .await?;
     if let Some(t) = timing.as_deref_mut() {
         t.counted = Some(Instant::now());
     }
-    if checked.valid_until.is_some_and(|end| end <= u.checked) {
+    if checked
+        .valid_until
+        .is_some_and(|end| end <= capacity.checked)
+    {
         return Err(Error::Stale);
     }
     if let Some(old) = previous {
@@ -374,12 +321,7 @@ pub(super) async fn stage(
             slots::release(tx, old, true).await?;
         }
     }
-    if (!u.free && previous.is_none()) || !a.free {
-        let full = if !u.free && previous.is_none() {
-            &u
-        } else {
-            &a
-        };
+    if !capacity.free {
         if previous.is_some() && !waiting {
             sqlx::query("UPDATE calls SET state='waiting' WHERE id=$1")
                 .bind(id)
@@ -387,28 +329,19 @@ pub(super) async fn stage(
                 .await?;
         }
         return Ok(Staged::Full {
-            resource: full.resource_id.try_into()?,
-            retry_ms: full.retry_ms(),
+            resource: capacity.resource_id.try_into()?,
+            retry_ms: capacity.retry_ms(),
         });
     }
-    let until = u.checked + slots::TTL;
-    let lease = Lease {
-        call: i.id,
-        generation: if previous.is_some() { 2 } else { 1 },
-        account,
-    };
+    let until = capacity.checked + slots::TTL;
     let rate = checked.frozen_rate();
     if previous.is_none() {
-        let funding = if checked.tariff.usage_only {
-            FundingMode::MeterOnly
-        } else {
-            FundingMode::Billable
-        };
+        let funding = FundingMode::from_usage_only(checked.tariff.usage_only);
         let hold = ::ledger::reserve(&rate, plan.bound(), plan.route().meter, funding)
             .map_err(|_| Error::Invalid)?;
         reserve(tx, plan, &checked, until, account, hold).await?;
     } else {
-        adjust_hold(tx, i.id, &rate, plan.bound(), HoldChange::Replace(account)).await?;
+        billing::adjust(tx, i.id, &rate, plan.bound(), HoldChange::Replace(account)).await?;
         sqlx::query("UPDATE calls SET generation=$2,state='running',expires_at=$3 WHERE id=$1")
             .bind(id)
             .bind(lease.generation)

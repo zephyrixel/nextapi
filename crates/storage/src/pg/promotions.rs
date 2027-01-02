@@ -1,33 +1,34 @@
 use super::*;
+use ::ledger::WalletSource;
 use application::{promotions::Promotions, write::Failure};
 use commerce::promotion::{Award, Campaign, Offer, State};
+use sqlx::{Row, postgres::PgRow};
 
-#[derive(sqlx::FromRow)]
-struct CampaignRow {
-    pub id: i64,
-    pub revision: i64,
-    pub label: String,
-    pub domain: Option<String>,
-    pub reward: String,
-    pub starts_at: Time,
-    pub ends_at: Time,
-    pub use_limit: i32,
-    pub used: i32,
-    retired: bool,
-    observed_at: Time,
-}
-
-impl CampaignRow {
-    fn status(&self, observed_at: Time) -> State {
-        State::at(
-            observed_at,
-            self.starts_at,
-            self.ends_at,
-            self.retired,
-            self.used,
-            self.use_limit,
-        )
-    }
+fn campaign(row: PgRow) -> sqlx::Result<Campaign> {
+    let starts_at = row.try_get("starts_at")?;
+    let ends_at = row.try_get("ends_at")?;
+    let use_limit = row.try_get("use_limit")?;
+    let used = row.try_get("used")?;
+    let state = State::at(
+        row.try_get("observed_at")?,
+        starts_at,
+        ends_at,
+        row.try_get("retired")?,
+        used,
+        use_limit,
+    );
+    Ok(Campaign {
+        id: row.try_get("id")?,
+        revision: row.try_get("revision")?,
+        label: row.try_get("label")?,
+        domain: row.try_get("domain")?,
+        reward: row.try_get("reward")?,
+        starts_at,
+        ends_at,
+        use_limit,
+        used,
+        state,
+    })
 }
 
 const CAMPAIGN: &str = "id,revision,label,domain,reward::text,starts_at,ends_at,use_limit,used,
@@ -114,34 +115,18 @@ impl Promotions for PgPromotions {
         target: Option<i64>,
         before: Option<i64>,
     ) -> std::result::Result<Vec<Campaign>, Failure> {
-        let campaigns: Vec<CampaignRow> = sqlx::query_as(&format!(
+        let campaigns = sqlx::query(&format!(
             "SELECT {CAMPAIGN}, now() observed_at FROM promotions
              WHERE ($1::bigint IS NULL OR id=$1) AND ($2::bigint IS NULL OR id<$2)
              ORDER BY id DESC LIMIT 51"
         ))
         .bind(target)
         .bind(before)
+        .try_map(campaign)
         .fetch_all(&self.ordinary)
         .await
         .map_err(Error::from)?;
-        Ok(campaigns
-            .into_iter()
-            .map(|row| {
-                let state = row.status(row.observed_at);
-                Campaign {
-                    id: row.id,
-                    revision: row.revision,
-                    label: row.label,
-                    domain: row.domain,
-                    reward: row.reward,
-                    starts_at: row.starts_at,
-                    ends_at: row.ends_at,
-                    use_limit: row.use_limit,
-                    used: row.used,
-                    state,
-                }
-            })
-            .collect())
+        Ok(campaigns)
     }
 
     async fn awards(
@@ -177,29 +162,15 @@ impl Promotions for PgPromotions {
 
 impl PgPromotions {
     pub async fn promotion_reward(&self, domain: &str, digest: &[u8]) -> Result<String> {
-        let campaign: CampaignRow = sqlx::query_as(&format!(
+        let campaign = sqlx::query(&format!(
             "SELECT {CAMPAIGN}, clock_timestamp() observed_at FROM promotions WHERE digest=$1"
         ))
         .bind(digest)
+        .try_map(campaign)
         .fetch_optional(&self.ordinary)
         .await?
         .ok_or(Error::Denied)?;
-        if !campaign
-            .status(campaign.observed_at)
-            .eligible(campaign.domain.as_deref(), domain)
-        {
-            return Err(Error::Denied);
-        }
-        Ok(campaign.reward)
-    }
-
-    pub async fn domain_users(&self, domain: &str) -> Result<i64> {
-        Ok(sqlx::query_scalar(
-            "SELECT count(*) FROM users WHERE split_part(verified_email,'@',2)=$1",
-        )
-        .bind(domain)
-        .fetch_one(&self.ordinary)
-        .await?)
+        campaign.reward_for(domain).ok_or(Error::Denied)
     }
 
     pub(super) async fn award_promotion(
@@ -208,33 +179,27 @@ impl PgPromotions {
         domain: &str,
         digest: &[u8],
     ) -> Result<()> {
-        let campaign: CampaignRow = sqlx::query_as(&format!(
-            "SELECT {CAMPAIGN}, now() observed_at FROM promotions WHERE digest=$1 FOR UPDATE"
+        let campaign = sqlx::query(&format!(
+            "WITH locked AS MATERIALIZED (SELECT {CAMPAIGN} FROM promotions WHERE digest=$1 FOR UPDATE)
+             SELECT *, clock_timestamp() observed_at FROM locked"
         ))
         .bind(digest)
+        .try_map(campaign)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(Error::Denied)?;
-        // Check the closing time and remaining uses after waiting for the campaign lock.
-        let now: Time = sqlx::query_scalar("SELECT clock_timestamp()")
-            .fetch_one(&mut **tx)
-            .await?;
-        if !campaign
-            .status(now)
-            .eligible(campaign.domain.as_deref(), domain)
-        {
-            return Err(Error::Denied);
-        }
+        let (id, revision) = (campaign.id, campaign.revision);
+        let reward = campaign.reward_for(domain).ok_or(Error::Denied)?;
         let award: i64 = sqlx::query_scalar(
             "UPDATE promotions SET used=used+1 WHERE id=$1 RETURNING nextval('entity_id')",
         )
-        .bind(campaign.id)
+        .bind(id)
         .fetch_one(&mut **tx)
         .await?;
-        let amount = ::ledger::charge::usd(&campaign.reward).map_err(|_| Error::Invalid)?;
-        let settlement = ledger::post(tx, user, "promotion", award, "credit", &amount).await?;
+        let amount = ::ledger::charge::usd(&reward).map_err(|_| Error::Invalid)?;
+        let settlement = ledger::post(tx, user, WalletSource::Promotion(award), &amount).await?;
         sqlx::query("INSERT INTO promotion_uses(id,promotion_id,revision,user_id,settlement_id) VALUES($1,$2,$3,$4,$5)")
-          .bind(award).bind(campaign.id).bind(campaign.revision).bind(user).bind(settlement).execute(&mut **tx).await?;
+          .bind(award).bind(id).bind(revision).bind(user).bind(settlement).execute(&mut **tx).await?;
         Ok(())
     }
 }

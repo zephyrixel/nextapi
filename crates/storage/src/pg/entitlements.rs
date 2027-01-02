@@ -2,7 +2,7 @@ use super::*;
 use ::ledger::reconciliation::LimitScope;
 use application::finance::AccountLimit;
 use application::write::Failure;
-use commerce::subscription::{self, Grant, ListedWindow};
+use commerce::subscription::{self, Detail, Grant};
 use core_types::{AccountId, Amount, GroupId, SubscriptionId, UserId};
 use sqlx::Row;
 
@@ -45,28 +45,8 @@ pub(super) async fn set_limit(tx: &mut Tx<'_>, grant: i64, limit: Option<Amount>
     Ok(())
 }
 
-#[derive(sqlx::FromRow)]
-struct SubscriptionWindowRow {
-    pub user_id: i64,
-    pub revision: i64,
-    pub revoked: bool,
-    pub id: i64,
-    pub group_id: i64,
-    pub valid_until: Time,
-    pub timezone: String,
-    pub dimension: String,
-    pub starts_at: Time,
-    pub ends_at: Time,
-    pub ceiling: String,
-    pub used: String,
-    pub held: String,
-}
-
-impl application::finance::AccountLimits for PgEntitlements {
-    async fn account_limits(
-        &self,
-        account: AccountId,
-    ) -> std::result::Result<Vec<AccountLimit>, Failure> {
+impl PgEntitlements {
+    pub async fn account_limits(self, account: AccountId) -> Result<Vec<AccountLimit>> {
         Ok(sqlx::query(
             "SELECT id,dimension period,ceiling::text FROM hard_limits
              WHERE scope_kind='account' AND scope_id=$1 ORDER BY dimension",
@@ -80,8 +60,7 @@ impl application::finance::AccountLimits for PgEntitlements {
             })
         })
         .fetch_all(&self.ordinary)
-        .await
-        .map_err(Error::from)?)
+        .await?)
     }
 }
 
@@ -176,9 +155,7 @@ impl application::subscriptions::Write for PgSubscriptions {
                 "SELECT user_id,group_id,timezone,generation,now(),valid_until,revoked_at IS NOT NULL FROM subscriptions
                  WHERE id=$1 AND revision=$2 FOR UPDATE")
                 .bind(w.id).bind(expected).fetch_optional(&mut *w.tx).await.map_err(Error::from)?.ok_or(Error::Stale)?;
-            if !subscription::can_extend(now, until, revoked) {
-                return Err(Error::Stale.into());
-            }
+            let starts = subscription::extension_start(now, until, revoked).ok_or(Error::Stale)?;
             let (daily,weekly,monthly):(String,Option<String>,Option<String>)=sqlx::query_as(
                 "SELECT (max(ceiling) FILTER(WHERE dimension='daily'))::text,
                     (max(ceiling) FILTER(WHERE dimension='weekly'))::text,(max(ceiling) FILTER(WHERE dimension='monthly'))::text
@@ -194,7 +171,7 @@ impl application::subscriptions::Write for PgSubscriptions {
                 weekly: weekly.as_deref().map(usd).transpose()?,
                 monthly: monthly.as_deref().map(usd).transpose()?,
             };
-            grant_subscription(&mut w.tx, w.id, grant).await?;
+            issue_period(&mut w.tx, w.id, &grant, starts).await?;
         }
         w.commit().await?;
         Ok(())
@@ -202,13 +179,6 @@ impl application::subscriptions::Write for PgSubscriptions {
 }
 
 pub(super) async fn grant_subscription(tx: &mut Tx<'_>, id: i64, grant: Grant) -> Result<i64> {
-    let windows = ::ledger::windows::subscription_windows(
-        grant.days,
-        &grant.daily,
-        grant.weekly.as_ref(),
-        grant.monthly.as_ref(),
-    )
-    .ok_or(Error::Invalid)?;
     sqlx::query("SELECT owner_id FROM wallets WHERE owner_id=$1 FOR UPDATE")
         .bind(grant.user.get())
         .fetch_one(&mut **tx)
@@ -232,6 +202,13 @@ pub(super) async fn grant_subscription(tx: &mut Tx<'_>, id: i64, grant: Grant) -
             .map(|(zone, until, revoked)| (zone.as_str(), *until, *revoked)),
     )
     .ok_or(Error::Invalid)?;
+    issue_period(tx, id, &grant, starts).await
+}
+
+/// The wallet and any existing plan are locked. Append a generation without
+/// modifying historical windows that may still have live reservations.
+async fn issue_period(tx: &mut Tx<'_>, id: i64, grant: &Grant, starts: Time) -> Result<i64> {
+    let windows = grant.windows().ok_or(Error::Invalid)?;
     // PostgreSQL adds local calendar days and resolves the resulting instant through its time zone catalog.
     let (root,generation,ends):(i64,i64,Time)=sqlx::query_as(
         "INSERT INTO subscriptions(id,user_id,group_id,timezone,anchor,valid_until)
@@ -269,7 +246,7 @@ pub(super) async fn grant_subscription(tx: &mut Tx<'_>, id: i64, grant: Grant) -
         ) INSERT INTO quota_windows(scope_kind,scope_id,dimension,generation,starts_at,ends_at,timezone,anchor,ceiling)
         SELECT 'subscription',$1,dimension,$2,t,until,$5,$3,amount FROM periods
         WHERE until IS NOT NULL AND t>=$3 AND until<=$4")
-            .bind(root).bind(generation).bind(starts).bind(ends).bind(grant.timezone)
+            .bind(root).bind(generation).bind(starts).bind(ends).bind(&grant.timezone)
             .bind(windows.iter().map(|window| window.dimension).collect::<Vec<_>>())
             .bind(windows.iter().map(|window| numeric(window.ceiling)).collect::<Vec<_>>())
             .bind(windows.iter().map(|window| window.step_days).collect::<Vec<_>>())
@@ -334,6 +311,7 @@ impl application::finance::Limits for PgHardLimits {
         let cmd = Command::authenticated(write, "create_limit", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
+            ::ledger::hard_hours(period).ok_or(Error::Invalid)?;
             let (kind, scope, lock) = match scope {
                 LimitScope::Invocation(id) => (
                     "invocation",
@@ -359,34 +337,34 @@ impl application::finance::Limits for PgHardLimits {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct SummaryRow {
-    dimension: String,
-    plans: i64,
-    ceiling: String,
-    used: String,
-    held: String,
-}
-
-#[derive(sqlx::FromRow)]
-struct DetailRow {
-    id: i64,
-    user_id: i64,
-    group_id: i64,
-    revision: i64,
-    valid_until: Time,
-    revoked: bool,
-    timezone: String,
-}
-
-#[derive(sqlx::FromRow)]
-struct DetailWindowRow {
-    dimension: String,
-    starts_at: Time,
-    ends_at: Time,
-    ceiling: String,
-    used: String,
-    held: String,
+// The plan and its current windows come from one statement snapshot. The
+// list omits plans without an open window, while detail can show expired plans.
+fn detail(row: sqlx::postgres::PgRow) -> Result<Detail> {
+    type Window = (String, Time, Time, String, String, String);
+    let windows: Option<Vec<Window>> = row.try_get("windows")?;
+    Ok(Detail {
+        id: row.try_get::<i64, _>("id")?.try_into()?,
+        user_id: row.try_get::<i64, _>("user_id")?.try_into()?,
+        group_id: row.try_get::<i64, _>("group_id")?.try_into()?,
+        revision: row.try_get("revision")?,
+        valid_until: row.try_get("valid_until")?,
+        revoked: row.try_get("revoked")?,
+        timezone: row.try_get("timezone")?,
+        windows: windows
+            .unwrap_or_default()
+            .into_iter()
+            .map(
+                |(dimension, starts_at, ends_at, ceiling, used, held)| subscription::Window {
+                    dimension,
+                    starts_at,
+                    ends_at,
+                    ceiling,
+                    used,
+                    held,
+                },
+            )
+            .collect(),
+    })
 }
 
 impl application::subscriptions::Read for PgEntitlements {
@@ -395,44 +373,17 @@ impl application::subscriptions::Read for PgEntitlements {
         user: Option<UserId>,
         group: Option<GroupId>,
         before: Option<SubscriptionId>,
-    ) -> std::result::Result<Vec<ListedWindow>, Failure> {
-        let rows: Vec<SubscriptionWindowRow> = sqlx::query_as(
-            "WITH plans AS (
-                SELECT * FROM subscriptions
-                WHERE ($1::bigint IS NULL OR user_id=$1) AND ($2::bigint IS NULL OR group_id=$2)
-                  AND ($3::bigint IS NULL OR id<$3) AND valid_until>now()
-                ORDER BY id DESC LIMIT 51
-            )
-            SELECT s.id,s.user_id,s.revision,s.revoked_at IS NOT NULL revoked,
-                   s.group_id,s.valid_until,s.timezone,w.dimension,w.starts_at,w.ends_at,
-                   w.ceiling::text,w.used::text,w.held::text
-            FROM plans s JOIN quota_windows w ON w.scope_kind='subscription' AND w.scope_id=s.id
-            WHERE w.starts_at<=now() AND now()<w.ends_at ORDER BY s.id DESC,w.dimension",
-        )
-        .bind(user.map(UserId::get))
-        .bind(group.map(GroupId::get))
-        .bind(before.map(SubscriptionId::get))
-        .fetch_all(&self.ordinary)
-        .await
-        .map_err(Error::from)?;
-        rows.into_iter()
-            .map(|row| {
-                Ok(ListedWindow {
-                    user_id: row.user_id.try_into().map_err(Error::from)?,
-                    revision: row.revision,
-                    revoked: row.revoked,
-                    id: row.id.try_into().map_err(Error::from)?,
-                    group_id: row.group_id.try_into().map_err(Error::from)?,
-                    valid_until: row.valid_until,
-                    timezone: row.timezone,
-                    dimension: row.dimension,
-                    starts_at: row.starts_at,
-                    ends_at: row.ends_at,
-                    ceiling: row.ceiling,
-                    used: row.used,
-                    held: row.held,
-                })
-            })
+    ) -> std::result::Result<Vec<Detail>, Failure> {
+        sqlx::query(include_str!("subscriptions.sql"))
+            .bind(user.map(UserId::get))
+            .bind(group.map(GroupId::get))
+            .bind(before.map(SubscriptionId::get))
+            .bind(None::<i64>)
+            .fetch_all(&self.ordinary)
+            .await
+            .map_err(Error::from)?
+            .into_iter()
+            .map(|row| detail(row).map_err(Into::into))
             .collect()
     }
 
@@ -440,68 +391,34 @@ impl application::subscriptions::Read for PgEntitlements {
         &self,
         user: UserId,
     ) -> std::result::Result<Vec<subscription::Summary>, Failure> {
-        let rows: Vec<SummaryRow> = sqlx::query_as(
+        Ok(sqlx::query(
             "SELECT w.dimension,count(*) plans,sum(w.ceiling)::text ceiling,
                     sum(w.used)::text used,sum(w.held)::text held
              FROM subscriptions s JOIN quota_windows w ON w.scope_kind='subscription' AND w.scope_id=s.id
              WHERE s.user_id=$1 AND s.revoked_at IS NULL AND s.valid_until>now()
                AND w.starts_at<=now() AND w.ends_at>now()
              GROUP BY w.dimension ORDER BY w.dimension",
-        ).bind(user.get()).fetch_all(&self.ordinary).await.map_err(Error::from)?;
-        Ok(rows
-            .into_iter()
-            .map(|row| subscription::Summary {
-                dimension: row.dimension,
-                plans: row.plans,
-                ceiling: row.ceiling,
-                used: row.used,
-                held: row.held,
-            })
-            .collect())
+        ).bind(user.get()).try_map(|row| Ok(subscription::Summary {
+            dimension: row.try_get("dimension")?,
+            plans: row.try_get("plans")?,
+            ceiling: row.try_get("ceiling")?,
+            used: row.try_get("used")?,
+            held: row.try_get("held")?,
+        })).fetch_all(&self.ordinary).await.map_err(Error::from)?)
     }
 
     async fn subscription_detail(
         &self,
         plan: SubscriptionId,
     ) -> std::result::Result<subscription::Detail, Failure> {
-        let mut tx = self.ordinary.begin().await.map_err(Error::from)?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *tx)
+        let row = sqlx::query(include_str!("subscriptions.sql"))
+            .bind(None::<i64>)
+            .bind(None::<i64>)
+            .bind(None::<i64>)
+            .bind(plan.get())
+            .fetch_one(&self.ordinary)
             .await
             .map_err(Error::from)?;
-        let row: DetailRow = sqlx::query_as(
-            "SELECT id,user_id,group_id,revision,valid_until,revoked_at IS NOT NULL revoked,timezone
-             FROM subscriptions WHERE id=$1",
-        ).bind(plan.get()).fetch_one(&mut *tx).await.map_err(Error::from)?;
-        let windows: Vec<DetailWindowRow> = sqlx::query_as(
-            "SELECT dimension,starts_at,ends_at,ceiling::text,used::text,held::text
-             FROM quota_windows WHERE scope_kind='subscription' AND scope_id=$1
-               AND starts_at<=now() AND ends_at>now() ORDER BY dimension",
-        )
-        .bind(plan.get())
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(Error::from)?;
-        tx.commit().await.map_err(Error::from)?;
-        Ok(subscription::Detail {
-            id: row.id.try_into().map_err(Error::from)?,
-            user_id: row.user_id.try_into().map_err(Error::from)?,
-            group_id: row.group_id.try_into().map_err(Error::from)?,
-            revision: row.revision,
-            valid_until: row.valid_until,
-            revoked: row.revoked,
-            timezone: row.timezone,
-            windows: windows
-                .into_iter()
-                .map(|row| subscription::Window {
-                    dimension: row.dimension,
-                    starts_at: row.starts_at,
-                    ends_at: row.ends_at,
-                    ceiling: row.ceiling,
-                    used: row.used,
-                    held: row.held,
-                })
-                .collect(),
-        })
+        Ok(detail(row)?)
     }
 }

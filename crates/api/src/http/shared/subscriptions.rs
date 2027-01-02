@@ -107,7 +107,7 @@ pub async fn read(
     group: Option<GroupId>,
     cursor: Option<String>,
 ) -> Result<Page<Subscription>> {
-    let windows = entitlements
+    let plans = entitlements
         .subscriptions(
             user,
             group,
@@ -119,28 +119,26 @@ pub async fn read(
                 .transpose()?,
         )
         .await?;
-    let mut plans = std::collections::BTreeMap::new();
-    for w in windows {
-        let plan = plans.entry(w.id.get()).or_insert_with(|| Subscription {
-            id: w.id.get().to_string(),
-            user_id: w.user_id.get().to_string(),
-            revision: w.revision.to_string(),
-            revoked: w.revoked,
-            group_id: w.group_id.get().to_string(),
-            valid_until: w.valid_until.to_rfc3339(),
-            timezone: w.timezone,
-            windows: Vec::new(),
-        });
-        plan.windows.push(SubscriptionWindow {
-            dimension: w.dimension,
-            from: w.starts_at.to_rfc3339(),
-            to: w.ends_at.to_rfc3339(),
-            limit: money(w.ceiling),
-            used: money(w.used),
-            held: money(w.held),
-        });
-    }
-    Ok(Page::with_cursor(plans.into_values().rev(), 50, |plan| {
-        plan.id.clone()
-    }))
+    let plans = plans.into_iter().map(|plan| Subscription {
+        id: plan.id.get().to_string(),
+        user_id: plan.user_id.get().to_string(),
+        revision: plan.revision.to_string(),
+        revoked: plan.revoked,
+        group_id: plan.group_id.get().to_string(),
+        valid_until: plan.valid_until.to_rfc3339(),
+        timezone: plan.timezone,
+        windows: plan
+            .windows
+            .into_iter()
+            .map(|w| SubscriptionWindow {
+                dimension: w.dimension,
+                from: w.starts_at.to_rfc3339(),
+                to: w.ends_at.to_rfc3339(),
+                limit: money(w.ceiling),
+                used: money(w.used),
+                held: money(w.held),
+            })
+            .collect(),
+    });
+    Ok(Page::with_cursor(plans, 50, |plan| plan.id.clone()))
 }

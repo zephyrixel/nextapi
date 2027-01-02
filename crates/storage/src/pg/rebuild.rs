@@ -110,9 +110,7 @@ impl application::finance::Repair for PgRebuild {
         }
         Ok(w.commit().await?)
     }
-}
 
-impl application::finance::Archive for PgRebuild {
     async fn archive(
         &self,
         write: AuthenticatedWrite,

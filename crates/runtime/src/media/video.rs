@@ -31,32 +31,27 @@ async fn send(
     }
 }
 
-pub async fn submit(
+async fn submit(
     jobs: &storage::PgMediaJobs,
     sealing: &crate::sealing::Sealer,
     job: &Job,
     client: Client,
     input: Value,
 ) -> Result<(), Error> {
-    gateway::MediaJobs::submit_video(
-        jobs,
-        job.poll_claim()?.call,
-        send(sealing, job, client, input),
-    )
-    .await?
-    .then_some(())
-    .ok_or(Error::Upstream)
+    gateway::MediaJobs::submit_video(jobs, job.claim.call, send(sealing, job, client, input))
+        .await?
+        .then_some(())
+        .ok_or(Error::Upstream)
 }
 
-pub async fn cancel(jobs: &storage::PgMediaJobs, job: &Job, client: &Client) -> Result<u16, Error> {
+async fn cancel(jobs: &storage::PgMediaJobs, job: &Job, client: &Client) -> Result<u16, Error> {
     use gateway::media::VideoQueue as _;
     let remote = job.remote_id.as_deref().ok_or(Error::Conflict)?;
     let status = video::cancel(policy::protocol(&job.operation, job.meter), client, remote)
         .await
         .map_err(|_| Error::Upstream)?;
     if video::confirmed_cancel(status) {
-        jobs.finish_media(job.poll_claim()?, ResultData::Cancelled)
-            .await?;
+        jobs.finish_media(job.claim, ResultData::Cancelled).await?;
     }
     Ok(status)
 }
@@ -67,9 +62,13 @@ fn grok_output(sealing: &crate::sealing::Sealer, job: &Job, reply: &Value) -> Re
         .and_then(|(bytes, fact)| {
             gateway::meter::media_units(job.meter, fact).map(|units| (bytes, units))
         }) {
-        Some((bytes, units)) => {
-            super::artifacts::output(sealing, job.id, units, "application/json", bytes)
-        }
+        Some((bytes, units)) => super::artifacts::output(
+            sealing,
+            job.claim.call.get(),
+            units,
+            "application/json",
+            bytes,
+        ),
         None => ResultData::Unknown,
     }
 }
@@ -115,7 +114,7 @@ pub(super) async fn poll(
             };
             Ok(Some(super::artifacts::output(
                 &app.sealing,
-                job.id,
+                job.claim.call.get(),
                 units,
                 "video/mp4",
                 bytes,
@@ -125,7 +124,7 @@ pub(super) async fn poll(
     }
 }
 
-pub async fn understand(
+async fn understand(
     jobs: &storage::PgMediaJobs,
     sealing: &crate::sealing::Sealer,
     job: &Job,
@@ -143,11 +142,11 @@ pub async fn understand(
                 .await
                 .map_err(failure)?;
         let usage = gateway::media::video::response_usage(measured).ok_or(Failure::Unknown)?;
-        reply["id"] = job.id.to_string().into();
+        reply["id"] = job.claim.call.get().to_string().into();
         reply["model"] = job.model.clone().into();
         let data = serde_json::to_vec(&reply).map_err(|_| Failure::Unknown)?;
         let sealed = sealing
-            .seal_artifact(job.id, data)
+            .seal_artifact(job.claim.call.get(), data)
             .map_err(|_| Failure::Unknown)?;
         Ok(ResultData::Response { usage, sealed })
     }
@@ -164,8 +163,9 @@ use application::write::WriteMeta;
 use gateway::{
     chat::Invocation,
     media::{
+        Delivery,
         admission::MediaOperation,
-        video::{self as policy, Cancel, Delivery, Plan},
+        video::{self as policy, Cancel, Plan},
     },
     meter::{CallOperation, spec},
 };
@@ -272,7 +272,7 @@ impl Generate for MediaLaunch {
             let input = video::encode(plan.input, &plan.prompt, plan.height, plan.duration, file);
             submit(&self.media_jobs, sealing, &job, c, input).await?;
         }
-        let deadline = Instant::now() + Duration::from_secs(90);
+        let deadline = Instant::now() + policy::SYNC_TIMEOUT;
         loop {
             let artifact = self.media_jobs.artifact(i, id, false).await?.status;
             match artifact.delivery(wait && Instant::now() < deadline) {

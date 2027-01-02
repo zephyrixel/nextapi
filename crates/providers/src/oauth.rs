@@ -118,6 +118,10 @@ pub struct Tokens {
 }
 
 impl Tokens {
+    pub fn valid_at(&self, now: DateTime<Utc>) -> bool {
+        self.expires_at.is_some_and(|expiry| expiry > now)
+    }
+
     /// Imported authorizations must already be usable when the batch is accepted.
     pub fn import_expiry(&self, now: DateTime<Utc>) -> Result<DateTime<Utc>, Error> {
         self.expires_at

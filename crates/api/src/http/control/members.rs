@@ -6,10 +6,7 @@ use crate::http::{
     session::Admin,
     write::{WriteRequest, authenticated, revision},
 };
-use application::{
-    members::{Identities, Manage},
-    write::AuthenticatedWrite,
-};
+use application::{members::Manage, write::AuthenticatedWrite};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -95,12 +92,12 @@ pub async fn delete<M: Manage>(
 
 #[utoipa::path(get,path="/api/v2/admin/users/{id}/identities",tag="members",operation_id="memberIdentities",
  params(("id"=String,Path)),responses((status=200,body=[String]),(status="default",body=ErrorEnvelope)))]
-pub async fn identities<I: Identities>(
-    State(oauth): State<I>,
+pub async fn identities(
+    State(oauth): State<Operation<i64, Vec<String>>>,
     Admin(_): Admin,
     Path(key): Path<i64>,
 ) -> Result<Json<Vec<String>>> {
-    Ok(Json(oauth.identity_issuers(key).await?))
+    Ok(Json(oauth(key).await?))
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -152,10 +149,10 @@ pub async fn set_rpm<M: Manage>(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub fn routes<M: Manage, I: Identities>(
+pub fn routes<M: Manage>(
     create_member: Create,
     manage: M,
-    identities_store: I,
+    identities_store: Operation<i64, Vec<String>>,
 ) -> Router {
     Router::new()
         .route("/admin/users", post(create).with_state(create_member))
@@ -179,6 +176,6 @@ pub fn routes<M: Manage, I: Identities>(
         )
         .route(
             "/admin/users/{id}/identities",
-            get(identities::<I>).with_state(identities_store),
+            get(identities).with_state(identities_store),
         )
 }

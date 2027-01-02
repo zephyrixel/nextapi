@@ -30,11 +30,3 @@ pub trait List: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Result<Vec<VoucherRecord>, Failure>> + Send;
     fn voucher_counts(&self) -> impl Future<Output = Result<VoucherCounts, Failure>> + Send;
 }
-
-pub trait Redeem: Clone + Send + Sync + 'static {
-    fn redeem(
-        &self,
-        write: AuthenticatedWrite,
-        digest: &[u8],
-    ) -> impl Future<Output = Result<i64, Failure>> + Send;
-}

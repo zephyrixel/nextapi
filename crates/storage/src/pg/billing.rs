@@ -1,6 +1,6 @@
 //! Borrow the call transaction. Funding selection and window arithmetic are in ledger.
 use super::*;
-use ::ledger::{Funding, FundingFacts, FundingMode, HoldAdjustment, HoldPlan};
+use ::ledger::{Billable, Funding, FundingMode, HoldAdjustment, HoldPlan};
 use core_types::{AccountId, Amount, UserId};
 
 pub(super) struct Reservation {
@@ -16,73 +16,62 @@ pub(super) async fn reserve(
     enforce_grant_window: bool,
     plan: &HoldPlan,
 ) -> Result<Reservation> {
-    let mut subscription = None;
-    let mut subscription_windows = Vec::new();
-    let mut wallet = None;
-    let mut has_expired_review_hold = false;
-    if plan.funding == FundingMode::Billable {
-        wallet = lock_wallet(tx, invocation.user).await?;
-        if wallet.is_none() {
-            return Err(Error::Denied);
-        }
-        has_expired_review_hold = sqlx::query_scalar(
-            "SELECT EXISTS (
+    let mut windows = Vec::new();
+    let funding = match plan.funding {
+        FundingMode::MeterOnly => Funding::MeterOnly,
+        FundingMode::Billable => {
+            let payer = Billable::locked(lock_wallet(tx, invocation.user).await?, invocation.group)
+                .ok_or(Error::Denied)?;
+            let expired = sqlx::query_scalar(
+                "SELECT EXISTS (
                 SELECT FROM reviews r JOIN calls c ON c.id=r.call_id JOIN holds h ON h.id=c.id
                 WHERE c.user_id=$1 AND r.resolved_at IS NULL AND NOT h.active
             )",
-        )
-        .bind(invocation.user.get())
-        .fetch_one(&mut **tx)
-        .await?;
-        if has_expired_review_hold {
-            return Err(Error::Denied);
-        }
-        let root: Option<i64> = sqlx::query_scalar(
-            "SELECT id FROM subscriptions WHERE user_id=$1 AND group_id=$2
+            )
+            .bind(invocation.user.get())
+            .fetch_one(&mut **tx)
+            .await?;
+            let payer = payer.clear_review(expired).ok_or(Error::Denied)?;
+            let root: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM subscriptions WHERE user_id=$1 AND group_id=$2
              AND revoked_at IS NULL AND valid_until>clock_timestamp() FOR UPDATE",
-        )
-        .bind(invocation.user.get())
-        .bind(invocation.group.get())
-        .fetch_optional(&mut **tx)
-        .await?;
-        if let Some(root) = root {
-            subscription_windows = sqlx::query_scalar(
-                "WITH t AS MATERIALIZED (SELECT clock_timestamp() AS at)
+            )
+            .bind(invocation.user.get())
+            .bind(invocation.group.get())
+            .fetch_optional(&mut **tx)
+            .await?;
+            if let Some(root) = root {
+                windows = sqlx::query_scalar(
+                    "WITH t AS MATERIALIZED (SELECT clock_timestamp() AS at)
                  SELECT id FROM quota_windows,t WHERE scope_kind='subscription' AND scope_id=$1
                  AND starts_at<=t.at AND t.at<ends_at",
-            )
-            .bind(root)
-            .fetch_all(&mut **tx)
-            .await?;
-            subscription = Some((root.try_into()?, !subscription_windows.is_empty()));
+                )
+                .bind(root)
+                .fetch_all(&mut **tx)
+                .await?;
+            }
+            payer
+                .fund(root.map(TryInto::try_into).transpose()?, &windows)
+                .ok_or(Error::Denied)?
         }
-    }
-
-    let funding = ::ledger::choose_funding(
-        plan.funding,
-        invocation.group,
-        FundingFacts {
-            wallet,
-            has_expired_review_hold,
-            subscription,
-        },
-    )
-    .ok_or(Error::Denied)?;
-    if let Funding::Wallet(user) = funding {
-        charge_wallet(tx, user, &plan.target).await?;
-    }
-    let grant = if plan.funding == FundingMode::Billable || enforce_grant_window {
-        Some(invocation.grant.get())
-    } else {
-        None
     };
-    let mut windows = subscription_windows;
+    if let Some(user) = funding.wallet() {
+        hold_wallet(tx, user.get(), &plan.target)
+            .await?
+            .then_some(())
+            .ok_or(Error::Denied)?;
+    }
+    let grant = plan
+        .funding
+        .grant_limit(invocation.grant, enforce_grant_window);
+    let hard = hard_windows(tx, grant.map(core_types::GrantId::get), account).await?;
+    // Preserve historical hold line numbering.
     if plan.funding == FundingMode::MeterOnly {
-        windows = hard_windows(tx, grant, account).await?;
+        windows.extend(hard);
         windows.extend(grant_window);
     } else {
         windows.extend(grant_window);
-        windows.extend(hard_windows(tx, grant, account).await?);
+        windows.extend(hard);
     }
     if !windows.is_empty() {
         lock_windows(tx, &windows).await?;
@@ -108,18 +97,15 @@ async fn lock_wallet(tx: &mut Tx<'_>, user: UserId) -> Result<Option<UserId>> {
     )
 }
 
-async fn charge_wallet(tx: &mut Tx<'_>, owner: UserId, amount: &Amount) -> Result<()> {
+pub(super) async fn hold_wallet(tx: &mut Tx<'_>, owner: i64, amount: &Amount) -> Result<bool> {
     let changed =
         sqlx::query("UPDATE wallets SET held=held+$2 WHERE owner_id=$1 AND booked-held >= $2")
-            .bind(owner.get())
+            .bind(owner)
             .bind(numeric(amount))
             .execute(&mut **tx)
             .await?
             .rows_affected();
-    if changed != 1 {
-        return Err(Error::Denied);
-    }
-    Ok(())
+    Ok(changed == 1)
 }
 
 async fn lock_windows(tx: &mut Tx<'_>, ids: &[i64]) -> Result<()> {
@@ -246,9 +232,21 @@ async fn hard_windows(tx: &mut Tx<'_>, grant: Option<i64>, account: AccountId) -
     Ok(ids)
 }
 
-pub(super) async fn adjust(tx: &mut Tx<'_>, call: i64, plan: HoldAdjustment) -> Result<()> {
-    let (owner, current): (i64, String) = sqlx::query_as(
-        "SELECT c.user_id,coalesce(h.extended_to,q.reserved)::text FROM calls c
+/// The call and policy roots are locked. The original quote and its hold
+/// lines remain authoritative even if the subscription has since changed.
+pub(super) async fn adjust(
+    tx: &mut Tx<'_>,
+    call: core_types::CallId,
+    rate: &::ledger::Rate,
+    bound: u32,
+    change: ::ledger::HoldChange,
+) -> Result<()> {
+    let plan = ::ledger::change_hold(rate, bound, change).map_err(|_| Error::Invalid)?;
+    let call = call.get();
+    let (owner, current, wallet): (i64, String, bool) = sqlx::query_as(
+        "SELECT c.user_id,coalesce(h.extended_to,q.reserved)::text,
+           EXISTS(SELECT FROM hold_lines WHERE hold_id=c.id AND owner_id=c.user_id)
+         FROM calls c
          JOIN quotes q USING(id) JOIN holds h USING(id) WHERE c.id=$1 AND h.active",
     )
     .bind(call)
@@ -263,22 +261,22 @@ pub(super) async fn adjust(tx: &mut Tx<'_>, call: i64, plan: HoldAdjustment) -> 
     } else {
         Vec::new()
     };
-    let mut old_ids: Vec<i64> = sqlx::query_scalar(
+    let mut lines: Vec<i64> = sqlx::query_scalar(
         "SELECT window_id FROM hold_lines WHERE hold_id=$1 AND window_id IS NOT NULL",
     )
     .bind(call)
     .fetch_all(&mut **tx)
     .await?;
-    let all = old_ids.iter().chain(&new_ids).copied().collect::<Vec<_>>();
+    let all = lines.iter().chain(&new_ids).copied().collect::<Vec<_>>();
     lock_windows(tx, &all).await?;
     let at = clock(tx).await?;
     if plan.replacement.is_some() {
-        sqlx::query(
+        let removed: Vec<i64> = sqlx::query_scalar(
             "WITH removed AS (
                DELETE FROM hold_lines l USING quota_windows w WHERE l.window_id=w.id
-                 AND l.hold_id=$1 AND w.scope_kind IN ('account','platform') RETURNING l.window_id,l.amount
-             ) UPDATE quota_windows w SET held=w.held-r.amount FROM removed r WHERE w.id=r.window_id",
-        ).bind(call).execute(&mut **tx).await?;
+                 AND l.hold_id=$1 AND w.scope_kind=ANY($2) RETURNING l.window_id,l.amount
+             ) UPDATE quota_windows w SET held=w.held-r.amount FROM removed r WHERE w.id=r.window_id RETURNING w.id",
+        ).bind(call).bind(&HoldAdjustment::REPLACED_SCOPES[..]).fetch_all(&mut **tx).await?;
         charge_windows(tx, &new_ids, &current, at, true).await?;
         sqlx::query(
             "INSERT INTO hold_lines(hold_id,line_no,window_id,amount)
@@ -290,27 +288,17 @@ pub(super) async fn adjust(tx: &mut Tx<'_>, call: i64, plan: HoldAdjustment) -> 
         .bind(numeric(&current))
         .execute(&mut **tx)
         .await?;
-        if additional.is_some() {
-            old_ids = sqlx::query_scalar(
-                "SELECT window_id FROM hold_lines WHERE hold_id=$1 AND window_id IS NOT NULL",
-            )
-            .bind(call)
-            .fetch_all(&mut **tx)
-            .await?;
-        }
+        lines.retain(|id| !removed.contains(id));
+        lines.extend(new_ids);
     }
     if let Some(amount) = additional {
-        let wallet: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM hold_lines WHERE hold_id=$1 AND owner_id=$2)",
-        )
-        .bind(call)
-        .bind(owner.get())
-        .fetch_one(&mut **tx)
-        .await?;
         if wallet {
-            charge_wallet(tx, owner, &amount).await?;
+            hold_wallet(tx, owner.get(), &amount)
+                .await?
+                .then_some(())
+                .ok_or(Error::Denied)?;
         }
-        charge_windows(tx, &old_ids, &amount, at, false).await?;
+        charge_windows(tx, &lines, &amount, at, false).await?;
         sqlx::query("UPDATE hold_lines SET amount=amount+$2 WHERE hold_id=$1")
             .bind(call)
             .bind(numeric(&amount))

@@ -69,6 +69,14 @@ pub struct Campaign {
     pub state: State,
 }
 
+impl Campaign {
+    pub fn reward_for(self, domain: &str) -> Option<String> {
+        self.state
+            .eligible(self.domain.as_deref(), domain)
+            .then_some(self.reward)
+    }
+}
+
 pub struct Award {
     pub id: i64,
     pub user_id: i64,

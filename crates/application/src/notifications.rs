@@ -165,6 +165,29 @@ impl Verification {
     }
 }
 
+pub struct ChallengeMail {
+    pub id: i64,
+    pub digest: Vec<u8>,
+    pub sealed: Vec<u8>,
+    pub attempts: i32,
+}
+
+pub struct InboxMail {
+    pub inbox_id: i64,
+    pub destination: i64,
+    pub address: String,
+    pub kind: String,
+    pub verified: chrono::DateTime<chrono::Utc>,
+}
+
+pub struct ReportMail {
+    pub id: i64,
+    pub recipient: String,
+    pub kind: String,
+    pub detail: String,
+    pub attempts: i32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

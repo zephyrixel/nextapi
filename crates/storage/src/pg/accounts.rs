@@ -1,21 +1,6 @@
 use super::*;
-
-#[derive(sqlx::FromRow)]
-pub struct Login {
-    pub id: i64,
-    pub revision: i64,
-    pub verifier: String,
-    pub password_generation: i64,
-    pub verified_email: Option<String>,
-}
-
-#[derive(sqlx::FromRow)]
-pub struct Mail {
-    pub id: i64,
-    pub digest: Vec<u8>,
-    pub sealed: Vec<u8>,
-    pub attempts: i32,
-}
+use application::notifications::ChallengeMail;
+use sqlx::Row as _;
 
 use application::registration::email::{Challenge, Registration};
 
@@ -48,8 +33,8 @@ impl PgAccounts {
         Ok(())
     }
 
-    pub async fn due_mail(&self) -> Result<Vec<Mail>> {
-        Ok(sqlx::query_as(
+    pub async fn due_mail(&self) -> Result<Vec<ChallengeMail>> {
+        Ok(sqlx::query(
             "WITH expired AS (
             DELETE FROM email_challenges WHERE issued_at<=now()-interval '10 minutes'
         ), due AS (
@@ -60,6 +45,14 @@ impl PgAccounts {
             due_at=now()+interval '15 seconds'*(1<<attempts)
             FROM due WHERE due.id=c.id RETURNING c.id,c.digest,c.sealed,c.attempts",
         )
+        .try_map(|row: sqlx::postgres::PgRow| {
+            Ok(ChallengeMail {
+                id: row.try_get("id")?,
+                digest: row.try_get("digest")?,
+                sealed: row.try_get("sealed")?,
+                attempts: row.try_get("attempts")?,
+            })
+        })
         .fetch_all(&self.recovery)
         .await?)
     }
@@ -71,6 +64,10 @@ impl PgAccounts {
             .execute(&self.recovery)
             .await?;
         Ok(())
+    }
+
+    pub async fn domain_users(&self, domain: &str) -> Result<i64> {
+        domain_users(&self.ordinary, domain, None).await
     }
 
     pub async fn register_email(&self, registration: Registration<'_>) -> Result<()> {
@@ -86,23 +83,7 @@ impl PgAccounts {
             terms,
         } = registration;
         let mut tx = self.ordinary.begin().await?;
-        let (_, domain) = address.split_once('@').ok_or(Error::Invalid)?;
-        if let Some(limit) = limit {
-            sqlx::query("SELECT pg_advisory_xact_lock(4701,hashtext($1))")
-                .bind(domain)
-                .execute(&mut *tx)
-                .await?;
-            let count: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM users
-                WHERE verified_email IS NOT NULL AND split_part(verified_email,'@',2)=$1",
-            )
-            .bind(domain)
-            .fetch_one(&mut *tx)
-            .await?;
-            if count >= i64::from(limit) {
-                return Err(Error::Denied);
-            }
-        }
+        let domain = lock_domain(&mut tx, address, limit, None).await?;
         let user: i64 = sqlx::query_scalar(
             "WITH verified AS (
             DELETE FROM email_challenges WHERE digest=$1 AND purpose='register' AND address=$2
@@ -255,15 +236,6 @@ impl PgPersonalProfile {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct TemplateRow {
-    pub event: String,
-    pub locale: String,
-    pub title: String,
-    pub body: String,
-    pub revision: i64,
-}
-
 #[derive(Clone)]
 pub struct PgMailTemplates {
     pub(super) ordinary: PgPool,
@@ -278,17 +250,17 @@ impl application::notifications::Templates for PgMailTemplates {
         Option<application::notifications::Template>,
         application::write::Failure,
     > {
-        let row: Option<TemplateRow> = sqlx::query_as(
+        Ok(sqlx::query(
             "SELECT event,locale,title,body,revision FROM mail_templates WHERE event=$1 AND locale=$2",
         )
-        .bind(event).bind(locale).fetch_optional(&self.ordinary).await.map_err(Error::from)?;
-        Ok(row.map(|row| application::notifications::Template {
-            event: row.event,
-            locale: row.locale,
-            title: row.title,
-            body: row.body,
-            revision: row.revision,
-        }))
+        .bind(event).bind(locale)
+        .try_map(|row| Ok(application::notifications::Template {
+            event: row.try_get("event")?,
+            locale: row.try_get("locale")?,
+            title: row.try_get("title")?,
+            body: row.try_get("body")?,
+            revision: row.try_get("revision")?,
+        })).fetch_optional(&self.ordinary).await.map_err(Error::from)?)
     }
 
     async fn set_template(
@@ -360,23 +332,7 @@ impl PgAccounts {
         limit: Option<u32>,
     ) -> Result<()> {
         let mut tx = self.ordinary.begin().await?;
-        let domain = address.split_once('@').ok_or(Error::Invalid)?.1;
-        if let Some(limit) = limit {
-            sqlx::query("SELECT pg_advisory_xact_lock(4701,hashtext($1))")
-                .bind(domain)
-                .execute(&mut *tx)
-                .await?;
-            let count: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM users WHERE id<>$1 AND split_part(verified_email,'@',2)=$2",
-            )
-            .bind(user)
-            .bind(domain)
-            .fetch_one(&mut *tx)
-            .await?;
-            if count >= i64::from(limit) {
-                return Err(Error::Denied);
-            }
-        }
+        lock_domain(&mut tx, address, limit, Some(user)).await?;
         let generation:i64=sqlx::query_scalar("DELETE FROM email_challenges WHERE purpose='bind' AND address=$1
             AND digest=$2 AND subject=$3 AND issued_at>clock_timestamp()-interval '10 minutes' RETURNING generation")
            .bind(address).bind(digest).bind(user).fetch_optional(&mut *tx).await?.ok_or(Error::Authentication)?;
@@ -395,4 +351,41 @@ impl PgAccounts {
         tx.commit().await?;
         Ok(())
     }
+}
+
+async fn domain_users<'a>(
+    db: impl sqlx::PgExecutor<'a>,
+    domain: &str,
+    replacing: Option<i64>,
+) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM users WHERE verified_email IS NOT NULL
+         AND split_part(verified_email,'@',2)=$1 AND id IS DISTINCT FROM $2",
+    )
+    .bind(domain)
+    .bind(replacing)
+    .fetch_one(db)
+    .await?)
+}
+
+/// Registration and rebinding serialize on the same domain. Count after
+/// taking the lock, excluding the user whose address will be replaced.
+async fn lock_domain<'a>(
+    tx: &mut Tx<'_>,
+    address: &'a str,
+    limit: Option<u32>,
+    replacing: Option<i64>,
+) -> Result<&'a str> {
+    let domain = address.split_once('@').ok_or(Error::Invalid)?.1;
+    if let Some(limit) = limit {
+        sqlx::query("SELECT pg_advisory_xact_lock(4701,hashtext($1))")
+            .bind(domain)
+            .execute(&mut **tx)
+            .await?;
+        let users = domain_users(&mut **tx, domain, replacing).await?;
+        if !access::registration::Domains::admits_user(users, limit) {
+            return Err(Error::Denied);
+        }
+    }
+    Ok(domain)
 }

@@ -85,7 +85,7 @@ impl PgControl {
 }
 
 /// Keep each submitted account paired with its expected revision for SQL unnest.
-pub struct AccountSelection {
+pub(super) struct AccountSelection {
     pub(super) ids: Vec<i64>,
     pub(super) revisions: Vec<i64>,
 }

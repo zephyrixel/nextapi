@@ -1,10 +1,13 @@
+use crate::http::Operation;
 use crate::http::{
     dto::{Money, usd_amount},
     error::{Error, ErrorEnvelope},
     session::{User, digest},
     write::{authenticated, id, text, typed_id},
 };
-use application::rebates::{Payouts, Read, Rules};
+use application::{rebates::Read, write::AuthenticatedWrite};
+type Payouts = Operation<(AuthenticatedWrite, core_types::Amount, Destination), i64>;
+type Rules = Operation<(AuthenticatedWrite, Vec<rebate::Rule>, String), i64>;
 use axum::{
     Json, Router,
     extract::{Query, State},
@@ -129,16 +132,15 @@ pub async fn mine<S: Read>(
 
 #[utoipa::path(post,path="/api/v2/me/referrals",tag="referrals",operation_id="transferRebate",params(("Idempotency-Key"=String,Header)),request_body=Money,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
-pub async fn transfer<S: Payouts>(
-    State(payouts): State<S>,
+pub async fn transfer(
+    State(payouts): State<Payouts>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<Money>,
 ) -> Result<Json<String>> {
     let cmd = authenticated(&actor, &h, None, &body)?;
     Ok(Json(
-        payouts
-            .cash_out(cmd, usd_amount(body)?, Destination::Wallet)
+        payouts((cmd, usd_amount(body)?, Destination::Wallet))
             .await?
             .to_string(),
     ))
@@ -180,22 +182,21 @@ pub struct RuleChanges {
 
 #[utoipa::path(put,path="/api/v2/admin/affiliates",tag="referrals",operation_id="setAffiliates",params(("Idempotency-Key"=String,Header)),request_body=RuleChanges,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
-pub async fn rules<S: Rules>(
-    State(rules): State<S>,
+pub async fn rules(
+    State(rules): State<Rules>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<RuleChanges>,
 ) -> Result<Json<String>> {
     let cmd = authenticated(&actor, &h, None, &body)?;
     Ok(Json(
-        rules
-            .affiliate_rules(
-                cmd,
-                body.rules.into_iter().map(Into::into).collect(),
-                text(body.reason)?,
-            )
-            .await?
-            .to_string(),
+        rules((
+            cmd,
+            body.rules.into_iter().map(Into::into).collect(),
+            text(body.reason)?,
+        ))
+        .await?
+        .to_string(),
     ))
 }
 
@@ -210,8 +211,8 @@ pub struct Payout {
 
 #[utoipa::path(post,path="/api/v2/admin/affiliates/payout",tag="referrals",operation_id="recordPayout",params(("Idempotency-Key"=String,Header)),request_body=Payout,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
-pub async fn payout<S: Payouts>(
-    State(payouts): State<S>,
+pub async fn payout(
+    State(payouts): State<Payouts>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<Payout>,
@@ -223,36 +224,32 @@ pub async fn payout<S: Payouts>(
     let cmd = authenticated(&actor, &h, None, &body)?;
     let receipt = digest(text(body.receipt)?.trim());
     Ok(Json(
-        payouts
-            .cash_out(
-                cmd,
-                usd_amount(body.amount)?,
-                Destination::Offline {
-                    owner: typed_id(&body.user_id)?,
-                    receipt,
-                },
-            )
-            .await?
-            .to_string(),
+        payouts((
+            cmd,
+            usd_amount(body.amount)?,
+            Destination::Offline {
+                owner: typed_id(&body.user_id)?,
+                receipt,
+            },
+        ))
+        .await?
+        .to_string(),
     ))
 }
 
-pub fn routes<R: Read, W: Rules, P: Payouts>(read: R, write: W, payouts: P) -> Router {
+pub fn routes<R: Read>(read: R, write: Rules, payouts: Payouts) -> Router {
     Router::new()
         .route(
             "/me/referrals",
             get(mine::<R>)
                 .with_state(read.clone())
-                .merge(post(transfer::<P>).with_state(payouts.clone())),
+                .merge(post(transfer).with_state(payouts.clone())),
         )
         .route(
             "/admin/affiliates",
             get(list::<R>)
                 .with_state(read)
-                .merge(put(rules::<W>).with_state(write)),
+                .merge(put(rules).with_state(write)),
         )
-        .route(
-            "/admin/affiliates/payout",
-            post(payout::<P>).with_state(payouts),
-        )
+        .route("/admin/affiliates/payout", post(payout).with_state(payouts))
 }

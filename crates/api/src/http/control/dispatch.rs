@@ -4,14 +4,14 @@ use crate::http::{
     session::Admin,
     write::{authenticated, id, typed_ids},
 };
-use application::dispatch::{Edit, MemberFactors as SetFactors, Policy, Read};
+use application::dispatch::{Factors, Policy, Read, Update};
 use axum::{
     Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get as route_get, post, put},
 };
-use gateway::invoke::{PublicRule, valid_public_rules};
+use gateway::invoke::PublicRule;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -71,8 +71,8 @@ pub async fn get<S: Read>(
 
 #[utoipa::path(put,path="/api/v2/admin/groups/{id}/dispatch",tag="dispatch",operation_id="setDispatch",params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=DispatchView,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
-pub async fn set<S: Edit, A: Fn(&str) -> bool>(
-    State((routing, provider)): State<(S, A)>,
+pub async fn set<A: Fn(&str) -> bool>(
+    State((routing, provider)): State<(Operation<Update, ()>, A)>,
     Admin(actor): Admin,
     Path(group): Path<i64>,
     headers: HeaderMap,
@@ -96,10 +96,16 @@ pub async fn set<S: Edit, A: Fn(&str) -> bool>(
             retry_seconds: r.retry_seconds,
         })
         .collect();
-    if !policy.valid(provider) || !valid_public_rules(&rules) {
-        return Err(Error::InvalidInput);
-    }
-    routing.update_dispatch(cmd, group, policy, rules).await?;
+    routing(
+        Update {
+            write: cmd,
+            group,
+            policy,
+            rules,
+        }
+        .checked(provider)?,
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -112,26 +118,21 @@ pub struct MemberFactors {
 }
 #[utoipa::path(put,path="/api/v2/admin/groups/{id}/factors",tag="dispatch",operation_id="setMemberFactors",params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=MemberFactors,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
-pub async fn factors<S: SetFactors>(
-    State(pricing): State<S>,
+pub async fn factors(
+    State(pricing): State<Operation<Factors, ()>>,
     Admin(actor): Admin,
     Path(group): Path<i64>,
     headers: HeaderMap,
     Json(body): Json<MemberFactors>,
 ) -> Result<StatusCode> {
     let cmd = authenticated(&actor, &headers, Some(group), &body)?;
-    if !pool::resources::valid_batch_size(body.user_ids.len()) {
-        return Err(Error::InvalidInput);
-    }
-    let factor = body
-        .factor
-        .as_deref()
-        .map(ledger::charge::usd)
-        .transpose()
-        .map_err(|_| Error::InvalidInput)?;
-    pricing
-        .update_factors(cmd, group, typed_ids(&body.user_ids)?, factor)
-        .await?;
+    pricing(Factors::checked(
+        cmd,
+        group,
+        typed_ids(&body.user_ids)?,
+        body.factor.as_deref(),
+    )?)
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -144,17 +145,15 @@ pub async fn rebuild(
     Ok(Json(rebuild(()).await?))
 }
 
-pub fn routes<R, E, M, A>(
+pub fn routes<R, A>(
     read: R,
-    edit: E,
-    factors_store: M,
+    edit: Operation<Update, ()>,
+    factors_store: Operation<Factors, ()>,
     provider: A,
     rebuild_port: Operation<(), i64>,
 ) -> Router
 where
     R: Read,
-    E: Edit,
-    M: SetFactors,
     A: Fn(&str) -> bool + Clone + Send + Sync + 'static,
 {
     Router::new()
@@ -162,11 +161,11 @@ where
             "/admin/groups/{id}/dispatch",
             route_get(get::<R>)
                 .with_state(read)
-                .merge(put(set::<E, A>).with_state((edit, provider))),
+                .merge(put(set::<A>).with_state((edit, provider))),
         )
         .route(
             "/admin/groups/{id}/factors",
-            put(factors::<M>).with_state(factors_store),
+            put(factors).with_state(factors_store),
         )
         .route(
             "/admin/candidates/rebuild",

@@ -27,9 +27,7 @@ pub trait Repair: Clone + Send + Sync + 'static {
         write: AuthenticatedWrite,
         window: i64,
     ) -> impl Future<Output = Result<i64, Failure>> + Send;
-}
 
-pub trait Archive: Clone + Send + Sync + 'static {
     fn archive(
         &self,
         write: AuthenticatedWrite,
@@ -53,22 +51,8 @@ pub trait Limits: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Result<i64, Failure>> + Send;
 }
 
-pub trait AccountLimits: Clone + Send + Sync + 'static {
-    fn account_limits(
-        &self,
-        account: AccountId,
-    ) -> impl Future<Output = Result<Vec<AccountLimit>, Failure>> + Send;
-}
-
 pub struct AccountLimit {
     pub id: i64,
     pub period: String,
     pub ceiling: String,
-}
-
-pub trait Wallets: Clone + Send + Sync + 'static {
-    fn wallet(
-        &self,
-        user: core_types::UserId,
-    ) -> impl Future<Output = Result<ledger::reconciliation::Wallet, Failure>> + Send;
 }

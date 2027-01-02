@@ -64,7 +64,6 @@ pub mod resets;
 use super::Operation;
 use application::{
     login::Outcome,
-    members::Identities,
     registration::{ExternalBegin, ExternalReturn, FlowEnd, FlowStart, Issuers, ReturnedFlow},
     write::Failure,
 };
@@ -78,23 +77,20 @@ use axum::{
 
 #[utoipa::path(get,path="/api/v2/me/identities",tag="super::federation",operation_id="linkedIdentities",
     responses((status=200,body=[String]),(status="default",body=super::error::ErrorEnvelope)))]
-pub async fn identities<I: Identities>(
-    State((store, issuers)): State<(I, Option<Issuers>)>,
+pub async fn identities(
+    State((store, issuers)): State<(IdentityIssuers, Option<Issuers>)>,
     super::session::User(actor): super::session::User,
 ) -> Result<Json<Vec<String>>, Error> {
     let Some(issuers) = issuers else {
         return Ok(Json(Vec::new()));
     };
-    let linked = store.identity_issuers(actor.id).await?;
-    Ok(Json(
-        issuers
-            .iter()
-            .filter(|(_, issuer)| linked.contains(issuer))
-            .map(|(name, _)| name.clone())
-            .collect(),
-    ))
+    let linked = store(actor.id).await?;
+    Ok(Json(application::registration::linked_providers(
+        &issuers, &linked,
+    )))
 }
 
+type IdentityIssuers = Operation<i64, Vec<String>>;
 type Begin = Operation<ExternalBegin, FlowStart>;
 type Finish = Operation<ExternalReturn, FlowEnd>;
 
@@ -220,9 +216,9 @@ fn pending_factor(flow: &str, origin: &str) -> Response {
         .into_response()
 }
 
-pub fn routes<I: Identities>(
+pub fn routes(
     origin: String,
-    store: I,
+    store: IdentityIssuers,
     issuers: Option<Issuers>,
     start_flow: Begin,
     finish: Finish,
@@ -231,7 +227,7 @@ pub fn routes<I: Identities>(
     Router::new()
         .route(
             "/me/identities",
-            get(identities::<I>).with_state((store, issuers)),
+            get(identities).with_state((store, issuers)),
         )
         .route(
             "/oauth/{provider}/start",

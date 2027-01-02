@@ -1,5 +1,33 @@
 //! A grant can narrow its owner's access. It cannot broaden a network or join a group.
 use ipnet::IpNet;
+use std::net::IpAddr;
+
+/// A console subject can only inspect its own ordinary grants. A presented
+/// grant can additionally request the dedicated protocol at the ingress.
+#[derive(Clone, Copy)]
+pub enum Subject {
+    Presented { dedicated: bool },
+    Owner(i64),
+}
+
+pub struct GrantScope {
+    pub address: IpAddr,
+    pub owner: Option<i64>,
+    pub dedicated: bool,
+}
+
+impl Subject {
+    pub fn scope(self, address: IpAddr) -> GrantScope {
+        GrantScope {
+            address: address.to_canonical(),
+            owner: match self {
+                Self::Owner(user) => Some(user),
+                Self::Presented { .. } => None,
+            },
+            dedicated: matches!(self, Self::Presented { dedicated: true }),
+        }
+    }
+}
 
 pub fn networks(entries: Vec<String>) -> Option<Vec<String>> {
     if entries.len() > 64 {

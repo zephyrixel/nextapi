@@ -150,7 +150,7 @@ impl PgMediaJobs {
     }
 
     pub async fn media_job(&self, id: i64) -> Result<Job> {
-        let row=sqlx::query("SELECT c.id,j.operation,c.model,j.upstream,j.remote_id,c.dimension,j.ceiling,j.claim,
+        let row=sqlx::query("SELECT j.operation,c.model,j.upstream,j.remote_id,c.dimension,j.ceiling,j.claim,
             r.owner_id,r.provider,r.sealed,r.proxy_name proxy,r.groups
             FROM media_jobs j JOIN calls c ON c.id=j.call_id JOIN attempts a ON a.call_id=c.id AND a.ordinal=c.generation
             JOIN quotes q ON q.id=c.id JOIN users u ON u.id=c.user_id AND u.enabled
@@ -162,14 +162,16 @@ impl PgMediaJobs {
              AND k.revision=q.grant_revision AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp())")
             .bind(id).fetch_one(&self.ordinary).await?;
         Ok(Job {
-            id: row.try_get("id")?,
+            claim: PollClaim {
+                call: id.try_into()?,
+                generation: row.try_get("claim")?,
+            },
             operation: row.try_get("operation")?,
             model: row.try_get("model")?,
             upstream: row.try_get("upstream")?,
             remote_id: row.try_get("remote_id")?,
             meter: meter(&row)?,
             ceiling: row.try_get("ceiling")?,
-            claim: row.try_get("claim")?,
             access: access(&row)?,
         })
     }
@@ -187,7 +189,6 @@ impl PgMediaJobs {
 }
 
 impl VideoQueue for PgMediaJobs {
-    type Job = Job;
     type Error = Error;
 
     async fn handoff(&self, job: gateway::AcceptedJob<'_>) -> Result<()> {
@@ -222,15 +223,15 @@ impl VideoQueue for PgMediaJobs {
         Ok(())
     }
 
-    async fn poll_media(&self) -> Result<Option<(PollClaim, Job)>> {
+    async fn poll_media(&self) -> Result<Option<Job>> {
         let Some((id, generation)) = self.reserve_poll().await? else {
             return Ok(None);
         };
         let job = self.media_job(id).await?;
-        if job.claim != generation {
+        if job.claim.generation != generation {
             return Err(Error::Stale);
         }
-        Ok(Some((job.poll_claim()?, job)))
+        Ok(Some(job))
     }
 
     async fn defer_media(&self, claim: PollClaim) -> Result<()> {
@@ -275,7 +276,10 @@ impl PgMediaJobs {
             .bind(id).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(content).fetch_one(&self.ordinary).await?;
         Ok(Artifact {
             status: Status {
-                state: row.try_get("state")?,
+                state: row
+                    .try_get::<&str, _>("state")?
+                    .parse()
+                    .map_err(|_| Error::Invalid)?,
                 operation: row.try_get("operation")?,
                 model: row.try_get("model")?,
                 meter: meter(&row)?,

@@ -8,10 +8,9 @@ use access::{Actor, delegation::Binding};
 use application::{
     catalog::{Availability, Edit, Management, Read, WakeAccount},
     keys::Keys,
-    members::{Manage, MemberChannels},
+    members::Manage,
     overview::{MemberReports, Reports, UsageReports},
     subscriptions::{Read as SubscriptionRead, Write as SubscriptionWrite},
-    write::Adjustments,
 };
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
@@ -92,16 +91,13 @@ fn required(target: Option<i64>) -> Result<i64> {
     target.ok_or(Error::InvalidInput)
 }
 
-pub struct MemberTools<M, C> {
+pub struct MemberTools<M> {
     pub manage: M,
-    pub channels: C,
+    pub channels:
+        crate::http::Operation<core_types::UserId, Vec<application::members::MemberChannel>>,
 }
 
-impl<M, C> MemberTools<M, C>
-where
-    M: Manage,
-    C: MemberChannels,
-{
+impl<M: Manage> MemberTools<M> {
     async fn run(&self, operation: tools::MembersOp, call: Call<'_>) -> Result<Value> {
         let (member_admin, members) = (&self.manage, &self.channels);
         let user = call.actor.id;
@@ -109,8 +105,7 @@ where
         use tools::MembersOp::*;
         match operation {
             Channels => output(
-                members
-                    .member_channels(user.try_into()?)
+                members(user.try_into()?)
                     .await?
                     .into_iter()
                     .map(crate::http::mcp::views::member_channel)
@@ -330,17 +325,16 @@ where
     }
 }
 
-pub struct CommerceTools<R, W, A> {
+pub struct CommerceTools<R, W> {
     pub entitlements: R,
     pub subscriptions: W,
-    pub adjustments: A,
+    pub adjustments: adjustments::Adjustments,
 }
 
-impl<R, W, A> CommerceTools<R, W, A>
+impl<R, W> CommerceTools<R, W>
 where
     R: SubscriptionRead,
     W: SubscriptionWrite,
-    A: Adjustments,
 {
     async fn run(&self, operation: tools::CommerceOp, call: Call<'_>) -> Result<Value> {
         let (entitlements, subscriptions, adjustments) =
@@ -399,14 +393,14 @@ where
 }
 
 pub fn dispatcher(
-    member: MemberTools<impl Manage, impl MemberChannels>,
+    member: MemberTools<impl Manage>,
     keys: KeyTools<impl Keys>,
     catalog: CatalogTools<impl Read, impl Edit, impl Management, impl Availability>,
     reports: ReportsTools<
         impl Reports + MemberReports + UsageReports,
         impl application::usage::Read,
     >,
-    commerce: CommerceTools<impl SubscriptionRead, impl SubscriptionWrite, impl Adjustments>,
+    commerce: CommerceTools<impl SubscriptionRead, impl SubscriptionWrite>,
 ) -> Dispatch {
     let operations = Arc::new((member, keys, catalog, reports, commerce));
     Arc::new(move |actor, binding, operation, args| {

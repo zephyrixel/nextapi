@@ -23,6 +23,11 @@ pub struct Binding {
 }
 
 pub trait Route: Send + Sync {
+    fn platform(&self) -> Option<&str>;
+    fn eligible(&self, dedicated: bool, alias: &str, basis: Option<&str>) -> bool {
+        pool::routes::grant_supports(dedicated, self.platform())
+            && crate::pricing::matches_basis(basis, self.model(alias))
+    }
     fn limit(&self) -> u32;
     fn accepts(&self, provider: Option<&str>) -> bool;
     fn model<'a>(&'a self, alias: &'a str) -> &'a str;
@@ -325,20 +330,39 @@ impl Catalog {
         self.selection.prefer(account, true);
     }
 
-    pub fn rank_routes<R>(
+    /// Adaptation supplies the lookup. The frozen pricing basis and grant
+    /// constrain the same routes for preview, discovery and execution.
+    pub fn resolve_routes<R: Route>(
         &mut self,
-        routes: Vec<R>,
-        accepts: impl Fn(Option<&str>, &R) -> bool,
-    ) -> pool::selection::RankedRoutes<R> {
+        operation: &str,
+        dedicated: bool,
+        lookup: impl FnMut(&str, &str) -> Option<R>,
+    ) -> Result<
+        (pool::selection::RankedRoutes<R>, Option<pool::routes::Rule>),
+        pool::routes::RouteLookupError,
+    > {
+        let matched = pool::routes::Match::new(
+            &self.rules,
+            self.composite,
+            &self.platforms,
+            self.route.platform.as_str(),
+            &self.route.model,
+            operation,
+        );
+        let mut routes = matched.resolve(lookup)?;
+        routes.retain(|r| r.eligible(dedicated, &self.route.model, self.basis_name.as_deref()));
+        if routes.is_empty() {
+            return Err(pool::routes::RouteLookupError::Unavailable);
+        }
         let providers = &self.authorizations;
-        self.selection.rank_routes(routes, |account, route| {
-            accepts(
+        let ranked = self.selection.rank_routes(routes, |account, route| {
+            route.accepts(
                 providers
                     .get(&account)
                     .map(|(provider, _)| provider.as_str()),
-                route,
             )
-        })
+        });
+        Ok((ranked, matched.rule.cloned()))
     }
 
     pub fn require_model_provider(

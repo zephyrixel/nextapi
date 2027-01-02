@@ -1,9 +1,56 @@
 use super::*;
+use ::ledger::WalletSource;
 
 use ::ledger::{CallDebit, CallQuote, Funding, MeterSpec};
 use core_types::{AccountId, Amount, CallId, GroupId, SubscriptionId, UserId};
+use gateway::call::{CacheChange, evidence::Checkpoint};
 use gateway::chat::{Finish, Lease, ServiceTier, Usage};
 use gateway::{CallState, FinishAction, FinishSource, TransitionError};
+
+impl From<TransitionError> for Error {
+    fn from(err: TransitionError) -> Self {
+        match err {
+            TransitionError::Stale => Self::Stale,
+            TransitionError::Conflict => Self::Conflict,
+        }
+    }
+}
+
+pub(super) fn units(n: i64) -> Result<u32> {
+    n.try_into().map_err(|_| Error::Invalid)
+}
+
+#[derive(sqlx::FromRow)]
+struct Observation {
+    evidence_no: i64,
+    units: i64,
+    input_units: Option<i64>,
+    service_tier: Option<String>,
+    cached_input: Option<i64>,
+    cache_written: Option<i64>,
+}
+
+impl Observation {
+    fn usage(self) -> Result<Usage> {
+        Ok(Usage {
+            total: units(self.units)?,
+            input: self.input_units.map(units).transpose()?,
+            tier: self
+                .service_tier
+                .map(|s| s.parse().map_err(|_| Error::Invalid))
+                .transpose()?,
+            cached_input: self.cached_input.map(units).transpose()?,
+            cache_written: self.cache_written.map(units).transpose()?,
+        })
+    }
+
+    fn checkpoint(self) -> Result<Checkpoint> {
+        Ok(Checkpoint {
+            bound: units(self.evidence_no)?,
+            usage: self.usage()?,
+        })
+    }
+}
 
 #[derive(sqlx::FromRow)]
 struct RootRow {
@@ -31,7 +78,7 @@ pub(super) struct Root {
     pub(super) state: CallState,
     pub(super) lease: Lease,
     attempt: i64,
-    quote: CallQuote,
+    pub(super) quote: CallQuote,
     units: Option<i64>,
     bound: bool,
     pub(super) expired: bool,
@@ -52,16 +99,15 @@ impl Root {
             .fetch_one(&mut **tx)
             .await?;
         let user = UserId::try_from(row.user_id)?;
-        let funding = match (row.usage_only, row.subscription_id) {
-            (true, None) => Funding::MeterOnly,
-            (false, None) => Funding::Wallet(user),
-            (false, Some(id)) => Funding::Subscription {
-                user,
-                group: GroupId::try_from(row.group_id)?,
-                root: SubscriptionId::try_from(id)?,
-            },
-            (true, Some(_)) => return Err(Error::Invalid),
-        };
+        let funding = Funding::frozen(
+            user,
+            GroupId::try_from(row.group_id)?,
+            row.usage_only,
+            row.subscription_id
+                .map(SubscriptionId::try_from)
+                .transpose()?,
+        )
+        .ok_or(Error::Invalid)?;
         Ok(Self {
             user,
             state: row.state.parse().map_err(|_| Error::Invalid)?,
@@ -73,7 +119,7 @@ impl Root {
             attempt: row.attempt,
             quote: CallQuote {
                 meter: row.meter,
-                rate: row.rate.into(),
+                rate: row.rate.0,
                 customer_factor: row.customer_factor,
                 account_multiplier: row.account_multiplier,
                 funding,
@@ -90,16 +136,8 @@ impl Root {
         if self.state != CallState::Settled {
             return Ok(None);
         }
-        #[derive(sqlx::FromRow)]
-        struct Observation {
-            units: i64,
-            input_units: Option<i64>,
-            service_tier: Option<String>,
-            cached_input: Option<i64>,
-            cache_written: Option<i64>,
-        }
         let row: Observation = sqlx::query_as(
-            "SELECT units,input_units,service_tier,cached_input,cache_written FROM observations
+            "SELECT evidence_no,units,input_units,service_tier,cached_input,cache_written FROM observations
              WHERE attempt_id=$1 AND evidence_no=1 AND dimension=$2",
         )
         .bind(self.attempt)
@@ -110,27 +148,7 @@ impl Root {
         if self.units != Some(row.units) {
             return Err(Error::Conflict);
         }
-        let units = |n| u32::try_from(n).map_err(|_| Error::Invalid);
-        Ok(Some(Usage {
-            total: units(row.units)?,
-            input: row.input_units.map(units).transpose()?,
-            tier: row
-                .service_tier
-                .as_deref()
-                .map(str::parse)
-                .transpose()
-                .map_err(|_| Error::Invalid)?,
-            cached_input: row.cached_input.map(units).transpose()?,
-            cache_written: row.cache_written.map(units).transpose()?,
-        }))
-    }
-
-    pub(super) fn meter(&self) -> MeterSpec {
-        self.quote.meter
-    }
-
-    pub(super) fn needs_input_units(&self) -> bool {
-        self.quote.rate.output_unit.is_some()
+        row.usage().map(Some)
     }
 
     pub(super) async fn finalize_funds(
@@ -151,37 +169,28 @@ pub(super) async fn apply(
     source: FinishSource,
 ) -> Result<Option<CallState>> {
     let id = root.lease.call.get();
-    let action = root
-        .state
-        .finish(
-            root.lease,
-            root.bound,
-            root.evidence(tx).await?,
-            cmd,
-            source,
-        )
-        .map_err(|err| match err {
-            TransitionError::Stale => Error::Stale,
-            TransitionError::Conflict => Error::Conflict,
-        })?;
-    if action == FinishAction::Replay {
-        return Ok(None);
-    }
+    let action = root.state.finish(
+        root.lease,
+        root.bound,
+        root.evidence(tx).await?,
+        cmd,
+        source,
+    )?;
     let review = source == FinishSource::Manual;
-    if root.quote.meter == MeterSpec::CACHE {
-        if action == FinishAction::Release {
+    match action.cache_change(root.quote.meter, source) {
+        Some(CacheChange::Unlock) => {
             sqlx::query("UPDATE provider_objects SET modifying=NULL WHERE modifying=$1")
                 .bind(id)
                 .execute(&mut **tx)
                 .await?;
-        } else if review {
-            // Manual confirmation proves the charge but supplies no remote
-            // expiry. Retire the affected name instead of reusing stale data.
+        }
+        Some(CacheChange::Retire) => {
             sqlx::query("DELETE FROM provider_objects WHERE modifying=$1")
                 .bind(id)
                 .execute(&mut **tx)
                 .await?;
         }
+        None => {}
     }
     let mut billed = None;
     let mut spent = None;
@@ -194,7 +203,7 @@ pub(super) async fn apply(
             root.finalize_funds(tx, Some(&plan.window_usage)).await?;
             match plan.debit {
                 Some(CallDebit::Wallet(change)) => {
-                    ledger::post(tx, root.user.get(), "call", id, "usage", &change).await?;
+                    ledger::post(tx, root.user.get(), WalletSource::Call(id), &change).await?;
                 }
                 Some(CallDebit::Subscription(change)) => subscription = Some(numeric(&change)),
                 None => {}
@@ -233,7 +242,7 @@ pub(super) async fn apply(
         .bind(if review { "review" } else { "provider" })
         .bind(state.as_str())
         .bind(billed)
-        .bind(review)
+        .bind(action.binds_output(root.quote.meter, source))
         .bind(root.quote.meter.evidence())
         .bind(root.lease.account.get())
         .bind(subscription)
@@ -266,12 +275,8 @@ impl PgHoldChanges {
         let id = lease.call.get();
         let mut tx = self.ordinary.begin().await?;
         let root = Root::lock(&mut tx, id).await?;
-        if root.lease != lease || root.expired || root.state != CallState::Running {
-            return Err(Error::Stale);
-        }
-        if root.bound != confirmed.is_some() {
-            return Err(Error::Conflict);
-        }
+        root.state
+            .check_extension(root.lease, lease, root.expired, root.bound, confirmed)?;
         // Increasing an existing liability is a fresh authorization decision.
         // A detached identity window may still settle, but cannot fund more work.
         let (valid_until, grant, platform): (Time, i64, i64) = sqlx::query_as(
@@ -289,7 +294,7 @@ impl PgHoldChanges {
              FOR SHARE OF k,u,cfg,ag,a,root,p")
             .bind(id).bind(root.lease.account.get()).fetch_optional(&mut *tx).await?.ok_or(Error::Denied)?;
         slots::lock(&mut tx, root.user.get(), &[root.lease.account.get()], true).await?;
-        runs::adjust_hold(
+        billing::adjust(
             &mut tx,
             lease.call,
             &root.quote.customer_rate(),
@@ -322,59 +327,36 @@ impl PgHoldChanges {
         }
         if let Some(used) = confirmed {
             let meter = root.quote.meter;
-            meter
-                .validate(&gateway::meter::usage(used))
-                .map_err(|_| Error::Invalid)?;
-            let input = used.input.ok_or(Error::Invalid)?;
-            if used.total == 0
-                || input > used.total
-                || used.total >= units
-                || used.cached_input.is_some_and(|n| n > input)
-            {
+            let checkpoint = Checkpoint {
+                bound: units,
+                usage: used,
+            };
+            if !checkpoint.valid(meter) {
                 return Err(Error::Invalid);
             }
-            // The requested bound identifies a pull, even if a tier break
-            // made its money delta zero. Evidence 1 is the final meter.
-            let bound = i64::from(units);
-            let total = i64::from(used.total);
-            let tier = used.tier.map(ServiceTier::as_str);
-            let cached = used.cached_input.map(i64::from);
-            let last = sqlx::query_as::<_, (i64, i64, Option<i64>, Option<String>, Option<i64>)>(
-                "SELECT evidence_no,units,input_units,service_tier,cached_input FROM observations
+            let last = sqlx::query_as::<_, Observation>(
+                "SELECT evidence_no,units,input_units,service_tier,cached_input,cache_written FROM observations
                  WHERE attempt_id=$1 AND dimension=$2 AND source='checkpoint'
                  ORDER BY evidence_no DESC LIMIT 1",
             )
             .bind(root.attempt)
             .bind(meter.evidence())
             .fetch_optional(&mut *tx)
-            .await?;
-            let replay = last.as_ref().is_some_and(|row| row.0 == bound);
-            if let Some((previous, prior, prior_input, prior_tier, prior_cached)) = last {
-                let valid = if replay {
-                    total == prior
-                } else {
-                    bound > previous && total > prior && total <= previous
-                };
-                if !valid
-                    || prior_cached != cached
-                    || prior_tier.as_deref() != tier
-                    || prior_input != Some(i64::from(input))
-                {
-                    return Err(Error::Conflict);
-                }
-            }
-            if !replay {
+            .await?
+            .map(Observation::checkpoint)
+            .transpose()?;
+            if checkpoint.should_record(last)? {
                 sqlx::query(
                     "INSERT INTO observations(attempt_id,dimension,evidence_no,units,source,input_units,service_tier,cached_input)
                      VALUES($1,$2,$3,$4,'checkpoint',$5,$6,$7)",
                 )
                 .bind(root.attempt)
                 .bind(meter.evidence())
-                .bind(bound)
-                .bind(total)
-                .bind(i64::from(input))
-                .bind(tier)
-                .bind(cached)
+                .bind(i64::from(checkpoint.bound))
+                .bind(i64::from(used.total))
+                .bind(used.input.map(i64::from))
+                .bind(used.tier.map(ServiceTier::as_str))
+                .bind(used.cached_input.map(i64::from))
                 .execute(&mut *tx)
                 .await?;
             }
@@ -399,20 +381,18 @@ impl PgSettlement {
     ) -> Result<()> {
         let mut tx = self.settlement.begin().await?;
         let root = Root::lock(&mut tx, cmd.lease.call.get()).await?;
-        let transition = apply(&mut tx, &root, cmd, FinishSource::Attempt).await?;
-        if let Some(change) = object
-            && transition == Some(CallState::Settled)
-        {
-            provider_objects::apply(change, &mut tx, cmd.lease).await?;
-        }
-        if let Some(sealed) = history
-            && transition == Some(CallState::Settled)
-        {
-            sqlx::query("INSERT INTO conversation_history(call_id,sealed) VALUES($1,$2)")
-                .bind(cmd.lease.call.get())
-                .bind(sealed)
-                .execute(&mut *tx)
-                .await?;
+        // Only a new settlement can publish artifacts. A replay has no writes.
+        if apply(&mut tx, &root, cmd, FinishSource::Attempt).await? == Some(CallState::Settled) {
+            if let Some(change) = object {
+                provider_objects::apply(change, &mut tx, cmd.lease).await?;
+            }
+            if let Some(sealed) = history {
+                sqlx::query("INSERT INTO conversation_history(call_id,sealed) VALUES($1,$2)")
+                    .bind(cmd.lease.call.get())
+                    .bind(sealed)
+                    .execute(&mut *tx)
+                    .await?;
+            }
         }
         tx.commit().await.map_err(|_| Error::CommitUnknown)
     }

@@ -10,59 +10,27 @@ pub fn rebate(minor_units: i64, basis_points: i32) -> Option<Amount> {
     Amount::from_atoms(Currency::parse("USD").ok()?, atoms).ok()
 }
 
+/// A bonus increases wallet credit but never earns a referral reward.
+pub fn reward_base(credit: i64, principal: Option<i64>) -> i64 {
+    principal.unwrap_or(credit)
+}
+
 /// Reverse only the outstanding portion of the original reward.
 pub fn refund(
     minor: i64,
-    remaining: i64,
+    base: i64,
+    refunded: i64,
     rate: i32,
 ) -> Result<Option<Amount>, crate::PaymentIssue> {
+    let remaining = base
+        .checked_sub(refunded)
+        .ok_or(crate::PaymentIssue::Invalid)?;
     if remaining <= 0 {
         return Ok(None);
     }
     rebate(-minor.min(remaining), rate)
         .map(Some)
         .ok_or(crate::PaymentIssue::Invalid)
-}
-
-#[derive(Clone, Copy)]
-pub enum Withdrawal {
-    Wallet,
-    Offline,
-}
-
-pub enum WithdrawalError {
-    InvalidAmount,
-    Insufficient,
-}
-
-impl Withdrawal {
-    pub fn valid_amount(amount: &Amount) -> bool {
-        amount.atoms() > 0
-    }
-
-    pub fn wallet_credit(
-        self,
-        amount: &Amount,
-        has_balance: bool,
-    ) -> Result<Option<&Amount>, WithdrawalError> {
-        if !Self::valid_amount(amount) {
-            return Err(WithdrawalError::InvalidAmount);
-        }
-        if !has_balance {
-            return Err(WithdrawalError::Insufficient);
-        }
-        Ok(match self {
-            Self::Wallet => Some(amount),
-            Self::Offline => None,
-        })
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Wallet => "wallet",
-            Self::Offline => "offline",
-        }
-    }
 }
 
 pub struct Affiliate {
@@ -95,6 +63,34 @@ pub struct Rule {
 pub enum Destination {
     Wallet,
     Offline { owner: UserId, receipt: Vec<u8> },
+}
+
+pub struct Withdrawal {
+    pub owner: i64,
+    pub kind: &'static str,
+    pub receipt: Option<Vec<u8>>,
+    pub debit: Amount,
+    pub wallet_credit: Option<Amount>,
+}
+
+impl Destination {
+    pub fn withdrawal(self, actor: i64, amount: Amount) -> Option<Withdrawal> {
+        if amount.atoms() <= 0 {
+            return None;
+        }
+        let debit = Amount::from_atoms(amount.currency().clone(), -amount.atoms()).ok()?;
+        let (owner, kind, receipt, wallet_credit) = match self {
+            Self::Wallet => (actor, "wallet", None, Some(amount)),
+            Self::Offline { owner, receipt } => (owner.get(), "offline", Some(receipt), None),
+        };
+        Some(Withdrawal {
+            owner,
+            kind,
+            receipt,
+            debit,
+            wallet_credit,
+        })
+    }
 }
 
 pub fn order_rules(mut rules: Vec<Rule>) -> Option<Vec<Rule>> {
@@ -137,6 +133,16 @@ pub fn checked_rules(rules: Vec<Rule>) -> Option<Vec<CheckedRule>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bonus_and_already_reversed_principal_do_not_reduce_the_reward_twice() {
+        let base = reward_base(150, Some(100));
+        let reward = rebate(base, 375).unwrap();
+        let first = refund(80, base, 0, 375).unwrap().unwrap();
+        let last = refund(50, base, 80, 375).unwrap().unwrap();
+        assert_eq!(reward.atoms() + first.atoms() + last.atoms(), 0);
+        assert!(refund(20, base, 130, 375).unwrap().is_none());
+    }
+
     #[test]
     fn split_refunds_exactly_reverse_the_award() {
         let earned = rebate(101, 333).expect("valid").atoms();

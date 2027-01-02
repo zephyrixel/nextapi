@@ -5,7 +5,7 @@ use crate::http::{
     session::{Admin, User},
     write,
 };
-use application::finance::{AccountLimits, Archive, Limits, Reconciliation, Repair};
+use application::finance::{Limits, Reconciliation, Repair};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -89,7 +89,7 @@ pub async fn rebuild<S: Repair>(
 #[utoipa::path(post,path="/api/v2/admin/operations/archive",operation_id="archiveOperations", tag="finance",
  params(("Idempotency-Key"=String,Header),("until"=String,Query)),
  responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
-pub async fn archive<S: Archive>(
+pub async fn archive<S: Repair>(
     State(repairs): State<S>,
     Admin(actor): Admin,
     Query(q): Query<Until>,
@@ -205,14 +205,13 @@ pub struct AccountLimit {
 
 #[utoipa::path(get,path="/api/v2/admin/accounts/{id}/limits",operation_id="accountLimits", tag="finance",
 params(("id"=String,Path)),responses((status=200,body=Vec<AccountLimit>),(status="default",body=ErrorEnvelope)))]
-pub async fn account_limits<S: AccountLimits>(
-    State(entitlements): State<S>,
+pub async fn account_limits(
+    State(entitlements): State<ReadLimits>,
     Admin(_): Admin,
     Path(account): Path<i64>,
 ) -> Result<Json<Vec<AccountLimit>>> {
     Ok(Json(
-        entitlements
-            .account_limits(account.try_into()?)
+        entitlements(account.try_into()?)
             .await?
             .into_iter()
             .map(|limit| AccountLimit {
@@ -228,11 +227,14 @@ fn page<T>(items: impl IntoIterator<Item = T>) -> Json<Page<T>> {
     Json(items.into_iter().collect())
 }
 
-pub fn routes<C: Reconciliation, R: Repair, L: Limits, A: AccountLimits>(
+type ReadLimits =
+    crate::http::Operation<core_types::AccountId, Vec<application::finance::AccountLimit>>;
+
+pub fn routes<C: Reconciliation, R: Repair, L: Limits>(
     checks: C,
     repairs: R,
     limits: L,
-    accounts: A,
+    accounts: ReadLimits,
 ) -> Router {
     Router::new()
         .route(
@@ -249,7 +251,7 @@ pub fn routes<C: Reconciliation, R: Repair, L: Limits, A: AccountLimits>(
         )
         .route(
             "/admin/windows/{id}/rebuild",
-            post(rebuild_window::<R>).with_state(repairs),
+            post(rebuild_window::<R>).with_state(repairs.clone()),
         )
         .route(
             "/admin/limits",
@@ -261,13 +263,10 @@ pub fn routes<C: Reconciliation, R: Repair, L: Limits, A: AccountLimits>(
         )
         .route(
             "/admin/accounts/{id}/limits",
-            get(account_limits::<A>).with_state(accounts),
+            get(account_limits).with_state(accounts),
         )
-}
-
-pub fn archive_route<S: Archive>(archive_store: S) -> Router {
-    Router::new().route(
-        "/admin/operations/archive",
-        post(archive::<S>).with_state(archive_store),
-    )
+        .route(
+            "/admin/operations/archive",
+            post(archive::<R>).with_state(repairs),
+        )
 }

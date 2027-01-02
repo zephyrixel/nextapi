@@ -275,7 +275,7 @@ fn action(method: axum::http::Method) -> ImageAction {
     }
 }
 fn metadata(item: Task) -> Value {
-    json!({"id":item.call_id.to_string(),"batch_id":item.batch_id.to_string(),"status":item.state,"expires_at":item.retain_until.to_rfc3339()})
+    json!({"id":item.call_id.to_string(),"batch_id":item.batch_id.to_string(),"status":item.state.name(),"expires_at":item.retain_until.to_rfc3339()})
 }
 async fn task<J: Jobs>(
     State((gate, jobs)): State<(Access, J)>,

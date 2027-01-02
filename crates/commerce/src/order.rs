@@ -234,6 +234,12 @@ pub struct Query {
     pub limit: i64,
 }
 
+pub struct PendingCheckout {
+    pub quote: Quote,
+    pub sealed_action: Option<Vec<u8>>,
+    pub prepay_dispatched: bool,
+}
+
 pub enum NextAction {
     Checkout(crate::CheckoutAction),
     WechatAuthorization,

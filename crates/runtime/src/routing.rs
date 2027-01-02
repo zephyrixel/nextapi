@@ -10,7 +10,7 @@ use wire::chat::Format;
 use wire::native::Input;
 type Result<T, E = Error> = std::result::Result<T, E>;
 
-pub enum Route<'a> {
+pub(crate) enum Route<'a> {
     Remote {
         provider: &'a str,
         platform: &'static str,
@@ -21,7 +21,7 @@ pub enum Route<'a> {
     Fixture,
 }
 
-pub enum Target {
+pub(crate) enum Target {
     Remote {
         provider: String,
         request: Request,
@@ -40,7 +40,7 @@ pub enum ModelRoutes {
 }
 
 impl ModelRoutes {
-    pub fn providers(&self) -> Option<&Providers> {
+    fn providers(&self) -> Option<&Providers> {
         match self {
             Self::Integration(providers) => Some(providers),
             #[cfg(feature = "fixtures")]
@@ -75,7 +75,7 @@ impl ModelRoutes {
         Self::supports_in(self.providers(), name)
     }
 
-    pub fn supports_in(providers: Option<&Providers>, name: &str) -> bool {
+    pub(crate) fn supports_in(providers: Option<&Providers>, name: &str) -> bool {
         match providers {
             Some(providers) => providers
                 .values()
@@ -84,17 +84,11 @@ impl ModelRoutes {
         }
     }
 
-    pub fn model(&self, platform: &str, alias: &str) -> Option<&Model> {
+    fn model(&self, platform: &str, alias: &str) -> Option<&Model> {
         providers::models::Directory::new(self.providers()?).model(platform, alias)
     }
 
-    pub fn route(
-        &self,
-        group: i64,
-        platform: &str,
-        alias: &str,
-        operation: &str,
-    ) -> Option<Route<'_>> {
+    fn route(&self, group: i64, platform: &str, alias: &str, operation: &str) -> Option<Route<'_>> {
         match self {
             Self::Integration(providers) => providers::models::Directory::new(providers)
                 .route(group, platform, alias, operation)
@@ -116,14 +110,6 @@ impl ModelRoutes {
 }
 
 impl<'a> Route<'a> {
-    fn platform(&self) -> Option<&str> {
-        match self {
-            Self::Remote { platform, .. } => Some(platform),
-            #[cfg(feature = "fixtures")]
-            Self::Fixture => None,
-        }
-    }
-
     pub(crate) fn prepare(
         &self,
         _platform: &str,
@@ -178,85 +164,46 @@ impl<'a> Route<'a> {
     }
 }
 
-use pool::{
-    routes::{Match, RouteLookupError},
-    selection::RankedRoutes,
-};
+use pool::{routes::RouteLookupError, selection::RankedRoutes};
 
 impl ModelRoutes {
-    fn choices<'a>(
-        &'a self,
-        group: i64,
-        operation: &str,
-        matched: &Match<'_>,
-    ) -> Result<Vec<Route<'a>>> {
-        matched
-            .resolve(|platform, alias| self.route(group, platform, alias, operation))
-            .map_err(|error| match error {
-                RouteLookupError::Unavailable => Error::Denied,
-                RouteLookupError::Ambiguous => Error::Conflict,
-            })
-    }
-    pub fn discover(
+    fn discover(
         &self,
         row: &gateway::discovery::Model,
         operation: &str,
         dedicated: bool,
     ) -> Option<Route<'_>> {
-        let matched = Match::new(
-            &row.rules,
-            row.composite,
-            &row.platforms,
-            &row.platform,
-            &row.model,
-            operation,
-        );
-        self.choices(row.group_id, operation, &matched)
-            .ok()?
-            .into_iter()
-            .find(|route| {
-                pool::routes::grant_supports(dedicated, route.platform())
-                    && gateway::pricing::discoverable(
-                        route,
-                        &row.model,
-                        row.basis_name.as_deref(),
-                        row.factor.as_ref(),
-                        row.margin,
-                        &row.sources,
-                    )
-            })
+        row.resolve(operation, dedicated, |platform, alias| {
+            self.route(row.group_id, platform, alias, operation)
+        })
     }
-    pub fn resolve<'a>(
+
+    pub(crate) fn resolve<'a>(
         &'a self,
         c: &mut Catalog,
         operation: &str,
         dedicated: bool,
     ) -> Result<(RankedRoutes<Route<'a>>, Option<pool::routes::Rule>)> {
-        let matched = Match::new(
-            &c.rules,
-            c.composite,
-            &c.platforms,
-            c.route.platform.as_str(),
-            &c.route.model,
-            operation,
-        );
-        let mut routes = self.choices(c.group.get(), operation, &matched)?;
-        let rule = matched.rule.cloned();
-        routes.retain(|r| {
-            pool::routes::grant_supports(dedicated, r.platform())
-                && gateway::pricing::matches_basis(c.basis_name.as_deref(), r.model(&c.route.model))
-        });
-        if routes.is_empty() {
-            return Err(Error::Denied);
-        }
-        Ok((
-            c.rank_routes(routes, |provider, route| route.accepts(provider)),
-            rule,
-        ))
+        let group = c.group.get();
+        c.resolve_routes(operation, dedicated, |platform, alias| {
+            self.route(group, platform, alias, operation)
+        })
+        .map_err(|error| match error {
+            RouteLookupError::Unavailable => Error::Denied,
+            RouteLookupError::Ambiguous => Error::Conflict,
+        })
     }
 }
 
 impl gateway::invoke::Route for Route<'_> {
+    fn platform(&self) -> Option<&str> {
+        match self {
+            Self::Remote { platform, .. } => Some(platform),
+            #[cfg(feature = "fixtures")]
+            Self::Fixture => None,
+        }
+    }
+
     fn limit(&self) -> u32 {
         match self {
             Self::Remote { model, .. } => model.context_tokens,

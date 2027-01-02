@@ -25,6 +25,7 @@ impl Selection {
 }
 
 pub trait Profiles: Clone + Send + Sync + 'static {
+    fn probe(&self) -> impl Future<Output = Result<(), Failure>> + Send;
     fn list(&self) -> impl Future<Output = Result<Vec<Profile>, Failure>> + Send;
 }
 

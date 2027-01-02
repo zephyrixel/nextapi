@@ -13,6 +13,19 @@ use core_types::{CallId, InstantUtc};
 
 pub struct MediaJobs;
 
+#[derive(Debug, Eq, PartialEq)]
+pub enum Delivery {
+    Content,
+    Wait,
+    Accepted,
+    Failed,
+}
+
+pub enum DownloadError {
+    Pending,
+    Missing,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageState {
     Queued,
@@ -65,7 +78,7 @@ pub enum ImageAction {
 
 pub enum ImageChange {
     Keep,
-    Cancel,
+    Cancel(Finish),
     Delete,
 }
 
@@ -119,10 +132,9 @@ impl ImageBatch<'_> {
 
 pub trait ImageQueue: Sync {
     type Error;
-    type Image;
     fn claim_image(
         &self,
-    ) -> impl Future<Output = Result<Option<(CallId, Self::Image)>, Self::Error>> + Send;
+    ) -> impl Future<Output = Result<Option<jobs::Pending>, Self::Error>> + Send;
     fn submitted_batch(
         &self,
         call: CallId,
@@ -147,10 +159,9 @@ pub enum BatchTask {
     },
 }
 
-pub struct BatchJob<A> {
-    pub call: CallId,
+pub struct BatchJob {
     pub task: BatchTask,
-    pub access: A,
+    pub remote: jobs::Remote,
 }
 
 pub enum BatchStatus {
@@ -166,10 +177,7 @@ pub trait BatchReader: Sync {
 }
 
 pub trait BatchQueue: ImageQueue {
-    type Access;
-    fn remote_batch(
-        &self,
-    ) -> impl Future<Output = Result<Option<BatchJob<Self::Access>>, Self::Error>> + Send;
+    fn remote_batch(&self) -> impl Future<Output = Result<Option<BatchJob>, Self::Error>> + Send;
     fn batch_output(
         &self,
         call: CallId,
@@ -194,13 +202,22 @@ impl MediaJobs {
         }
     }
 
-    pub fn change(state: ImageState, action: ImageAction, batch: bool) -> Option<ImageChange> {
+    pub fn change(
+        lease: Lease,
+        state: ImageState,
+        action: ImageAction,
+        batch: bool,
+    ) -> Option<ImageChange> {
         use ImageAction::*;
         match (state, action) {
             (_, Read | Content)
             | (ImageState::Cancelled, Cancel)
             | (ImageState::Deleted, Delete) => Some(ImageChange::Keep),
-            (ImageState::Queued, Cancel) => Some(ImageChange::Cancel),
+            (ImageState::Queued, Cancel) => Some(ImageChange::Cancel(Finish {
+                lease,
+                proof: Proof::Rejected,
+                cause: "cancelled",
+            })),
             (ImageState::Completed, Delete) => Some(ImageChange::Delete),
             _ if batch => Some(ImageChange::Keep),
             _ => None,
@@ -209,11 +226,12 @@ impl MediaJobs {
 
     pub async fn produce<S: ImageQueue>(
         queue: &S,
-        send: impl AsyncFnOnce(S::Image) -> Result<ImageSubmission, Failure>,
+        send: impl AsyncFnOnce(jobs::Pending) -> Result<ImageSubmission, Failure>,
     ) -> Result<bool, S::Error> {
-        let Some((call, job)) = queue.claim_image().await? else {
+        let Some(job) = queue.claim_image().await? else {
             return Ok(false);
         };
+        let call = job.call;
         let result = match send(job).await {
             Ok(ImageSubmission::Batch(remote)) => {
                 // A lost commit reply must not overwrite a durable remote binding.
@@ -231,12 +249,13 @@ impl MediaJobs {
 
     pub async fn poll_batch<S: BatchQueue, B: BatchReader>(
         queue: &S,
-        open: impl AsyncFnOnce(S::Access) -> Option<B>,
+        open: impl AsyncFnOnce(jobs::Remote) -> Option<B>,
     ) -> Result<bool, S::Error> {
-        let Some(BatchJob { call, task, access }) = queue.remote_batch().await? else {
+        let Some(BatchJob { task, remote }) = queue.remote_batch().await? else {
             return Ok(false);
         };
-        let Some(reader) = open(access).await else {
+        let call = remote.call;
+        let Some(reader) = open(remote).await else {
             return Ok(true);
         };
         match task {
@@ -297,15 +316,10 @@ impl MediaJobs {
         }
     }
 
-    pub fn expire_image(
-        lease: Lease,
-        state: ImageState,
-        external: bool,
-        fixture: &[u8],
-    ) -> Option<ImagePlan> {
+    pub fn expire_image(lease: Lease, state: ImageState, external: bool) -> Option<ImagePlan> {
         let failure = match state {
             ImageState::Queued if !external => {
-                return Some(Self::image_result(lease, Ok(fixture.to_vec())));
+                return Some(Self::image_result(lease, Ok(images::LOCAL_OUTPUT.to_vec())));
             }
             ImageState::Queued => Failure::NotSent,
             ImageState::Sending => Failure::Unknown,
@@ -344,6 +358,12 @@ pub enum ResultData<'a> {
     },
 }
 
+impl ResultData<'_> {
+    pub fn has_output(&self) -> bool {
+        matches!(self, Self::Output { .. } | Self::Response { .. })
+    }
+}
+
 pub enum VideoSubmission {
     Accepted(String),
     Immediate(ResultData<'static>),
@@ -362,14 +382,11 @@ pub struct PollClaim {
 
 pub trait VideoQueue: Sync {
     type Error;
-    type Job;
     fn handoff(
         &self,
         accepted: AcceptedJob<'_>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
-    fn poll_media(
-        &self,
-    ) -> impl Future<Output = Result<Option<(PollClaim, Self::Job)>, Self::Error>> + Send;
+    fn poll_media(&self) -> impl Future<Output = Result<Option<jobs::Job>, Self::Error>> + Send;
     fn defer_media(&self, claim: PollClaim)
     -> impl Future<Output = Result<(), Self::Error>> + Send;
     fn finish_media(
@@ -491,11 +508,12 @@ impl MediaJobs {
 
     pub async fn poll_video<S: VideoQueue>(
         queue: &S,
-        poll: impl AsyncFnOnce(S::Job) -> Option<ResultData<'static>>,
+        poll: impl AsyncFnOnce(jobs::Job) -> Option<ResultData<'static>>,
     ) -> Result<bool, S::Error> {
-        let Some((claim, job)) = queue.poll_media().await? else {
+        let Some(job) = queue.poll_media().await? else {
             return Ok(false);
         };
+        let claim = job.claim;
         match poll(job).await {
             None => queue.defer_media(claim).await?,
             Some(data) => queue.finish_media(claim, data).await?,

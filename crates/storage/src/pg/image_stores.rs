@@ -1,4 +1,4 @@
-use super::{Command, Error, Result, command};
+use super::{Command, Error, command};
 use application::{
     image_stores::{Change, Profile, Profiles, Selection},
     write::{Failure, WriteMeta},
@@ -51,25 +51,21 @@ impl Profiles for PgImageStores {
             })
             .collect())
     }
-}
 
-impl PgImageStores {
-    pub async fn probe(&self) -> std::result::Result<(), Failure> {
-        Ok(self.probe_store().await?)
-    }
-
-    async fn probe_store(&self) -> Result<()> {
-        let mut tx = self.ordinary.begin().await?;
+    async fn probe(&self) -> std::result::Result<(), Failure> {
+        let mut tx = self.ordinary.begin().await.map_err(Error::from)?;
         sqlx::query("CREATE TEMP TABLE image_probe(data bytea) ON COMMIT DROP")
             .execute(&mut *tx)
-            .await?;
+            .await
+            .map_err(Error::from)?;
         sqlx::query(
             "INSERT INTO image_probe SELECT convert_to(name,'UTF8') FROM image_stores WHERE active",
         )
         .execute(&mut *tx)
-        .await?;
-        sqlx::query("SELECT 1 FROM image_probe p JOIN image_stores s ON p.data=convert_to(s.name,'UTF8') WHERE s.active").fetch_one(&mut *tx).await?;
-        tx.rollback().await?;
+        .await
+        .map_err(Error::from)?;
+        sqlx::query("SELECT 1 FROM image_probe p JOIN image_stores s ON p.data=convert_to(s.name,'UTF8') WHERE s.active").fetch_one(&mut *tx).await.map_err(Error::from)?;
+        tx.rollback().await.map_err(Error::from)?;
         Ok(())
     }
 }
@@ -79,6 +75,18 @@ pub struct PgImageStoreAdmin {
     pub(super) ordinary: PgPool,
 }
 
+impl PgImageStoreAdmin {
+    async fn begin_change(&self, cmd: Command) -> super::Result<command::Write<'static>> {
+        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        if w.fresh {
+            sqlx::query("LOCK TABLE image_stores IN SHARE ROW EXCLUSIVE MODE")
+                .execute(&mut *w.tx)
+                .await?;
+        }
+        Ok(w)
+    }
+}
+
 impl Change for PgImageStoreAdmin {
     async fn activate_store(
         &self,
@@ -86,48 +94,26 @@ impl Change for PgImageStoreAdmin {
         meta: WriteMeta,
         selection: Selection,
     ) -> std::result::Result<(), Failure> {
-        Ok(self.select_image_store(actor, meta, selection).await?)
-    }
-
-    async fn retire_store(
-        &self,
-        actor: &access::Actor,
-        meta: WriteMeta,
-        id: i64,
-    ) -> std::result::Result<(), Failure> {
-        Ok(self.retire_image_store(actor, meta, id).await?)
-    }
-}
-
-impl PgImageStoreAdmin {
-    async fn select_image_store(
-        &self,
-        actor: &access::Actor,
-        meta: WriteMeta,
-        selection: Selection,
-    ) -> Result<()> {
         let cmd = Command::by(meta, actor, "image_store", selection.target());
-        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        let mut w = self.begin_change(cmd).await?;
         if w.fresh {
-            sqlx::query("LOCK TABLE image_stores IN SHARE ROW EXCLUSIVE MODE")
-                .execute(&mut *w.tx)
-                .await?;
             sqlx::query("UPDATE image_stores SET active=false WHERE active")
                 .execute(&mut *w.tx)
-                .await?;
+                .await
+                .map_err(Error::from)?;
             match selection {
                 Selection::Activate(_) => {
                     sqlx::query("UPDATE image_stores SET active=true WHERE id=$1 AND retired_at IS NULL RETURNING id")
                     .bind(w.id)
                     .fetch_one(&mut *w.tx)
-                    .await?;
+                    .await.map_err(Error::from)?;
                 }
                 Selection::Create {
                     name,
                     retention_hours,
                 } => {
                     sqlx::query("INSERT INTO image_stores(id,name,retention_hours,active) VALUES($1,$2,$3,true)")
-                    .bind(w.id).bind(name).bind(retention_hours).execute(&mut *w.tx).await?;
+                    .bind(w.id).bind(name).bind(retention_hours).execute(&mut *w.tx).await.map_err(Error::from)?;
                 }
             }
         }
@@ -135,21 +121,18 @@ impl PgImageStoreAdmin {
         Ok(())
     }
 
-    async fn retire_image_store(
+    async fn retire_store(
         &self,
         actor: &access::Actor,
         meta: WriteMeta,
         store: i64,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), Failure> {
         let cmd = Command::by(meta, actor, "retire_store", Some(store));
-        let mut w = command::begin_admin(&self.ordinary, cmd).await?;
+        let mut w = self.begin_change(cmd).await?;
         if w.fresh {
-            sqlx::query("LOCK TABLE image_stores IN SHARE ROW EXCLUSIVE MODE")
-                .execute(&mut *w.tx)
-                .await?;
             sqlx::query("UPDATE image_stores SET retired_at=clock_timestamp() WHERE id=$1 AND NOT active AND retired_at IS NULL
                 AND NOT EXISTS(SELECT FROM image_jobs WHERE storage_profile=$1 AND state IN ('completed','queued','sending','review'))
-                RETURNING id").bind(w.id).fetch_optional(&mut *w.tx).await?.ok_or(Error::Conflict)?;
+                RETURNING id").bind(w.id).fetch_optional(&mut *w.tx).await.map_err(Error::from)?.ok_or(Error::Conflict)?;
         }
         w.commit().await?;
         Ok(())

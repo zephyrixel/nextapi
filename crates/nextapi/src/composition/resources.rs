@@ -71,8 +71,8 @@ pub(super) fn bind_resources(
     )
     .merge(control::dispatch::routes(
         db.routing(),
-        db.routing_admin(),
-        db.pricing(),
+        bind(db.routing_admin(), storage::PgRoutingAdmin::update_dispatch),
+        bind(db.pricing(), storage::PgPricing::update_factors),
         move |name: &str| routes.has_provider(name),
         bind(db.dispatch(), |dispatch, ()| async move {
             dispatch.refresh_candidates(true).await
@@ -150,6 +150,7 @@ fn bind_policies(db: &PgPools) -> Router {
 }
 
 pub(super) fn bind_pricing(db: &PgPools, models: routing::ModelRoutes) -> Router {
+    use application::catalog::Availability as _;
     use routing::pricing::{Previews, Publication};
     let publication = Publication {
         catalog: db.catalog(),
@@ -164,7 +165,7 @@ pub(super) fn bind_pricing(db: &PgPools, models: routing::ModelRoutes) -> Router
     let platforms = models.clone();
     control::routing::routes(
         move |name| platforms.supports_platform(name),
-        move |platform, alias| models.model(platform, alias).is_some(),
+        move |platform, alias| models.adapter_model(platform, alias),
         bind(db.routing_admin(), storage::PgRoutingAdmin::publish_routes),
         bind(
             db.routing(),

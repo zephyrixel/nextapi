@@ -4,76 +4,44 @@ use application::{
     catalog::{Account, Change, Edit, Group, NewGroup, Read},
     write::Failure,
 };
-use core_types::{AccountId, Amount, CallId, GroupId, UserId};
+use core_types::{AccountId, CallId, GroupId, UserId};
 use gateway::{
     chat::{Invocation, Route},
     invoke::{Catalog, SelectionContext},
 };
 use pool::selection::{OptionState, select};
+use sqlx::Row as _;
 
-#[derive(Clone, sqlx::Type)]
+#[derive(sqlx::Type)]
 #[sqlx(type_name = "price_step")]
-pub struct PriceStepRow {
-    pub units_from: i64,
-    pub unit_price: String,
+struct PriceStepRow {
+    units_from: i64,
+    unit_price: String,
 }
 
-#[derive(sqlx::FromRow, Clone)]
-pub struct RateRow {
-    pub unit: String,
-    pub output_unit: Option<String>,
-    pub cached_unit: Option<String>,
-    pub flex_multiplier: Option<String>,
-    pub denominator: i64,
-    pub factors: Vec<String>,
-    pub steps: Vec<PriceStepRow>,
-}
+/// Only the PostgreSQL composite needs its own representation. Decode
+/// directly into the same rate used by discovery, admission and settlement.
+pub(super) struct RateRow(pub(super) ::ledger::Rate);
 
-impl RateRow {
-    pub(super) fn domain(&self) -> ::ledger::Rate {
-        self.clone().into()
-    }
-}
-
-impl From<RateRow> for ::ledger::Rate {
-    fn from(row: RateRow) -> Self {
-        Self {
-            unit: row.unit,
-            output_unit: row.output_unit,
-            cached_unit: row.cached_unit,
-            flex_multiplier: row.flex_multiplier,
-            denominator: row.denominator,
-            factors: row.factors,
-            steps: row
-                .steps
+impl sqlx::FromRow<'_, sqlx::postgres::PgRow> for RateRow {
+    fn from_row(row: &sqlx::postgres::PgRow) -> sqlx::Result<Self> {
+        let steps: Vec<PriceStepRow> = row.try_get("steps")?;
+        Ok(Self(::ledger::Rate {
+            unit: row.try_get("unit")?,
+            output_unit: row.try_get("output_unit")?,
+            cached_unit: row.try_get("cached_unit")?,
+            flex_multiplier: row.try_get("flex_multiplier")?,
+            denominator: row.try_get("denominator")?,
+            factors: row.try_get("factors")?,
+            steps: steps
                 .into_iter()
                 .map(|step| ::ledger::PriceStep {
                     units_from: step.units_from,
                     unit_price: step.unit_price,
                 })
                 .collect(),
-        }
+        }))
     }
-}
-
-#[derive(sqlx::FromRow)]
-struct ModelRow {
-    pub group_id: i64,
-    pub is_fallback: bool,
-    pub composite: bool,
-    pub rules: sqlx::types::Json<Vec<pool::routes::Rule>>,
-    pub platforms: Vec<String>,
-    #[sqlx(rename = "group_revision")]
-    pub revision: i64,
-    pub model: String,
-    pub billable: bool,
-    pub basis_name: Option<String>,
-    pub platform: String,
-    #[sqlx(skip)]
-    pub sources: Vec<(Option<String>, Option<Amount>)>,
-    #[sqlx(skip)]
-    pub factor: Option<Amount>,
-    pub margin: i32,
 }
 
 #[derive(Clone)]
@@ -280,43 +248,24 @@ impl Read for PgCatalog {
     }
 
     async fn accounts(&self, id: Option<AccountId>) -> std::result::Result<Vec<Account>, Failure> {
-        let rows = sqlx::query_as("SELECT a.id,a.name,a.platform,a.revision,a.enabled,a.direct,a.parent_id,a.quota_dimension,
+        Ok(sqlx::query("SELECT a.id,a.name,a.platform,a.revision,a.enabled,a.direct,a.parent_id,a.quota_dimension,
             (a.platform IN ('simulated','compatible') OR EXISTS(SELECT FROM account_authorizations auth WHERE auth.account_id=coalesce(a.parent_id,a.id))) configured,c.ceiling,a.cost_multiplier::text cost,
             ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id ORDER BY group_id) groups
             FROM accounts a JOIN capacity c ON c.kind='account' AND c.resource_id=coalesce(a.parent_id,a.id)
-            WHERE $1::bigint IS NULL OR a.id=$1 ORDER BY created_at DESC,id DESC").bind(id.map(AccountId::get)).fetch_all(&self.ordinary).await.map_err(Error::from)?;
-        Ok(rows
-            .into_iter()
-            .map(
-                |(
-                    id,
-                    name,
-                    platform,
-                    revision,
-                    enabled,
-                    direct,
-                    parent_id,
-                    quota_dimension,
-                    configured,
-                    ceiling,
-                    cost,
-                    groups,
-                )| Account {
-                    id,
-                    name,
-                    platform,
-                    revision,
-                    enabled,
-                    direct,
-                    parent_id,
-                    quota_dimension,
-                    configured,
-                    ceiling,
-                    cost,
-                    groups,
-                },
-            )
-            .collect())
+            WHERE $1::bigint IS NULL OR a.id=$1 ORDER BY created_at DESC,id DESC").bind(id.map(AccountId::get)).try_map(|row| Ok(Account {
+                id: row.try_get("id")?,
+                name: row.try_get("name")?,
+                platform: row.try_get("platform")?,
+                revision: row.try_get("revision")?,
+                enabled: row.try_get("enabled")?,
+                direct: row.try_get("direct")?,
+                parent_id: row.try_get("parent_id")?,
+                quota_dimension: row.try_get("quota_dimension")?,
+                configured: row.try_get("configured")?,
+                ceiling: row.try_get("ceiling")?,
+                cost: row.try_get("cost")?,
+                groups: row.try_get("groups")?,
+            })).fetch_all(&self.ordinary).await.map_err(Error::from)?)
     }
 }
 
@@ -327,16 +276,7 @@ impl PgCatalog {
         groups: &[i64],
         meter: MeterSpec,
     ) -> Result<Vec<gateway::discovery::Model>> {
-        #[derive(sqlx::FromRow)]
-        struct Row {
-            #[sqlx(flatten)]
-            model: ModelRow,
-            sources: Vec<(Option<String>, String)>,
-            membership_factor: String,
-            #[sqlx(flatten)]
-            tariff: tariffs::Snapshot,
-        }
-        let rows: Vec<Row> = sqlx::query_as(concat!(
+        let rows = sqlx::query(concat!(
             "WITH group_tariffs AS MATERIALIZED (
                 SELECT tariff_input.group_id, tariff.* FROM
                     (SELECT id AS group_id,now() AS at FROM groups WHERE id=ANY($1)) tariff_input
@@ -360,37 +300,39 @@ impl PgCatalog {
             .bind(groups).bind(meter.name()).bind(user).fetch_all(&self.ordinary).await?;
         let mut factors = std::collections::BTreeMap::new();
         rows.into_iter()
-            .map(|mut row| {
-                let factor = match factors.entry(row.model.group_id) {
+            .map(|row| {
+                let group_id = row.try_get("group_id")?;
+                let factor = match factors.entry(group_id) {
                     std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
-                        row.tariff
-                            .factors()?
-                            .discovery(&row.membership_factor)
-                            .map_err(|_| Error::Invalid)?,
-                    ),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        let tariff: tariffs::Snapshot = sqlx::FromRow::from_row(&row)?;
+                        entry.insert(
+                            tariff
+                                .factors()?
+                                .discovery(row.try_get("membership_factor")?)
+                                .map_err(|_| Error::Invalid)?,
+                        )
+                    }
                 };
-                row.model.factor.clone_from(factor);
-                row.model.sources = row
-                    .sources
-                    .into_iter()
-                    .map(|(provider, cost)| (provider, ::ledger::charge::usd(&cost).ok()))
-                    .collect();
-                let row = row.model;
+                let sources: Vec<(Option<String>, String)> = row.try_get("sources")?;
+                let rules: sqlx::types::Json<Vec<pool::routes::Rule>> = row.try_get("rules")?;
                 Ok(gateway::discovery::Model {
-                    group_id: row.group_id,
-                    is_fallback: row.is_fallback,
-                    composite: row.composite,
-                    rules: row.rules.0,
-                    platforms: row.platforms,
-                    revision: row.revision,
-                    model: row.model,
-                    billable: row.billable,
-                    basis_name: row.basis_name,
-                    platform: row.platform,
-                    sources: row.sources,
-                    factor: row.factor,
-                    margin: row.margin,
+                    group_id,
+                    is_fallback: row.try_get("is_fallback")?,
+                    composite: row.try_get("composite")?,
+                    rules: rules.0,
+                    platforms: row.try_get("platforms")?,
+                    revision: row.try_get("group_revision")?,
+                    model: row.try_get("model")?,
+                    billable: row.try_get("billable")?,
+                    basis_name: row.try_get("basis_name")?,
+                    platform: row.try_get("platform")?,
+                    sources: sources
+                        .into_iter()
+                        .map(|(provider, cost)| (provider, ::ledger::charge::usd(&cost).ok()))
+                        .collect(),
+                    factor: factor.clone(),
+                    margin: row.try_get("margin")?,
                 })
             })
             .collect()
@@ -431,31 +373,8 @@ pub(super) async fn catalog_for<'a>(
     at: Option<Time>,
     meter: MeterSpec,
 ) -> Result<Catalog> {
-    #[derive(sqlx::FromRow)]
-    struct Row {
-        composite: bool,
-        rules: sqlx::types::Json<Vec<pool::routes::Rule>>,
-        claim: String,
-        public_model: String,
-        platform: String,
-        display_upstream: bool,
-        revision: i64,
-        route: i64,
-        price: i64,
-        basis_name: Option<String>,
-        basis: String,
-        margin: i32,
-        cost: String,
-        #[sqlx(flatten)]
-        rate: RateRow,
-        id: i64,
-        enabled: bool,
-        provider: Option<String>,
-        generation: Option<i64>,
-        ceiling: i32,
-        used: i64,
-    }
-    let rows = sqlx::query_as::<_, Row>(
+    use sqlx::FromRow as _;
+    let rows = sqlx::query(
         "SELECT coalesce(r.adapter,ch.platform) platform,r.display_upstream,g.composite,
             g.route_rules rules,a.platform claim,r.model public_model,g.revision,r.id route,
             p.id price,p.basis,p.basis_name,(g.min_margin_bps+g.buffer_bps) margin,
@@ -486,50 +405,49 @@ pub(super) async fn catalog_for<'a>(
     let info = rows.first().ok_or(Error::Denied)?;
     let mut costs = std::collections::BTreeMap::new();
     let mut authorizations = std::collections::BTreeMap::new();
-    let mut options = rows
-        .iter()
-        .map(|r| {
-            let account = AccountId::try_from(r.id)?;
-            let cost = ::ledger::charge::usd(&r.cost).map_err(|_| Error::Invalid)?;
-            let atoms = cost.atoms();
-            costs.insert(account, cost);
-            if let (Some(name), Some(generation)) = (&r.provider, r.generation) {
-                authorizations.insert(account, (name.clone(), generation));
-            }
-            Ok(OptionState {
-                account,
-                enabled: r.enabled,
-                ceiling: r.ceiling as u32,
-                in_use: r.used as u32,
-                cost: atoms,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut platforms = std::collections::BTreeSet::new();
+    let mut options = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let account = AccountId::try_from(row.try_get::<i64, _>("id")?)?;
+        let cost = ::ledger::charge::usd(row.try_get("cost")?).map_err(|_| Error::Invalid)?;
+        options.push(OptionState {
+            account,
+            enabled: row.try_get("enabled")?,
+            ceiling: row.try_get::<i32, _>("ceiling")? as u32,
+            in_use: row.try_get::<i64, _>("used")? as u32,
+            cost: cost.atoms(),
+        });
+        costs.insert(account, cost);
+        platforms.insert(row.try_get::<String, _>("claim")?);
+        if let (Some(name), Some(generation)) =
+            (row.try_get("provider")?, row.try_get("generation")?)
+        {
+            authorizations.insert(account, (name, generation));
+        }
+    }
     Ok(Catalog {
-        display_upstream: info.display_upstream,
-        composite: info.composite,
-        rules: info.rules.0.clone(),
-        platforms: rows
-            .iter()
-            .map(|r| r.claim.clone())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect(),
+        display_upstream: info.try_get("display_upstream")?,
+        composite: info.try_get("composite")?,
+        rules: info.try_get::<sqlx::types::Json<_>, _>("rules")?.0,
+        platforms: platforms.into_iter().collect(),
         costs,
-        margin: info.margin,
-        basis_name: info.basis_name.clone(),
-        basis: info.basis.clone(),
+        margin: info.try_get("margin")?,
+        basis_name: info.try_get("basis_name")?,
+        basis: info.try_get("basis")?,
         authorizations,
         group,
         route: Route {
-            platform: info.platform.parse().map_err(|_| Error::Denied)?,
-            model: info.public_model.clone(),
-            revision: info.revision,
-            route_id: info.route.try_into()?,
-            price_id: info.price.try_into()?,
+            platform: info
+                .try_get::<&str, _>("platform")?
+                .parse()
+                .map_err(|_| Error::Denied)?,
+            model: info.try_get("public_model")?,
+            revision: info.try_get("revision")?,
+            route_id: info.try_get::<i64, _>("route")?.try_into()?,
+            price_id: info.try_get::<i64, _>("price")?.try_into()?,
             meter,
         },
-        rate: info.rate.clone().into(),
+        rate: RateRow::from_row(info)?.0,
         selection: select(&mut options, None),
     })
 }

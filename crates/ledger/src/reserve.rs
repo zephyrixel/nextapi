@@ -1,5 +1,5 @@
 use crate::{Funding, MeterSpec, PricingError, Rate};
-use core_types::{AccountId, Amount};
+use core_types::{AccountId, Amount, GrantId, GroupId, SubscriptionId, UserId};
 
 /// A billable call may use either a subscription or a wallet. Only the
 /// transaction taking the funds can tell which one was actually reserved.
@@ -9,7 +9,52 @@ pub enum FundingMode {
     MeterOnly,
 }
 
+impl FundingMode {
+    pub fn from_usage_only(usage_only: bool) -> Self {
+        if usage_only {
+            Self::MeterOnly
+        } else {
+            Self::Billable
+        }
+    }
+
+    /// Hard grant limits apply to every billed call. Meter-only tariffs
+    /// opt in independently of account and platform limits.
+    pub fn grant_limit(self, grant: GrantId, enforce: bool) -> Option<GrantId> {
+        (self == Self::Billable || enforce).then_some(grant)
+    }
+}
+
 impl Funding {
+    /// Decode only the original quote. No current entitlement participates.
+    pub fn frozen(
+        user: UserId,
+        group: GroupId,
+        usage_only: bool,
+        subscription: Option<SubscriptionId>,
+    ) -> Option<Self> {
+        match (usage_only, subscription) {
+            (true, None) => Some(Self::MeterOnly),
+            (false, None) => Some(Self::Wallet(user)),
+            (false, Some(root)) => Some(Self::Subscription { user, group, root }),
+            (true, Some(_)) => None,
+        }
+    }
+
+    pub fn wallet(&self) -> Option<UserId> {
+        match self {
+            Self::Wallet(user) => Some(*user),
+            _ => None,
+        }
+    }
+
+    pub fn subscription(&self) -> Option<SubscriptionId> {
+        match self {
+            Self::Subscription { root, .. } => Some(*root),
+            _ => None,
+        }
+    }
+
     pub fn mode(&self) -> FundingMode {
         match self {
             Self::Wallet(_) | Self::Subscription { .. } => FundingMode::Billable,
@@ -73,33 +118,39 @@ pub fn change_hold(
     })
 }
 
-/// The caller obtains these facts while holding the wallet and subscription locks.
-pub struct FundingFacts {
-    pub wallet: Option<core_types::UserId>,
-    pub has_expired_review_hold: bool,
-    pub subscription: Option<(core_types::SubscriptionId, bool)>,
+/// Check each prerequisite as soon as its lock is acquired. A missing
+/// wallet or an expired review hold must stop before locking subscriptions.
+pub struct Billable {
+    user: UserId,
+    group: GroupId,
 }
 
-pub fn choose_funding(
-    mode: FundingMode,
-    group: core_types::GroupId,
-    facts: FundingFacts,
-) -> Option<Funding> {
-    if mode == FundingMode::MeterOnly {
-        return Some(Funding::MeterOnly);
+impl Billable {
+    pub fn locked(wallet: Option<UserId>, group: GroupId) -> Option<Self> {
+        Some(Self {
+            user: wallet?,
+            group,
+        })
     }
-    let user = facts.wallet?;
-    if facts.has_expired_review_hold {
-        return None;
+
+    pub fn clear_review(self, has_expired_review_hold: bool) -> Option<Self> {
+        (!has_expired_review_hold).then_some(self)
     }
-    match facts.subscription {
-        None => Some(Funding::Wallet(user)),
-        Some((root, true)) => Some(Funding::Subscription { user, group, root }),
-        Some((_, false)) => None,
+
+    /// An active subscription with no current allowance blocks the call.
+    /// Never silently switch that liability to the wallet.
+    pub fn fund(self, subscription: Option<SubscriptionId>, windows: &[i64]) -> Option<Funding> {
+        if subscription.is_some() && windows.is_empty() {
+            return None;
+        }
+        Funding::frozen(self.user, self.group, false, subscription)
     }
 }
 
 impl HoldAdjustment {
+    /// Changing accounts never moves grant or subscription reservations.
+    pub const REPLACED_SCOPES: [&'static str; 2] = ["account", "platform"];
+
     pub fn additional(&self, current: &Amount) -> Result<Option<Amount>, core_types::AmountError> {
         if self.target.atoms() <= current.atoms() {
             return Ok(None);
@@ -126,6 +177,27 @@ mod tests {
                 unit_price: "1".into(),
             }],
         }
+    }
+
+    #[test]
+    fn active_subscription_never_falls_back_to_wallet_or_overrides_meter_only() {
+        let user = UserId::try_from(1).unwrap();
+        let group = GroupId::try_from(2).unwrap();
+        let root = SubscriptionId::try_from(3).unwrap();
+        let payer = || Billable::locked(Some(user), group).unwrap();
+        assert!(Billable::locked(None, group).is_none());
+        assert!(payer().clear_review(true).is_none());
+        assert!(payer().fund(Some(root), &[]).is_none());
+        assert_eq!(payer().fund(None, &[]), Some(Funding::Wallet(user)));
+        assert_eq!(
+            payer().fund(Some(root), &[7]),
+            Some(Funding::Subscription { user, group, root })
+        );
+        assert_eq!(
+            Funding::frozen(user, group, true, None),
+            Some(Funding::MeterOnly)
+        );
+        assert!(Funding::frozen(user, group, true, Some(root)).is_none());
     }
 
     #[test]

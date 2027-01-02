@@ -41,22 +41,18 @@ pub(super) fn bind_operations(
         }),
         registration_open,
     );
-    let stores = control::stores::routes(
-        db.image_stores(),
-        db.image_store_admin(),
-        bind(
-            db.image_stores(),
-            |store, ()| async move { store.probe().await },
-        ),
-    );
+    let stores = control::stores::routes(db.image_stores(), db.image_store_admin());
     let usage = control::usage::routes(
         db.usage(),
-        db.review(),
+        bind(db.review(), storage::PgReview::resolve),
         super::wake_account(waiting.clone()),
     );
     let mail_probe = templates::probe_route(bind((submission, waiting), runtime::mail::probe));
     site.merge(control::profiles::routes(db.profile_fields()))
-        .merge(control::candidates::routes(db.candidates()))
+        .merge(control::candidates::routes(bind(
+            db.candidates(),
+            storage::PgCandidates::scoped,
+        )))
         .merge(control::overview::routes(db.overview()))
         .merge(stores)
         .merge(control::metrics::routes(

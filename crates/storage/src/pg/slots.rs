@@ -49,8 +49,10 @@ pub(super) async fn snapshot(
     membership: i64,
     group_rpm: i32,
     admission: pool::capacity::Admission,
-) -> Result<(Occupancy, Occupancy)> {
-    let mut rows:Vec<Occupancy>=sqlx::query_as("WITH t AS MATERIALIZED (SELECT clock_timestamp() checked),
+) -> Result<Occupancy> {
+    // RPM and the returned blocker use the same required resources. User
+    // capacity wins a tie. Missing roots invalidate the whole snapshot.
+    let row: Occupancy = sqlx::query_as("WITH t AS MATERIALIZED (SELECT clock_timestamp() checked),
       occupancy AS MATERIALIZED (
         SELECT c.kind,c.resource_id,c.rpm,c.ceiling>count(s.holder) free,t.checked,
                min(s.expires_at) FILTER (WHERE NOT s.hold_until_confirmed) wake
@@ -58,12 +60,14 @@ pub(super) async fn snapshot(
           AND (s.expires_at>t.checked OR s.hold_until_confirmed)
         WHERE (c.kind='user' AND c.resource_id=$1) OR (c.kind='account' AND c.resource_id=capacity_owner($2))
         GROUP BY c.kind,c.resource_id,t.checked
+      ), required AS (
+        SELECT * FROM occupancy WHERE kind='account' OR $5
       ), scopes(kind,id,ceiling) AS (
-        SELECT kind,resource_id,rpm FROM occupancy WHERE kind='account' OR $5
+        SELECT kind,resource_id,rpm FROM required
         UNION ALL SELECT 'membership',$3::bigint,$4::int WHERE $6
       ), limits AS (
         SELECT * FROM scopes WHERE ceiling>0 AND NOT EXISTS (
-          SELECT FROM occupancy WHERE NOT free AND (kind='account' OR $5))
+          SELECT FROM required WHERE NOT free)
       ), charged AS (
         INSERT INTO rpm_buckets AS bucket
         SELECT kind,id,date_trunc('minute',checked),1 FROM limits,t ORDER BY kind,id
@@ -73,14 +77,11 @@ pub(super) async fn snapshot(
       )
       SELECT resource_id,free,checked,wake,
         (SELECT count(*) FROM charged)=(SELECT count(*) FROM limits) rate_ok
-      FROM occupancy ORDER BY kind")
+      FROM required WHERE (SELECT count(*) FROM occupancy)=2
+      ORDER BY free,kind DESC LIMIT 1")
         .bind(user).bind(account).bind(membership).bind(group_rpm).bind(admission.needs_user_capacity()).bind(admission.charges_membership())
-        .fetch_all(&mut **tx).await?;
-    let u = rows.pop().ok_or(Error::Denied)?;
-    if !u.rate_ok {
-        return Err(Error::Rate);
-    }
-    Ok((u, rows.pop().ok_or(Error::Denied)?))
+        .fetch_optional(&mut **tx).await?.ok_or(Error::Denied)?;
+    row.rate_ok.then_some(row).ok_or(Error::Rate)
 }
 
 pub(super) async fn release(tx: &mut Tx<'_>, lease: Lease, account_only: bool) -> Result<()> {

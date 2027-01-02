@@ -1,4 +1,4 @@
-//! Pure quote, reservation, posting and reversal plans.
+//! Pure quote, reservation, settlement and wallet posting rules.
 pub mod meter;
 mod spec;
 pub use spec::MeterSpec;

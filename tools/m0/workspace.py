@@ -62,6 +62,7 @@ def check_sources():
     forbidden = {
         "nextapi": r"\baxum\s*::\s*(?!(?:serve|Router)\b)|\butoipa\b|\bOpenApi\b"
                    r"|\.\s*(?:route|route_service|nest|nest_service|fallback|route_layer)\s*\(",
+        "storage": r"\b(?:utoipa|ToSchema)\b",
         "runtime": r"\bstorage\s*::\s*(?:\{[^;]*?\b)?pg\b",
     }
     for name, pattern in forbidden.items():

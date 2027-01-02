@@ -19,6 +19,13 @@ use sqlx::{
 };
 use std::time::Duration;
 
+/// Keep counts and rows from different statements on one snapshot.
+pub(super) async fn read_snapshot(pool: &PgPool) -> Result<super::Tx<'static>> {
+    Ok(pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .await?)
+}
+
 #[derive(Clone)]
 pub struct PgHealth {
     pub(super) ordinary: PgPool,

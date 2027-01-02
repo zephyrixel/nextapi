@@ -68,7 +68,7 @@ impl Checkout {
                 action,
                 payments::requires_wechat_authorization(
                     checkout.quote.instance_id,
-                    checkout.prepay_dispatched_at.is_some(),
+                    checkout.prepay_dispatched,
                 ),
             )
         } else {

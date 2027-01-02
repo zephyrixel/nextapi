@@ -274,12 +274,10 @@ impl Write<'_> {
     }
 }
 
-impl application::write::OperationResults for PgOperationResults {
-    async fn operation(
-        &self,
-        actor: UserId,
-        operation: &str,
-        identifier: &str,
+impl PgOperationResults {
+    pub async fn operation(
+        self,
+        (actor, operation, identifier): (UserId, String, String),
     ) -> std::result::Result<i64, application::write::Failure> {
         Ok(sqlx::query_scalar("SELECT result_id FROM operations WHERE principal_id=$1 AND operation=$2 AND operation_id=$3")
             .bind(actor.get()).bind(operation).bind(identifier).fetch_one(&self.ordinary).await.map_err(Error::from)?)

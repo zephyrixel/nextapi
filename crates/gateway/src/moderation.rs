@@ -443,3 +443,11 @@ impl Configuration {
         self.policy.validate(self.keyword_count as usize, images)
     }
 }
+
+pub struct Guard {
+    pub config: Configuration,
+    pub revision: i64,
+    pub sealed: Option<Vec<u8>>,
+    pub blocked: bool,
+    pub exempt: bool,
+}

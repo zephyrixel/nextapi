@@ -1,4 +1,5 @@
 use super::*;
+use ::ledger::WalletSource;
 use commerce::top_up::{self, Decision, Payment};
 use commerce::{Evidence, Offers, OrderWriter, PaymentWriter, Place, Placed, Quote};
 use core_types::OrderId;
@@ -244,16 +245,11 @@ impl PaymentWriter for PgPayments {
         if paid {
             return Ok(None);
         }
-        let checkout: checkout::Checkout =
-            sqlx::query_as("SELECT * FROM external_checkouts WHERE order_id=$1")
-                .bind(order.get())
-                .fetch_one(&self.ordinary)
-                .await?;
-        Ok(Some(commerce::Charge {
-            order,
-            quote: checkout.quote,
-            remote: checkout.remote,
-        }))
+        let checkout = sqlx::query("SELECT * FROM external_checkouts WHERE order_id=$1")
+            .bind(order.get())
+            .fetch_one(&self.ordinary)
+            .await?;
+        Ok(Some(checkout::charge(&checkout)?))
     }
 
     async fn capture(&self, owner: UserId, order: OrderId) -> Result<Option<Payment>> {
@@ -325,9 +321,7 @@ impl PgPayments {
         let settlement = ledger::post(
             &mut tx,
             row.owner_id,
-            "order",
-            row.id,
-            "principal",
+            WalletSource::Order(row.id),
             &principal,
         )
         .await?;

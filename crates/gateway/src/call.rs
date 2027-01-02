@@ -136,6 +136,34 @@ pub struct Admit<'a> {
     pub previous: Option<Lease>,
 }
 
+impl Admit<'_> {
+    /// Only a first, unbound attempt can switch accounts. Storage still
+    /// verifies the live lease and output binding under the call lock.
+    pub fn next_lease(&self) -> Result<Option<Lease>, TransitionError> {
+        let call = self.plan.invocation.id;
+        let Some(account) = self.plan.candidate(self.previous) else {
+            return Ok(None);
+        };
+        let generation = match self.previous {
+            None => 1,
+            Some(old) if old.call == call && old.generation == 1 && old.account != account => 2,
+            Some(_) => return Err(TransitionError::Conflict),
+        };
+        Ok(Some(Lease {
+            call,
+            account,
+            generation,
+        }))
+    }
+
+    pub fn capacity(&self) -> pool::capacity::Admission {
+        match self.previous {
+            None => pool::capacity::Admission::First,
+            Some(_) => pool::capacity::Admission::Switch,
+        }
+    }
+}
+
 // Intentionally non-Clone. Only constructed when an intent commit was acknowledged.
 pub struct Permit(Lease, std::time::Instant);
 impl Permit {
@@ -164,5 +192,6 @@ pub struct Finish {
     pub cause: &'static str,
 }
 
+pub mod evidence;
 mod state;
 pub use state::*;

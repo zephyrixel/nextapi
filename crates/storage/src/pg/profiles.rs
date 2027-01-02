@@ -12,11 +12,9 @@ pub struct PgCandidates {
 }
 
 impl PgCandidates {
-    async fn scoped_candidates(
-        &self,
-        actor: &access::Actor,
-        group: core_types::GroupId,
-        model: String,
+    pub async fn scoped(
+        self,
+        (actor, group, model): (access::Actor, core_types::GroupId, String),
     ) -> Result<Vec<ScopedCandidate>> {
         actor.require("batch").map_err(|_| Error::Forbidden)?;
         Ok(sqlx::query(
@@ -40,46 +38,6 @@ impl PgCandidates {
     }
 }
 
-impl PgProfileFields {
-    async fn fields(&self) -> Result<Vec<ProfileField>> {
-        Ok(sqlx::query(
-            "SELECT id,name,kind,position,from_display_name,revision FROM profile_fields f ORDER BY position,f.id",
-        )
-        .try_map(|row: sqlx::postgres::PgRow| {
-            Ok(ProfileField {
-                id: row.try_get("id")?,
-                name: row.try_get("name")?,
-                kind: row.try_get("kind")?,
-                position: row.try_get("position")?,
-                from_display_name: row.try_get("from_display_name")?,
-                revision: row.try_get("revision")?,
-            })
-        })
-        .fetch_all(&self.ordinary)
-        .await?)
-    }
-
-    async fn attributes(&self, users: &[i64]) -> Result<Vec<Attribute>> {
-        if !(1..=100).contains(&users.len()) {
-            return Err(Error::Invalid);
-        }
-        Ok(sqlx::query(
-            "SELECT user_id,field_id,value,revision FROM profile_values WHERE user_id=ANY($1) ORDER BY user_id,field_id",
-        )
-        .bind(users)
-        .try_map(|row: sqlx::postgres::PgRow| {
-            Ok(Attribute {
-                user_id: row.try_get("user_id")?,
-                field_id: row.try_get("field_id")?,
-                value: row.try_get("value")?,
-                revision: row.try_get("revision")?,
-            })
-        })
-        .fetch_all(&self.ordinary)
-        .await?)
-    }
-}
-
 #[derive(Clone)]
 pub struct PgProfileFields {
     pub(super) ordinary: PgPool,
@@ -92,7 +50,7 @@ impl PgProfileFields {
         fields: Vec<ProfileField>,
         values: Vec<Attribute>,
     ) -> Result<i64> {
-        if !(1..=200).contains(&(fields.len() + values.len())) {
+        if !ProfileField::valid_batch(&fields, &values) {
             return Err(Error::Invalid);
         }
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
@@ -125,13 +83,7 @@ impl PgProfileFields {
                         .bind(field).bind(user).bind(rev).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
                     continue;
                 };
-                let valid = match kind.as_str() {
-                    "boolean" => value.parse::<bool>().is_ok(),
-                    "integer" => value.parse::<i64>().is_ok(),
-                    "text" => !value.trim().is_empty(),
-                    _ => false,
-                };
-                if !valid {
+                if !ProfileField::accepts(&kind, &value) {
                     return Err(Error::Invalid);
                 }
                 sqlx::query("WITH changed AS (UPDATE profile_values SET value=$3,revision=revision+1
@@ -147,13 +99,42 @@ impl PgProfileFields {
 
 impl application::profiles::Profiles for PgProfileFields {
     async fn fields(&self) -> std::result::Result<Vec<ProfileField>, Failure> {
-        Ok(PgProfileFields::fields(self).await?)
+        Ok(sqlx::query(
+            "SELECT id,name,kind,position,from_display_name,revision FROM profile_fields f ORDER BY position,f.id",
+        )
+        .try_map(|row: sqlx::postgres::PgRow| {
+            Ok(ProfileField {
+                id: row.try_get("id")?,
+                name: row.try_get("name")?,
+                kind: row.try_get("kind")?,
+                position: row.try_get("position")?,
+                from_display_name: row.try_get("from_display_name")?,
+                revision: row.try_get("revision")?,
+            })
+        })
+        .fetch_all(&self.ordinary)
+        .await.map_err(Error::from)?)
     }
 
     async fn attributes(&self, users: &[i64]) -> std::result::Result<Vec<Attribute>, Failure> {
-        Ok(PgProfileFields::attributes(self, users).await?)
+        if !(1..=100).contains(&users.len()) {
+            return Err(Failure::Invalid);
+        }
+        Ok(sqlx::query(
+            "SELECT user_id,field_id,value,revision FROM profile_values WHERE user_id=ANY($1) ORDER BY user_id,field_id",
+        )
+        .bind(users)
+        .try_map(|row: sqlx::postgres::PgRow| {
+            Ok(Attribute {
+                user_id: row.try_get("user_id")?,
+                field_id: row.try_get("field_id")?,
+                value: row.try_get("value")?,
+                revision: row.try_get("revision")?,
+            })
+        })
+        .fetch_all(&self.ordinary)
+        .await.map_err(Error::from)?)
     }
-
     async fn save(
         &self,
         actor: &access::Actor,
@@ -163,16 +144,5 @@ impl application::profiles::Profiles for PgProfileFields {
     ) -> std::result::Result<i64, Failure> {
         let cmd = Command::by(write, actor, "profiles", None);
         Ok(self.save_profiles(cmd, fields, values).await?)
-    }
-}
-
-impl application::profiles::Candidates for PgCandidates {
-    async fn scoped(
-        &self,
-        actor: &access::Actor,
-        group: core_types::GroupId,
-        model: String,
-    ) -> std::result::Result<Vec<ScopedCandidate>, Failure> {
-        Ok(self.scoped_candidates(actor, group, model).await?)
     }
 }

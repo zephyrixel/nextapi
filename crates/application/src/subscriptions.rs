@@ -1,5 +1,5 @@
 use crate::write::{AuthenticatedWrite, Failure};
-use commerce::subscription::{Detail, Grant, ListedWindow, Summary};
+use commerce::subscription::{Detail, Grant, Summary};
 use core_types::{GroupId, SubscriptionId, UserId};
 use std::future::Future;
 
@@ -9,7 +9,7 @@ pub trait Read: Clone + Send + Sync + 'static {
         user: Option<UserId>,
         group: Option<GroupId>,
         before: Option<SubscriptionId>,
-    ) -> impl Future<Output = Result<Vec<ListedWindow>, Failure>> + Send;
+    ) -> impl Future<Output = Result<Vec<Detail>, Failure>> + Send;
     fn subscription_summary(
         &self,
         user: UserId,

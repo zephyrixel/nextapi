@@ -4,6 +4,12 @@ use core_types::AccountId;
 use pool::{WaitError, WaitPlan, WaitRoom};
 use std::time::{Duration, Instant};
 
+/// Waiting and the final check before sending share one budget. Renewal
+/// starts from the pre-lock sample, with a margin before database expiry.
+pub const ADMISSION_TIMEOUT: Duration = Duration::from_secs(40);
+pub const RENEW_INTERVAL: Duration = Duration::from_secs(10);
+pub const LEASE_DEADLINE: Duration = Duration::from_secs(27);
+
 /// Final bytes stay with the supervisor until the original quote is settled.
 pub enum Outcome<E> {
     Complete {
@@ -86,7 +92,7 @@ async fn acquire<R: Admission>(
         runtime.wake(old.account).await;
     }
     let room = runtime.room();
-    let mut renew = Instant::now() + Duration::from_secs(10);
+    let mut renew = Instant::now() + RENEW_INTERVAL;
     loop {
         let capacity = match result {
             Start::Granted(permit) => return Ok(permit),

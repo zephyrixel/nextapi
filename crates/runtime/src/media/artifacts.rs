@@ -8,7 +8,7 @@ use gateway::{
 };
 use storage::PgMediaJobs;
 
-pub fn output(
+pub(super) fn output(
     sealing: &crate::sealing::Sealer,
     id: i64,
     units: u32,
@@ -25,21 +25,18 @@ pub fn output(
     }
 }
 
-pub async fn complete(
+pub(super) async fn complete(
     jobs: &PgMediaJobs,
     job: &Job,
     outcome: Result<ResultData<'static>, Failure>,
 ) -> Result<(), Error> {
-    let success = match &outcome {
-        Ok(ResultData::Output { .. } | ResultData::Response { .. }) => true,
-        Ok(_) | Err(_) => false,
-    };
-    jobs.finish_media(job.poll_claim()?, outcome.unwrap_or_else(Into::into))
-        .await?;
+    let result = outcome.unwrap_or_else(Into::into);
+    let success = result.has_output();
+    jobs.finish_media(job.claim, result).await?;
     success.then_some(()).ok_or(Error::Upstream)
 }
 
-pub async fn get(
+pub(super) async fn get(
     jobs: &PgMediaJobs,
     transport: Option<&Transport>,
     invocation: &Invocation,
@@ -47,21 +44,17 @@ pub async fn get(
     operation: &str,
 ) -> Result<(String, Vec<u8>), Error> {
     let artifact = jobs.artifact(invocation, id, true).await?;
-    if !artifact.status.belongs_to(operation) {
-        return Err(Error::Missing);
-    }
-    if !artifact.status.ready() {
-        return Err(Error::Conflict);
-    }
-    let mut sealed = artifact.sealed.ok_or(Error::Missing)?;
+    let (mime, mut sealed) = artifact
+        .into_content(operation)
+        .map_err(super::download_error)?;
     let data = transport
         .ok_or(Error::Unavailable)?
         .sealing
         .open_artifact(id, &mut sealed)?;
-    Ok((artifact.mime.ok_or(Error::Missing)?, data.to_vec()))
+    Ok((mime, data.to_vec()))
 }
 
-pub async fn stage(
+async fn stage(
     jobs: &PgMediaJobs,
     transport: Option<&Transport>,
     meta: application::write::WriteMeta,
@@ -75,7 +68,7 @@ pub async fn stage(
     Ok(jobs.stage_video(meta, invocation, sealed).await?)
 }
 
-pub async fn staged(
+pub(super) async fn staged(
     jobs: &PgMediaJobs,
     transport: Option<&Transport>,
     invocation: &Invocation,

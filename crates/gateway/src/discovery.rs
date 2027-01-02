@@ -26,6 +26,34 @@ pub struct Capability {
 }
 
 impl Model {
+    pub fn resolve<R: crate::invoke::Route>(
+        &self,
+        operation: &str,
+        dedicated: bool,
+        lookup: impl FnMut(&str, &str) -> Option<R>,
+    ) -> Option<R> {
+        let matched = pool::routes::Match::new(
+            &self.rules,
+            self.composite,
+            &self.platforms,
+            &self.platform,
+            &self.model,
+            operation,
+        );
+        matched.resolve(lookup).ok()?.into_iter().find(|route| {
+            route.eligible(dedicated, &self.model, self.basis_name.as_deref())
+                && self.sources.iter().any(|(provider, cost)| {
+                    route.accepts(provider.as_deref())
+                        && (provider.is_none()
+                            || self.factor.as_ref().zip(cost.as_ref()).is_some_and(
+                                |(factor, cost)| {
+                                    pool::selection::profitable(cost, factor, self.margin)
+                                },
+                            ))
+                })
+        })
+    }
+
     fn default_alias(&self) -> bool {
         self.billable && self.is_fallback
     }

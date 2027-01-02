@@ -1,4 +1,4 @@
-use crate::write::{Failure, WriteMeta};
+use crate::write::{AuthenticatedWrite, Failure};
 use access::Actor;
 use gateway::{
     chat::Proof,
@@ -21,16 +21,7 @@ pub trait Read: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Result<Diagnostic, Failure>> + Send;
 }
 
-pub trait Resolve: Clone + Send + Sync + 'static {
-    fn resolve(
-        &self,
-        actor: &Actor,
-        write: WriteMeta,
-        call: i64,
-        proof: Proof,
-        evidence: String,
-    ) -> impl Future<Output = Result<Option<i64>, Failure>> + Send;
-}
+pub type Resolve = (AuthenticatedWrite, i64, Resolution);
 
 pub struct Resolution {
     proof: Proof,
@@ -55,18 +46,18 @@ impl Resolution {
         Ok(Self { proof, evidence })
     }
 
-    pub async fn apply(
+    pub fn into_parts(self) -> (Proof, String) {
+        (self.proof, self.evidence)
+    }
+
+    pub async fn apply<F: Future<Output = Result<Option<i64>, Failure>>>(
         self,
-        store: &impl Resolve,
+        resolve: impl FnOnce(Resolve) -> F,
         wake: &crate::catalog::WakeAccount,
-        actor: &Actor,
-        write: WriteMeta,
+        write: AuthenticatedWrite,
         call: i64,
     ) -> Result<(), Failure> {
-        if let Some(account) = store
-            .resolve(actor, write, call, self.proof, self.evidence)
-            .await?
-        {
+        if let Some(account) = resolve((write, call, self)).await? {
             wake(account).await;
         }
         Ok(())

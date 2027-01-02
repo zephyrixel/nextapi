@@ -1,4 +1,36 @@
 use super::{Finish, Lease, Proof, Usage};
+use ledger::MeterSpec;
+
+pub enum Recovery {
+    CheckImage,
+    CheckRetention,
+    CheckReviewHold,
+    Finish(Proof),
+    Idle,
+}
+
+pub enum CacheChange {
+    Unlock,
+    Retire,
+}
+
+impl FinishAction {
+    /// A manual confirmation supplies no new remote expiry for a cached
+    /// object. Retiring it prevents reuse of an unverified binding.
+    pub fn cache_change(self, meter: MeterSpec, source: FinishSource) -> Option<CacheChange> {
+        match (meter, self, source) {
+            (MeterSpec::CACHE, Self::Release, _) => Some(CacheChange::Unlock),
+            (MeterSpec::CACHE, Self::Settle(_), FinishSource::Manual) => Some(CacheChange::Retire),
+            _ => None,
+        }
+    }
+
+    pub fn binds_output(self, meter: MeterSpec, source: FinishSource) -> bool {
+        matches!(self, Self::Settle(_))
+            && source == FinishSource::Attempt
+            && meter != MeterSpec::IMAGES
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallState {
@@ -55,7 +87,18 @@ impl CallState {
         }
     }
 
-    pub fn expiry_proof(self) -> Option<Proof> {
+    /// The call deadline, image retention and review hold are independent.
+    pub fn recovery(self, meter: MeterSpec, expired: bool) -> Recovery {
+        match (self, meter) {
+            (Self::Running, MeterSpec::IMAGES) => Recovery::CheckImage,
+            (Self::Settled, MeterSpec::IMAGES) => Recovery::CheckRetention,
+            (Self::Review, _) => Recovery::CheckReviewHold,
+            _ if expired => self.expiry_proof().map_or(Recovery::Idle, Recovery::Finish),
+            _ => Recovery::Idle,
+        }
+    }
+
+    fn expiry_proof(self) -> Option<Proof> {
         match self {
             Self::Waiting => Some(Proof::Rejected),
             Self::Running => Some(Proof::Unknown),

@@ -3,7 +3,10 @@ use crate::http::{
     error::Error,
     write::{WriteRequest, id, text},
 };
-use application::write::Adjustments;
+pub type Adjustments = crate::http::Operation<
+    (application::write::WriteMeta, ledger::Adjustment),
+    ledger::AdjustmentId,
+>;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 type Result<T> = std::result::Result<T, Error>;
@@ -17,7 +20,7 @@ pub struct Adjustment {
 }
 
 pub async fn adjust(
-    adjustments: &impl Adjustments,
+    adjustments: &Adjustments,
     write: WriteRequest<'_>,
     body: Adjustment,
 ) -> Result<Reference> {
@@ -34,7 +37,7 @@ pub async fn adjust(
         change: usd_amount(body.change)?,
         reason: text(body.reason)?,
     };
-    let result = adjustments.adjust(op, adjustment).await?;
+    let result = adjustments((op, adjustment)).await?;
     Ok(Reference {
         id: result.get().to_string(),
         revision: "1".into(),

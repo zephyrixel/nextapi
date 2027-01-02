@@ -1,8 +1,9 @@
 use super::*;
 use core_types::GroupId;
+use sqlx::Row as _;
 
 use application::{
-    monitoring::{Capacity, Distribution, Event, Events, Load, Reports, Sample, Settings},
+    monitoring::{Distribution, Event, Events, Load, Reports, Sample, Settings},
     write::Failure,
 };
 
@@ -10,7 +11,7 @@ use application::{
 ///
 /// ```compile_fail,E0308
 /// async fn wrong_scope(metrics: &storage::PgMonitoring, user: core_types::UserId) {
-///     use application::monitoring::Capacity;
+///     use application::monitoring::Reports;
 ///     metrics.load(Some(user), &[]).await.unwrap();
 /// }
 /// ```
@@ -25,7 +26,7 @@ pub struct PgMonitoring {
     pub(super) ordinary: PgPool,
 }
 
-impl Capacity for PgMonitoring {
+impl Reports for PgMonitoring {
     async fn load(
         &self,
         group: Option<GroupId>,
@@ -59,9 +60,7 @@ impl Capacity for PgMonitoring {
             qps,
         })
     }
-}
 
-impl Reports for PgMonitoring {
     async fn samples(&self, group: Option<GroupId>) -> std::result::Result<Vec<Sample>, Failure> {
         let rows = sqlx::query_as("SELECT bucket,active,capacity,healthy,accounts FROM capacity_samples WHERE group_id=$1 AND bucket>=now()-interval '24 hours' ORDER BY bucket DESC LIMIT 288")
             .bind(group.map_or(0, GroupId::get)).fetch_all(&self.ordinary).await.map_err(Error::from)?;
@@ -80,7 +79,7 @@ impl Reports for PgMonitoring {
         &self,
         group: Option<GroupId>,
     ) -> std::result::Result<Vec<Distribution>, Failure> {
-        let rows = sqlx::query_as("WITH points AS (
+        Ok(sqlx::query("WITH points AS (
             SELECT ch.platform,c.id,c.model,c.state,c.dimension,c.units,
             extract(epoch FROM a.finished_at-c.created_at)*1000 ms,o.cache_written,
             (SELECT sum(cost) FROM attempts WHERE call_id=c.id) cost
@@ -93,39 +92,20 @@ impl Reports for PgMonitoring {
               count(*) FILTER(WHERE ms IS NULL) pending,sum(units) FILTER(WHERE dimension='total_tokens')::bigint tokens,
               sum(cost)::text cost,sum(cache_written)::bigint writes
             FROM points GROUP BY platform,model ORDER BY requests DESC,platform,model LIMIT 100")
-           .bind(group.map_or(0, GroupId::get)).fetch_all(&self.ordinary).await.map_err(Error::from)?;
-        Ok(rows
-            .into_iter()
-            .map(
-                |(
-                    platform,
-                    model,
-                    requests,
-                    failed,
-                    under_100,
-                    under_500,
-                    under_2000,
-                    longer,
-                    pending,
-                    tokens,
-                    cost,
-                    writes,
-                )| Distribution {
-                    platform,
-                    model,
-                    requests,
-                    failed,
-                    under_100,
-                    under_500,
-                    under_2000,
-                    longer,
-                    pending,
-                    tokens,
-                    cost,
-                    writes,
-                },
-            )
-            .collect())
+           .bind(group.map_or(0, GroupId::get)).try_map(|row| Ok(Distribution {
+                platform: row.try_get("platform")?,
+                model: row.try_get("model")?,
+                requests: row.try_get("requests")?,
+                failed: row.try_get("failed")?,
+                under_100: row.try_get("under_100")?,
+                under_500: row.try_get("under_500")?,
+                under_2000: row.try_get("under_2000")?,
+                longer: row.try_get("longer")?,
+                pending: row.try_get("pending")?,
+                tokens: row.try_get("tokens")?,
+                cost: row.try_get("cost")?,
+                writes: row.try_get("writes")?,
+            })).fetch_all(&self.ordinary).await.map_err(Error::from)?)
     }
     async fn system_events(
         &self,

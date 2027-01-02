@@ -48,29 +48,40 @@ pub(super) fn bind_payments(
         ))
         .merge(control::referrals::routes(
             db.affiliates(),
-            db.affiliate_rules(),
-            db.payouts(),
+            bind(
+                db.affiliate_rules(),
+                storage::PgAffiliateRules::affiliate_rules,
+            ),
+            bind(db.payouts(), storage::PgPayouts::cash_out),
         ))
         .merge(control::promotions::routes(db.promotions()))
         .merge(control::vouchers::routes(
             db.community(),
             db.voucher_admin(),
-            db.redemptions(),
+            bind(db.redemptions(), storage::PgRedemptions::redeem),
         ))
-        .merge(control::wallet::routes(db.ledger()))
+        .merge(control::wallet::routes(bind(
+            db.ledger(),
+            storage::PgLedger::wallet,
+        )))
         .merge(control::subscriptions::routes(
             db.entitlements(),
             db.subscriptions(),
         ))
-        .merge(control::adjustments::routes(db.adjustments()))
-        .merge(control::receipts::routes(db.operation_results()))
+        .merge(control::adjustments::routes(bind(
+            db.adjustments(),
+            storage::PgAdjustments::adjust,
+        )))
+        .merge(control::receipts::routes(bind(
+            db.operation_results(),
+            storage::PgOperationResults::operation,
+        )))
         .merge(control::finance::routes(
             db.reconciliation(),
             db.rebuild(),
             db.hard_limits(),
-            db.entitlements(),
-        ))
-        .merge(control::finance::archive_route(db.rebuild()));
+            bind(db.entitlements(), storage::PgEntitlements::account_limits),
+        ));
     #[cfg(feature = "fixtures")]
     let (notices, console) = {
         use api::http::fixtures::payment;

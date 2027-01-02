@@ -1,6 +1,6 @@
+use super::{MIGRATIONS, numeric};
 use core_types::{Amount, Currency};
 use sqlx::{Connection, PgConnection, postgres::PgConnectOptions, types::BigDecimal};
-use storage::pg::{MIGRATIONS, numeric};
 
 #[tokio::test]
 #[ignore = "run via tools/m0/postgres.py with an isolated PostgreSQL cluster"]

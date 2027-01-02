@@ -106,20 +106,6 @@ pub trait Manage: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), Failure>> + Send;
 }
 
-pub trait Identities: Clone + Send + Sync + 'static {
-    fn identity_issuers(
-        &self,
-        user: i64,
-    ) -> impl Future<Output = Result<Vec<String>, Failure>> + Send;
-}
-
-pub trait MemberChannels: Clone + Send + Sync + 'static {
-    fn member_channels(
-        &self,
-        user: UserId,
-    ) -> impl Future<Output = Result<Vec<MemberChannel>, Failure>> + Send;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

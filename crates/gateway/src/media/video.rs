@@ -1,5 +1,8 @@
-use crate::chat::Usage;
+use super::Delivery;
+use crate::{CallState, chat::Usage};
 use ledger::{Dimension, MeterSpec};
+
+pub const SYNC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
 pub fn resolution(meter: MeterSpec) -> Option<String> {
     match meter.dimension() {
@@ -183,7 +186,7 @@ impl Plan {
 }
 
 pub struct Status {
-    pub state: String,
+    pub state: CallState,
     pub operation: String,
     pub model: String,
     pub units: Option<i64>,
@@ -212,14 +215,6 @@ pub fn poll_capability(protocol: VideoProtocol) -> &'static str {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub enum Delivery {
-    Content,
-    Wait,
-    Accepted,
-    Failed,
-}
-
-#[derive(Debug, Eq, PartialEq)]
 pub enum Cancel {
     Missing,
     Released,
@@ -231,10 +226,6 @@ impl Status {
         super::admission::capability(&self.operation) == operation
     }
 
-    pub fn ready(&self) -> bool {
-        self.state == "settled"
-    }
-
     pub fn protocol(&self) -> VideoProtocol {
         protocol(&self.operation, self.meter)
     }
@@ -243,10 +234,10 @@ impl Status {
         if self.protocol() != VideoProtocol::Grok {
             return Delivery::Accepted;
         }
-        match self.state.as_str() {
-            "settled" => Delivery::Content,
-            "running" if wait => Delivery::Wait,
-            "running" => Delivery::Accepted,
+        match self.state {
+            CallState::Settled => Delivery::Content,
+            CallState::Running if wait => Delivery::Wait,
+            CallState::Running => Delivery::Accepted,
             _ => Delivery::Failed,
         }
     }
@@ -254,7 +245,7 @@ impl Status {
     pub fn cancellation(&self) -> Cancel {
         if self.protocol() != VideoProtocol::Seedance {
             Cancel::Missing
-        } else if self.state == "released" {
+        } else if self.state == CallState::Released {
             Cancel::Released
         } else {
             Cancel::Request
@@ -274,7 +265,7 @@ mod tests {
     #[test]
     fn persisted_video_jobs_keep_protocol_delivery_and_cancellation() {
         let mut job = Status {
-            state: "running".into(),
+            state: CallState::Running,
             operation: "generations".into(),
             model: "example-video".into(),
             units: None,
@@ -289,7 +280,7 @@ mod tests {
         assert!(job.belongs_to("videos"));
         assert_eq!(job.delivery(true), Delivery::Wait);
         assert_eq!(job.delivery(false), Delivery::Accepted);
-        job.state = "settled".into();
+        job.state = CallState::Settled;
         assert_eq!(job.delivery(true), Delivery::Content);
         assert_eq!(job.cancellation(), Cancel::Missing);
         job.operation = "seedance".into();
@@ -298,7 +289,7 @@ mod tests {
         assert_eq!(poll_capability(job.protocol()), "seedance");
         assert!(!job.belongs_to("videos"));
         assert_eq!(job.cancellation(), Cancel::Request);
-        job.state = "released".into();
+        job.state = CallState::Released;
         assert_eq!(job.cancellation(), Cancel::Released);
     }
 

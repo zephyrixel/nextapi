@@ -33,7 +33,7 @@ pub struct MediaLaunch {
     pub downloads: Arc<Semaphore>,
 }
 
-pub async fn client(
+pub(super) async fn client(
     outbound: &MediaClient,
     access: &mut Access,
     alias: &str,
@@ -53,7 +53,7 @@ pub async fn client(
     .await
 }
 
-pub struct Request<'a> {
+pub(super) struct Request<'a> {
     pub operation: MediaOperation,
     pub model: &'a str,
     pub meter: MeterSpec,
@@ -62,9 +62,9 @@ pub struct Request<'a> {
     pub prompt: Option<&'a str>,
 }
 
-pub type Intent = media::Launch<(Job, Client)>;
+type Intent = media::Launch<(Job, Client)>;
 
-pub async fn begin(
+pub(super) async fn begin(
     launch: &MediaLaunch,
     i: &Invocation,
     meta: WriteMeta,

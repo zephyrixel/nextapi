@@ -431,17 +431,13 @@ impl PgAccountChecks {
     }
 }
 
-impl application::members::Identities for PgOAuth {
-    async fn identity_issuers(
-        &self,
-        user: i64,
-    ) -> std::result::Result<Vec<String>, application::write::Failure> {
+impl PgOAuth {
+    pub async fn identity_issuers(self, user: i64) -> Result<Vec<String>> {
         Ok(
             sqlx::query_scalar("SELECT issuer FROM external_identities WHERE user_id=$1")
                 .bind(user)
                 .fetch_all(&self.ordinary)
-                .await
-                .map_err(Error::from)?,
+                .await?,
         )
     }
 }

@@ -71,12 +71,12 @@ impl Driver {
             if !request.input.valid() {
                 return Err(Error::Invalid.into());
             }
-            let execution = &self.0.execution;
+            let admission = &self.admission;
             command
                 .fallback(&request, async {
                     authorize(
-                        &execution.admission,
-                        &execution.waiting,
+                        &admission.store,
+                        &admission.waiting,
                         alternate?,
                         Scope::Inference,
                     )

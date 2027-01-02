@@ -1,4 +1,3 @@
-pub use super::checkout::Checkout;
 use super::*;
 use commerce::{Publication, Receipt};
 use sqlx::{Row, postgres::PgRow};
@@ -35,10 +34,11 @@ impl PgPayments {
             .bind(state).bind(browser).bind(session).fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)
     }
 
-    pub async fn checkout(&self, order: i64) -> Result<Option<Checkout>> {
+    pub async fn checkout(&self, order: i64) -> Result<Option<commerce::PendingCheckout>> {
         Ok(
-            sqlx::query_as("SELECT * FROM external_checkouts WHERE order_id=$1")
+            sqlx::query("SELECT * FROM external_checkouts WHERE order_id=$1")
                 .bind(order)
+                .try_map(checkout::pending)
                 .fetch_optional(&self.ordinary)
                 .await?,
         )
@@ -56,11 +56,10 @@ impl PgPayments {
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
-        let checkout: Checkout =
-            sqlx::query_as("SELECT * FROM external_checkouts WHERE order_id=$1 FOR UPDATE")
-                .bind(id)
-                .fetch_one(&mut *tx)
-                .await?;
+        let checkout = sqlx::query("SELECT * FROM external_checkouts WHERE order_id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
         let credit = commerce::CreditOrder {
             instance: row.instance_id,
             product: &row.product,
@@ -68,15 +67,10 @@ impl PgPayments {
             currency: &row.currency,
             paid: row.paid_at.is_some(),
         };
-        let charge = commerce::Charge {
-            order: id.try_into()?,
-            quote: checkout.quote,
-            remote: checkout.remote,
-        };
         let Some(principal) = commerce::ConfirmPayment::plan(
             credit,
-            &charge,
-            checkout.transaction_ref.as_deref(),
+            &checkout::charge(&checkout)?,
+            checkout.try_get("transaction_ref")?,
             &receipt,
             revision,
         )?

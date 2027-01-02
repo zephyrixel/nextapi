@@ -1,5 +1,8 @@
 //! Production accounting behavior before the ledger migration. Run via tools/m0/postgres.py.
-use application::{usage::Resolve as _, write::WriteMeta};
+use application::{
+    usage::Resolution,
+    write::{AuthenticatedWrite, WriteMeta},
+};
 use gateway::chat::{Finish, Lease, Proof, ServiceTier, Start, Usage};
 use serde_json::{Value, json};
 use sqlx::{ConnectOptions, PgPool, postgres::PgConnectOptions};
@@ -300,24 +303,23 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
         )
         .await?;
     let command = |operation: &str| WriteMeta::console(operation.into(), digest.to_vec());
-    let proof = Proof::Complete(Usage {
-        total: 8,
-        input: Some(6),
-        cached_input: None,
-        cache_written: None,
-        tier: None,
-    });
     let resolve = || async {
+        let decision = Resolution::checked(
+            "complete",
+            Some(8),
+            Some(6),
+            vec!["synthetic-report".into()],
+            "verified".into(),
+        )
+        .unwrap();
         review
-            .resolve(
-                &actor,
-                command("late decision"),
+            .clone()
+            .resolve((
+                AuthenticatedWrite::new(&actor, command("late decision")),
                 call,
-                proof,
-                "verified".into(),
-            )
+                decision,
+            ))
             .await
-            .map_err(StorageError::from)
     };
 
     // Fail after finalizing the funds. The command and all postings roll back.
@@ -396,15 +398,19 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
     assert_eq!(resolve().await?, None);
     assert!(matches!(
         review
-            .resolve(
-                &actor,
-                command("new decision"),
+            .resolve((
+                AuthenticatedWrite::new(&actor, command("new decision")),
                 call,
-                Proof::Rejected,
-                "rejected".into()
-            )
-            .await
-            .map_err(StorageError::from),
+                Resolution::checked(
+                    "not_accepted",
+                    None,
+                    None,
+                    vec!["synthetic-rejection".into()],
+                    "rejected".into()
+                )
+                .unwrap(),
+            ))
+            .await,
         Err(StorageError::Conflict)
     ));
     recovery.recover(call).await?;

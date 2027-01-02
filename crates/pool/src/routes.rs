@@ -198,8 +198,13 @@ pub fn valid_fallback(model: &str, has_default_route: bool, has_active_price: bo
     model != "default" && !has_default_route && has_active_price
 }
 
+/// The same requirement is used for a single route and a group's set of adapters.
+pub fn required_channel(dedicated: bool) -> Option<&'static str> {
+    dedicated.then_some("antigravity")
+}
+
 pub fn grant_supports(dedicated: bool, platform: Option<&str>) -> bool {
-    !dedicated || platform == Some("antigravity")
+    required_channel(dedicated).is_none_or(|required| platform == Some(required))
 }
 
 #[cfg(test)]

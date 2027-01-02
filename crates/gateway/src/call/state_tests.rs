@@ -144,3 +144,35 @@ fn replay_requires_every_observed_field() {
         );
     }
 }
+
+#[test]
+fn image_expiry_uses_dispatch_evidence_before_finalizing_funds() {
+    use crate::media::{ImageState, MediaJobs};
+
+    let expire = |state, external| MediaJobs::expire_image(lease(), state, external).unwrap();
+    let action = |cmd| {
+        CallState::Running
+            .finish(lease(), false, None, cmd, FinishSource::Attempt)
+            .unwrap()
+    };
+
+    let local = expire(ImageState::Queued, false);
+    assert!(local.output.is_some());
+    assert!(matches!(
+        action(local.finish),
+        FinishAction::Settle(Usage { total: 1, .. })
+    ));
+
+    let queued = expire(ImageState::Queued, true);
+    assert_eq!(queued.state, ImageState::Failed);
+    assert_eq!(action(queued.finish), FinishAction::Release);
+
+    let sent = expire(ImageState::Sending, true);
+    assert_eq!(sent.state, ImageState::Review);
+    assert_eq!(action(sent.finish), FinishAction::Review);
+    assert!(MediaJobs::expire_image(lease(), sent.state, true).is_none());
+    assert!(matches!(
+        CallState::Review.recovery(MeterSpec::IMAGES, true),
+        Recovery::CheckReviewHold
+    ));
+}

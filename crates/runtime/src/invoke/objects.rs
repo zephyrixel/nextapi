@@ -97,7 +97,7 @@ impl Call {
                 if !invoke::objects::valid_remote(kind, remote) {
                     return Err(Error::Upstream);
                 }
-                let sealing = self.execution.deployment.sealer().ok_or(Error::Denied)?;
+                let sealing = self.relay.deployment.sealer().ok_or(Error::Denied)?;
                 let sealed =
                     sealing.seal(context(kind, call).as_bytes(), remote.as_bytes().to_vec())?;
                 wire::native::objects::public_reference(&mut doc, kind, call);

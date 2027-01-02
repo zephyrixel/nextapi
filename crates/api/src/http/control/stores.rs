@@ -1,5 +1,4 @@
 use crate::http::{
-    Operation,
     error::{Error, ErrorEnvelope},
     session::Admin,
     write::{id, metadata, text},
@@ -86,24 +85,24 @@ pub async fn set_store<S: Change>(
 }
 #[utoipa::path(post,path="/api/v2/admin/image-stores/check",tag="stores",operation_id="checkImageStore",
  responses((status=204),(status="default",body=ErrorEnvelope)))]
-pub async fn test_store(
-    State(probe): State<Operation<(), ()>>,
+pub async fn test_store<S: Profiles>(
+    State(stores): State<S>,
     Admin(_): Admin,
 ) -> Result<StatusCode> {
-    probe(()).await?;
+    stores.probe().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub fn routes<S: Profiles, C: Change>(stores: S, changes: C, probe: Operation<(), ()>) -> Router {
+pub fn routes<S: Profiles, C: Change>(stores: S, changes: C) -> Router {
     Router::new()
         .route(
             "/admin/image-stores",
             get(self::stores::<S>)
-                .with_state(stores)
+                .with_state(stores.clone())
                 .merge(put(set_store::<C>).with_state(changes)),
         )
         .route(
             "/admin/image-stores/check",
-            post(test_store).with_state(probe),
+            post(test_store::<S>).with_state(stores),
         )
 }

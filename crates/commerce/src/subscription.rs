@@ -14,8 +14,10 @@ pub fn grant_start<T: Ord + Copy>(
     }
 }
 
-pub fn can_extend<T: Ord>(now: T, until: T, revoked: bool) -> bool {
-    !revoked && now < until
+/// Administrative extension copies the last generation. An expired or
+/// revoked subscription needs a new grant instead.
+pub fn extension_start<T: Ord>(now: T, until: T, revoked: bool) -> Option<T> {
+    (!revoked && now < until).then_some(until)
 }
 
 pub fn can_set_revoked<T: Ord>(now: T, until: T, current: bool, requested: bool) -> bool {
@@ -31,7 +33,7 @@ pub struct Summary {
 }
 
 pub struct Detail {
-    pub id: core_types::SubscriptionId,
+    pub id: SubscriptionId,
     pub user_id: core_types::UserId,
     pub group_id: core_types::GroupId,
     pub revision: i64,
@@ -50,22 +52,6 @@ pub struct Window {
     pub held: String,
 }
 
-pub struct ListedWindow {
-    pub user_id: UserId,
-    pub revision: i64,
-    pub revoked: bool,
-    pub id: SubscriptionId,
-    pub group_id: GroupId,
-    pub valid_until: chrono::DateTime<chrono::Utc>,
-    pub timezone: String,
-    pub dimension: String,
-    pub starts_at: chrono::DateTime<chrono::Utc>,
-    pub ends_at: chrono::DateTime<chrono::Utc>,
-    pub ceiling: String,
-    pub used: String,
-    pub held: String,
-}
-
 pub struct Grant {
     pub user: UserId,
     pub group: GroupId,
@@ -75,6 +61,29 @@ pub struct Grant {
     pub weekly: Option<Amount>,
     pub monthly: Option<Amount>,
 }
+impl Grant {
+    pub fn voucher(user: UserId, group: GroupId, days: i32, amount: Amount) -> Self {
+        Self {
+            user,
+            group,
+            days,
+            timezone: "UTC".into(),
+            daily: amount,
+            weekly: None,
+            monthly: None,
+        }
+    }
+
+    pub fn windows(&self) -> Option<Vec<ledger::SubscriptionWindow<'_>>> {
+        ledger::subscription_windows(
+            self.days,
+            &self.daily,
+            self.weekly.as_ref(),
+            self.monthly.as_ref(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

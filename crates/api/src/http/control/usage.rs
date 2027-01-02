@@ -1,5 +1,6 @@
 use crate::http::shared::usage::*;
 use crate::http::{
+    Operation,
     control::pricing::Exclusion,
     dto::{Money, Reference, usd_money as money},
     error::{Error, ErrorEnvelope},
@@ -10,6 +11,7 @@ use crate::http::{
 use application::{
     catalog::WakeAccount,
     usage::{Read, Resolution, Resolve},
+    write::AuthenticatedWrite,
 };
 use axum::{
     Json, Router,
@@ -214,8 +216,8 @@ pub async fn list_reviews<S: Read>(
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn resolve_review<S: Resolve>(
-    State((review, waiting)): State<(S, WakeAccount)>,
+pub async fn resolve_review(
+    State((review, waiting)): State<(Operation<Resolve, Option<i64>>, WakeAccount)>,
     User(actor): User,
     Path(id): Path<i64>,
     headers: HeaderMap,
@@ -230,7 +232,12 @@ pub async fn resolve_review<S: Resolve>(
         body.evidence_ids,
         body.reason,
     )?
-    .apply(&review, &waiting, &actor, meta, id)
+    .apply(
+        &*review,
+        &waiting,
+        AuthenticatedWrite::new(&actor, meta),
+        id,
+    )
     .await?;
     Ok(Json(Reference {
         id: id.to_string(),
@@ -253,7 +260,11 @@ fn review(row: RowReview) -> Review {
     }
 }
 
-pub fn routes<S: Read, R: Resolve>(usage: S, review: R, wake: WakeAccount) -> Router {
+pub fn routes<S: Read>(
+    usage: S,
+    review: Operation<Resolve, Option<i64>>,
+    wake: WakeAccount,
+) -> Router {
     Router::new()
         .route("/usage", get(list_usage::<S>).with_state(usage.clone()))
         .route("/calls/{id}", get(get_call::<S>).with_state(usage.clone()))
@@ -264,6 +275,6 @@ pub fn routes<S: Read, R: Resolve>(usage: S, review: R, wake: WakeAccount) -> Ro
         .route("/admin/reviews", get(list_reviews::<S>).with_state(usage))
         .route(
             "/admin/reviews/{id}/resolve",
-            post(resolve_review::<R>).with_state((review, wake)),
+            post(resolve_review).with_state((review, wake)),
         )
 }

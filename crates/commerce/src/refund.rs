@@ -62,6 +62,13 @@ pub trait RefundWriter: Sync {
 pub struct ProcessRefund;
 
 impl ProcessRefund {
+    pub fn hold(minor: i64) -> Result<Amount, PaymentIssue> {
+        if minor <= 0 {
+            return Err(PaymentIssue::Invalid);
+        }
+        principal(minor)
+    }
+
     /// Requested credit includes the bonus. Only an exact conversion can be returned.
     pub fn amount(
         total: i64,
@@ -69,7 +76,7 @@ impl ProcessRefund {
         minor: i64,
         price: Option<i64>,
     ) -> Result<i64, PaymentIssue> {
-        if minor <= 0 || minor > total - claimed {
+        if minor <= 0 || claimed < 0 || total.checked_sub(claimed).is_none_or(|left| minor > left) {
             return Err(PaymentIssue::Conflict);
         }
         let scaled = i128::from(price.unwrap_or(total)) * i128::from(minor);

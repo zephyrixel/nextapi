@@ -76,7 +76,7 @@ pub async fn list<J: Jobs>(
                 batch_id: r.task.batch_id.to_string(),
                 grant_id: r.grant_id.to_string(),
                 model: r.model,
-                status: r.task.state,
+                status: r.task.state.name().into(),
                 expires_at: r.task.retain_until.to_rfc3339(),
             })
             .collect(),

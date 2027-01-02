@@ -1,5 +1,5 @@
 use super::*;
-use ::ledger::{Adjustment, AdjustmentId};
+use ::ledger::{Adjustment, AdjustmentId, WalletSource};
 use core_types::Amount;
 use core_types::UserId;
 
@@ -11,13 +11,10 @@ pub struct PgLedger {
     pub(super) ordinary: PgPool,
 }
 
-impl application::finance::Wallets for PgLedger {
-    async fn wallet(
-        &self,
-        user: UserId,
-    ) -> std::result::Result<Wallet, application::write::Failure> {
+impl PgLedger {
+    pub async fn wallet(self, user: UserId) -> Result<Wallet> {
         Ok(sqlx::query("SELECT booked::text,held::text,(booked-held)::text available FROM wallets WHERE owner_id=$1")
-            .bind(user.get()).try_map(|row| Ok(Wallet { booked: row.try_get("booked")?, held: row.try_get("held")?, available: row.try_get("available")? })).fetch_one(&self.ordinary).await.map_err(Error::from)?)
+            .bind(user.get()).try_map(|row| Ok(Wallet { booked: row.try_get("booked")?, held: row.try_get("held")?, available: row.try_get("available")? })).fetch_one(&self.ordinary).await?)
     }
 }
 
@@ -26,11 +23,10 @@ impl application::finance::Wallets for PgLedger {
 pub(super) async fn post(
     tx: &mut Tx<'_>,
     user: i64,
-    kind: &str,
-    id: i64,
-    fee: &str,
+    source: WalletSource,
     change: &Amount,
 ) -> Result<i64> {
+    let (kind, id, fee) = source.reference(change).ok_or(Error::Invalid)?;
     Ok(sqlx::query_scalar("WITH s AS (
         INSERT INTO settlements(business_kind,business_id,fee_kind,amount) VALUES($1,$2,$3,$4) RETURNING id
       ), entry AS (
@@ -44,11 +40,10 @@ pub struct PgAdjustments {
     pub(super) ordinary: PgPool,
 }
 
-impl application::write::Adjustments for PgAdjustments {
-    async fn adjust(
-        &self,
-        operation: WriteMeta,
-        adjustment: Adjustment,
+impl PgAdjustments {
+    pub async fn adjust(
+        self,
+        (operation, adjustment): (WriteMeta, Adjustment),
     ) -> std::result::Result<AdjustmentId, application::write::Failure> {
         let cmd = Command::new(
             operation,
@@ -59,7 +54,6 @@ impl application::write::Adjustments for PgAdjustments {
         );
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
-            adjustment.validate().map_err(|_| Error::Invalid)?;
             let owner = adjustment.owner.get();
             let original = adjustment.original.map(core_types::SettlementId::get);
             if let Some(settlement) = original {
@@ -73,9 +67,7 @@ impl application::write::Adjustments for PgAdjustments {
             let settlement = post(
                 &mut w.tx,
                 owner,
-                "adjustment",
-                w.id,
-                "adjustment",
+                WalletSource::Adjustment(w.id),
                 &adjustment.change,
             )
             .await?;

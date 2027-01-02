@@ -119,6 +119,14 @@ pub fn email_fallback(name: &str) -> bool {
 pub const LOGIN_LIMIT: i64 = 20;
 pub const REAUTH_LIMIT: i64 = 5;
 
+pub struct Login {
+    pub id: i64,
+    pub revision: i64,
+    pub verifier: String,
+    pub password_generation: i64,
+    pub verified_email: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

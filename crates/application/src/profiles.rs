@@ -1,7 +1,6 @@
 use std::future::Future;
 
 use access::Actor;
-use core_types::GroupId;
 
 use crate::write::{Failure, WriteMeta};
 
@@ -19,6 +18,21 @@ pub struct Attribute {
     pub value: Option<String>,
     pub revision: i64,
 }
+impl ProfileField {
+    pub fn valid_batch(fields: &[Self], values: &[Attribute]) -> bool {
+        (1..=200).contains(&(fields.len() + values.len()))
+    }
+
+    pub fn accepts(kind: &str, value: &str) -> bool {
+        match kind {
+            "boolean" => value.parse::<bool>().is_ok(),
+            "integer" => value.parse::<i64>().is_ok(),
+            "text" => !value.trim().is_empty(),
+            _ => false,
+        }
+    }
+}
+
 pub struct ScopedCandidate {
     pub account_id: i64,
     pub platform: String,
@@ -40,13 +54,4 @@ pub trait Profiles: Clone + Send + Sync + 'static {
         fields: Vec<ProfileField>,
         values: Vec<Attribute>,
     ) -> impl Future<Output = Result<i64, Failure>> + Send;
-}
-
-pub trait Candidates: Clone + Send + Sync + 'static {
-    fn scoped(
-        &self,
-        actor: &Actor,
-        group: GroupId,
-        model: String,
-    ) -> impl Future<Output = Result<Vec<ScopedCandidate>, Failure>> + Send;
 }

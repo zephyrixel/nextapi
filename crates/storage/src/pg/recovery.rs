@@ -2,7 +2,8 @@ use super::{
     finish::{Root, apply},
     *,
 };
-use ::ledger::MeterSpec;
+use gateway::call::{Recovery, evidence::ReviewEvidence};
+use gateway::media::ImageState;
 use gateway::{
     CallState, FinishSource,
     chat::{Finish, Proof},
@@ -30,8 +31,11 @@ impl PgRecovery {
 
     async fn watch_deadlines(&self, failures: &mut u32) -> Result<()> {
         let mut listener = PgListener::connect_with(&self.recovery).await?;
+        // None from try_recv then means LISTEN was restored before the
+        // next deadline query, even with no notifications during downtime.
+        listener.eager_reconnect(true);
         listener.listen("nextapi_due").await?;
-        loop {
+        'snapshot: loop {
             let due:Option<(i64,Time,bool)>=sqlx::query_as("SELECT id,due,false FROM (
                 SELECT id,expires_at due FROM calls WHERE state IN ('running','waiting')
                 UNION ALL SELECT call_id,expires_at FROM image_jobs WHERE state='queued'
@@ -57,14 +61,14 @@ impl PgRecovery {
                 tokio::select! {
                     _=tokio::time::sleep(Duration::from_millis(delay))=>break,
                     msg=listener.try_recv()=>{
-                        let Some(msg)=msg? else{break};
+                        let Some(msg) = msg? else { continue 'snapshot };
                         if let Ok(at)=msg.payload().parse::<i64>() {next=next.min(at)}
                     }
                 }
             }
             if deadline <= chrono::Utc::now() {
                 if refund {
-                    self.recover_refund(id).await?
+                    refunds::recover_refund(&self.recovery, id).await?
                 } else {
                     self.recover(id).await?
                 }
@@ -87,16 +91,12 @@ pub struct PgReview {
     pub(super) ordinary: PgPool,
 }
 
-impl application::usage::Resolve for PgReview {
-    async fn resolve(
-        &self,
-        actor: &access::Actor,
-        meta: WriteMeta,
-        call: i64,
-        mut proof: Proof,
-        evidence: String,
-    ) -> std::result::Result<Option<i64>, application::write::Failure> {
-        let cmd = Command::by(meta, actor, "review", Some(call));
+impl PgReview {
+    pub async fn resolve(
+        self,
+        (write, call, resolution): application::usage::Resolve,
+    ) -> Result<Option<i64>> {
+        let cmd = Command::authenticated(write, "review", Some(call));
         let mut w = super::command::begin_admin(&self.ordinary, cmd).await?;
         // Check replays as well as new decisions. begin_admin holds the actor
         // revision and checks the write action until commit.
@@ -105,10 +105,10 @@ impl application::usage::Resolve for PgReview {
             .bind(w.command.revision)
             .bind(w.id)
             .fetch_one(&mut *w.tx)
-            .await
-            .map_err(Error::from)?;
+            .await?;
         let mut released = None;
         if w.fresh {
+            let (mut proof, evidence) = resolution.into_parts();
             let root = Root::lock(&mut w.tx, w.id).await?;
             if root.state == CallState::Review
                 && let Proof::Complete(ref mut units) = proof
@@ -117,27 +117,16 @@ impl application::usage::Resolve for PgReview {
                     "SELECT confirmed_units,confirmed_input,confirmed_tier,confirmed_cached_input FROM review_details WHERE call_id=$1",
                 )
                 .bind(w.id)
-                .fetch_one(&mut *w.tx).await.map_err(Error::from)?;
-                // Only the original attempt can attest discounts.
-                units.cached_input = cached
-                    .map(u32::try_from)
-                    .transpose()
-                    .map_err(|_| Error::Invalid)?;
-                units.tier = tier
-                    .map(|value| value.parse().map_err(|_| Error::Invalid))
-                    .transpose()?;
-                if let Some(n) = input {
-                    let n = u32::try_from(n).map_err(|_| Error::Invalid)?;
-                    if units.input.is_some_and(|given| given != n) {
-                        return Err(Error::Conflict.into());
-                    }
-                    units.input = Some(n);
-                }
-                if confirmed.is_some_and(|n| i64::from(units.total) < n)
-                    || (root.needs_input_units() && units.input.is_none())
-                {
-                    return Err(Error::Conflict.into());
-                }
+                .fetch_one(&mut *w.tx).await?;
+                let evidence = ReviewEvidence {
+                    total: confirmed.map(finish::units).transpose()?,
+                    input: input.map(finish::units).transpose()?,
+                    tier: tier
+                        .map(|s| s.parse().map_err(|_| Error::Invalid))
+                        .transpose()?,
+                    cached_input: cached.map(finish::units).transpose()?,
+                };
+                *units = evidence.reconcile(*units, &root.quote.rate)?;
             }
             let cmd = Finish {
                 lease: root.lease,
@@ -147,23 +136,20 @@ impl application::usage::Resolve for PgReview {
             let decision = apply(&mut w.tx, &root, cmd, FinishSource::Manual)
                 .await?
                 .ok_or(Error::Conflict)?;
-            if root.meter() == MeterSpec::IMAGES {
-                sqlx::query(
-                    "UPDATE image_jobs SET state='failed' WHERE call_id=$1 AND state='review'",
-                )
-                .bind(w.id)
-                .execute(&mut *w.tx)
-                .await
-                .map_err(Error::from)?;
+            if let Some(state) = ImageState::after_review(root.quote.meter) {
+                sqlx::query("UPDATE image_jobs SET state=$2 WHERE call_id=$1 AND state='review'")
+                    .bind(w.id)
+                    .bind(state.name())
+                    .execute(&mut *w.tx)
+                    .await?;
             }
             released = Some(root.lease.account.get());
             sqlx::query("UPDATE reviews SET reviewer=$2,evidence=$3,decision=$4,resolved_at=now() WHERE call_id=$1 AND resolved_at IS NULL RETURNING call_id")
-                .bind(w.id).bind(w.command.actor).bind(evidence).bind(decision.as_str()).fetch_one(&mut *w.tx).await.map_err(Error::from)?;
+                .bind(w.id).bind(w.command.actor).bind(evidence).bind(decision.as_str()).fetch_one(&mut *w.tx).await?;
             sqlx::query("DELETE FROM work WHERE action_kind='review' AND business_id=$1")
                 .bind(w.id)
                 .execute(&mut *w.tx)
-                .await
-                .map_err(Error::from)?;
+                .await?;
         }
         w.commit().await?;
         Ok(released)
@@ -180,55 +166,59 @@ impl PgRecovery {
     pub async fn recover(&self, id: i64) -> Result<()> {
         let mut tx = self.recovery.begin().await?;
         let root = Root::lock(&mut tx, id).await?;
-        if root.meter() == MeterSpec::IMAGES && root.state == CallState::Running {
-            if let Some(cmd) = jobs::expire(&mut tx, root.lease).await? {
-                apply(&mut tx, &root, cmd, FinishSource::Attempt).await?;
+        match root.state.recovery(root.quote.meter, root.expired) {
+            Recovery::CheckImage => {
+                if let Some(cmd) = jobs::expire(&mut tx, root.lease).await? {
+                    apply(&mut tx, &root, cmd, FinishSource::Attempt).await?;
+                }
             }
-        } else if root.meter() == MeterSpec::IMAGES && root.state == CallState::Settled {
-            sqlx::query(
-                "UPDATE image_jobs SET state='deleted',output=NULL
-                WHERE call_id=$1 AND state='completed' AND retain_until<=clock_timestamp()",
-            )
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        } else if root.state == CallState::Review {
-            let due: bool = sqlx::query_scalar(
-                "SELECT active AND release_by<=clock_timestamp() FROM holds WHERE id=$1",
-            )
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
-            if due {
-                root.finalize_funds(&mut tx, None).await?;
+            Recovery::CheckRetention => {
                 sqlx::query(
-                    "INSERT INTO notices(owner_id,call_id,kind) VALUES($1,$2,'hold_expired')",
+                    "UPDATE image_jobs SET state='deleted',output=NULL
+                WHERE call_id=$1 AND state='completed' AND retain_until<=clock_timestamp()",
                 )
-                .bind(root.user.get())
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
-                sqlx::query(
+            }
+            Recovery::CheckReviewHold => {
+                let due: bool = sqlx::query_scalar(
+                    "SELECT active AND release_by<=clock_timestamp() FROM holds WHERE id=$1",
+                )
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+                if due {
+                    root.finalize_funds(&mut tx, None).await?;
+                    sqlx::query(
+                        "INSERT INTO notices(owner_id,call_id,kind) VALUES($1,$2,'hold_expired')",
+                    )
+                    .bind(root.user.get())
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                    sqlx::query(
                     "UPDATE work SET status='review' WHERE action_kind='review' AND business_id=$1",
                 )
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
+                }
             }
-        } else if root.expired
-            && let Some(proof) = root.state.expiry_proof()
-        {
-            apply(
-                &mut tx,
-                &root,
-                Finish {
-                    lease: root.lease,
-                    proof,
-                    cause: "lease_expired",
-                },
-                FinishSource::Attempt,
-            )
-            .await?;
+            Recovery::Finish(proof) => {
+                apply(
+                    &mut tx,
+                    &root,
+                    Finish {
+                        lease: root.lease,
+                        proof,
+                        cause: "lease_expired",
+                    },
+                    FinishSource::Attempt,
+                )
+                .await?;
+            }
+            Recovery::Idle => {}
         }
         tx.commit().await?;
         Ok(())

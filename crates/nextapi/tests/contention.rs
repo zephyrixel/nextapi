@@ -1,5 +1,5 @@
 //! Last-slot and settlement races against the same disposable database as D0.
-use application::usage::Resolve as _;
+use application::{usage::Resolution, write::AuthenticatedWrite};
 use gateway::chat::{Finish, Invocation, Lease, Plan, Proof, ServiceTier, Start, Usage};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
@@ -485,18 +485,22 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         )
         .await?;
     review
-        .resolve(
-            &reviewer,
-            application::write::WriteMeta::console(
-                "clear pending".into(),
-                rand::random::<[u8; 32]>().to_vec(),
+        .resolve((
+            AuthenticatedWrite::new(
+                &reviewer,
+                application::write::WriteMeta::console("clear pending".into(), vec![b'R'; 32]),
             ),
             lease.call.get(),
-            Proof::Rejected,
-            "confirmed no execution".into(),
-        )
-        .await
-        .map_err(StorageError::from)?;
+            Resolution::checked(
+                "not_accepted",
+                None,
+                None,
+                vec!["synthetic-report".into()],
+                "confirmed no execution".into(),
+            )
+            .unwrap(),
+        ))
+        .await?;
 
     settlement
         .finish_native(

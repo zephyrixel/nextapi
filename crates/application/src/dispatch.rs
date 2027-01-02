@@ -13,7 +13,7 @@ pub struct Policy {
 }
 
 impl Policy {
-    pub fn valid(&self, providers: impl Fn(&str) -> bool) -> bool {
+    fn valid(&self, providers: impl Fn(&str) -> bool) -> bool {
         let mut seen = BTreeSet::new();
         (0..=10000).contains(&self.min_margin_bps)
             && (0..=10000 - self.min_margin_bps).contains(&self.buffer_bps)
@@ -37,22 +37,48 @@ pub trait Read: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Result<Vec<PublicRule>, Failure>> + Send;
 }
 
-pub trait Edit: Clone + Send + Sync + 'static {
-    fn update_dispatch(
-        &self,
-        write: AuthenticatedWrite,
-        group: i64,
-        policy: Policy,
-        rules: Vec<PublicRule>,
-    ) -> impl Future<Output = Result<(), Failure>> + Send;
+pub struct Update {
+    pub write: AuthenticatedWrite,
+    pub group: i64,
+    pub policy: Policy,
+    pub rules: Vec<PublicRule>,
 }
 
-pub trait MemberFactors: Clone + Send + Sync + 'static {
-    fn update_factors(
-        &self,
+impl Update {
+    pub fn checked(self, providers: impl Fn(&str) -> bool) -> Result<Self, Failure> {
+        if !self.policy.valid(providers) || !gateway::invoke::valid_public_rules(&self.rules) {
+            return Err(Failure::Invalid);
+        }
+        Ok(self)
+    }
+}
+
+pub struct Factors {
+    pub write: AuthenticatedWrite,
+    pub group: i64,
+    pub users: Vec<UserId>,
+    pub factor: Option<Amount>,
+}
+
+impl Factors {
+    pub fn checked(
         write: AuthenticatedWrite,
         group: i64,
         users: Vec<UserId>,
-        factor: Option<Amount>,
-    ) -> impl Future<Output = Result<(), Failure>> + Send;
+        factor: Option<&str>,
+    ) -> Result<Self, Failure> {
+        if !pool::resources::valid_batch_size(users.len()) {
+            return Err(Failure::Invalid);
+        }
+        let factor = factor
+            .map(ledger::charge::usd)
+            .transpose()
+            .map_err(|_| Failure::Invalid)?;
+        Ok(Self {
+            write,
+            group,
+            users,
+            factor,
+        })
+    }
 }

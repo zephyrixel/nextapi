@@ -1,5 +1,6 @@
 use super::*;
 use access::Actor;
+use application::notifications::ReportMail;
 use application::operations::{
     LogLevel, Preference, ProbeEffect, ProbeTemplate, ReportDelivery, TemplateChange,
 };
@@ -33,15 +34,6 @@ fn read_report_delivery(row: PgRow) -> sqlx::Result<ReportDelivery> {
         attempts: row.try_get("attempts")?,
         created_at: row.try_get("created_at")?,
     })
-}
-
-#[derive(sqlx::FromRow)]
-pub struct Notice {
-    pub id: i64,
-    pub recipient: String,
-    pub kind: String,
-    pub detail: String,
-    pub attempts: i32,
 }
 
 #[derive(Clone)]
@@ -100,17 +92,17 @@ impl PgOperations {
           .bind(application::notifications::PEAK_LATENCY_REPORT).execute(&self.ordinary).await?;
         Ok(())
     }
-    pub async fn next_notice(&self) -> Result<Option<Notice>> {
-        Ok(sqlx::query_as("WITH selected AS (SELECT m.id,u.verified_email recipient FROM ops_mail m
+    pub async fn next_notice(&self) -> Result<Option<ReportMail>> {
+        Ok(sqlx::query("WITH selected AS (SELECT m.id,u.verified_email recipient FROM ops_mail m
            JOIN report_preferences r USING(owner_id) JOIN users u ON u.id=r.owner_id
            WHERE m.state='waiting' AND m.next_attempt<=now() AND r.enabled AND u.enabled AND u.verified_email IS NOT NULL
            AND (u.admin OR (CASE WHEN m.kind='moderation' THEN 'moderation' ELSE 'operations' END)=ANY(u.scopes))
            ORDER BY m.next_attempt LIMIT 1 FOR UPDATE OF m SKIP LOCKED)
           UPDATE ops_mail m SET attempts=attempts+1,next_attempt=now()+make_interval(secs=>$1::integer)
           FROM selected s WHERE s.id=m.id RETURNING m.id,s.recipient,m.kind,m.detail,m.attempts")
-          .bind(application::notifications::OPS_MAIL_LEASE_SECONDS).fetch_optional(&self.ordinary).await?)
+          .bind(application::notifications::OPS_MAIL_LEASE_SECONDS).try_map(|row| Ok(ReportMail { id: row.try_get("id")?, recipient: row.try_get("recipient")?, kind: row.try_get("kind")?, detail: row.try_get("detail")?, attempts: row.try_get("attempts")? })).fetch_optional(&self.ordinary).await?)
     }
-    pub async fn sent_notice(&self, notice: &Notice, ok: bool) -> Result<()> {
+    pub async fn sent_notice(&self, notice: &ReportMail, ok: bool) -> Result<()> {
         sqlx::query(
             "UPDATE ops_mail SET state=$3
            WHERE id=$1 AND attempts=$2 AND state='waiting'",

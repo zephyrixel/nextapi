@@ -1,12 +1,13 @@
 use super::*;
 use core_types::CallId;
 use gateway::chat::Invocation;
+use gateway::media::images::{Entry, Image, Task};
 use gateway::{
     MediaJobs,
     media::{Failure, ImageAction, ImageBatch, ImageClaim, ImageQueue, ImageSource, InvalidBatch},
 };
-use jobs::Image;
 use runs::{Staged, stage};
+use sqlx::Row;
 
 impl From<InvalidBatch> for Error {
     fn from(_: InvalidBatch) -> Self {
@@ -33,7 +34,7 @@ impl PgMediaJobs {
             JOIN operator_settings cfg ON cfg.section='gateway' AND cfg.enabled
             WHERE j.call_id=$1 AND j.state='sending' AND j.expires_at>clock_timestamp()+interval '120 seconds'
                 AND k.active AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp()) AND c.state='running'")
-            .bind(job.id).fetch_one(&self.ordinary).await?;
+            .bind(job.call.get()).fetch_one(&self.ordinary).await?;
         if !catalog::supports_margin(&cost, factor.as_deref(), margin)? {
             return Err(Error::Stale);
         }
@@ -50,7 +51,7 @@ impl PgMediaJobs {
         let cmd = Command::invocation(meta, &inv, "generate_image", target);
         let mut w = command::begin(&self.ordinary, cmd).await?;
         if !w.fresh {
-            Image::load(&mut w.tx, &inv, w.id, false).await?;
+            jobs::load(&mut w.tx, &inv, w.id, false).await?;
             return Ok(w.commit_intent(&self.ordinary).await?.0);
         }
         let mut catalog = catalog::catalog_for(
@@ -126,25 +127,24 @@ impl PgMediaJobs {
 
 impl ImageQueue for PgMediaJobs {
     type Error = Error;
-    type Image = Pending;
 
-    async fn claim_image(&self) -> Result<Option<(CallId, Pending)>> {
+    async fn claim_image(&self) -> Result<Option<Pending>> {
         let mut tx = self.ordinary.begin().await?;
-        let Some((id,batch_id,account,provider,alias,upstream,sealed,protocol))=sqlx::query_as("SELECT j.call_id id,j.batch_id,j.account_id account,j.provider,c.model alias,j.upstream,j.sealed,coalesce(j.protocol,'images') protocol
+        let Some(row) = sqlx::query("SELECT j.call_id id,j.batch_id,j.account_id account,j.provider,c.model alias,j.upstream,j.sealed,coalesce(j.protocol,'images') protocol
             FROM image_jobs j JOIN calls c ON c.id=j.call_id
             WHERE j.provider IS NOT NULL AND j.state='queued' AND c.state='running' AND j.expires_at>clock_timestamp()
             AND NOT EXISTS(SELECT FROM image_jobs s WHERE capacity_owner(s.account_id)=capacity_owner(j.account_id) AND s.state='sending')
             ORDER BY j.call_id LIMIT 1 FOR UPDATE OF c SKIP LOCKED")
             .fetch_optional(&mut *tx).await? else{return Ok(None)};
         let job = Pending {
-            id,
-            batch_id,
-            account,
-            provider,
-            alias,
-            upstream,
-            sealed,
-            protocol,
+            call: row.try_get::<i64, _>("id")?.try_into()?,
+            batch_id: row.try_get("batch_id")?,
+            account: row.try_get("account")?,
+            provider: row.try_get("provider")?,
+            alias: row.try_get("alias")?,
+            upstream: row.try_get("upstream")?,
+            sealed: row.try_get("sealed")?,
+            protocol: row.try_get("protocol")?,
         };
         sqlx::query("SELECT 1 FROM accounts WHERE id=capacity_owner($1) FOR NO KEY UPDATE")
             .bind(job.account)
@@ -156,9 +156,9 @@ impl ImageQueue for PgMediaJobs {
               AND NOT EXISTS(SELECT FROM image_jobs WHERE capacity_owner(account_id)=capacity_owner($2) AND state='sending')
             RETURNING expires_at
         ) UPDATE calls SET expires_at=dispatch.expires_at FROM dispatch WHERE id=$1")
-            .bind(job.id).bind(job.account).execute(&mut *tx).await?;
+            .bind(job.call.get()).bind(job.account).execute(&mut *tx).await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
-        Ok((sent.rows_affected() == 1).then_some((job.id.try_into()?, job)))
+        Ok((sent.rows_affected() == 1).then_some(job))
     }
 
     async fn submitted_batch(&self, call: CallId, remote: &str) -> Result<()> {
@@ -195,16 +195,6 @@ impl ImageQueue for PgMediaJobs {
     }
 }
 
-#[derive(sqlx::FromRow)]
-pub struct ImageEntry {
-    pub call_id: i64,
-    pub batch_id: i64,
-    pub grant_id: i64,
-    pub state: String,
-    pub retain_until: Time,
-    pub model: String,
-}
-
 impl PgMediaJobs {
     pub async fn batch(
         &self,
@@ -222,65 +212,13 @@ impl PgMediaJobs {
         }
         let mut items = Vec::with_capacity(ids.len());
         for job in ids {
-            items.push(Image::act(&mut tx, inv, job, action, true).await?);
+            items.push(jobs::act(&mut tx, inv, job, action, true).await?);
         }
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         Ok(items)
     }
 }
 
-impl PgMediaJobs {
-    pub async fn owned_grant(
-        &self,
-        user: i64,
-        grant: i64,
-        ip: std::net::IpAddr,
-    ) -> Result<Invocation> {
-        let row = sqlx::query(
-            "SELECT nextval('entity_id') call_id,k.user_id,k.id,k.group_id,k.revision,c.platform
-            FROM grants g JOIN LATERAL active_grant(g.digest,$3::text::inet) k ON g.id=k.id
-            LEFT JOIN channels c ON c.group_id=k.group_id
-            WHERE g.user_id=$1 AND g.id=$2",
-        )
-        .bind(user)
-        .bind(grant)
-        .bind(ip.to_canonical().to_string())
-        .fetch_one(&self.ordinary)
-        .await?;
-        runs::invocation(row, false)
-    }
-
-    pub async fn images(
-        &self,
-        user: i64,
-        ip: std::net::IpAddr,
-        batch: Option<i64>,
-    ) -> Result<Vec<ImageEntry>> {
-        Ok(sqlx::query_as("SELECT j.call_id,j.batch_id,j.grant_id,j.state,j.retain_until,c.model
-            FROM image_jobs j JOIN grants g ON g.id=j.grant_id AND g.user_id=j.owner_id AND g.group_id=j.group_id
-              JOIN LATERAL active_grant(g.digest,$2::text::inet) k ON g.id=k.id
-              JOIN calls c ON c.id=j.call_id AND (c.user_id,c.grant_id,c.group_id)=(j.owner_id,j.grant_id,j.group_id)
-              JOIN attempts t ON t.call_id=c.id AND t.ordinal=c.generation AND t.account_id=j.account_id
-              JOIN account_groups ag ON ag.account_id=j.account_id AND ag.group_id=j.group_id
-              JOIN accounts a ON a.id=ag.account_id AND a.platform=j.platform
-              JOIN channels ch ON ch.group_id=ag.group_id AND ch.platform=j.platform
-            WHERE j.owner_id=$1 AND j.retain_until>now() AND ($3::bigint IS NULL OR j.batch_id=$3)
-            ORDER BY j.call_id DESC LIMIT 100")
-            .bind(user).bind(ip.to_canonical().to_string()).bind(batch).fetch_all(&self.ordinary).await?)
-    }
-}
-
-use gateway::media::images::{Entry, Task};
-impl From<Image> for Task {
-    fn from(row: Image) -> Self {
-        Self {
-            call_id: row.call_id,
-            batch_id: row.batch_id,
-            state: row.state,
-            retain_until: row.retain_until,
-        }
-    }
-}
 impl application::images::Jobs for PgMediaJobs {
     async fn owner(
         &self,
@@ -288,7 +226,21 @@ impl application::images::Jobs for PgMediaJobs {
         grant: i64,
         ip: std::net::IpAddr,
     ) -> std::result::Result<Invocation, application::write::Failure> {
-        Ok(self.owned_grant(user, grant, ip).await?)
+        let scope = access::keys::Subject::Owner(user).scope(ip);
+        let row = sqlx::query(
+            "SELECT nextval('entity_id') call_id,k.*,c.platform
+             FROM grants g JOIN LATERAL active_grant(g.digest,$3::text::inet,$4) k ON g.id=k.id
+             LEFT JOIN channels c ON c.group_id=k.group_id
+             WHERE g.user_id=$1 AND g.id=$2",
+        )
+        .bind(scope.owner)
+        .bind(grant)
+        .bind(scope.address.to_string())
+        .bind(pool::routes::required_channel(scope.dedicated))
+        .fetch_one(&self.ordinary)
+        .await
+        .map_err(Error::from)?;
+        Ok(grants::invocation(row, scope.dedicated)?)
     }
     async fn list(
         &self,
@@ -296,21 +248,22 @@ impl application::images::Jobs for PgMediaJobs {
         ip: std::net::IpAddr,
         batch: Option<i64>,
     ) -> std::result::Result<Vec<Entry>, application::write::Failure> {
-        Ok(self
-            .images(user, ip, batch)
-            .await?
-            .into_iter()
-            .map(|r| Entry {
-                task: Task {
-                    call_id: r.call_id,
-                    batch_id: r.batch_id,
-                    state: r.state,
-                    retain_until: r.retain_until,
-                },
-                model: r.model,
-                grant_id: r.grant_id,
-            })
-            .collect())
+        let scope = access::keys::Subject::Owner(user).scope(ip);
+        Ok(sqlx::query("SELECT j.call_id,j.batch_id,j.grant_id,j.state,j.retain_until,c.model
+            FROM image_jobs j JOIN grants g ON g.id=j.grant_id AND g.user_id=j.owner_id AND g.group_id=j.group_id
+              JOIN LATERAL active_grant(g.digest,$2::text::inet,$4) k ON g.id=k.id
+              JOIN calls c ON c.id=j.call_id AND (c.user_id,c.grant_id,c.group_id)=(j.owner_id,j.grant_id,j.group_id)
+              JOIN attempts t ON t.call_id=c.id AND t.ordinal=c.generation AND t.account_id=j.account_id
+              JOIN account_groups ag ON ag.account_id=j.account_id AND ag.group_id=j.group_id
+              JOIN accounts a ON a.id=ag.account_id AND a.platform=j.platform
+              JOIN channels ch ON ch.group_id=ag.group_id AND ch.platform=j.platform
+            WHERE j.owner_id=$1 AND j.retain_until>now() AND ($3::bigint IS NULL OR j.batch_id=$3)
+            ORDER BY j.call_id DESC LIMIT 100")
+            .bind(scope.owner).bind(scope.address.to_string()).bind(batch).bind(pool::routes::required_channel(scope.dedicated)).try_map(|row| Ok(Entry {
+                task: jobs::task(&row)?,
+                grant_id: row.try_get("grant_id")?,
+                model: row.try_get("model")?,
+            })).fetch_all(&self.ordinary).await.map_err(Error::from)?)
     }
     async fn task(
         &self,
@@ -318,7 +271,7 @@ impl application::images::Jobs for PgMediaJobs {
         id: i64,
         action: ImageAction,
     ) -> std::result::Result<Task, application::write::Failure> {
-        Ok(self.image(inv, id, action).await?.into())
+        Ok(self.image(inv, id, action).await?.task)
     }
     async fn batch(
         &self,
@@ -330,7 +283,7 @@ impl application::images::Jobs for PgMediaJobs {
             .batch(inv, id, action)
             .await?
             .into_iter()
-            .map(Into::into)
+            .map(|image| image.task)
             .collect())
     }
 }

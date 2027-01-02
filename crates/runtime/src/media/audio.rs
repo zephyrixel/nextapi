@@ -2,7 +2,7 @@ use super::{Error, admission::MediaLaunch, artifacts, failure};
 use gateway::media::jobs::Job;
 use providers::media::{Client, audio};
 
-pub fn duration(data: &[u8]) -> Option<u32> {
+pub(super) fn duration(data: &[u8]) -> Option<u32> {
     use gateway::meter::{self, CallOperation};
     meter::media_units(
         meter::spec(CallOperation::Transcribe),
@@ -10,7 +10,7 @@ pub fn duration(data: &[u8]) -> Option<u32> {
     )
 }
 
-pub async fn synthesize(
+async fn synthesize(
     launch: &MediaLaunch,
     job: &Job,
     client: &Client,
@@ -27,12 +27,12 @@ pub async fn synthesize(
         .sealing;
     let outcome = audio::speech(client, &job.upstream, text, voice, language)
         .await
-        .map(|(mime, data)| artifacts::output(sealing, job.id, units, mime, data))
+        .map(|(mime, data)| artifacts::output(sealing, job.claim.call.get(), units, mime, data))
         .map_err(failure);
     artifacts::complete(&launch.media_jobs, job, outcome).await
 }
 
-pub async fn transcribe(
+async fn transcribe(
     launch: &MediaLaunch,
     job: &Job,
     client: &Client,
@@ -55,7 +55,7 @@ pub async fn transcribe(
                 .map_err(|_| Failure::Unknown)?;
         Ok(artifacts::output(
             sealing,
-            job.id,
+            job.claim.call.get(),
             milliseconds,
             "application/json",
             data,

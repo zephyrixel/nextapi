@@ -1,7 +1,7 @@
 use crate::{config::Config, integrations, invoke, lifecycle, moderation, routing};
 use api::cli::{Maintenance, MaintenanceAction, Process};
 use std::sync::Arc;
-use storage::{PgPools, RedisWaitRoom, pg::installation::Installation};
+use storage::{Installation, PgPools, RedisWaitRoom};
 use tokio::{net::TcpListener, sync::Semaphore};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -208,29 +208,37 @@ pub(crate) fn application(
         },
         tasks: tasks.clone(),
     };
-    let inference = invoke::Driver::new(invoke::DriverConfig {
-        deployment: backend,
-        admission: storage.admission(),
-        catalog: storage.catalog(),
-        dispatch: storage.dispatch(),
-        account_checks: storage.account_checks(),
-        inference_access: storage.inference_access(),
-        proxy_routes: storage.proxy_routes(),
-        provider_objects: storage.provider_objects(),
-        search: storage.search(),
-        leases: storage.leases(),
-        output_binding: storage.output_binding(),
-        settlement: storage.settlement(),
-        #[cfg(feature = "fixtures")]
-        hold_changes: storage.hold_changes(),
-        model_routes: model_routes.clone(),
-        waiting: waiting.clone(),
-        tasks: tasks.clone(),
-        shutdown: shutdown.clone(),
-        admission_budget: admission_budget.clone(),
-        lanes: Default::default(),
-        inspection: inspection.clone(),
-    });
+    let inference = invoke::Driver::new(
+        invoke::Planning {
+            catalog: storage.catalog(),
+            model_routes: model_routes.clone(),
+        },
+        invoke::Admission {
+            store: storage.admission(),
+            waiting: waiting.clone(),
+            lanes: Default::default(),
+            inspection: inspection.clone(),
+            leases: storage.leases(),
+            shutdown: shutdown.clone(),
+        },
+        invoke::Relay {
+            deployment: backend,
+            inference_access: storage.inference_access(),
+            proxy_routes: storage.proxy_routes(),
+            account_checks: storage.account_checks(),
+            provider_objects: storage.provider_objects(),
+            search: storage.search(),
+        },
+        invoke::CallRecords {
+            dispatch: storage.dispatch(),
+            output_binding: storage.output_binding(),
+            settlement: storage.settlement(),
+            #[cfg(feature = "fixtures")]
+            hold_changes: storage.hold_changes(),
+        },
+        tasks.clone(),
+        admission_budget.clone(),
+    );
     let maintenance = runtime::maintenance::Maintenance {
         operations: storage.operations(),
         audit: storage.audit(),

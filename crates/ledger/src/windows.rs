@@ -11,18 +11,25 @@ pub enum Funding {
     MeterOnly,
 }
 
+/// Periods are shared by admission and set-based usage projections.
+pub const HARD_PERIODS: [(&str, i32); 3] = [("5h", 5), ("day", 24), ("week", 168)];
+
+pub fn hard_hours(dimension: &str) -> Option<i32> {
+    HARD_PERIODS
+        .iter()
+        .find(|(name, _)| dimension == *name)
+        .map(|(_, hours)| *hours)
+}
+
 /// Hard budgets are fixed-duration windows, including daily and weekly budgets.
 pub fn hard_window(dimension: &str, anchor: i64, at: i64) -> Option<(i64, i64)> {
-    let hours = match dimension {
-        "5h" => 5,
-        "day" => 24,
-        _ => 168,
-    };
-    let span = hours * 3_600_000_000_i64;
+    let span = i64::from(hard_hours(dimension)?) * 3_600_000_000;
     let offset = at.checked_sub(anchor)?.div_euclid(span);
     let start = anchor.checked_add(offset.checked_mul(span)?)?;
     Some((start, start.checked_add(span)?))
 }
+
+pub const SUBSCRIPTION_DAYS: std::ops::RangeInclusive<i32> = 1..=366;
 
 pub struct SubscriptionWindow<'a> {
     pub dimension: &'static str,
@@ -42,7 +49,7 @@ pub fn subscription_windows<'a>(
         ("weekly", weekly, 7),
         ("monthly", monthly, 30),
     ];
-    if !(1..=366).contains(&days)
+    if !SUBSCRIPTION_DAYS.contains(&days)
         || terms
             .iter()
             .filter_map(|(_, amount, _)| *amount)
