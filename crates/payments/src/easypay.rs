@@ -88,7 +88,7 @@ impl Easypay {
             ("pid", &rail.instance.merchant),
             ("key", &self.secret),
             ("out_trade_no", &r.order.get().to_string()),
-        ]))
+        ]))?
         .await?;
         if v["code"] != 1 && v["code"] != "1" {
             return Err(Failure::UnknownOutcome);
@@ -113,8 +113,12 @@ impl Easypay {
         )
         .map_err(|_| Failure::Rejected)
     }
-    pub async fn refund(&self, rail: &Rail, r: RefundRequest) -> Result<RefundFact, Failure> {
-        let v = json_response(
+    pub fn refund(
+        &self,
+        rail: &Rail,
+        r: RefundRequest,
+    ) -> Result<PreparedRefund<'static>, Failure> {
+        let response = json_response(
             rail.client
                 .post(format!("{}/api.php?act=refund", rail.base))
                 .form(&[
@@ -123,12 +127,14 @@ impl Easypay {
                     ("trade_no", &r.action.original.transaction),
                     ("money", &decimal(r.amount.minor_units)),
                 ]),
-        )
-        .await?;
-        if v["code"] == 1 || v["code"] == "1" {
-            Ok(RefundFact::Completed(r.action, r.amount))
-        } else {
-            Ok(RefundFact::Unknown(r.action))
-        }
+        )?;
+        Ok(Box::pin(async move {
+            let v = response.await?;
+            if v["code"] == 1 || v["code"] == "1" {
+                Ok(RefundFact::Completed(r.action, r.amount))
+            } else {
+                Ok(RefundFact::Unknown(r.action))
+            }
+        }))
     }
 }

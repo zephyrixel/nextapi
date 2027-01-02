@@ -691,7 +691,7 @@ impl Provider {
                 }
                 body.extend_from_slice(&chunk);
             }
-            return Err(if crate::safeguard::rejected(&body) {
+            return Err(if wire::rejected(&body) {
                 Failure::Content
             } else {
                 fallback.err().unwrap_or(Failure::Invalid)

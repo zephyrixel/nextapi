@@ -4,20 +4,11 @@ use commerce::top_up::{self, Decision, Payment};
 use commerce::{Evidence, Offers, OrderWriter, PaymentWriter, Place, Placed, Quote};
 use core_types::OrderId;
 use core_types::{InstantUtc, UserId};
-use sqlx::{Row as _, postgres::PgRow};
 
-fn read_order(row: PgRow) -> sqlx::Result<commerce::order::Summary> {
-    Ok(commerce::order::Summary {
-        id: row.try_get("id")?,
-        product: row.try_get("product")?,
-        minor_units: row.try_get("minor_units")?,
-        currency: row.try_get("currency")?,
-        created_at: row.try_get("created_at")?,
-        expires_at: row.try_get("expires_at")?,
-        paid_at: row.try_get("paid_at")?,
-        cancelled_at: row.try_get("cancelled_at")?,
-    })
-}
+projection!(OrderRow => commerce::order::Summary {
+    id: i64, product: String, minor_units: i64, currency: String, created_at: Time,
+    expires_at: Time, paid_at: Option<Time>, cancelled_at: Option<Time>,
+});
 
 #[derive(sqlx::FromRow)]
 pub(super) struct PaymentOrder {
@@ -185,12 +176,11 @@ async fn select_quote(
 
 impl PgOrders {
     pub async fn order(&self, owner: i64, id: i64) -> Result<commerce::order::Summary> {
-        Ok(sqlx::query("SELECT id,product,coalesce(e.minor,minor_units) minor_units,
+        Ok(sqlx::query_as::<_, OrderRow>("SELECT id,product,coalesce(e.minor,minor_units) minor_units,
              coalesce(e.currency,orders.currency)::text currency,created_at,expires_at,paid_at,cancelled_at
              FROM orders LEFT JOIN external_checkouts e ON e.order_id=id WHERE owner_id=$1 AND id=$2")
             .bind(owner).bind(id)
-            .try_map(read_order)
-            .fetch_one(&self.ordinary).await?)
+            .fetch_one(&self.ordinary).await?.into())
     }
 
     pub async fn cancel_order(&self, owner: i64, id: i64) -> Result<()> {
@@ -355,7 +345,7 @@ impl application::checkout::ManageOrders for PgOrders {
         actor: &access::Actor,
         query: commerce::order::Query,
     ) -> std::result::Result<Vec<commerce::order::Summary>, application::write::Failure> {
-        Ok(sqlx::query("SELECT id,product,coalesce(e.minor,minor_units) minor_units,
+        Ok(sqlx::query_as::<_, OrderRow>("SELECT id,product,coalesce(e.minor,minor_units) minor_units,
             coalesce(e.currency,orders.currency)::text currency,created_at,expires_at,paid_at,cancelled_at
             FROM orders LEFT JOIN external_checkouts e ON e.order_id=id WHERE ($1::bigint IS NULL OR id<$1) AND created_at<=$2
               AND ($3::timestamptz IS NULL OR created_at>=$3) AND ($4::timestamptz IS NULL OR created_at<$4)
@@ -363,8 +353,7 @@ impl application::checkout::ManageOrders for PgOrders {
               AND orders.instance_id IN (SELECT visible_order_instances($7,$8))
             ORDER BY id DESC LIMIT $6").bind(query.before).bind(query.at).bind(query.from).bind(query.to).bind(query.paid).bind(query.limit)
             .bind(actor.id).bind(actor.revision)
-            .try_map(read_order)
-            .fetch_all(&self.ordinary).await.map_err(Error::from)?)
+            .fetch_all(&self.ordinary).await.map(project_rows).map_err(Error::from)?)
     }
 
     /// Only reconnect a missing projection to the original receipt and

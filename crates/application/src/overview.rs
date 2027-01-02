@@ -115,6 +115,7 @@ pub trait MemberReports: Clone + Send + Sync + 'static {
     fn platform_quotas(
         &self,
         user: UserId,
+        at: chrono::DateTime<chrono::Utc>,
     ) -> impl Future<Output = Result<Vec<serde_json::Value>, Failure>> + Send;
     fn member_details(
         &self,

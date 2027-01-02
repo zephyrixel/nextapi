@@ -64,8 +64,8 @@ impl PaymentRail for Rail {
         }
     }
 
-    async fn refund(&self, _: RefundRequest) -> Result<RefundFact, RailError> {
-        panic!("a claimed refund may only be queried")
+    async fn prepare_refund(&self, _: RefundRequest) -> Result<PreparedRefund<'_>, RailError> {
+        Ok(Box::pin(async { Err(RailError::UnknownOutcome) }))
     }
 
     async fn query_refund(&self, action: RefundRef) -> Result<RefundFact, RailError> {
@@ -222,8 +222,16 @@ async fn payment_and_refund_replay() -> TestResult {
     let (cmd, input) = approve();
     assert_eq!(refunds.approve(cmd, input).await?, (action, false));
 
-    // Stop after the first dispatch commit, before the network send.
-    assert!(refunds.claim(action).await?.unwrap().send);
+    assert!(matches!(
+        ProcessRefund::execute::<_, Rail>(&refunds, &[], action).await,
+        Err(RefundError::Charge(PaymentIssue::NoRail))
+    ));
+    // A missing rail did not spend the one send. Losing the reply does.
+    assert!(matches!(
+        ProcessRefund::execute(&refunds, &rails, action).await,
+        Err(RefundError::Unconfirmed(RailError::UnknownOutcome))
+    ));
+    assert!(!refunds.mark_dispatched(action).await?);
     sqlx::query("UPDATE work SET available_at=now() WHERE action_kind='refund'")
         .execute(db)
         .await?;

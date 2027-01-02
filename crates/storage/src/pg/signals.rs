@@ -1,6 +1,5 @@
 use super::*;
 use core_types::{CallId, GrantId, GroupId, UserId};
-use sqlx::Row;
 
 use application::{
     notifications::{self, inbox},
@@ -11,6 +10,14 @@ use application::{
     write::Failure,
 };
 
+projection!(NoticeRow => Notice {
+    id: i64, call_id: i64, kind: String, created_at: Time,
+});
+
+projection!(SignalRow => Signal {
+    id: i64, kind: String, resource_id: i64, created_at: Time,
+});
+
 #[derive(Clone)]
 pub struct PgUserSignals {
     pub(super) ordinary: PgPool,
@@ -18,27 +25,15 @@ pub struct PgUserSignals {
 
 impl UserSignals for PgUserSignals {
     async fn notices(&self, owner: UserId) -> std::result::Result<Vec<Notice>, Failure> {
-        Ok(sqlx::query("SELECT id,call_id,kind,created_at FROM notices WHERE owner_id=$1 ORDER BY id DESC LIMIT 100")
+        Ok(sqlx::query_as::<_, NoticeRow>("SELECT id,call_id,kind,created_at FROM notices WHERE owner_id=$1 ORDER BY id DESC LIMIT 100")
             .bind(owner.get())
-            .try_map(|row| Ok(Notice {
-                id: row.try_get("id")?,
-                call_id: row.try_get("call_id")?,
-                kind: row.try_get("kind")?,
-                created_at: row.try_get("created_at")?,
-            }))
-            .fetch_all(&self.ordinary).await.map_err(Error::from)?)
+            .fetch_all(&self.ordinary).await.map(project_rows).map_err(Error::from)?)
     }
 
     async fn signals(&self, user: UserId) -> std::result::Result<Vec<Signal>, Failure> {
-        Ok(sqlx::query("SELECT id,kind,resource_id,created_at FROM inbox WHERE owner_id=$1 ORDER BY id DESC LIMIT 100")
+        Ok(sqlx::query_as::<_, SignalRow>("SELECT id,kind,resource_id,created_at FROM inbox WHERE owner_id=$1 ORDER BY id DESC LIMIT 100")
             .bind(user.get())
-            .try_map(|row| Ok(Signal {
-                id: row.try_get("id")?,
-                kind: row.try_get("kind")?,
-                resource_id: row.try_get("resource_id")?,
-                created_at: row.try_get("created_at")?,
-            }))
-            .fetch_all(&self.ordinary).await.map_err(Error::from)?)
+            .fetch_all(&self.ordinary).await.map(project_rows).map_err(Error::from)?)
     }
 
     async fn availability(

@@ -192,18 +192,16 @@ pub async fn diagnose_call<S: Read>(
 pub async fn list_reviews<S: Read>(
     State(usage): State<S>,
     User(actor): User,
+    Query(mut q): Query<ListQuery>,
 ) -> Result<Json<Page<Review>>> {
     actor
         .require("read_reviews")
         .map_err(|_| Error::Forbidden)?;
-    Ok(Json(
-        usage
-            .reviews(&actor)
-            .await?
-            .into_iter()
-            .map(review)
-            .collect(),
-    ))
+    let snapshot = q.snapshot("reviews", actor.id, actor.revision)?;
+    let rows = usage.reviews(&actor, call_filter(q, &snapshot)?).await?;
+    Ok(Json(snapshot.page(rows.into_iter().map(review), |row| {
+        format!("{}|{}", row.created_at, row.id)
+    })))
 }
 
 #[utoipa::path(

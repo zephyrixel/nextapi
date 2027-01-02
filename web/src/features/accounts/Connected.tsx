@@ -2,7 +2,7 @@ import { useState, lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router'
 import type { Output, Schema } from '@/api/http'
-import { Clock, ListDetail, PageHeader, ReadState, Records, Section, useResource, useWidth } from '@/features/ops/admin'
+import { Clock, ListDetail, PageHeader, ReadState, Records, Section, useCollection, useWidth } from '@/features/ops/admin'
 import { Button } from '@/shared/ui/Button'
 import { Dialog } from '@/shared/ui/Dialog'
 import type { AccountSession } from './AccountCard'
@@ -15,7 +15,6 @@ const Create = lazy(() => import('./Create'))
 
 export function AccountList() {
   const { t } = useTranslation('accounts')
-  const accounts = useResource('listAccounts', {})
   const [creating, setCreating] = useState(false)
   const [search, setSearch] = useSearchParams()
   const [name, setName] = useState('')
@@ -29,12 +28,13 @@ export function AccountList() {
   const compact = width < 720
   const platform = search.get('platform') ?? ''
   const enabled = search.get('enabled') ?? ''
+  const filtered = !!(platform || name || enabled)
+  const accounts = useCollection('listAccounts', filtered ? 'search' : 'browse')
   const rows = accounts.data?.items ?? []
   const term = name.toLowerCase()
   const matches = rows.filter(a => (!platform || a.platform === platform) && (!enabled || String(a.enabled) === enabled)
     && (a.name + ' ' + a.id).toLowerCase().includes(term))
   const scope = JSON.stringify([name, platform, enabled])
-  const filtered = !!(platform || name || enabled)
   const account = rows.find(row => row.id === session.id)
   const { request, resolve, pending } = useAccountGuard(dirty, selected.size > 0, clear)
   const clearing = pending === 'selection'
@@ -71,7 +71,7 @@ export function AccountList() {
             <SelectionBar accounts={matches} selected={selected} limitReached={limitReached}
               changeFilters={() => request('selection', () => setFiltering(true))}
               clear={clear} done={data => { setResults(data); clear() }} /> :
-            <AccountFilters scope={scope} name={name} platform={platform} enabled={enabled} compact={compact}
+            <AccountFilters loadPlatforms={accounts.loadAll} scope={scope} name={name} platform={platform} enabled={enabled} compact={compact}
               platforms={[...new Set(rows.map(a => a.platform))]} filtering={filtering} setFiltering={setFiltering}
               apply={(value, params) => {
                 setName(value)
@@ -80,7 +80,7 @@ export function AccountList() {
                 if (!dirty) openAccount('')
               }} />}
           {!filtered && !rows.length && <p>{t('emptyList')}</p>}
-          <Records key={scope} filtered={filtered} rows={matches} getRowId={a => a.id}
+          <Records more={accounts} key={scope} filtered={filtered} rows={matches} getRowId={a => a.id}
             caption={t('localCount', { count: matches.length })}
             selection={{ kind: 'explicit', revisions: selected }} getRowLabel={a => t('accountLabel', { name: a.name })}
             revision={a => a.revision} refreshing={accounts.isFetching}

@@ -5,7 +5,10 @@ use application::site::{PublicSite, Settings};
 use application::write::{Failure, WriteMeta};
 use core_types::AccountId;
 use pool::resources::Scheduling;
-use sqlx::Row;
+
+projection!(SettingsRow => Settings {
+    revision: i64, title: Option<String>, enabled: Option<bool>,
+});
 
 #[derive(Clone)]
 pub struct PgControl {
@@ -14,7 +17,7 @@ pub struct PgControl {
 
 impl PgControl {
     async fn settings(&self, section: &str, actor: Option<&access::Actor>) -> Result<Settings> {
-        sqlx::query(
+        sqlx::query_as::<_, SettingsRow>(
             "SELECT revision,title,enabled FROM operator_settings WHERE section=$1
             AND (($2::bigint IS NULL AND section='site')
                 OR section IN (SELECT visible_setting_sections($2,$3)))",
@@ -22,15 +25,9 @@ impl PgControl {
         .bind(section)
         .bind(actor.map(|a| a.id))
         .bind(actor.map(|a| a.revision))
-        .try_map(|row: sqlx::postgres::PgRow| {
-            Ok(Settings {
-                revision: row.try_get("revision")?,
-                title: row.try_get("title")?,
-                enabled: row.try_get("enabled")?,
-            })
-        })
         .fetch_optional(&self.ordinary)
         .await?
+        .map(Into::into)
         .ok_or(Error::Forbidden)
     }
 

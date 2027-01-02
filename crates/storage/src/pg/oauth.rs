@@ -6,16 +6,14 @@ use application::registration::PendingFlow;
 use application::resources::checks::{Credential, Observation};
 use pool::resources::checks::{ModelPause, Status};
 use pool::resources::proxies::Egress;
-use sqlx::{Row, postgres::PgRow};
+use sqlx::postgres::PgRow;
+
+projection!(CredentialRow => Credential {
+    account_id: i64, provider: String, sealed: Vec<u8>, generation: i64, expires_at: Time,
+});
 
 pub(super) fn credential(row: &PgRow) -> sqlx::Result<Credential> {
-    Ok(Credential {
-        account_id: row.try_get("account_id")?,
-        provider: row.try_get("provider")?,
-        sealed: row.try_get("sealed")?,
-        generation: row.try_get("generation")?,
-        expires_at: row.try_get("expires_at")?,
-    })
+    <CredentialRow as sqlx::FromRow<_>>::from_row(row).map(Into::into)
 }
 
 #[derive(Clone)]

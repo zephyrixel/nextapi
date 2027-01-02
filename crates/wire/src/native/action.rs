@@ -202,7 +202,7 @@ impl Parser {
         let super::Input::Action(a) = input else {
             return Err(Error::Malformed);
         };
-        let mut doc: Value = serde_json::from_slice(&self.data).map_err(|_| Error::Malformed)?;
+        let mut doc: Value = crate::safeguard::reply(&self.data)?;
         if !doc.is_object() || doc.get("error").is_some_and(|v| !v.is_null()) {
             return Err(Error::Malformed);
         }

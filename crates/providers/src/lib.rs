@@ -26,7 +26,6 @@ pub use transport::*;
 
 #[cfg(test)]
 mod contract;
-mod safeguard;
 
 pub mod models;
 

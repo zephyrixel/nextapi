@@ -1,7 +1,7 @@
 use super::*;
 use ::ledger::MeterSpec;
 use application::{
-    catalog::{Account, Change, Edit, Group, NewGroup, Read},
+    catalog::{Account, Change, Edit, Filter, Group, NewGroup, Read},
     write::Failure,
 };
 use core_types::{AccountId, CallId, GroupId, UserId};
@@ -222,50 +222,55 @@ impl PgPricing {
     }
 }
 
+projection!(GroupRow => Group {
+    id: i64, name: String, revision: i64, created_at: Time,
+    sort_order: i32, composite: bool, platform: String, adapters: Vec<(String, String)>,
+    display_upstream: Vec<String>, models: Vec<String>,
+});
+
+projection!(AccountRow => Account {
+    id: i64, name: String, revision: i64, created_at: Time,
+    platform: String, enabled: bool, direct: bool, parent_id: Option<i64>, quota_dimension: String,
+    configured: bool, ceiling: i32, cost: String, groups: Vec<i64>,
+});
+
 impl Read for PgCatalog {
-    async fn groups(&self, id: Option<GroupId>) -> std::result::Result<Vec<Group>, Failure> {
-        let rows = sqlx::query_as("SELECT g.id,g.name,g.revision,g.composite,c.platform,
+    async fn groups(&self, f: Filter) -> std::result::Result<Vec<Group>, Failure> {
+        let rows = sqlx::query_as::<_, GroupRow>(
+            "SELECT g.id,g.name,g.revision,g.created_at,g.sort_order,g.composite,c.platform,
             ARRAY(SELECT ROW(model,adapter) FROM routes WHERE group_id=g.id AND adapter IS NOT NULL ORDER BY model) adapters,
-            ARRAY(SELECT model FROM routes WHERE group_id=g.id AND display_upstream ORDER BY model) display_upstream,ARRAY(SELECT model FROM routes WHERE group_id=g.id ORDER BY model) models
-            FROM groups g JOIN channels c ON c.group_id=g.id WHERE $1::bigint IS NULL OR g.id=$1 ORDER BY g.sort_order,created_at DESC,id DESC").bind(id.map(GroupId::get)).fetch_all(&self.ordinary).await.map_err(Error::from)?;
-        Ok(rows
-            .into_iter()
-            .map(
-                |(id, name, revision, composite, platform, adapters, display_upstream, models)| {
-                    Group {
-                        id,
-                        name,
-                        revision,
-                        composite,
-                        platform,
-                        adapters,
-                        display_upstream,
-                        models,
-                    }
-                },
-            )
-            .collect())
+            ARRAY(SELECT model FROM routes WHERE group_id=g.id AND display_upstream ORDER BY model) display_upstream,
+            ARRAY(SELECT model FROM routes WHERE group_id=g.id ORDER BY model) models
+            FROM groups g JOIN channels c ON c.group_id=g.id
+            WHERE ($1::bigint IS NULL OR g.id=$1)
+              AND ($2::timestamptz IS NULL OR g.created_at>=$2) AND ($3::timestamptz IS NULL OR g.created_at<$3)
+              AND ($4::text IS NULL OR EXISTS (SELECT FROM routes WHERE group_id=g.id AND model=$4))
+              AND ($5::int IS NULL OR g.sort_order>$5 OR (g.sort_order=$5 AND (g.created_at,g.id)<($6,$7)))
+            ORDER BY g.sort_order,g.created_at DESC,g.id DESC LIMIT $8")
+            .bind(f.id.or(f.group)).bind(f.from).bind(f.until).bind(f.model).bind(f.after_order)
+            .bind(f.before.map(|p| p.0)).bind(f.before.map(|p| p.1)).bind(f.limit)
+            .fetch_all(&self.ordinary).await.map_err(Error::from)?;
+        Ok(project_rows(rows))
     }
 
-    async fn accounts(&self, id: Option<AccountId>) -> std::result::Result<Vec<Account>, Failure> {
-        Ok(sqlx::query("SELECT a.id,a.name,a.platform,a.revision,a.enabled,a.direct,a.parent_id,a.quota_dimension,
+    async fn accounts(&self, f: Filter) -> std::result::Result<Vec<Account>, Failure> {
+        let rows = sqlx::query_as::<_, AccountRow>(
+            "SELECT a.id,a.name,a.platform,a.revision,a.created_at,a.enabled,a.direct,a.parent_id,a.quota_dimension,
             (a.platform IN ('simulated','compatible') OR EXISTS(SELECT FROM account_authorizations auth WHERE auth.account_id=coalesce(a.parent_id,a.id))) configured,c.ceiling,a.cost_multiplier::text cost,
             ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id ORDER BY group_id) groups
             FROM accounts a JOIN capacity c ON c.kind='account' AND c.resource_id=coalesce(a.parent_id,a.id)
-            WHERE $1::bigint IS NULL OR a.id=$1 ORDER BY created_at DESC,id DESC").bind(id.map(AccountId::get)).try_map(|row| Ok(Account {
-                id: row.try_get("id")?,
-                name: row.try_get("name")?,
-                platform: row.try_get("platform")?,
-                revision: row.try_get("revision")?,
-                enabled: row.try_get("enabled")?,
-                direct: row.try_get("direct")?,
-                parent_id: row.try_get("parent_id")?,
-                quota_dimension: row.try_get("quota_dimension")?,
-                configured: row.try_get("configured")?,
-                ceiling: row.try_get("ceiling")?,
-                cost: row.try_get("cost")?,
-                groups: row.try_get("groups")?,
-            })).fetch_all(&self.ordinary).await.map_err(Error::from)?)
+            WHERE ($1::bigint IS NULL OR a.id=$1)
+              AND ($2::timestamptz IS NULL OR a.created_at>=$2) AND ($3::timestamptz IS NULL OR a.created_at<$3)
+              AND ($4::boolean IS NULL OR a.enabled=$4)
+              AND (($5::bigint IS NULL AND $6::text IS NULL) OR EXISTS (
+                  SELECT FROM account_groups ag WHERE ag.account_id=a.id AND ($5 IS NULL OR ag.group_id=$5)
+                  AND ($6 IS NULL OR EXISTS (SELECT FROM routes WHERE group_id=ag.group_id AND model=$6))))
+              AND ($7::timestamptz IS NULL OR (a.created_at,a.id)<($7,$8))
+            ORDER BY a.created_at DESC,a.id DESC LIMIT $9")
+            .bind(f.id).bind(f.from).bind(f.until).bind(f.enabled).bind(f.group).bind(f.model)
+            .bind(f.before.map(|p| p.0)).bind(f.before.map(|p| p.1)).bind(f.limit)
+            .fetch_all(&self.ordinary).await.map_err(Error::from)?;
+        Ok(project_rows(rows))
     }
 }
 

@@ -6,6 +6,14 @@ use commerce::subscription::{self, Detail, Grant};
 use core_types::{AccountId, Amount, GroupId, SubscriptionId, UserId};
 use sqlx::Row;
 
+projection!(AccountLimitRow => AccountLimit {
+    id: i64, period: String, ceiling: String,
+});
+
+projection!(SummaryRow => subscription::Summary {
+    dimension: String, plans: i64, ceiling: String, used: String, held: String,
+});
+
 /// Reading entitlements does not grant permission to change a subscription.
 ///
 /// ```compile_fail,E0599
@@ -47,20 +55,14 @@ pub(super) async fn set_limit(tx: &mut Tx<'_>, grant: i64, limit: Option<Amount>
 
 impl PgEntitlements {
     pub async fn account_limits(self, account: AccountId) -> Result<Vec<AccountLimit>> {
-        Ok(sqlx::query(
+        Ok(sqlx::query_as::<_, AccountLimitRow>(
             "SELECT id,dimension period,ceiling::text FROM hard_limits
              WHERE scope_kind='account' AND scope_id=$1 ORDER BY dimension",
         )
         .bind(account.get())
-        .try_map(|row| {
-            Ok(AccountLimit {
-                id: row.try_get("id")?,
-                period: row.try_get("period")?,
-                ceiling: row.try_get("ceiling")?,
-            })
-        })
         .fetch_all(&self.ordinary)
-        .await?)
+        .await
+        .map(project_rows)?)
     }
 }
 
@@ -391,20 +393,14 @@ impl application::subscriptions::Read for PgEntitlements {
         &self,
         user: UserId,
     ) -> std::result::Result<Vec<subscription::Summary>, Failure> {
-        Ok(sqlx::query(
+        Ok(sqlx::query_as::<_, SummaryRow>(
             "SELECT w.dimension,count(*) plans,sum(w.ceiling)::text ceiling,
                     sum(w.used)::text used,sum(w.held)::text held
              FROM subscriptions s JOIN quota_windows w ON w.scope_kind='subscription' AND w.scope_id=s.id
              WHERE s.user_id=$1 AND s.revoked_at IS NULL AND s.valid_until>now()
                AND w.starts_at<=now() AND w.ends_at>now()
              GROUP BY w.dimension ORDER BY w.dimension",
-        ).bind(user.get()).try_map(|row| Ok(subscription::Summary {
-            dimension: row.try_get("dimension")?,
-            plans: row.try_get("plans")?,
-            ceiling: row.try_get("ceiling")?,
-            used: row.try_get("used")?,
-            held: row.try_get("held")?,
-        })).fetch_all(&self.ordinary).await.map_err(Error::from)?)
+        ).bind(user.get()).fetch_all(&self.ordinary).await.map(project_rows).map_err(Error::from)?)
     }
 
     async fn subscription_detail(

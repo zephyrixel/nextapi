@@ -4,7 +4,19 @@ use application::{
     profiles::{Attribute, ProfileField, ScopedCandidate},
     write::{Failure, WriteMeta},
 };
-use sqlx::Row;
+
+projection!(ScopedCandidateRow => ScopedCandidate {
+    account_id: i64, platform: String, proxy: Option<String>, active: i64, ceiling: i32,
+});
+
+projection!(ProfileFieldRow => ProfileField {
+    id: Option<i64>, name: String, kind: String, position: i32, from_display_name: bool,
+    revision: i64,
+});
+
+projection!(AttributeRow => Attribute {
+    user_id: i64, field_id: i64, value: Option<String>, revision: i64,
+});
 
 #[derive(Clone)]
 pub struct PgCandidates {
@@ -17,24 +29,15 @@ impl PgCandidates {
         (actor, group, model): (access::Actor, core_types::GroupId, String),
     ) -> Result<Vec<ScopedCandidate>> {
         actor.require("batch").map_err(|_| Error::Forbidden)?;
-        Ok(sqlx::query(
+        Ok(sqlx::query_as::<_, ScopedCandidateRow>(
             "SELECT account_id::bigint,platform,proxy,active,ceiling FROM scoped_candidates($1,$2,$3,$4)",
         )
         .bind(actor.id)
         .bind(actor.revision)
         .bind(group.get())
         .bind(model)
-        .try_map(|row: sqlx::postgres::PgRow| {
-            Ok(ScopedCandidate {
-                account_id: row.try_get("account_id")?,
-                platform: row.try_get("platform")?,
-                proxy: row.try_get("proxy")?,
-                active: row.try_get("active")?,
-                ceiling: row.try_get("ceiling")?,
-            })
-        })
         .fetch_all(&self.ordinary)
-        .await?)
+        .await.map(project_rows)?)
     }
 }
 
@@ -99,41 +102,23 @@ impl PgProfileFields {
 
 impl application::profiles::Profiles for PgProfileFields {
     async fn fields(&self) -> std::result::Result<Vec<ProfileField>, Failure> {
-        Ok(sqlx::query(
+        Ok(sqlx::query_as::<_, ProfileFieldRow>(
             "SELECT id,name,kind,position,from_display_name,revision FROM profile_fields f ORDER BY position,f.id",
         )
-        .try_map(|row: sqlx::postgres::PgRow| {
-            Ok(ProfileField {
-                id: row.try_get("id")?,
-                name: row.try_get("name")?,
-                kind: row.try_get("kind")?,
-                position: row.try_get("position")?,
-                from_display_name: row.try_get("from_display_name")?,
-                revision: row.try_get("revision")?,
-            })
-        })
         .fetch_all(&self.ordinary)
-        .await.map_err(Error::from)?)
+        .await.map(project_rows).map_err(Error::from)?)
     }
 
     async fn attributes(&self, users: &[i64]) -> std::result::Result<Vec<Attribute>, Failure> {
         if !(1..=100).contains(&users.len()) {
             return Err(Failure::Invalid);
         }
-        Ok(sqlx::query(
+        Ok(sqlx::query_as::<_, AttributeRow>(
             "SELECT user_id,field_id,value,revision FROM profile_values WHERE user_id=ANY($1) ORDER BY user_id,field_id",
         )
         .bind(users)
-        .try_map(|row: sqlx::postgres::PgRow| {
-            Ok(Attribute {
-                user_id: row.try_get("user_id")?,
-                field_id: row.try_get("field_id")?,
-                value: row.try_get("value")?,
-                revision: row.try_get("revision")?,
-            })
-        })
         .fetch_all(&self.ordinary)
-        .await.map_err(Error::from)?)
+        .await.map(project_rows).map_err(Error::from)?)
     }
     async fn save(
         &self,

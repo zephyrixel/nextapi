@@ -1,10 +1,9 @@
 use crate::http::{
     error::Error,
-    page::Page,
+    page::{Page, timestamp, watermark},
     write::{id, text},
 };
 use application::overview::{ProviderActivity, Reports, UsageBucket, UserSummary};
-use chrono::Utc;
 use core_types::UserId;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -125,7 +124,7 @@ pub struct SearchUsers {
 }
 
 pub async fn workspace_view(overview: &impl Reports, user: UserId) -> Result<Workspace> {
-    let at = Utc::now();
+    let at = watermark();
     let application::overview::Workspace {
         groups,
         platform_quotas,
@@ -133,7 +132,7 @@ pub async fn workspace_view(overview: &impl Reports, user: UserId) -> Result<Wor
     } = overview.workspace(user, at).await?;
     Ok(Workspace {
         platform_quotas,
-        as_of: at.to_rfc3339(),
+        as_of: timestamp(at),
         groups: groups
             .into_iter()
             .map(|g| Membership {
@@ -150,14 +149,14 @@ pub async fn workspace_view(overview: &impl Reports, user: UserId) -> Result<Wor
 }
 
 pub async fn operations_view(overview: &impl Reports) -> Result<Operations> {
-    let at = Utc::now();
+    let at = watermark();
     let application::overview::Operations {
         usage,
         accounts,
         cashflow,
     } = overview.operations(at).await?;
     Ok(Operations {
-        as_of: at.to_rfc3339(),
+        as_of: timestamp(at),
         usage: usage.into_iter().map(Into::into).collect(),
         accounts: accounts.into_iter().map(AccountActivity::from).collect(),
         cashflow: cashflow

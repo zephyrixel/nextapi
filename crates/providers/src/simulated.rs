@@ -1,7 +1,7 @@
 use super::{Decoder, Exchange, check_response};
 use core_types::{AccountId, CallId};
 use inference::chat::{Chat, Message, Proof};
-use std::{collections::VecDeque, net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, time::Duration};
 use wire::{
     chat::{Format, ResponseDecoder},
     messages,
@@ -93,17 +93,9 @@ impl SimulatedConnector {
         {
             return Err(Proof::Rejected);
         }
-        check_response(&response, input.stream, false)?;
-        Ok(Exchange {
-            wrapper: None,
-            display: None,
-            guard: Default::default(),
-            refused: false,
-            response,
-            pull: (platform == "simulated" && input.stream).then_some((account, call)),
-            decoder: Some(decoder),
-            pending: VecDeque::new(),
-        })
+        let mut exchange = Exchange::wrapped(response, decoder, input.stream, None, None)?;
+        exchange.pull = (platform == "simulated" && input.stream).then_some((account, call));
+        Ok(exchange)
     }
 
     /// The simulator must stop at a checkpoint until this explicit pull.

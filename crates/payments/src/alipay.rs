@@ -33,29 +33,35 @@ impl Alipay {
         fields.insert("sign".into(), signature);
         Ok(())
     }
-    async fn call(&self, rail: &Rail, mut fields: Form) -> Result<Value, Failure> {
+    fn call<'a>(
+        &'a self,
+        rail: &Rail,
+        mut fields: Form,
+    ) -> Result<impl Future<Output = Result<Value, Failure>> + use<'a>, Failure> {
         let key = format!("{}_response", fields["method"].replace('.', "_"));
         self.sign(&mut fields)?;
-        let (_, data) = send(
+        let response = prepare(
             rail.client
                 .post(format!("{}/gateway.do", rail.base))
                 .form(&fields),
-        )
-        .await?;
-        let response: BTreeMap<String, &RawValue> =
-            serde_json::from_slice(&data).map_err(|_| Failure::UnknownOutcome)?;
-        let signature: String =
-            serde_json::from_str(response.get("sign").ok_or(Failure::UnknownOutcome)?.get())
+        )?;
+        Ok(async move {
+            let (_, data) = response.await?;
+            let response: BTreeMap<String, &RawValue> =
+                serde_json::from_slice(&data).map_err(|_| Failure::UnknownOutcome)?;
+            let signature: String =
+                serde_json::from_str(response.get("sign").ok_or(Failure::UnknownOutcome)?.get())
+                    .map_err(|_| Failure::UnknownOutcome)?;
+            let raw = response.get(&key).ok_or(Failure::UnknownOutcome)?.get();
+            self.platform_key
+                .verify(raw.as_bytes(), &signature)
                 .map_err(|_| Failure::UnknownOutcome)?;
-        let raw = response.get(&key).ok_or(Failure::UnknownOutcome)?.get();
-        self.platform_key
-            .verify(raw.as_bytes(), &signature)
-            .map_err(|_| Failure::UnknownOutcome)?;
-        let result: Value = serde_json::from_str(raw).map_err(|_| Failure::UnknownOutcome)?;
-        if result["code"] != "10000" {
-            return Err(Failure::UnknownOutcome);
-        }
-        Ok(result)
+            let result: Value = serde_json::from_str(raw).map_err(|_| Failure::UnknownOutcome)?;
+            if result["code"] != "10000" {
+                return Err(Failure::UnknownOutcome);
+            }
+            Ok(result)
+        })
     }
     pub async fn create(&self, rail: &Rail, o: ChargeRequest) -> Result<Checkout, Failure> {
         let id = o.order.get().to_string();
@@ -80,7 +86,7 @@ impl Alipay {
                 serde_urlencoded::to_string(fields).map_err(|_| Failure::Rejected)?
             ))
         } else {
-            let v = self.call(rail, fields).await?;
+            let v = self.call(rail, fields)?.await?;
             if v["out_trade_no"] != id {
                 return Err(Failure::Rejected);
             }
@@ -120,7 +126,7 @@ impl Alipay {
             .call(
                 rail,
                 self.fields("alipay.trade.query", json!({"out_trade_no":id})),
-            )
+            )?
             .await?;
         if v["out_trade_no"] != id
             || v.get("seller_id")
@@ -143,12 +149,12 @@ impl Alipay {
             _ => Ok(VerifiedFact::Pending(r)),
         }
     }
-    pub async fn refund(
+    pub fn refund(
         &self,
         rail: &Rail,
         r: RefundRef,
         amount: Option<Tender>,
-    ) -> Result<RefundFact, Failure> {
+    ) -> Result<PreparedRefund<'_>, Failure> {
         let id = r.id.get().to_string();
         let mut biz = json!({"trade_no":r.original.transaction,"out_request_no":id});
         let method = if let Some(a) = &amount {
@@ -157,27 +163,30 @@ impl Alipay {
         } else {
             "alipay.trade.fastpay.refund.query"
         };
-        let v = self.call(rail, self.fields(method, biz)).await?;
-        if v["trade_no"] != r.original.transaction {
-            return Err(Failure::Rejected);
-        }
-        if amount.is_some() {
-            if v["fund_change"] != "Y" {
-                return Ok(RefundFact::Pending(r));
+        let response = self.call(rail, self.fields(method, biz))?;
+        Ok(Box::pin(async move {
+            let v = response.await?;
+            if v["trade_no"] != r.original.transaction {
+                return Err(Failure::Rejected);
             }
-        } else if v["out_request_no"] != id || v["refund_status"] != "REFUND_SUCCESS" {
-            return Ok(RefundFact::Unknown(r));
-        }
-        let mut actual = r.original.amount.clone();
-        actual.minor_units = minor(field(
-            &v,
             if amount.is_some() {
-                "refund_fee"
-            } else {
-                "refund_amount"
-            },
-        )?)
-        .map_err(|_| Failure::UnknownOutcome)?;
-        Ok(RefundFact::Completed(r, actual))
+                if v["fund_change"] != "Y" {
+                    return Ok(RefundFact::Pending(r));
+                }
+            } else if v["out_request_no"] != id || v["refund_status"] != "REFUND_SUCCESS" {
+                return Ok(RefundFact::Unknown(r));
+            }
+            let mut actual = r.original.amount.clone();
+            actual.minor_units = minor(field(
+                &v,
+                if amount.is_some() {
+                    "refund_fee"
+                } else {
+                    "refund_amount"
+                },
+            )?)
+            .map_err(|_| Failure::UnknownOutcome)?;
+            Ok(RefundFact::Completed(r, actual))
+        }))
     }
 }

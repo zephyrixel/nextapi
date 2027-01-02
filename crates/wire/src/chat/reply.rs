@@ -1,17 +1,13 @@
 mod render;
 mod tools;
 use super::Format;
-use crate::{
-    DecodeBudget, DecodeError as Error,
-    sse::{FrameState, Signal},
-};
+use crate::{DecodeBudget, DecodeError as Error, sse::FrameState};
 use inference::chat::ServiceTier;
 use serde::{Deserialize, Serialize};
 
 pub const LIMITS: DecodeBudget = DecodeBudget {
     total_bytes: 1 << 20,
     event_bytes: 64 << 10,
-    batch_events: 512,
     tool_bytes: 32 << 10,
 };
 
@@ -113,7 +109,12 @@ impl ResponseDecoder {
         self
     }
 
-    pub fn push(&mut self, bytes: &[u8], model: &str, stream: bool) -> Result<Vec<Part>, Error> {
+    pub fn push(
+        &mut self,
+        mut bytes: &[u8],
+        model: &str,
+        stream: bool,
+    ) -> Result<Vec<Part>, Error> {
         if !stream {
             if bytes.len() > LIMITS.total_bytes.saturating_sub(self.pending.len()) {
                 return Err(Error::SizeLimit);
@@ -122,11 +123,9 @@ impl ResponseDecoder {
             return Ok(vec![]);
         }
         let mut ready = vec![];
-        for signal in self.frames.push(bytes, &LIMITS)? {
-            let Signal::Data { event, value } = signal else {
-                continue;
-            };
-            if self.done || event.is_some() {
+        while let Some(frame) = self.frames.next(&mut bytes, &LIMITS)? {
+            let value = frame.unnamed()?;
+            if self.done {
                 return Err(Error::EventOrder);
             }
             if value == "[DONE]" {
@@ -147,7 +146,7 @@ impl ResponseDecoder {
     }
 
     fn parse(&mut self, bytes: &[u8], model: &str, stream: bool) -> Result<Vec<u8>, Error> {
-        let mut reply: Reply = serde_json::from_slice(bytes).map_err(|_| Error::Malformed)?;
+        let mut reply: Reply = crate::safeguard::reply(bytes)?;
         if reply.model != self.upstream.as_deref().unwrap_or(model)
             || reply.object
                 != if stream {

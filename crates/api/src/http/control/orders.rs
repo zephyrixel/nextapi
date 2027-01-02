@@ -182,7 +182,6 @@ pub async fn list_admin_orders<S: ManageOrders>(
     Query(mut q): Query<ListQuery>,
 ) -> Result<Json<Page<OrderView>>> {
     actor.require("read_orders").map_err(|_| Error::Forbidden)?;
-    let limit = crate::http::page::limit(q.limit)?;
     if q.group_id.is_some() || q.model.is_some() {
         return Err(Error::InvalidInput);
     }
@@ -192,7 +191,7 @@ pub async fn list_admin_orders<S: ManageOrders>(
         Some("pending") => Some(false),
         _ => return Err(Error::InvalidInput),
     };
-    let snapshot = q.snapshot(actor.id, actor.revision)?;
+    let snapshot = q.snapshot("orders", actor.id, actor.revision)?;
     let at = snapshot.at;
     let before = snapshot.before.as_deref().map(id).transpose()?;
     let rows = orders
@@ -204,14 +203,12 @@ pub async fn list_admin_orders<S: ManageOrders>(
                 from: q.from.as_deref().map(instant).transpose()?,
                 to: q.to.as_deref().map(instant).transpose()?,
                 paid,
-                limit: i64::from(limit) + 1,
+                limit: snapshot.fetch_limit(),
             },
         )
         .await?;
     Ok(Json(snapshot.page(
         rows.into_iter().map(|summary| view(summary.at(at))),
-        limit,
-        at.to_rfc3339(),
         |row| row.id.clone(),
     )))
 }

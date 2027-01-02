@@ -18,6 +18,7 @@ base64.workspace = true
 access.workspace = true
 application.workspace = true
 axum.workspace = true
+headers = "0.4.2"
 commerce.workspace = true
 inference.workspace = true
 tokio-stream.workspace = true

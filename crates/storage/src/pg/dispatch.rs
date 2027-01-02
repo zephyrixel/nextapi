@@ -7,15 +7,10 @@ use application::{
     write::Failure,
 };
 use gateway::invoke::PublicRule;
-use sqlx::Row;
 
-fn public_rule(row: sqlx::postgres::PgRow) -> std::result::Result<PublicRule, sqlx::Error> {
-    Ok(PublicRule {
-        cause: row.try_get("cause")?,
-        public_status: row.try_get("public_status")?,
-        retry_seconds: row.try_get("retry_seconds")?,
-    })
-}
+projection!(PublicRuleRow => PublicRule {
+    cause: String, public_status: i32, retry_seconds: Option<i32>,
+});
 
 impl Read for PgRouting {
     async fn dispatch_policy(&self, group: GroupId) -> std::result::Result<Policy, Failure> {
@@ -33,8 +28,8 @@ impl Read for PgRouting {
     }
 
     async fn error_rules(&self, group: GroupId) -> std::result::Result<Vec<PublicRule>, Failure> {
-        Ok(sqlx::query("SELECT cause,public_status,retry_seconds FROM error_rules WHERE group_id=$1 ORDER BY cause")
-            .bind(group.get()).try_map(public_rule).fetch_all(&self.ordinary).await.map_err(Error::from)?)
+        Ok(sqlx::query_as::<_, PublicRuleRow>("SELECT cause,public_status,retry_seconds FROM error_rules WHERE group_id=$1 ORDER BY cause")
+            .bind(group.get()).fetch_all(&self.ordinary).await.map(project_rows).map_err(Error::from)?)
     }
 }
 
@@ -160,10 +155,10 @@ impl PgDispatch {
         cause: &'static str,
         ms: i32,
     ) -> Result<Option<PublicRule>> {
-        Ok(sqlx::query("WITH recorded AS (INSERT INTO gateway_errors(call_id,user_id,grant_id,group_id,cause,duration_ms)
+        Ok(sqlx::query_as::<_, PublicRuleRow>("WITH recorded AS (INSERT INTO gateway_errors(call_id,user_id,grant_id,group_id,cause,duration_ms)
             VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING)
             SELECT cause,public_status,retry_seconds FROM error_rules WHERE group_id=$4 AND cause=$5")
             .bind(i.id.get()).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(cause).bind(ms)
-            .try_map(public_rule).fetch_optional(&self.ordinary).await?)
+            .fetch_optional(&self.ordinary).await?.map(Into::into))
     }
 }

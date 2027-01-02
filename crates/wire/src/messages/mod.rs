@@ -5,7 +5,7 @@ pub use request::{count_request, request, request_for};
 use crate::{
     DecodeError as Error,
     chat::{Calls, LIMITS, Part},
-    sse::{FrameState, Signal},
+    sse::{Frame, FrameState},
 };
 use inference::chat::{Tool, Usage};
 use serde::{Deserialize, Serialize};
@@ -193,7 +193,12 @@ impl Parser {
         self
     }
 
-    pub fn push(&mut self, bytes: &[u8], model: &str, stream: bool) -> Result<Vec<Part>, Error> {
+    pub fn push(
+        &mut self,
+        mut bytes: &[u8],
+        model: &str,
+        stream: bool,
+    ) -> Result<Vec<Part>, Error> {
         if !stream {
             if bytes.len() > LIMITS.total_bytes.saturating_sub(self.pending.len()) {
                 return Err(Error::SizeLimit);
@@ -202,11 +207,8 @@ impl Parser {
             return Ok(Vec::new());
         }
         let mut ready = Vec::new();
-        for signal in self.frames.push(bytes, &LIMITS)? {
-            let Signal::Data { event, value } = signal else {
-                continue;
-            };
-            let mut frame: Event = serde_json::from_str(&value).map_err(|_| Error::Malformed)?;
+        while let Some(Frame { event, value }) = self.frames.next(&mut bytes, &LIMITS)? {
+            let mut frame: Event = crate::safeguard::reply(value.as_bytes())?;
             let name = match (&self.state, &mut frame) {
                 (State::Start, Event::MessageStart { message })
                     if message.content.is_empty() && message.stop_reason.is_none() =>
@@ -351,8 +353,7 @@ impl Parser {
                 units: self.meter.ok_or(Error::Truncated)?.usage()?,
             });
         }
-        let mut reply: Document =
-            serde_json::from_slice(&self.pending).map_err(|_| Error::Malformed)?;
+        let mut reply: Document = crate::safeguard::reply(&self.pending)?;
         reply.bind(self.call, model, self.upstream.as_deref())?;
         if reply.content.is_empty() {
             return Err(Error::Malformed);

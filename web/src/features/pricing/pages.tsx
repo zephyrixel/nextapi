@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
-import { Choices, PageHeader, ReadState, Section, useResource } from '@/features/ops/admin'
+import { Choices, PageHeader, ReadState, Section, useCollection } from '@/features/ops/admin'
 import { Preview, TargetFields } from '@/features/routing/simulation'
 import { Field } from '@/shared/ui/Field'
 import { PriceEditor } from './PriceEditor'
@@ -10,7 +10,7 @@ const Tariff = lazy(() => import('./Tariff'))
 
 export function Pricing() {
   const { t } = useTranslation('pricing')
-  const groups = useResource('listGroups', {})
+  const groups = useCollection('listGroups')
   const [selected, setSelected] = useState('')
   const group = groups.data?.items.find(g => g.id === selected) ?? groups.data?.items[0]
   const [alias, setAlias] = useState('')

@@ -12,6 +12,7 @@ type Props<T> = Pick<DataTableProps<T>, 'caption' | 'columns' | 'rows' | 'getRow
   onSelect?: (revisions: ReadonlyMap<string, string>) => void
   sortBy?: Record<string, (row: T) => string | number>
   pageSize?: number
+  more?: { hasNextPage: boolean; isFetching: boolean; fetchNextPage: () => Promise<unknown>; loadAll: () => void }
   refreshing?: boolean
   focusId?: string | undefined
 }
@@ -25,7 +26,7 @@ function defaultCell<T>({ getValue }: CellContext<T, unknown>) {
   return String(value)
 }
 
-export function Records<T>({ selection, getRowLabel, revision, onSelect, sortBy, pageSize, refreshing, focusId, ...table }: Props<T>) {
+export function Records<T>({ selection, getRowLabel, revision, onSelect, sortBy, pageSize, more, refreshing, focusId, ...table }: Props<T>) {
   const { t, i18n } = useTranslation('app')
   const container = useRef<HTMLDivElement>(null)
   const [page, setPage] = useState(() => {
@@ -54,11 +55,15 @@ export function Records<T>({ selection, getRowLabel, revision, onSelect, sortBy,
   return <div ref={container} className="grid min-w-0 grid-cols-1 gap-3 wrap-anywhere tabular-nums [&_tr]:h-row [&_td]:py-[calc((var(--row-height)-1.5rem)/4)] [&_td]:align-middle [&_th]:font-medium [&_th]:whitespace-nowrap [&_td]:max-w-80">
     <DataTable {...table} {...selectable} rows={visible}
       columns={columns.map(col => ({ ...col, cell: col.cell ?? defaultCell, enableSorting: !!(col.id && sortBy?.[col.id]) }))}
-      state={refreshing ? 'refreshing' : 'ready'} sort={sort} onSortChange={next => { setSort(next); setPage(0) }} />
-    {pages > 1 && <div className="flex flex-wrap items-center justify-end gap-2">
+      state={refreshing ? 'refreshing' : 'ready'} sort={sort} onSortChange={next => { if (next.length) more?.loadAll(); setSort(next); setPage(0) }} />
+    {(pages > 1 || more?.hasNextPage) && <div className="flex flex-wrap items-center justify-end gap-2">
       <Button intent="secondary" label={t('previous')} disabled={!index} onClick={() => setPage(index - 1)} />
-      <span className="text-sm tabular-nums" role="status">{index + 1} / {pages}</span>
-      <Button intent="secondary" label={t('nextPage')} disabled={index + 1 >= pages} onClick={() => setPage(index + 1)} />
+      <span className="text-sm tabular-nums" role="status">{index + 1} / {pages}{more?.hasNextPage && '+'}</span>
+      <Button intent="secondary" label={t('nextPage')} disabled={index + 1 >= pages && (!more?.hasNextPage || more.isFetching)}
+        onClick={() => {
+          if (index + 1 >= pages) void more?.fetchNextPage()
+          setPage(index + 1)
+        }} />
     </div>}
   </div>
 }

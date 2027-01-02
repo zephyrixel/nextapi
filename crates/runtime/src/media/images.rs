@@ -53,13 +53,7 @@ impl application::images::Generate for Submission {
         input: images::Input,
     ) -> Result<i64, Error> {
         let source = if let Some(config) = &self.transport {
-            let platform = self
-                .catalog
-                .groups(Some(inv.group))
-                .await?
-                .pop()
-                .ok_or(Error::Missing)?
-                .platform;
+            let platform = self.catalog.group(inv.group).await?.platform;
             if !images::accepts_source(&platform, input.source.is_some()) {
                 return Err(Error::Denied);
             }

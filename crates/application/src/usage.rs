@@ -13,7 +13,11 @@ pub trait Read: Clone + Send + Sync + 'static {
         id: Option<i64>,
         filter: Filter,
     ) -> impl Future<Output = Result<Vec<Call>, Failure>> + Send;
-    fn reviews(&self, actor: &Actor) -> impl Future<Output = Result<Vec<Review>, Failure>> + Send;
+    fn reviews(
+        &self,
+        actor: &Actor,
+        filter: Filter,
+    ) -> impl Future<Output = Result<Vec<Review>, Failure>> + Send;
     fn diagnostic(
         &self,
         actor: &Actor,

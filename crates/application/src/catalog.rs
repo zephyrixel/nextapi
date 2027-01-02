@@ -4,7 +4,11 @@ use core_types::{AccountId, Amount, GroupId, UserId};
 use pool::resources::Scheduling;
 use std::future::Future;
 
+type Time = chrono::DateTime<chrono::Utc>;
+
 pub struct Group {
+    pub sort_order: i32,
+    pub created_at: Time,
     pub adapters: Vec<(String, String)>,
     pub display_upstream: Vec<String>,
     pub composite: bool,
@@ -15,6 +19,7 @@ pub struct Group {
     pub models: Vec<String>,
 }
 pub struct Account {
+    pub created_at: Time,
     pub direct: bool,
     pub parent_id: Option<i64>,
     pub quota_dimension: String,
@@ -52,15 +57,53 @@ pub struct Snapshot {
     pub ids: Vec<i64>,
     pub revisions: Vec<i64>,
 }
+#[derive(Default)]
+pub struct Filter {
+    pub id: Option<i64>,
+    pub group: Option<i64>,
+    pub model: Option<String>,
+    pub enabled: Option<bool>,
+    pub from: Option<Time>,
+    pub until: Option<Time>,
+    pub after_order: Option<i32>,
+    pub before: Option<(Time, i64)>,
+    pub limit: i64,
+}
+
+impl Filter {
+    fn one(id: i64) -> Self {
+        Self {
+            id: Some(id),
+            limit: 1,
+            ..Self::default()
+        }
+    }
+}
+
 pub trait Read: Clone + Send + Sync + 'static {
-    fn groups(
-        &self,
-        id: Option<GroupId>,
-    ) -> impl Future<Output = Result<Vec<Group>, Failure>> + Send;
+    fn groups(&self, filter: Filter) -> impl Future<Output = Result<Vec<Group>, Failure>> + Send;
     fn accounts(
         &self,
-        id: Option<AccountId>,
+        filter: Filter,
     ) -> impl Future<Output = Result<Vec<Account>, Failure>> + Send;
+
+    fn group(&self, id: GroupId) -> impl Future<Output = Result<Group, Failure>> + Send {
+        async move {
+            self.groups(Filter::one(id.get()))
+                .await?
+                .pop()
+                .ok_or(Failure::Missing)
+        }
+    }
+
+    fn account(&self, id: AccountId) -> impl Future<Output = Result<Account, Failure>> + Send {
+        async move {
+            self.accounts(Filter::one(id.get()))
+                .await?
+                .pop()
+                .ok_or(Failure::Missing)
+        }
+    }
 }
 
 pub trait Edit: Clone + Send + Sync + 'static {
@@ -173,11 +216,7 @@ impl Change {
         wake: &WakeAccount,
     ) -> Result<Account, Failure> {
         let id = edit.save_account(write, Some(existing), self).await?;
-        let account = catalog
-            .accounts(Some(id))
-            .await?
-            .pop()
-            .ok_or(Failure::Missing)?;
+        let account = catalog.account(id).await?;
         wake(id.get()).await;
         Ok(account)
     }

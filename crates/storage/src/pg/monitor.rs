@@ -1,41 +1,20 @@
 use super::*;
-use sqlx::{Row as _, postgres::PgRow};
 
 use pool::resources::checks::{Monitor, Sample};
 use pool::resources::proxies::Egress;
-fn read_probe(row: PgRow) -> sqlx::Result<Sample> {
-    Ok(Sample {
-        at: row.try_get("at")?,
-        origin: row.try_get("origin")?,
-        status: row.try_get("status")?,
-        duration_ms: row.try_get("duration_ms")?,
-        proxy: row.try_get("proxy")?,
-        directory: row.try_get("directory")?,
-        source: row.try_get("source")?,
-        quota_unit: row.try_get("quota_unit")?,
-        quota_value: row.try_get("quota_value")?,
-        remaining: row.try_get("remaining")?,
-        resets_at: row.try_get("resets_at")?,
-        fresh: row.try_get("fresh")?,
-    })
-}
+projection!(SampleRow => Sample {
+    at: Time, origin: String, status: String, duration_ms: i32, proxy: Option<String>,
+    directory: String, source: Option<String>, quota_unit: Option<String>,
+    quota_value: Option<String>, remaining: Option<i32>, resets_at: Option<Time>,
+    fresh: bool,
+});
 
-fn read_monitor(row: PgRow) -> sqlx::Result<Monitor> {
-    Ok(Monitor {
-        candidate_revision: row.try_get("candidate_revision")?,
-        snapshot_revision: row.try_get("snapshot_revision")?,
-        rebuilt_at: row.try_get("rebuilt_at")?,
-        proxy: row.try_get("proxy")?,
-        seconds: row.try_get("seconds")?,
-        paused_until: row.try_get("paused_until")?,
-        next: row.try_get("next")?,
-        applied: row.try_get("applied")?,
-        proposed: row.try_get("proposed")?,
-        sampled: row.try_get("sampled")?,
-        revision: row.try_get("revision")?,
-        groups: row.try_get("groups")?,
-    })
-}
+projection!(MonitorRow => Monitor {
+    candidate_revision: i64, snapshot_revision: Option<i64>, rebuilt_at: Option<Time>,
+    proxy: Option<String>, seconds: Option<i32>, paused_until: Option<Time>,
+    next: Option<Time>, applied: Option<Vec<String>>, proposed: Option<Vec<String>>,
+    sampled: Option<Time>, revision: i64, groups: Vec<i64>,
+});
 
 struct Policy<'a> {
     pub accounts: &'a control::AccountSelection,
@@ -61,7 +40,7 @@ impl PgAccountEgress {
 impl PgAccountReports {
     pub async fn monitor(&self, account: core_types::AccountId) -> Result<(Monitor, Vec<Sample>)> {
         let account = account.get();
-        let plan = sqlx::query("SELECT a.proxy_name proxy,a.revision,a.probe_seconds seconds,a.paused_until,
+        let plan = sqlx::query_as::<_, MonitorRow>("SELECT a.proxy_name proxy,a.revision,a.probe_seconds seconds,a.paused_until,
             v.revision candidate_revision,s.revision snapshot_revision,s.rebuilt_at,
             CASE WHEN isfinite(next_check) THEN next_check END next,enabled_models applied,proposed_models proposed,sampled_models_at sampled,
             ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id) groups
@@ -69,14 +48,12 @@ impl PgAccountReports {
             LEFT JOIN candidate_snapshots s ON s.account_id=a.id
             LEFT JOIN account_authorizations h ON h.account_id=coalesce(a.parent_id,a.id) WHERE a.id=$1")
             .bind(account)
-            .try_map(read_monitor)
-            .fetch_one(&self.ordinary).await?;
-        let samples = sqlx::query("SELECT sampled_at AS at,origin,status,duration_ms,proxy_name proxy,directory_status directory,
+            .fetch_one(&self.ordinary).await?.into();
+        let samples = sqlx::query_as::<_, SampleRow>("SELECT sampled_at AS at,origin,status,duration_ms,proxy_name proxy,directory_status directory,
             quota_source source,quota_unit,quota_value,remaining,resets_at,(remaining IS NOT NULL OR quota_value IS NOT NULL) AND sampled_at>now()-interval '10 minutes'
             AND (resets_at IS NULL OR resets_at>now()) fresh FROM probe_samples WHERE account_id=$1 ORDER BY id DESC LIMIT 32")
             .bind(account)
-            .try_map(read_probe)
-            .fetch_all(&self.ordinary).await?;
+            .fetch_all(&self.ordinary).await.map(project_rows)?;
         Ok((plan, samples))
     }
 }

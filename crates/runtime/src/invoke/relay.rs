@@ -316,8 +316,8 @@ impl relay::Stream for Stream<'_> {
                 Source::Exchange(exchange) => timeout_at(deadline, exchange.next(&self.call.input))
                     .await
                     .map_err(|_| evidence::interpret(inference::failure::Evidence::Timeout))?
-                    .map_err(|_| {
-                        if exchange.refused() {
+                    .map_err(|proof| {
+                        if proof == Proof::Rejected {
                             evidence::interpret(inference::failure::Evidence::ContentRefused)
                         } else {
                             Interrupted::unknown("incomplete")

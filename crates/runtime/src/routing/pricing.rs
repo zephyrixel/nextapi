@@ -24,12 +24,7 @@ impl Publication {
         let basis = if matches!(price.basis, Basis::Requested) {
             None
         } else {
-            let group = self
-                .catalog
-                .groups(Some(price.group))
-                .await?
-                .pop()
-                .ok_or(Failure::Missing)?;
+            let group = self.catalog.group(price.group).await?;
             Some(
                 price
                     .basis

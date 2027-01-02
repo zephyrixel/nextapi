@@ -4,7 +4,11 @@ use application::{rebates::Read, write::Failure};
 use commerce::rebate::{Affiliate, Destination, Earning, Rule};
 use commerce::rebate::{rebate, reward_base};
 use core_types::UserId;
-use sqlx::Row as _;
+
+projection!(AffiliateRow => Affiliate {
+    user_id: i64, name: String, code: Option<String>, basis_points: i32, freeze_hours: i32,
+    revision: i64, invited: i64, available: String, frozen: String, earnings: String,
+});
 
 #[derive(Clone)]
 pub struct PgAffiliates {
@@ -56,21 +60,10 @@ impl Read for PgAffiliates {
         after: Option<UserId>,
         search: &str,
     ) -> std::result::Result<Vec<Affiliate>, Failure> {
-        Ok(sqlx::query("SELECT user_id::bigint,name,code,basis_points,freeze_hours,revision::bigint,invited,available,frozen,earnings FROM affiliate_summary WHERE ($1::bigint IS NULL OR user_id=$1::text)
+        Ok(sqlx::query_as::<_, AffiliateRow>("SELECT user_id::bigint,name,code,basis_points,freeze_hours,revision::bigint,invited,available,frozen,earnings FROM affiliate_summary WHERE ($1::bigint IS NULL OR user_id=$1::text)
           AND user_id::bigint>coalesce($2,0) AND ($3='' OR user_id=$3 OR position(lower($3) in lower(name))>0 OR code=upper($3))
           ORDER BY user_id::bigint LIMIT 50")
-          .bind(owner.map(UserId::get)).bind(after.map(UserId::get)).bind(search).try_map(|row| Ok(Affiliate {
-                user_id: row.try_get("user_id")?,
-                name: row.try_get("name")?,
-                code: row.try_get("code")?,
-                basis_points: row.try_get("basis_points")?,
-                freeze_hours: row.try_get("freeze_hours")?,
-                revision: row.try_get("revision")?,
-                invited: row.try_get("invited")?,
-                available: row.try_get("available")?,
-                frozen: row.try_get("frozen")?,
-                earnings: row.try_get("earnings")?,
-            })).fetch_all(&self.ordinary).await.map_err(Error::from)?)
+          .bind(owner.map(UserId::get)).bind(after.map(UserId::get)).bind(search).fetch_all(&self.ordinary).await.map(project_rows).map_err(Error::from)?)
     }
     async fn earnings(
         &self,

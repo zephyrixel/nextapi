@@ -164,7 +164,7 @@ pub async fn traffic<S: Monitoring>(
     Admin(_): Admin,
     Query(q): Query<TrafficQuery>,
 ) -> Result<Json<TrafficView>> {
-    let as_of = chrono::Utc::now().to_rfc3339();
+    let as_of = crate::http::page::timestamp(crate::http::page::watermark());
     let report = monitoring
         .traffic(
             q.group_id.as_deref().map(typed_id).transpose()?,

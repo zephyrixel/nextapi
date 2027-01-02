@@ -96,19 +96,7 @@ async fn discovery(
     let revision = hex::encode(digest(
         serde_json::to_vec(&result).map_err(|_| Error::Unavailable)?,
     ));
-    let mut reply = tagged(&revision, result);
-    if let Some(tag) = reply.headers().get("etag")
-        && headers
-            .get_all("if-none-match")
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(','))
-            .map(str::trim)
-            .any(|v| v == "*" || v.strip_prefix("W/").unwrap_or(v).as_bytes() == tag.as_bytes())
-    {
-        reply = (StatusCode::NOT_MODIFIED, [("etag", tag.clone())]).into_response();
-    }
-    Ok(reply)
+    Ok(conditional(&headers, &revision, result))
 }
 
 /// An explicit local estimate never falls back silently from an upstream failure.

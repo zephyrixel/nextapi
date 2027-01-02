@@ -7,10 +7,7 @@ use crate::{
 use core_types::CallId;
 use inference::chat::Proof;
 use serde_json::{Value, json};
-use wire::{
-    chat::LIMITS,
-    sse::{FrameState, Signal},
-};
+use wire::{chat::LIMITS, sse::FrameState};
 
 pub(crate) fn from_messages(input: &Value) -> Option<Value> {
     if ["thinking", "cache_control"]
@@ -158,18 +155,16 @@ impl Reply {
             pending: Vec::new(),
         }
     }
-    pub fn push(&mut self, chunk: &[u8], stream: bool) -> Result<Vec<u8>, Proof> {
+    pub fn push(&mut self, mut chunk: &[u8], stream: bool) -> Result<Vec<u8>, Proof> {
         let mut out = Vec::new();
         if stream {
-            for frame in self
+            while let Some(frame) = self
                 .frames
-                .push(chunk, &LIMITS)
+                .next(&mut chunk, &LIMITS)
                 .map_err(|_| Proof::Unknown)?
             {
-                if let Signal::Data { value, .. } = frame {
-                    self.frame(value.as_bytes(), true, &mut out)
-                        .ok_or(Proof::Unknown)?;
-                }
+                self.frame(frame.value.as_bytes(), true, &mut out)
+                    .ok_or(Proof::Unknown)?;
             }
         } else {
             if self.input.len() + chunk.len() > LIMITS.total_bytes {

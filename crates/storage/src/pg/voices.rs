@@ -2,7 +2,6 @@ use super::*;
 use gateway::chat::Invocation;
 use gateway::media::jobs::Access;
 use gateway::media::voices::Voice;
-use sqlx::{Row as _, postgres::PgRow};
 
 #[derive(Clone)]
 pub struct PgVoices {
@@ -10,27 +9,18 @@ pub struct PgVoices {
     pub(super) settlement: PgPool,
 }
 
-fn read_voice(row: PgRow) -> sqlx::Result<Voice> {
-    Ok(Voice {
-        id: row.try_get("id")?,
-        model: row.try_get("model")?,
-        name: row.try_get("name")?,
-        state: row.try_get("state")?,
-        revision: row.try_get("revision")?,
-        remote_id: row.try_get("remote_id")?,
-        account_id: row.try_get("account_id")?,
-        binding_id: row.try_get("binding_id")?,
-    })
-}
+projection!(VoiceRow => Voice {
+    id: i64, model: String, name: String, state: String, revision: i64,
+    remote_id: Option<String>, account_id: i64, binding_id: i64,
+});
 
 impl PgVoices {
     pub async fn voices(&self, i: &Invocation, id: Option<i64>) -> Result<Vec<Voice>> {
-        Ok(sqlx::query("SELECT id,model,name,state,revision,remote_id,account_id,binding_id FROM voice_profiles
+        Ok(sqlx::query_as::<_, VoiceRow>("SELECT id,model,name,state,revision,remote_id,account_id,binding_id FROM voice_profiles
             WHERE owner_id=$1 AND grant_id=$2 AND group_id=$3 AND ($4::bigint IS NULL OR id=$4)
               AND state NOT IN ('deleted','failed') ORDER BY updated_at DESC LIMIT 100")
             .bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(id)
-            .try_map(read_voice)
-            .fetch_all(&self.ordinary).await?)
+            .fetch_all(&self.ordinary).await.map(project_rows)?)
     }
 
     pub async fn create_voice(

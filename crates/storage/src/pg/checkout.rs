@@ -2,22 +2,14 @@ use super::*;
 use commerce::{Charge, PendingCheckout, Quote};
 use sqlx::{Row, postgres::PgRow};
 
+projection!(QuoteRow => Quote {
+    product_id: String, product_revision: String, title: String, principal_minor: i64,
+    bonus_minor: i64, rate_ppm: i64, fee_bps: i32, timeout_minutes: i32, instance_id: i64,
+    merchant: String, revision: i64, currency: String, minor: i64,
+});
+
 fn quote(row: &PgRow) -> sqlx::Result<Quote> {
-    Ok(Quote {
-        product_id: row.try_get("product_id")?,
-        product_revision: row.try_get("product_revision")?,
-        title: row.try_get("title")?,
-        principal_minor: row.try_get("principal_minor")?,
-        bonus_minor: row.try_get("bonus_minor")?,
-        rate_ppm: row.try_get("rate_ppm")?,
-        fee_bps: row.try_get("fee_bps")?,
-        timeout_minutes: row.try_get("timeout_minutes")?,
-        instance_id: row.try_get("instance_id")?,
-        merchant: row.try_get("merchant")?,
-        revision: row.try_get("revision")?,
-        currency: row.try_get("currency")?,
-        minor: row.try_get("minor")?,
-    })
+    <QuoteRow as sqlx::FromRow<_>>::from_row(row).map(Into::into)
 }
 
 pub(super) fn pending(row: PgRow) -> sqlx::Result<PendingCheckout> {

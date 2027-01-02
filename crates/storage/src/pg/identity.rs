@@ -5,7 +5,12 @@ pub(super) mod members;
 
 use super::*;
 use access::Actor;
-use sqlx::{Row, postgres::PgRow};
+use sqlx::postgres::PgRow;
+
+projection!(LoginRow => Login {
+    id: i64, revision: i64, verifier: String, password_generation: i64,
+    verified_email: Option<String>,
+});
 
 /// Session reads do not confer access to the wallet or identity writes.
 ///
@@ -37,31 +42,23 @@ async fn session(pool: &PgPool, digest: &[u8]) -> Result<Actor> {
     .ok_or(Error::Authentication)
 }
 
+projection!(ActorRow => Actor {
+    avatar: Option<String>, id: i64, name: String, display_name: Option<String>,
+    password_generation: i64, revision: i64, admin: bool, scopes: Vec<String>,
+    batch_groups: Vec<i64>, review_groups: Vec<i64>, order_instances: Vec<i64>,
+    reconciliation_owners: Vec<i64>, setting_sections: Vec<String>, groups: Vec<i64>,
+});
+
 pub(super) fn actor(row: &PgRow) -> sqlx::Result<Actor> {
-    Ok(Actor {
-        avatar: row.try_get("avatar")?,
-        id: row.try_get("id")?,
-        name: row.try_get("name")?,
-        display_name: row.try_get("display_name")?,
-        password_generation: row.try_get("password_generation")?,
-        revision: row.try_get("revision")?,
-        admin: row.try_get("admin")?,
-        scopes: row.try_get("scopes")?,
-        batch_groups: row.try_get("batch_groups")?,
-        review_groups: row.try_get("review_groups")?,
-        order_instances: row.try_get("order_instances")?,
-        reconciliation_owners: row.try_get("reconciliation_owners")?,
-        setting_sections: row.try_get("setting_sections")?,
-        groups: row.try_get("groups")?,
-    })
+    <ActorRow as sqlx::FromRow<_>>::from_row(row).map(Into::into)
 }
 
 impl PgIdentity {
     pub async fn login(&self, name: &str) -> Result<Login> {
-        sqlx::query("SELECT id,revision,verifier,password_generation,verified_email FROM users WHERE name=$1 AND enabled")
+        sqlx::query_as::<_, LoginRow>("SELECT id,revision,verifier,password_generation,verified_email FROM users WHERE name=$1 AND enabled")
             .bind(name)
-            .try_map(|row| Ok(Login { id: row.try_get("id")?, revision: row.try_get("revision")?, verifier: row.try_get("verifier")?, password_generation: row.try_get("password_generation")?, verified_email: row.try_get("verified_email")? })).fetch_optional(&self.ordinary)
-            .await?
+            .fetch_optional(&self.ordinary)
+            .await?.map(Into::into)
             .ok_or(Error::Authentication)
     }
 

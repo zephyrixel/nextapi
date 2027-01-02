@@ -1,14 +1,23 @@
 use super::*;
 use ::ledger::reconciliation::{BalanceCheck, WindowCheck};
 use application::write::Failure;
-use sqlx::Row;
+
+projection!(BalanceCheckRow => BalanceCheck {
+    owner_id: i64, booked: String, held: String, expected_booked: String,
+    expected_held: String, matched: bool,
+});
+
+projection!(WindowCheckRow => WindowCheck {
+    id: i64, scope_kind: String, dimension: String, used: String, held: String,
+    expected_used: String, expected_held: String, matched: bool,
+});
 
 impl application::finance::Reconciliation for PgReconciliation {
     async fn reconcile(
         &self,
         actor: &access::Actor,
     ) -> std::result::Result<Vec<BalanceCheck>, Failure> {
-        Ok(sqlx::query(
+        Ok(sqlx::query_as::<_, BalanceCheckRow>(
             "SELECT owner_id,booked::text,held::text,expected_booked::text,expected_held::text,
             (booked=expected_booked AND held=expected_held) matched FROM wallet_reconciliation
             CROSS JOIN reconciliation_scope($1,$2) s
@@ -17,18 +26,9 @@ impl application::finance::Reconciliation for PgReconciliation {
         )
         .bind(actor.id)
         .bind(actor.revision)
-        .try_map(|row| {
-            Ok(BalanceCheck {
-                owner_id: row.try_get("owner_id")?,
-                booked: row.try_get("booked")?,
-                held: row.try_get("held")?,
-                expected_booked: row.try_get("expected_booked")?,
-                expected_held: row.try_get("expected_held")?,
-                matched: row.try_get("matched")?,
-            })
-        })
         .fetch_all(&self.ordinary)
         .await
+        .map(project_rows)
         .map_err(Error::from)?)
     }
 
@@ -36,14 +36,14 @@ impl application::finance::Reconciliation for PgReconciliation {
         &self,
         actor: &access::Actor,
     ) -> std::result::Result<Vec<WindowCheck>, Failure> {
-        Ok(sqlx::query("SELECT w.id,w.scope_kind,w.dimension,w.used::text,w.held::text,
+        Ok(sqlx::query_as::<_, WindowCheckRow>("SELECT w.id,w.scope_kind,w.dimension,w.used::text,w.held::text,
             r.expected_used::text,r.expected_held::text,(w.used=r.expected_used AND w.held=r.expected_held) matched
             FROM quota_reconciliation r JOIN quota_windows w USING(id)
             CROSS JOIN reconciliation_scope($1,$2) a
             LEFT JOIN grants g ON w.scope_kind='invocation' AND g.id=w.scope_id
             LEFT JOIN subscriptions s ON w.scope_kind='subscription' AND s.id=w.scope_id
             WHERE a.site_wide OR coalesce(g.user_id,s.user_id)=ANY(a.owners)
-            ORDER BY matched,w.id").bind(actor.id).bind(actor.revision).try_map(|row| Ok(WindowCheck { id: row.try_get("id")?, scope_kind: row.try_get("scope_kind")?, dimension: row.try_get("dimension")?, used: row.try_get("used")?, held: row.try_get("held")?, expected_used: row.try_get("expected_used")?, expected_held: row.try_get("expected_held")?, matched: row.try_get("matched")? })).fetch_all(&self.ordinary).await.map_err(Error::from)?)
+            ORDER BY matched,w.id").bind(actor.id).bind(actor.revision).fetch_all(&self.ordinary).await.map(project_rows).map_err(Error::from)?)
     }
 }
 

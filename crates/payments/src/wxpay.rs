@@ -65,7 +65,7 @@ impl PayerRail for Rail {
             ("secret", js.app_secret.as_str()),
             ("code", code),
             ("grant_type", "authorization_code"),
-        ]))
+        ]))?
         .await?;
         let payer = field(&payload, "openid")?;
         if payload.get("errcode").is_some() || !valid_id(payer) {
@@ -88,7 +88,7 @@ impl PayerRail for Rail {
         let mut body = wx.order(self, &request)?;
         body["payer"] = json!({"openid":payer});
         let v = wx
-            .call(self, "/v3/pay/transactions/jsapi", Some(body))
+            .call(self, "/v3/pay/transactions/jsapi", Some(body))?
             .await?;
         let prepay = field(&v, "prepay_id")?;
         if !valid_id(prepay) {
@@ -126,12 +126,12 @@ impl Wxpay {
         message.push(b'\n');
         self.platform_key.verify(&message, sig)
     }
-    async fn call(
-        &self,
+    fn call<'a>(
+        &'a self,
         rail: &Rail,
         path: &str,
         business: Option<Value>,
-    ) -> Result<Value, Failure> {
+    ) -> Result<impl Future<Output = Result<Value, Failure>> + use<'a>, Failure> {
         let method = if business.is_some() {
             reqwest::Method::POST
         } else {
@@ -146,30 +146,32 @@ impl Wxpay {
             r#"WECHATPAY2-SHA256-RSA2048 mchid="{}",nonce_str="{nonce}",timestamp="{time}",serial_no="{}",signature="{signature}""#,
             rail.instance.merchant, self.serial
         );
-        let (headers, data) = send(
+        let response = prepare(
             rail.client
                 .request(method, format!("{}{path}", rail.base))
                 .header("authorization", auth)
                 .header("accept", "application/json")
                 .header("content-type", "application/json")
                 .body(body),
-        )
-        .await?;
-        let get = |k: &str| {
-            headers
-                .get(k)
-                .and_then(|v| v.to_str().ok())
-                .ok_or(Failure::UnknownOutcome)
-        };
-        self.validate(
-            get("wechatpay-timestamp")?,
-            get("wechatpay-nonce")?,
-            get("wechatpay-serial")?,
-            get("wechatpay-signature")?,
-            &data,
-        )
-        .map_err(|_| Failure::UnknownOutcome)?;
-        serde_json::from_slice(&data).map_err(|_| Failure::UnknownOutcome)
+        )?;
+        Ok(async move {
+            let (headers, data) = response.await?;
+            let get = |k: &str| {
+                headers
+                    .get(k)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or(Failure::UnknownOutcome)
+            };
+            self.validate(
+                get("wechatpay-timestamp")?,
+                get("wechatpay-nonce")?,
+                get("wechatpay-serial")?,
+                get("wechatpay-signature")?,
+                &data,
+            )
+            .map_err(|_| Failure::UnknownOutcome)?;
+            serde_json::from_slice(&data).map_err(|_| Failure::UnknownOutcome)
+        })
     }
     fn order(&self, rail: &Rail, o: &ChargeRequest) -> Result<Value, Failure> {
         let expiry = chrono::DateTime::from_timestamp_micros(o.expires_at.as_micros())
@@ -186,7 +188,7 @@ impl Wxpay {
         }
         let body = self.order(rail, &o)?;
         let v = self
-            .call(rail, "/v3/pay/transactions/native", Some(body))
+            .call(rail, "/v3/pay/transactions/native", Some(body))?
             .await?;
         Ok(Checkout {
             remote: None,
@@ -273,7 +275,7 @@ impl Wxpay {
             r.order.get(),
             rail.instance.merchant
         );
-        let v = self.call(rail, &path, None).await?;
+        let v = self.call(rail, &path, None)?.await?;
         if v["out_trade_no"].as_str() != Some(format!("order_{}", r.order.get()).as_str())
             || v["mchid"] != rail.instance.merchant
             || v["appid"] != self.app_id
@@ -288,37 +290,39 @@ impl Wxpay {
             _ => Ok(VerifiedFact::Pending(r)),
         }
     }
-    pub async fn refund(
+    pub fn refund(
         &self,
         rail: &Rail,
         r: RefundRef,
         amount: Option<Tender>,
-    ) -> Result<RefundFact, Failure> {
+    ) -> Result<PreparedRefund<'_>, Failure> {
         let id = format!("refund_{}", r.id.get());
-        let v = if let Some(a) = amount {
+        let response = if let Some(a) = amount {
             self.call(rail,"/v3/refund/domestic/refunds",Some(json!({"transaction_id":r.original.transaction,"out_refund_no":id,
-                "amount":{"refund":a.minor_units,"total":r.original.amount.minor_units,"currency":"CNY"}}))).await?
+                "amount":{"refund":a.minor_units,"total":r.original.amount.minor_units,"currency":"CNY"}})))?
         } else {
-            self.call(rail, &format!("/v3/refund/domestic/refunds/{id}"), None)
-                .await?
+            self.call(rail, &format!("/v3/refund/domestic/refunds/{id}"), None)?
         };
-        if v["transaction_id"] != r.original.transaction
-            || v["out_refund_no"] != id
-            || v["amount"]["currency"] != "CNY"
-        {
-            return Err(Failure::Rejected);
-        }
-        Ok(match field(&v, "status")? {
-            "SUCCESS" => {
-                let mut actual = r.original.amount.clone();
-                actual.minor_units = v["amount"]["refund"]
-                    .as_i64()
-                    .ok_or(Failure::UnknownOutcome)?
-                    .into();
-                RefundFact::Completed(r, actual)
+        Ok(Box::pin(async move {
+            let v = response.await?;
+            if v["transaction_id"] != r.original.transaction
+                || v["out_refund_no"] != id
+                || v["amount"]["currency"] != "CNY"
+            {
+                return Err(Failure::Rejected);
             }
-            "CLOSED" => RefundFact::Failed(r),
-            _ => RefundFact::Pending(r),
-        })
+            Ok(match field(&v, "status")? {
+                "SUCCESS" => {
+                    let mut actual = r.original.amount.clone();
+                    actual.minor_units = v["amount"]["refund"]
+                        .as_i64()
+                        .ok_or(Failure::UnknownOutcome)?
+                        .into();
+                    RefundFact::Completed(r, actual)
+                }
+                "CLOSED" => RefundFact::Failed(r),
+                _ => RefundFact::Pending(r),
+            })
+        }))
     }
 }

@@ -2,6 +2,8 @@
 pub mod adaptation;
 pub mod chat;
 mod decode;
+mod safeguard;
+pub use safeguard::rejected;
 pub mod gemini;
 pub mod messages;
 pub mod native;

@@ -1,7 +1,6 @@
 use super::*;
 use application::write::Failure;
 use pool::resources::proxies::{Quality, Route, Target, is_route};
-use sqlx::{Row as _, postgres::PgRow};
 
 #[derive(sqlx::FromRow)]
 struct RouteRow {
@@ -33,15 +32,9 @@ impl TryFrom<RouteRow> for Route {
     }
 }
 
-fn read_quality(row: PgRow) -> sqlx::Result<Quality> {
-    Ok(Quality {
-        name: row.try_get("name")?,
-        samples: row.try_get("samples")?,
-        succeeded: row.try_get("succeeded")?,
-        p95: row.try_get("p95")?,
-        linked: row.try_get("linked")?,
-    })
-}
+projection!(QualityRow => Quality {
+    name: String, samples: i64, succeeded: i64, p95: Option<i32>, linked: Vec<i64>,
+});
 
 /// Outbound requests can resolve one named route without listing the inventory.
 ///
@@ -122,13 +115,12 @@ impl application::proxies::Inventory for PgResourceInventory {
     }
 
     async fn quality(&self, names: &[String]) -> std::result::Result<Vec<Quality>, Failure> {
-        Ok(sqlx::query("SELECT p.name,count(s.id) samples,count(s.id) FILTER(WHERE s.status='healthy') succeeded,
+        Ok(sqlx::query_as::<_, QualityRow>("SELECT p.name,count(s.id) samples,count(s.id) FILTER(WHERE s.status='healthy') succeeded,
             percentile_disc(0.95) WITHIN GROUP(ORDER BY duration_ms) p95,
             ARRAY(SELECT id FROM accounts WHERE proxy_name=p.name ORDER BY id) linked
             FROM unnest($1::text[]) p(name) LEFT JOIN probe_samples s ON s.proxy_name=p.name AND s.sampled_at>now()-interval '24 hours'
             GROUP BY p.name ORDER BY p.name").bind(names)
-            .try_map(read_quality)
-            .fetch_all(&self.ordinary).await.map_err(Error::from)?)
+            .fetch_all(&self.ordinary).await.map(project_rows).map_err(Error::from)?)
     }
 }
 

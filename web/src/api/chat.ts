@@ -20,7 +20,10 @@ export async function chat(input: Chat, identity: string, signal: AbortSignal, o
   })
   const id = response.headers.get('x-call-id')
   if (id) onCall(id)
-  if (!response.ok || !response.body) throw new Error('chat')
+  if (!response.ok || !response.body) {
+    await response.body?.cancel().catch(() => {})
+    throw new Error('chat')
+  }
   if (!input.stream) {
     const reply: Reply = await response.json()
     const content = reply.choices[0]?.message?.content
@@ -39,6 +42,7 @@ export async function chat(input: Chat, identity: string, signal: AbortSignal, o
       if (text) onText(text)
     }
   } finally {
+    await reader.cancel().catch(() => {})
     reader.releaseLock()
   }
 }

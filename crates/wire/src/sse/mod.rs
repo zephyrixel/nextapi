@@ -12,27 +12,39 @@ pub struct FrameState {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Signal {
-    Comment,
-    Data {
-        event: Option<String>,
-        value: String,
-    },
+pub struct Frame {
+    pub event: Option<String>,
+    pub value: String,
+}
+
+impl Frame {
+    // Chat and Generate only accept unnamed data. A named service error may
+    // still attest a refusal without being a valid completion.
+    pub(crate) fn unnamed(self) -> Result<String, DecodeError> {
+        if self.event.is_none() {
+            Ok(self.value)
+        } else if crate::safeguard::rejected(self.value.as_bytes()) {
+            Err(DecodeError::Refused)
+        } else {
+            Err(DecodeError::EventOrder)
+        }
+    }
 }
 
 impl FrameState {
-    /// An error ends the stream. Bound raw bytes before growing line or data storage.
-    pub fn push(
+    /// Consume at most one event. The caller drains the remaining input before
+    /// reading more, so no network chunk becomes an unbounded batch of frames.
+    pub fn next(
         &mut self,
-        bytes: &[u8],
+        bytes: &mut &[u8],
         budget: &DecodeBudget,
-    ) -> Result<Vec<Signal>, DecodeError> {
-        if bytes.len() > budget.total_bytes.saturating_sub(self.total) {
-            return Err(DecodeError::SizeLimit);
-        }
-        self.total += bytes.len();
-        let mut signals = Vec::new();
-        for &byte in bytes {
+    ) -> Result<Option<Frame>, DecodeError> {
+        while let Some((&byte, rest)) = bytes.split_first() {
+            if self.total == budget.total_bytes {
+                return Err(DecodeError::SizeLimit);
+            }
+            self.total += 1;
+            *bytes = rest;
             if std::mem::take(&mut self.after_cr) && byte == b'\n' {
                 continue;
             }
@@ -45,26 +57,26 @@ impl FrameState {
                 continue;
             }
             self.after_cr = byte == b'\r';
-            if let Some(signal) = self.end_line()? {
-                if signals.len() >= budget.batch_events {
-                    return Err(DecodeError::SizeLimit);
-                }
-                signals.push(signal);
-            }
+            let frame = self.end_line()?;
             self.line.clear();
+            if frame.is_some() {
+                return Ok(frame);
+            }
         }
-        Ok(signals)
+        Ok(None)
     }
 
-    fn end_line(&mut self) -> Result<Option<Signal>, DecodeError> {
+    fn end_line(&mut self) -> Result<Option<Frame>, DecodeError> {
         let line = std::str::from_utf8(&self.line).map_err(|_| DecodeError::Malformed)?;
+        let line = if self.total == self.line.len() + 1 {
+            line.strip_prefix('\u{feff}').unwrap_or(line)
+        } else {
+            line
+        };
         if line.is_empty() {
             self.frame_bytes = 0;
             let event = self.event.take();
-            return Ok(self.data.take().map(|value| Signal::Data { event, value }));
-        }
-        if line.starts_with(':') {
-            return Ok(Some(Signal::Comment));
+            return Ok(self.data.take().map(|value| Frame { event, value }));
         }
         let (field, raw) = line.split_once(':').unwrap_or((line, ""));
         let value = raw.strip_prefix(' ').unwrap_or(raw);
@@ -98,25 +110,24 @@ mod tests {
     const BUDGET: DecodeBudget = DecodeBudget {
         total_bytes: 256 * 1024,
         event_bytes: 1024,
-        batch_events: 32,
         tool_bytes: 128,
     };
 
     #[test]
     fn framing_is_independent_of_network_boundaries() {
-        let input = ": ping\r\nevent: part\r\ndata: 你\rdata:  好\n\ndata:\n\ndata: [DONE]\r\n\r\n"
-            .as_bytes();
+        let input =
+            "\u{feff}: ping\r\nevent: part\r\ndata: 你\rdata:  好\n\ndata:\n\ndata: [DONE]\r\n\r\n"
+                .as_bytes();
         let expected = [
-            Signal::Comment,
-            Signal::Data {
+            Frame {
                 event: Some("part".into()),
                 value: "你\n 好".into(),
             },
-            Signal::Data {
+            Frame {
                 event: None,
                 value: String::new(),
             },
-            Signal::Data {
+            Frame {
                 event: None,
                 value: "[DONE]".into(),
             },
@@ -124,8 +135,10 @@ mod tests {
         let check = |chunks: Vec<&[u8]>| {
             let mut stream = FrameState::default();
             let mut actual = vec![];
-            for chunk in chunks {
-                actual.extend(stream.push(chunk, &BUDGET).unwrap());
+            for mut chunk in chunks {
+                while let Some(signal) = stream.next(&mut chunk, &BUDGET).unwrap() {
+                    actual.push(signal);
+                }
             }
             stream.finish().unwrap();
             assert_eq!(actual, expected);
@@ -139,10 +152,10 @@ mod tests {
     #[test]
     fn invalid_truncated_and_over_budget() {
         let mut stream = FrameState::default();
-        stream.push(b"data: [DONE]\n", &BUDGET).unwrap();
+        stream.next(&mut &b"data: [DONE]\n"[..], &BUDGET).unwrap();
         assert!(matches!(stream.finish(), Err(DecodeError::Truncated)));
         assert!(matches!(
-            FrameState::default().push(b"data: \xff\n", &BUDGET),
+            FrameState::default().next(&mut &b"data: \xff\n"[..], &BUDGET),
             Err(DecodeError::Malformed)
         ));
         for (bytes, limits) in [
@@ -150,13 +163,6 @@ mod tests {
                 &b"12345"[..],
                 DecodeBudget {
                     event_bytes: 4,
-                    ..BUDGET
-                },
-            ),
-            (
-                b":\n:\n",
-                DecodeBudget {
-                    batch_events: 1,
                     ..BUDGET
                 },
             ),
@@ -169,7 +175,7 @@ mod tests {
             ),
         ] {
             assert!(matches!(
-                FrameState::default().push(bytes, &limits),
+                FrameState::default().next(&mut &bytes[..], &limits),
                 Err(DecodeError::SizeLimit)
             ));
         }

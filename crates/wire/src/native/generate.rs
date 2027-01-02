@@ -4,7 +4,7 @@ use super::Content;
 use crate::{
     DecodeError as Error,
     chat::{LIMITS, Part},
-    sse::{FrameState, Signal},
+    sse::FrameState,
 };
 use inference::chat::Usage;
 use serde::{Deserialize, Serialize};
@@ -86,7 +86,7 @@ impl Parser {
         if self.terminal.is_some() {
             return Err(Error::EventOrder);
         }
-        let mut reply: Reply = serde_json::from_slice(bytes).map_err(|_| Error::Malformed)?;
+        let mut reply: Reply = crate::safeguard::reply(bytes)?;
         let candidate = &reply.candidates[0];
         if reply.model_version != self.upstream
             || candidate.index != 0
@@ -134,17 +134,16 @@ impl Parser {
         }
     }
 
-    pub fn push(&mut self, chunk: &[u8], model: &str, stream: bool) -> Result<Vec<Part>, Error> {
+    pub fn push(
+        &mut self,
+        mut chunk: &[u8],
+        model: &str,
+        stream: bool,
+    ) -> Result<Vec<Part>, Error> {
         let mut parts = Vec::new();
         if stream {
-            for signal in self.frames.push(chunk, &LIMITS)? {
-                match signal {
-                    Signal::Comment => (),
-                    Signal::Data { event: None, value } => {
-                        parts.extend(self.frame(value.as_bytes(), model, true)?)
-                    }
-                    _ => return Err(Error::EventOrder),
-                }
+            while let Some(frame) = self.frames.next(&mut chunk, &LIMITS)? {
+                parts.extend(self.frame(frame.unnamed()?.as_bytes(), model, true)?)
             }
         } else {
             if chunk.len() > LIMITS.total_bytes.saturating_sub(self.document.len()) {

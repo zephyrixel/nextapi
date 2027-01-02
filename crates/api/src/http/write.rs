@@ -1,6 +1,7 @@
 use access::Actor;
 use application::write::{AuthenticatedWrite, WriteMeta};
 use axum::http::HeaderMap;
+use headers::{HeaderMapExt, IfMatch};
 use serde::Serialize;
 
 use super::{error::Error, session::digest};
@@ -32,15 +33,20 @@ pub fn fingerprint(
     Ok(WriteMeta::console(key, digest))
 }
 pub fn revision(headers: &HeaderMap) -> Result<i64, Error> {
-    let tag = headers
+    // Writes need exactly one strong numeric tag, including on replay.
+    let raw = headers
         .get("if-match")
         .ok_or(Error::PreconditionRequired)?
         .to_str()
         .map_err(|_| Error::InvalidInput)?;
-    id(tag
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .ok_or(Error::InvalidInput)?)
+    let value = raw.trim_matches('"');
+    let revision = canonical_revision(value)
+        .filter(|&n| n > 0)
+        .ok_or(Error::InvalidInput)?;
+    if headers.typed_get::<IfMatch>() != Some(IfMatch::from(super::response::etag(value))) {
+        return Err(Error::InvalidInput);
+    }
+    Ok(revision)
 }
 pub(crate) fn nonnegative(value: &str) -> Result<i64, Error> {
     value

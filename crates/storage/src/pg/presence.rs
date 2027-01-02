@@ -6,7 +6,12 @@ use application::notifications::{
 };
 use application::write::Failure;
 use serde_json::Value;
-use sqlx::Row as _;
+
+projection!(InboxMailRow => InboxMail {
+    inbox_id: i64, destination: i64, address: String, kind: String,
+    #[sqlx(rename = "verified_at")]
+    verified: Time, attempts: i32,
+});
 
 #[derive(Clone)]
 pub struct PgPresence {
@@ -51,21 +56,12 @@ impl PgPresence {
     }
 
     pub async fn due_notifications(&self) -> Result<Vec<InboxMail>> {
-        Ok(sqlx::query(include_str!("presence/claim.sql"))
+        let rows = sqlx::query_as::<_, InboxMailRow>(include_str!("presence/claim.sql"))
             .bind(inbox::DELIVERY_HOURS)
             .bind(InboxMail::retry_seconds().as_slice())
-            .try_map(|row: sqlx::postgres::PgRow| {
-                Ok(InboxMail {
-                    inbox_id: row.try_get("inbox_id")?,
-                    destination: row.try_get("destination")?,
-                    address: row.try_get("address")?,
-                    kind: row.try_get("kind")?,
-                    verified: row.try_get("verified_at")?,
-                    attempts: row.try_get("attempts")?,
-                })
-            })
             .fetch_all(&self.ordinary)
-            .await?)
+            .await?;
+        Ok(project_rows(rows))
     }
 
     pub async fn complete_notification(&self, n: &InboxMail) -> Result<()> {

@@ -16,6 +16,12 @@ impl From<InvalidBatch> for Error {
 }
 
 use gateway::media::jobs::Pending;
+
+projection!(PendingRow => Pending {
+    #[sqlx(rename = "id", try_from = "i64")]
+    call: CallId, batch_id: i64, account: i64, provider: String, alias: String,
+    upstream: String, sealed: Vec<u8>, protocol: String,
+});
 use pool::resources::proxies::Egress;
 
 impl PgMediaJobs {
@@ -130,22 +136,13 @@ impl ImageQueue for PgMediaJobs {
 
     async fn claim_image(&self) -> Result<Option<Pending>> {
         let mut tx = self.ordinary.begin().await?;
-        let Some(row) = sqlx::query("SELECT j.call_id id,j.batch_id,j.account_id account,j.provider,c.model alias,j.upstream,j.sealed,coalesce(j.protocol,'images') protocol
+        let Some(row) = sqlx::query_as::<_, PendingRow>("SELECT j.call_id id,j.batch_id,j.account_id account,j.provider,c.model alias,j.upstream,j.sealed,coalesce(j.protocol,'images') protocol
             FROM image_jobs j JOIN calls c ON c.id=j.call_id
             WHERE j.provider IS NOT NULL AND j.state='queued' AND c.state='running' AND j.expires_at>clock_timestamp()
             AND NOT EXISTS(SELECT FROM image_jobs s WHERE capacity_owner(s.account_id)=capacity_owner(j.account_id) AND s.state='sending')
             ORDER BY j.call_id LIMIT 1 FOR UPDATE OF c SKIP LOCKED")
             .fetch_optional(&mut *tx).await? else{return Ok(None)};
-        let job = Pending {
-            call: row.try_get::<i64, _>("id")?.try_into()?,
-            batch_id: row.try_get("batch_id")?,
-            account: row.try_get("account")?,
-            provider: row.try_get("provider")?,
-            alias: row.try_get("alias")?,
-            upstream: row.try_get("upstream")?,
-            sealed: row.try_get("sealed")?,
-            protocol: row.try_get("protocol")?,
-        };
+        let job = Pending::from(row);
         sqlx::query("SELECT 1 FROM accounts WHERE id=capacity_owner($1) FOR NO KEY UPDATE")
             .bind(job.account)
             .fetch_one(&mut *tx)

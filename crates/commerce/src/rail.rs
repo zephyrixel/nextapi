@@ -98,6 +98,10 @@ pub struct RefundRequest {
     pub amount: Tender,
 }
 
+/// Prepared but not polled until the durable first-dispatch claim succeeds.
+pub type PreparedRefund<'a> =
+    std::pin::Pin<Box<dyn Future<Output = Result<RefundFact, RailError>> + Send + 'a>>;
+
 pub enum RefundFact {
     Completed(RefundRef, Tender),
     Failed(RefundRef),
@@ -140,10 +144,10 @@ pub trait PaymentRail: Send + Sync {
         &self,
         reference: ChargeRef,
     ) -> impl Future<Output = Result<VerifiedFact, RailError>> + Send;
-    fn refund(
+    fn prepare_refund(
         &self,
         request: RefundRequest,
-    ) -> impl Future<Output = Result<RefundFact, RailError>> + Send;
+    ) -> impl Future<Output = Result<PreparedRefund<'_>, RailError>> + Send;
     fn query_refund(
         &self,
         action: RefundRef,

@@ -1,58 +1,36 @@
 use super::*;
 use application::write::Failure;
 use gateway::usage::{Attempt, Call, Diagnostic, Filter, GrantUsage, Review};
-use sqlx::{Row as _, postgres::PgRow};
+
+projection!(GrantUsageRow => GrantUsage {
+    rates: Vec<gateway::usage::GrantRate>, price_factor: String, rpm: i32, grant_id: i64,
+    as_of: Time, since: Time, calls: i64, amount: String,
+    limits: Vec<gateway::usage::GrantLimit>,
+});
 
 #[derive(Clone)]
 pub struct PgUsage {
     pub(super) ordinary: PgPool,
 }
-fn read_call(row: PgRow) -> sqlx::Result<Call> {
-    Ok(Call {
-        id: row.try_get("id")?,
-        model: row.try_get("model")?,
-        meter: ::ledger::MeterSpec::named(row.try_get("dimension")?).ok_or_else(|| {
-            sqlx::Error::ColumnDecode {
-                index: "dimension".into(),
-                source: "unknown meter".into(),
-            }
-        })?,
-        state: row.try_get("state")?,
-        amount: row.try_get("amount")?,
-        units: row.try_get("units")?,
-        input_units: row.try_get("input_units")?,
-        cached_input: row.try_get("cached_input")?,
-        service_tier: row.try_get("service_tier")?,
-        bound: row.try_get("bound")?,
-        ended: row.try_get("ended")?,
-        created_at: row.try_get("created_at")?,
-    })
-}
-fn read_attempt(row: PgRow) -> sqlx::Result<Attempt> {
-    Ok(Attempt {
-        id: row.try_get("id")?,
-        account_id: row.try_get("account_id")?,
-        ordinal: row.try_get("ordinal")?,
-        acceptance: row.try_get("acceptance")?,
-        cause: row.try_get("cause")?,
-        cost: row.try_get("cost")?,
-        duration_ms: row.try_get("duration_ms")?,
-        first_output_ms: row.try_get("first_output_ms")?,
-    })
-}
-fn read_review(row: PgRow) -> sqlx::Result<Review> {
-    Ok(Review {
-        call_id: row.try_get("call_id")?,
-        reason: row.try_get("reason")?,
-        created_at: row.try_get("created_at")?,
-        resolved: row.try_get("resolved")?,
-        confirmed_units: row.try_get("confirmed_units")?,
-        confirmed_input: row.try_get("confirmed_input")?,
-        confirmed_cached_input: row.try_get("confirmed_cached_input")?,
-        confirmed_tier: row.try_get("confirmed_tier")?,
-        requires_input: row.try_get("requires_input")?,
-    })
-}
+
+projection!(CallRow => Call {
+    id: i64, model: String,
+    #[sqlx(rename = "dimension", try_from = "String")]
+    meter: ::ledger::MeterSpec,
+    state: String, amount: Option<String>, units: Option<i64>, input_units: Option<i64>,
+    cached_input: Option<i64>, service_tier: Option<String>, bound: bool, ended: bool,
+    created_at: Time,
+});
+projection!(AttemptRow => Attempt {
+    id: i64, account_id: i64, ordinal: i64, acceptance: String, cause: Option<String>,
+    cost: Option<String>, duration_ms: Option<i64>, first_output_ms: Option<i64>,
+});
+projection!(ReviewRow => Review {
+    call_id: i64, reason: String, created_at: Time, resolved: bool,
+    confirmed_units: Option<i64>, confirmed_input: Option<i64>,
+    confirmed_cached_input: Option<i64>, confirmed_tier: Option<String>,
+    requires_input: bool,
+});
 
 impl application::usage::Read for PgUsage {
     async fn usage(
@@ -61,7 +39,7 @@ impl application::usage::Read for PgUsage {
         id: Option<i64>,
         f: Filter,
     ) -> std::result::Result<Vec<Call>, Failure> {
-        Ok(sqlx::query("SELECT * FROM metered_calls
+        Ok(sqlx::query_as::<_, CallRow>("SELECT * FROM metered_calls
             WHERE user_id=$1 AND ($2::bigint IS NULL OR id=$2)
             AND ($3::timestamptz IS NULL OR created_at>=$3) AND ($4::timestamptz IS NULL OR created_at<$4)
             AND ($5::bigint IS NULL OR group_id=$5) AND ($6::text IS NULL OR model=$6)
@@ -69,15 +47,36 @@ impl application::usage::Read for PgUsage {
             ORDER BY created_at DESC,id DESC LIMIT $10")
             .bind(user).bind(id).bind(f.from).bind(f.until).bind(f.group).bind(f.model).bind(f.state)
             .bind(f.before.map(|v|v.0)).bind(f.before.map(|v|v.1)).bind(f.limit)
-            .try_map(read_call)
-            .fetch_all(&self.ordinary).await.map_err(Error::from)?)
+            .fetch_all(&self.ordinary).await.map(project_rows).map_err(Error::from)?)
     }
-    async fn reviews(&self, actor: &access::Actor) -> std::result::Result<Vec<Review>, Failure> {
-        Ok(sqlx::query("SELECT * FROM review_details
-            WHERE NOT resolved AND review_in_scope($1,$2,call_id) ORDER BY created_at DESC,call_id DESC")
-            .bind(actor.id).bind(actor.revision)
-            .try_map(read_review)
-            .fetch_all(&self.ordinary).await.map_err(Error::from)?)
+    async fn reviews(
+        &self,
+        actor: &access::Actor,
+        f: Filter,
+    ) -> std::result::Result<Vec<Review>, Failure> {
+        Ok(sqlx::query_as::<_, ReviewRow>(
+            "SELECT r.* FROM review_details r JOIN calls c ON c.id=r.call_id
+            WHERE NOT r.resolved AND review_in_scope($1,$2,r.call_id)
+              AND ($3::timestamptz IS NULL OR r.created_at>=$3) AND r.created_at<$4
+              AND ($5::bigint IS NULL OR c.group_id=$5) AND ($6::text IS NULL OR c.model=$6)
+              AND ($7::text IS NULL OR $7='open')
+              AND ($8::timestamptz IS NULL OR (r.created_at,r.call_id)<($8,$9))
+            ORDER BY r.created_at DESC,r.call_id DESC LIMIT $10",
+        )
+        .bind(actor.id)
+        .bind(actor.revision)
+        .bind(f.from)
+        .bind(f.until)
+        .bind(f.group)
+        .bind(f.model)
+        .bind(f.state)
+        .bind(f.before.map(|p| p.0))
+        .bind(f.before.map(|p| p.1))
+        .bind(f.limit)
+        .fetch_all(&self.ordinary)
+        .await
+        .map(project_rows)
+        .map_err(Error::from)?)
     }
     async fn diagnostic(
         &self,
@@ -85,37 +84,39 @@ impl application::usage::Read for PgUsage {
         id: i64,
     ) -> std::result::Result<Diagnostic, Failure> {
         let mut tx = super::connections::read_snapshot(&self.ordinary).await?;
-        let call =
-            sqlx::query("SELECT * FROM metered_calls WHERE id=$1 AND review_in_scope($2,$3,id)")
-                .bind(id)
-                .bind(actor.id)
-                .bind(actor.revision)
-                .try_map(read_call)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(Error::from)?;
+        let call = sqlx::query_as::<_, CallRow>(
+            "SELECT * FROM metered_calls WHERE id=$1 AND review_in_scope($2,$3,id)",
+        )
+        .bind(id)
+        .bind(actor.id)
+        .bind(actor.revision)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(Error::from)?
+        .into();
         let (route, excluded) = sqlx::query_as("SELECT route_id,excluded FROM quotes WHERE id=$1")
             .bind(id)
             .fetch_one(&mut *tx)
             .await
             .map_err(Error::from)?;
-        let attempts = sqlx::query(
+        let attempts = sqlx::query_as::<_, AttemptRow>(
             "SELECT id,account_id,ordinal,acceptance,cause,cost::text,
             (extract(epoch FROM (first_output_at-started_at))*1000)::bigint first_output_ms,
             (extract(epoch FROM (finished_at-started_at))*1000)::bigint duration_ms
             FROM attempts WHERE call_id=$1 ORDER BY ordinal",
         )
         .bind(id)
-        .try_map(read_attempt)
         .fetch_all(&mut *tx)
         .await
+        .map(project_rows)
         .map_err(Error::from)?;
-        let review = sqlx::query("SELECT * FROM review_details WHERE call_id=$1")
-            .bind(id)
-            .try_map(read_review)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(Error::from)?;
+        let review =
+            sqlx::query_as::<_, ReviewRow>("SELECT * FROM review_details WHERE call_id=$1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(Error::from)?
+                .map(Into::into);
         tx.commit().await.map_err(Error::from)?;
         Ok(Diagnostic {
             call,
@@ -137,7 +138,15 @@ impl PgUsage {
         dedicated: bool,
     ) -> Result<(GrantUsage, ::ledger::pricing::tariff::Tariff, String)> {
         let scope = access::keys::Subject::Presented { dedicated }.scope(source);
-        let row = sqlx::query(concat!(
+        #[derive(sqlx::FromRow)]
+        struct Snapshot {
+            channel_supported: bool,
+            #[sqlx(flatten)]
+            tariff: tariffs::Snapshot,
+            #[sqlx(flatten)]
+            usage: GrantUsageRow,
+        }
+        let Snapshot { channel_supported, tariff, usage } = sqlx::query_as(concat!(
             "WITH auth AS (SELECT * FROM active_grant($1,$2::text::inet,$3)), rules AS (
                 SELECT h.*, make_interval(hours=>p.hours) AS span
                 FROM hard_limits h JOIN auth g ON h.scope_kind='invocation' AND h.scope_id=g.id
@@ -178,23 +187,8 @@ impl PgUsage {
         .fetch_optional(&self.ordinary)
         .await?
         .ok_or(Error::Authentication)?;
-        grants::check_channel(row.try_get("channel_supported")?)?;
-        let tariff: tariffs::Snapshot = sqlx::FromRow::from_row(&row)?;
+        grants::check_channel(channel_supported)?;
         let exact_factor = tariff.factors()?.exact("1").map_err(|_| Error::Invalid)?;
-        Ok((
-            GrantUsage {
-                rates: row.try_get("rates")?,
-                price_factor: row.try_get("price_factor")?,
-                rpm: row.try_get("rpm")?,
-                grant_id: row.try_get("grant_id")?,
-                as_of: row.try_get("as_of")?,
-                since: row.try_get("since")?,
-                calls: row.try_get("calls")?,
-                amount: row.try_get("amount")?,
-                limits: row.try_get("limits")?,
-            },
-            tariff.into_tariff(),
-            exact_factor,
-        ))
+        Ok((usage.into(), tariff.into_tariff(), exact_factor))
     }
 }

@@ -74,15 +74,13 @@ impl Start {
                 let session = session?;
                 let actor = self.identity.load(&session).await?;
                 access::session::ConsolePolicy::admin(&actor).map_err(|_| Error::Forbidden)?;
-                let accounts = self.catalog.accounts(Some(id.try_into()?)).await?;
-                if !accounts.iter().any(|a| {
-                    pool::resources::can_authorize(
-                        a.enabled,
-                        a.direct,
-                        a.parent_id.is_some(),
-                        provider.upstream() == Some(a.platform.as_str()),
-                    )
-                }) {
+                let a = self.catalog.account(id.try_into()?).await?;
+                if !pool::resources::can_authorize(
+                    a.enabled,
+                    a.direct,
+                    a.parent_id.is_some(),
+                    provider.upstream() == Some(a.platform.as_str()),
+                ) {
                     return Err(Error::Denied);
                 }
                 (Some(session), Some(id), false)

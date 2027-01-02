@@ -70,12 +70,12 @@ async function measure(mode, browser) {
         }))
         if (name === 'accounts') {
           const health = { status: 'unknown', expires_at: new Date(Date.now() + 3600000).toISOString() }
-          await page.route('**/api/v2/admin/groups', route => route.fulfill({
+          await page.route('**/api/v2/admin/groups?*', route => route.fulfill({
             json: { items: [{ id: '1', name: 'Studio', platform: 'openai' }] },
           }))
           const first = account('1', 'A')
           const second = { ...account('2', 'B'), enabled: false, platform: 'claude' }
-          await page.route('**/api/v2/admin/accounts', route => route.fulfill({ json: { items: [first, second] } }))
+          await page.route('**/api/v2/admin/accounts?*', route => route.fulfill({ json: { items: [first, second] } }))
           await page.route('**/api/v2/admin/accounts/1', route => route.fulfill({
             json: first, headers: { etag: '"1"' },
           }))

@@ -7,20 +7,13 @@ use application::{
     write::Failure,
 };
 
-#[derive(sqlx::FromRow)]
-struct AuditPolicy {
-    revision: String,
-    retention_days: Option<i32>,
-}
+projection!(AuditPolicy => Retention {
+    revision: String, retention_days: Option<i32>,
+});
 
-#[derive(sqlx::FromRow)]
-struct EntryRow {
-    id: i64,
-    actor: Option<i64>,
-    action: String,
-    subject: i64,
-    created_at: Time,
-}
+projection!(EntryRow => Entry {
+    id: i64, actor: Option<i64>, action: String, subject: i64, created_at: Time,
+});
 
 #[derive(Clone)]
 pub struct PgAudit {
@@ -45,16 +38,7 @@ impl Audit for PgAudit {
         .fetch_all(&self.ordinary)
         .await
         .map_err(Error::from)?;
-        Ok(rows
-            .into_iter()
-            .map(|row| Entry {
-                id: row.id,
-                actor: row.actor,
-                action: row.action,
-                subject: row.subject,
-                created_at: row.created_at,
-            })
-            .collect())
+        Ok(project_rows(rows))
     }
 
     async fn audit_policy(&self) -> std::result::Result<Retention, Failure> {
@@ -63,10 +47,7 @@ impl Audit for PgAudit {
                 .fetch_one(&self.ordinary)
                 .await
                 .map_err(Error::from)?;
-        Ok(Retention {
-            revision: row.revision,
-            retention_days: row.retention_days,
-        })
+        Ok(row.into())
     }
 
     async fn confirmation(

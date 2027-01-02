@@ -103,9 +103,10 @@ pub async fn capabilities(
 )]
 pub async fn list_groups<C: Read>(
     State(catalog): State<C>,
-    Admin(_): Admin,
+    Admin(actor): Admin,
+    Query(q): Query<ListQuery>,
 ) -> Result<Json<Page<GroupView>>> {
-    Ok(Json(group_page(&catalog).await?))
+    Ok(Json(group_page(&catalog, &actor, q).await?))
 }
 
 #[utoipa::path(
@@ -149,9 +150,10 @@ pub async fn create_group<C: Read, E: Edit, M: Availability>(
 )]
 pub async fn list_accounts<C: Read>(
     State(catalog): State<C>,
-    Admin(_): Admin,
+    Admin(actor): Admin,
+    Query(q): Query<ListQuery>,
 ) -> Result<Json<Page<AccountView>>> {
-    Ok(Json(account_page(&catalog).await?))
+    Ok(Json(account_page(&catalog, &actor, q).await?))
 }
 
 #[utoipa::path(

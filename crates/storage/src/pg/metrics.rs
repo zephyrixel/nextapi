@@ -1,11 +1,16 @@
 use super::*;
 use core_types::GroupId;
-use sqlx::Row as _;
 
 use application::{
     monitoring::{Distribution, Event, Events, Load, Reports, Sample, Settings},
     write::Failure,
 };
+
+projection!(DistributionRow => Distribution {
+    platform: String, model: String, requests: i64, failed: i64, under_100: i64,
+    under_500: i64, under_2000: i64, longer: i64, pending: i64, tokens: Option<i64>,
+    cost: Option<String>, writes: Option<i64>,
+});
 
 /// Read-only administrative metrics. A missing group selects the whole fleet.
 ///
@@ -79,7 +84,7 @@ impl Reports for PgMonitoring {
         &self,
         group: Option<GroupId>,
     ) -> std::result::Result<Vec<Distribution>, Failure> {
-        Ok(sqlx::query("WITH points AS (
+        Ok(sqlx::query_as::<_, DistributionRow>("WITH points AS (
             SELECT ch.platform,c.id,c.model,c.state,c.dimension,c.units,
             extract(epoch FROM a.finished_at-c.created_at)*1000 ms,o.cache_written,
             (SELECT sum(cost) FROM attempts WHERE call_id=c.id) cost
@@ -92,20 +97,7 @@ impl Reports for PgMonitoring {
               count(*) FILTER(WHERE ms IS NULL) pending,sum(units) FILTER(WHERE dimension='total_tokens')::bigint tokens,
               sum(cost)::text cost,sum(cache_written)::bigint writes
             FROM points GROUP BY platform,model ORDER BY requests DESC,platform,model LIMIT 100")
-           .bind(group.map_or(0, GroupId::get)).try_map(|row| Ok(Distribution {
-                platform: row.try_get("platform")?,
-                model: row.try_get("model")?,
-                requests: row.try_get("requests")?,
-                failed: row.try_get("failed")?,
-                under_100: row.try_get("under_100")?,
-                under_500: row.try_get("under_500")?,
-                under_2000: row.try_get("under_2000")?,
-                longer: row.try_get("longer")?,
-                pending: row.try_get("pending")?,
-                tokens: row.try_get("tokens")?,
-                cost: row.try_get("cost")?,
-                writes: row.try_get("writes")?,
-            })).fetch_all(&self.ordinary).await.map_err(Error::from)?)
+           .bind(group.map_or(0, GroupId::get)).fetch_all(&self.ordinary).await.map(project_rows).map_err(Error::from)?)
     }
     async fn system_events(
         &self,

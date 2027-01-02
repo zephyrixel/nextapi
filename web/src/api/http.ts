@@ -27,6 +27,7 @@ export interface ResponseMeta {
 export type Result<T, Status extends number = number> =
   | { kind: 'success'; data: T; status: Status; meta: ResponseMeta }
   | { kind: 'rejected'; status: number; error: Schema['ApiError'] }
+  | { kind: 'invalid'; status: number; outcome: 'unknown' }
   | { kind: 'network'; outcome: 'not_sent' | 'unknown' }
   | { kind: 'cancelled'; outcome: 'not_sent' | 'unknown' }
 
@@ -41,8 +42,9 @@ export class HttpError extends Error {
 }
 
 export function requestError(result: Exclude<Result<unknown>, { kind: 'success' }>) {
-  if (result.kind !== 'rejected') return new Error(result.kind)
-  return new HttpError(result.status, result.error?.code ?? 'unavailable')
+  if (result.kind === 'rejected') return new HttpError(result.status, result.error.code)
+  if (result.kind === 'invalid') return new HttpError(result.status, 'invalid response')
+  return new Error(result.kind)
 }
 
 export async function request<Op extends Operation>(
@@ -70,17 +72,24 @@ export async function request<Op extends Operation>(
     headers.set('content-type', 'application/json')
     init.body = JSON.stringify(params.body)
   }
-  try {
-    const response = await fetch(url, init)
-    const data = response.status === 204 || (response.status === 202 && !response.headers.has('content-type')) ? undefined : await response.json()
-    if (!response.ok) return { kind: 'rejected', status: response.status, error: data.error }
-    const meta: ResponseMeta = { requestId: response.headers.get('x-request-id') ?? '' }
-    const etag = response.headers.get('etag')
-    if (etag) meta.etag = etag
-    return { kind: 'success', data, status: response.status as Success<Op>, meta }
-  } catch {
-    return { kind: signal?.aborted ? 'cancelled' : 'network', outcome: 'unknown' }
+  const response = await fetch(url, init).catch(() => undefined)
+  if (!response) return { kind: signal?.aborted ? 'cancelled' : 'network', outcome: 'unknown' }
+
+  const { status } = response
+  const empty = status === 204 || (status === 202 && !response.headers.has('content-type'))
+  const data = empty ? undefined : await response.json().catch(() => undefined)
+  if (!empty && data === undefined && signal?.aborted) return { kind: 'cancelled', outcome: 'unknown' }
+
+  const meta: ResponseMeta = { requestId: response.headers.get('x-request-id') ?? '' }
+  if (!response.ok) {
+    const error: Schema['ApiError'] = typeof data?.error?.code === 'string'
+      ? data.error : { code: 'unavailable', message: '', request_id: meta.requestId }
+    return { kind: 'rejected', status, error }
   }
+  if (!empty && data === undefined) return { kind: 'invalid', status, outcome: 'unknown' }
+  const etag = response.headers.get('etag')
+  if (etag) meta.etag = etag
+  return { kind: 'success', data, status: status as Success<Op>, meta }
 }
 
 export async function api<Op extends Operation>(op: Op, params: Params<NoInfer<Op>>, signal?: AbortSignal): Promise<Output<Op>> {

@@ -149,7 +149,10 @@ async fn account_batch_rechecks_scope_before_applying() -> TestResult {
     ));
     assert!(
         s.catalog()
-            .accounts(None)
+            .accounts(application::catalog::Filter {
+                limit: 100,
+                ..Default::default()
+            })
             .await
             .map_err(Error::from)?
             .iter()

@@ -11,13 +11,14 @@ interface Props {
   platform: string
   enabled: string
   platforms: string[]
+  loadPlatforms: () => void
   compact: boolean
   filtering: boolean
   setFiltering: (open: boolean) => void
   apply: (name: string, params: URLSearchParams) => void
 }
 
-export function AccountFilters({ scope, name, platform, enabled, platforms, compact, filtering, setFiltering, apply }: Props) {
+export function AccountFilters({ scope, name, platform, enabled, platforms, loadPlatforms, compact, filtering, setFiltering, apply }: Props) {
   const { t } = useTranslation('accounts')
   const input = useRef<HTMLInputElement>(null)
   useEffect(() => {
@@ -38,7 +39,7 @@ export function AccountFilters({ scope, name, platform, enabled, platforms, comp
       apply(String(form.get('name')).trim(), params)
     }}>
     <Field label={t('search')} control={<Input ref={input} name="name" defaultValue={name} type="search" />} />
-    <Field label={t('platform')} control={<select className="control" name="platform" defaultValue={platform}>
+    <Field label={t('platform')} control={<select className="control" name="platform" onFocus={loadPlatforms} defaultValue={platform}>
       <option value="">{t('all')}</option>
       {platforms.map(p => <option key={p}>{p}</option>)}
     </select>} />

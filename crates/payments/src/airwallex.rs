@@ -59,7 +59,7 @@ impl Airwallex {
                 .header("x-client-id", &self.client_id)
                 .header("x-api-key", &self.api_key)
                 .header("content-type", "application/json"),
-        )
+        )?
         .await?;
         Ok(rail
             .client
@@ -178,7 +178,11 @@ impl Airwallex {
             _ => RefundFact::Pending(r),
         })
     }
-    pub async fn refund(&self, rail: &Rail, r: RefundRequest) -> Result<RefundFact, Failure> {
+    pub async fn refund(
+        &self,
+        rail: &Rail,
+        r: RefundRequest,
+    ) -> Result<PreparedRefund<'static>, Failure> {
         #[derive(serde::Serialize)]
         struct Create<'a> {
             request_id: String,
@@ -194,9 +198,12 @@ impl Airwallex {
         let req = self
             .request(rail, reqwest::Method::POST, "refunds/create")
             .await?;
-        let refund = serde_json::from_slice(&send(req.json(&body)).await?.1)
-            .map_err(|_| Failure::UnknownOutcome)?;
-        Self::result(r.action, refund)
+        let response = prepare(req.json(&body))?;
+        Ok(Box::pin(async move {
+            let refund =
+                serde_json::from_slice(&response.await?.1).map_err(|_| Failure::UnknownOutcome)?;
+            Self::result(r.action, refund)
+        }))
     }
     pub async fn query_refund(&self, rail: &Rail, r: RefundRef) -> Result<RefundFact, Failure> {
         let req = self

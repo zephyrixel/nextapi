@@ -6,7 +6,6 @@ use gateway::moderation::{
     Configuration, Event, EventSelection, Guard, Mode, ModerationDecision, Policy, RecordedEvent,
     Review, ReviewAction,
 };
-use sqlx::{Row as _, postgres::PgRow};
 
 #[derive(sqlx::FromRow)]
 struct PolicyRow {
@@ -63,23 +62,11 @@ impl TryFrom<PolicyRow> for Guard {
     }
 }
 
-fn read_event(row: PgRow) -> sqlx::Result<RecordedEvent> {
-    Ok(RecordedEvent {
-        id: row.try_get("id")?,
-        group_id: row.try_get("group_id")?,
-        user_id: row.try_get("user_id")?,
-        grant_id: row.try_get("grant_id")?,
-        revision: row.try_get("revision")?,
-        call_id: row.try_get("call_id")?,
-        kind: row.try_get("kind")?,
-        outcome: row.try_get("outcome")?,
-        score: row.try_get("score")?,
-        created_at: row.try_get("created_at")?,
-        expires_at: row.try_get("expires_at")?,
-        reversed: row.try_get("reversed")?,
-        session: row.try_get("session")?,
-    })
-}
+projection!(RecordedEventRow => RecordedEvent {
+    id: i64, group_id: i64, user_id: i64, grant_id: i64, revision: i64, call_id: i64,
+    kind: String, outcome: String, score: Option<i32>, created_at: String,
+    expires_at: String, reversed: bool, session: bool,
+});
 
 #[derive(Clone)]
 pub struct PgModeration {
@@ -224,14 +211,13 @@ impl application::moderation::Reviews for PgModeration {
             .before
             .map(|at| Time::from_timestamp_micros(at.as_micros()).ok_or(Error::Invalid))
             .transpose()?;
-        Ok(sqlx::query("SELECT id,group_id,user_id,grant_id,revision,call_id,
+        Ok(sqlx::query_as::<_, RecordedEventRow>("SELECT id,group_id,user_id,grant_id,revision,call_id,
             kind,outcome,score,created_at::text,expires_at::text,reversed_at IS NOT NULL reversed,session_hash IS NOT NULL session
             FROM moderation_events e WHERE group_id=$1 AND ($2::bigint IS NULL OR user_id=$2)
             AND ($3::text IS NULL OR outcome=$3) AND ($4::timestamptz IS NULL OR created_at<$4)
             AND (cardinality($5::bigint[])=0 OR id=ANY($5)) AND expires_at>now() ORDER BY e.id DESC LIMIT 100")
           .bind(q.group).bind(q.user).bind(q.outcome).bind(before).bind(q.ids)
-            .try_map(read_event)
-            .fetch_all(&self.ordinary).await.map_err(Error::from)?)
+            .fetch_all(&self.ordinary).await.map(project_rows).map_err(Error::from)?)
     }
 
     async fn review(

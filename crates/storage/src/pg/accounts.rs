@@ -1,9 +1,16 @@
 use super::*;
 use access::registration::Challenge;
 use application::notifications::{ChallengeMail, Template, Templates};
-use sqlx::Row as _;
 
 use application::registration::email::{NewChallenge, Registration};
+
+projection!(ChallengeMailRow => ChallengeMail {
+    id: i64, digest: Vec<u8>, sealed: Vec<u8>, attempts: i32,
+});
+
+projection!(TemplateRow => Template {
+    event: String, locale: String, title: String, body: String, revision: i64,
+});
 
 #[derive(Clone)]
 pub struct PgAccounts {
@@ -46,7 +53,7 @@ impl PgAccounts {
     }
 
     pub async fn due_mail(&self) -> Result<Vec<ChallengeMail>> {
-        Ok(sqlx::query(
+        Ok(sqlx::query_as::<_, ChallengeMailRow>(
             "WITH expired AS (
             DELETE FROM email_challenges WHERE issued_at<=now()-make_interval(mins=>$1)
         ), due AS (
@@ -59,16 +66,9 @@ impl PgAccounts {
         )
         .bind(Challenge::LIFETIME_MINUTES)
         .bind(ChallengeMail::retry_seconds().as_slice())
-        .try_map(|row: sqlx::postgres::PgRow| {
-            Ok(ChallengeMail {
-                id: row.try_get("id")?,
-                digest: row.try_get("digest")?,
-                sealed: row.try_get("sealed")?,
-                attempts: row.try_get("attempts")?,
-            })
-        })
         .fetch_all(&self.recovery)
-        .await?)
+        .await
+        .map(project_rows)?)
     }
 
     pub async fn delivered_mail(&self, id: i64, attempts: i32) -> Result<()> {
@@ -262,17 +262,11 @@ impl Templates for PgMailTemplates {
         event: &str,
         locale: &str,
     ) -> std::result::Result<Option<Template>, application::write::Failure> {
-        Ok(sqlx::query(
+        Ok(sqlx::query_as::<_, TemplateRow>(
             "SELECT event,locale,title,body,revision FROM mail_templates WHERE event=$1 AND locale=$2",
         )
         .bind(event).bind(locale)
-        .try_map(|row| Ok(Template {
-            event: row.try_get("event")?,
-            locale: row.try_get("locale")?,
-            title: row.try_get("title")?,
-            body: row.try_get("body")?,
-            revision: row.try_get("revision")?,
-        })).fetch_optional(&self.ordinary).await.map_err(Error::from)?)
+        .fetch_optional(&self.ordinary).await.map_err(Error::from)?.map(Into::into))
     }
 
     async fn set_template(

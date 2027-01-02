@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { api, type Schema } from '@/api/http'
-import { Choices, Clock, Command, ReadState, Records, Section, useMember, useResource } from '@/features/ops/admin'
+import { Choices, Clock, Command, ReadState, Records, Section, useMember, useResource, useCollection } from '@/features/ops/admin'
 import { Button } from '@/shared/ui/Button'
 import { Field } from '@/shared/ui/Field'
 import { Input } from '@/shared/ui/primitives/input'
@@ -11,7 +11,7 @@ import { RequestStatus } from '@/shared/ui/RequestStatus'
 
 export default function Moderation() {
   const { t } = useTranslation(['settings','ops'])
-  const groups = useResource('listGroups', {})
+  const groups = useCollection('listGroups')
   const [id, setId] = useState('')
   const [tab, setTab] = useState('policy')
   const status = useResource('moderationStatus', { path: { id } }, !!id && tab === 'policy')

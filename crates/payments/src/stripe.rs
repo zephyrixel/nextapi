@@ -50,7 +50,7 @@ impl Stripe {
             self.request(rail, reqwest::Method::POST, "checkout/sessions")
                 .header("idempotency-key", format!("order-{id}"))
                 .form(&form),
-        )
+        )?
         .await?;
         Ok(Checkout {
             remote: Some(field(&v, "id")?.into()),
@@ -124,7 +124,7 @@ impl Stripe {
             rail,
             reqwest::Method::GET,
             &format!("checkout/sessions/{id}"),
-        ))
+        ))?
         .await?;
         if s["id"] != id
             || s["client_reference_id"].as_str() != Some(r.order.get().to_string().as_str())
@@ -158,9 +158,13 @@ impl Stripe {
             _ => RefundFact::Pending(r),
         })
     }
-    pub async fn refund(&self, rail: &Rail, r: RefundRequest) -> Result<RefundFact, Failure> {
+    pub fn refund(
+        &self,
+        rail: &Rail,
+        r: RefundRequest,
+    ) -> Result<PreparedRefund<'static>, Failure> {
         let id = r.action.id.get().to_string();
-        let v = json_response(
+        let response = json_response(
             self.request(rail, reqwest::Method::POST, "refunds")
                 .header("idempotency-key", format!("refund-{id}"))
                 .form(&[
@@ -168,15 +172,17 @@ impl Stripe {
                     ("amount", &r.amount.minor_units.to_string()),
                     ("metadata[refund]", &id),
                 ]),
-        )
-        .await?;
-        Self::result(r.action, &v)
+        )?;
+        Ok(Box::pin(async move {
+            let v = response.await?;
+            Self::result(r.action, &v)
+        }))
     }
     pub async fn query_refund(&self, rail: &Rail, r: RefundRef) -> Result<RefundFact, Failure> {
         let v = json_response(self.request(rail, reqwest::Method::GET, "refunds").query(&[
             ("payment_intent", r.original.transaction.as_str()),
             ("limit", "100"),
-        ]))
+        ]))?
         .await?;
         let id = r.id.get().to_string();
         match v["data"]

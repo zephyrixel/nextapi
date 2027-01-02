@@ -6,20 +6,10 @@ export const statuses = ['running', 'waiting', 'review', 'settled', 'released']
 
 const day = 86_400_000
 
-// Workspace watermarks may include nanoseconds. The API and stored instants
-// use microseconds, so round up to preserve membership in [from, to).
-function usageBound(value: string) {
-  const fraction = /\.\d{7,}/.exec(value)?.[0]
-  if (!fraction) return value
-  const micros = Number(fraction.slice(1, 7)) + (/[1-9]/.test(fraction.slice(7)) ? 1 : 0)
-  if (micros === 1_000_000) return new Date(Date.parse(value) + 1).toISOString()
-  return value.replace(fraction, '.' + String(micros).padStart(6, '0'))
-}
-
 export function weekEnding(asOf: string) {
   const today = Date.parse(asOf.slice(0, 10))
   const days = Array.from({ length: 7 }, (_, i) => new Date(today - (6 - i) * day).toISOString().slice(0, 10))
-  return { days, from: days[0] + 'T00:00:00.000Z', to: usageBound(asOf) }
+  return { days, from: days[0] + 'T00:00:00.000Z', to: asOf }
 }
 
 // Only business filters can travel in a link. A cursor belongs to a single query.
@@ -27,8 +17,8 @@ export function callFilters(params: URLSearchParams): CallFilters {
   const filters: CallFilters = {}
   for (const field of ['from', 'to'] as const) {
     const date = params.get(field)
-    if (date && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/.test(date)
-      && Number.isFinite(Date.parse(date))) filters[field] = usageBound(date)
+    if (date && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,6}0*)?)?(Z|[+-]\d\d:\d\d)$/.test(date)
+      && Number.isFinite(Date.parse(date))) filters[field] = date
   }
   const group = params.get('group_id')
   const model = params.get('model')?.trim()

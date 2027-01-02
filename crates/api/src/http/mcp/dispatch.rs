@@ -169,11 +169,12 @@ where
             &self.availability,
             &self.wake,
         );
+        let actor = call.actor;
         let (write, target, args) = call.write();
         let resource = || required(target);
         use tools::CatalogOp::*;
         match operation {
-            ListGroups => output(catalog::group_page(catalog).await?),
+            ListGroups => output(catalog::group_page(catalog, actor, input(args)?).await?),
             GetGroup => output(catalog::group_view(catalog, resource()?.try_into()?).await?),
             CreateGroup => output(
                 catalog::add_group(catalog, catalog_admin, model_routes, write, input(args)?)
@@ -198,7 +199,7 @@ where
                 management.delete_group(cmd, resource()?, expected).await?;
                 Ok(json!({}))
             }
-            ListAccounts => output(catalog::account_page(catalog).await?),
+            ListAccounts => output(catalog::account_page(catalog, actor, input(args)?).await?),
             GetAccount => output(catalog::account_view(catalog, resource()?.try_into()?).await?),
             UpdateAccount | SetAccountSchedulable => output(
                 catalog::edit_account(
@@ -243,7 +244,11 @@ where
         let resource = || required(target);
         use tools::ReportsOp::*;
         match operation {
-            UserGetPlatformQuotas => output(overview.platform_quotas(user.try_into()?).await?),
+            UserGetPlatformQuotas => output(
+                overview
+                    .platform_quotas(user.try_into()?, crate::http::page::watermark())
+                    .await?,
+            ),
             UserListGroups => {
                 let groups = overview.user_groups(user).await?;
                 output(
@@ -270,7 +275,7 @@ where
                 };
                 output(
                     overview
-                        .usage_buckets(scope, chrono::Utc::now())
+                        .usage_buckets(scope, crate::http::page::watermark())
                         .await?
                         .into_iter()
                         .map(overview::Bucket::from)
@@ -303,7 +308,9 @@ where
                     .collect::<Vec<_>>(),
             ),
             AdminGetOpsOverview => {
-                let activity = overview.activity(chrono::Utc::now(), &[]).await?;
+                let activity = overview
+                    .activity(crate::http::page::watermark(), &[])
+                    .await?;
                 output(
                     activity
                         .into_iter()

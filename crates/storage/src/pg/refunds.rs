@@ -158,49 +158,42 @@ impl PgRefunds {
 impl RefundWriter for PgRefunds {
     type Error = Error;
 
-    // Persist the first dispatch before sending. All later workers may only query.
-    async fn claim(&self, action: RefundId) -> Result<Option<RefundDispatch>> {
-        let action = action.get();
-        let mut tx = self.ordinary.begin().await?;
-        let pending:Option<(i64,i64,i64,bool)>=sqlx::query_as("SELECT r.order_id,
-            r.minor_units,o.minor_units,r.dispatched_at IS NULL
-            FROM refunds r JOIN external_checkouts e ON e.order_id=r.order_id JOIN orders o ON o.id=r.order_id
-            WHERE r.action_id=$1 AND r.settlement_id IS NULL AND r.declined_at IS NULL AND NOT EXISTS(
-                SELECT FROM external_refund_results WHERE action_id=$1) FOR UPDATE OF r")
-            .bind(action).fetch_optional(&mut *tx).await?;
-        let Some((order, minor, total, send)) = pending else {
-            return Ok(None);
-        };
-        let checkout = sqlx::query("SELECT * FROM external_checkouts WHERE order_id=$1")
-            .bind(order)
-            .fetch_one(&mut *tx)
-            .await?;
-        sqlx::query("UPDATE refunds SET dispatched_at=clock_timestamp() WHERE action_id=$1")
-            .bind(action)
-            .execute(&mut *tx)
-            .await?;
-        let charge = checkout::charge(&checkout)?;
-        let mut job = RefundDispatch {
-            amount: ProcessRefund::amount(total, 0, minor, Some(charge.quote.minor))?,
-            transaction: checkout
-                .try_get::<Option<String>, _>("transaction_ref")?
-                .ok_or(Error::Denied)?,
-            charge,
-            send,
-        };
-        if tx.commit().await.is_err() {
-            let dispatched: bool = sqlx::query_scalar(
-                "SELECT dispatched_at IS NOT NULL FROM refunds WHERE action_id=$1",
-            )
-            .bind(action)
-            .fetch_one(&self.ordinary)
-            .await?;
-            if !dispatched {
-                return Err(Error::CommitUnknown);
-            }
-            job.send = false;
-        }
-        Ok(Some(job))
+    async fn load(&self, action: RefundId) -> Result<Option<RefundDispatch>> {
+        // Rotate the retry queue even when preparation fails. This timestamp
+        // grants no authority to send and never changes dispatch evidence.
+        let row = sqlx::query(
+            "UPDATE refunds r SET checked_at=clock_timestamp()
+            FROM external_checkouts e JOIN orders o ON o.id=e.order_id
+            WHERE r.order_id=e.order_id AND r.action_id=$1
+              AND r.settlement_id IS NULL AND r.declined_at IS NULL
+              AND NOT EXISTS (SELECT FROM external_refund_results WHERE action_id=$1)
+            RETURNING e.*, r.minor_units AS requested, o.minor_units AS total,
+                r.dispatched_at IS NOT NULL AS dispatched",
+        )
+        .bind(action.get())
+        .fetch_optional(&self.ordinary)
+        .await?;
+        row.map(|row| {
+            Ok(RefundDispatch {
+                charge: checkout::charge(&row)?,
+                transaction: row
+                    .try_get::<Option<String>, _>("transaction_ref")?
+                    .ok_or(Error::Denied)?,
+                minor: row.try_get("requested")?,
+                total: row.try_get("total")?,
+                dispatched: row.try_get("dispatched")?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn mark_dispatched(&self, action: RefundId) -> Result<bool> {
+        // An ambiguous commit never authorizes a send. The next load will
+        // observe the committed state and can only query if the marker exists.
+        let result = sqlx::query("UPDATE refunds SET dispatched_at=clock_timestamp()
+            WHERE action_id=$1 AND dispatched_at IS NULL AND settlement_id IS NULL AND declined_at IS NULL")
+            .bind(action.get()).execute(&self.ordinary).await?;
+        Ok(result.rows_affected() == 1)
     }
 
     async fn record(&self, action: RefundId, returned: bool) -> Result<()> {
@@ -226,9 +219,9 @@ impl PgRefunds {
         sqlx::query_scalar::<_, i64>(
             "SELECT r.action_id FROM refunds r JOIN external_checkouts e USING(order_id)
             WHERE action_id IS NOT NULL AND settlement_id IS NULL AND declined_at IS NULL
-            AND (dispatched_at IS NULL OR dispatched_at<now()-interval '2 minutes')
+            AND (r.checked_at IS NULL OR r.checked_at<now()-interval '2 minutes')
             AND NOT EXISTS(SELECT FROM external_refund_results x WHERE x.action_id=r.action_id)
-            ORDER BY dispatched_at NULLS FIRST LIMIT 16",
+            ORDER BY r.checked_at NULLS FIRST, r.action_id LIMIT 16",
         )
         .fetch_all(&self.recovery)
         .await?

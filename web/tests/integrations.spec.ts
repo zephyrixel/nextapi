@@ -262,7 +262,7 @@ test('a background read renews the session once and drops selection on authority
     status = 200
     return route.fulfill({ json: { step: 'authenticated' } })
   })
-  await page.route('**/api/v2/admin/accounts', route => route.fulfill(status === 200
+  await page.route('**/api/v2/admin/accounts?*', route => route.fulfill(status === 200
     ? { json: { items: [account('1', 'Studio')] } } : denied()))
   await page.goto(base + 'admin/accounts?lang=en')
   const selection = page.getByRole('row').filter({ hasText: 'Studio' }).getByRole('checkbox')
@@ -282,7 +282,7 @@ test('a background read renews the session once and drops selection on authority
 test('account filters and selection are mutually exclusive across repeated toggles', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   const items = [account('2', 'Alpha'), account('14', 'Studio')]
-  await page.route('**/api/v2/admin/accounts', route => route.fulfill({ json: { items } }))
+  await page.route('**/api/v2/admin/accounts?*', route => route.fulfill({ json: { items } }))
   await page.goto(base + 'admin/accounts?lang=en')
   const search = page.getByRole('searchbox', { name: 'Filter accounts' })
   const sort = page.getByRole('columnheader', { name: 'Account' }).getByRole('button')
@@ -315,7 +315,7 @@ test('account drafts survive inspector reflow and tab changes until explicitly d
   const items = [account('1', 'Studio'), account('2', 'Alpha')]
   const path = '**/api/v2/admin/accounts'
   const patches: unknown[] = []
-  await page.route(path, route => route.fulfill({ json: { items } }))
+  await page.route(path + '?*', route => route.fulfill({ json: { items } }))
   for (const item of items) {
     item.group_ids = ['3']
     await page.route(path + '/' + item.id, route => {
@@ -326,7 +326,7 @@ test('account drafts survive inspector reflow and tab changes until explicitly d
       return route.fulfill({ json: item, headers: { etag: JSON.stringify(item.revision) } })
     })
   }
-  await page.route('**/api/v2/admin/groups', route => route.fulfill({
+  await page.route('**/api/v2/admin/groups?*', route => route.fulfill({
     json: { items: [{ id: '3', platform: 'openai', name: 'Main' }] },
   }))
   const resize = (width: number) => page.setViewportSize({ width, height: 900 })
@@ -459,7 +459,7 @@ test('a batch preview expires even in confirmation and a timed-out write is only
   let writes = 0
   let checks = 0
   let intent = ''
-  await page.route('**/api/v2/admin/accounts', route => route.fulfill({ json: { items: [account('1', 'Studio')] } }))
+  await page.route('**/api/v2/admin/accounts?*', route => route.fulfill({ json: { items: [account('1', 'Studio')] } }))
   await page.route('**/api/v2/admin/accounts/batch-preview', async route => {
     const expires = await page.evaluate(() => new Date(Date.now() + 60_000).toISOString())
     return route.fulfill({ json: { affected: 1, expires_at: expires, snapshot: crypto.randomUUID(), revision: '1' } })
@@ -501,7 +501,7 @@ test('returning from a call restores the filtered review page and row', async ({
     id: String(index + 1), call_id: String(index + 101), created_at: new Date().toISOString(),
     reason: 'Meter', status: 'open', requires_input: false,
   }))
-  await page.route('**/api/v2/admin/reviews', route => route.fulfill({ json: { items, as_of: new Date().toISOString() } }))
+  await page.route('**/api/v2/admin/reviews?*', route => route.fulfill({ json: { items, as_of: new Date().toISOString() } }))
   await page.route('**/api/v2/admin/calls/121', route => route.fulfill({ status: 404, json: { error: { code: 'not_found' } } }))
   await page.goto(base + 'admin/reviews?lang=en')
   const search = page.getByLabel('Search current reviews')
@@ -518,7 +518,7 @@ test('a local reset confirms the displayed window and reloads its replacement', 
   const item = account('9', 'Studio')
   const path = '**/api/v2/admin/accounts'
   let current = '21'
-  await page.route(path, route => route.fulfill({ json: { items: [item] } }))
+  await page.route(path + '?*', route => route.fulfill({ json: { items: [item] } }))
   await page.route(path + '/9', route => route.fulfill({ json: item }))
   await page.route(path + '/activity?*', route => route.fulfill({ json: [] }))
   await page.route(path + '/9/limits', route => route.fulfill({

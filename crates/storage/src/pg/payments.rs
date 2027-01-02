@@ -92,16 +92,13 @@ impl PgPayments {
     }
 }
 
+projection!(PublicationRow => Publication {
+    method: String, product: String, base_revision: String, revision: i64, title: String,
+    bonus_minor: i64, enabled: bool,
+});
+
 pub(super) fn publication(row: PgRow) -> sqlx::Result<Publication> {
-    Ok(Publication {
-        method: row.try_get("method")?,
-        product: row.try_get("product")?,
-        base_revision: row.try_get("base_revision")?,
-        revision: row.try_get("revision")?,
-        title: row.try_get("title")?,
-        bonus_minor: row.try_get("bonus_minor")?,
-        enabled: row.try_get("enabled")?,
-    })
+    <PublicationRow as sqlx::FromRow<_>>::from_row(&row).map(Into::into)
 }
 
 impl application::checkout::Products for PgPayments {

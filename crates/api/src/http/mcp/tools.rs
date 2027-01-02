@@ -110,12 +110,12 @@ catalog! {
  Operation::Reports(ReportsOp::AdminGetUser), "admin_get_user","Read member status, groups and capacity.",false,["id"],[];
  Operation::Members(MembersOp::Update), "admin_update_user","Change status, display name or group and capacity settings in separate requests.",true,["id","revision"],["enabled","name","capacity","rpm","groups"];
  Operation::Commerce(CommerceOp::AdjustBalance), "admin_update_user_balance","Post a signed USD adjustment, with reason.",true,["owner_id","change","reason"],["original_id"];
- Operation::Catalog(CatalogOp::ListGroups), "admin_list_groups","List groups and published model names.",false,[],[];
+ Operation::Catalog(CatalogOp::ListGroups), "admin_list_groups","Page through groups and published model names.",false,[],["cursor","limit","from","to","group_id","model"];
  Operation::Catalog(CatalogOp::GetGroup), "admin_get_group","Read group metadata and published models.",false,["id"],[];
  Operation::Catalog(CatalogOp::CreateGroup), "admin_create_group","Create a group with explicit members and models.",true,["name","platform","member_ids","models","mixed"],[];
  Operation::Catalog(CatalogOp::UpdateGroup), "admin_update_group","Rename or reorder a group.",true,["id","revision"],["name","sort_order"];
  Operation::Catalog(CatalogOp::DeleteGroup), "admin_delete_group","Delete an unused group. Configured dependencies prevent deletion.",true,["id","revision"],[];
- Operation::Catalog(CatalogOp::ListAccounts), "admin_list_accounts","List upstream account metadata.",false,[],[];
+ Operation::Catalog(CatalogOp::ListAccounts), "admin_list_accounts","Page through upstream accounts. Status is enabled or disabled.",false,[],["cursor","limit","from","to","group_id","model","status"];
  Operation::Catalog(CatalogOp::GetAccount), "admin_get_account","Read upstream account metadata.",false,["id"],[];
  Operation::Catalog(CatalogOp::UpdateAccount), "admin_update_account","Edit upstream metadata, capacity, groups or cost.",true,["id","revision"],["name","capacity","group_ids","cost_multiplier"];
  Operation::Catalog(CatalogOp::SetAccountSchedulable), "admin_set_account_schedulable","Enable or disable scheduling for this resource.",true,["id","revision","enabled"],[];

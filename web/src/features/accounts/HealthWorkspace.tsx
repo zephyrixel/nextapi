@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router'
-import { Choices, PageHeader, ReadState, Section, useResource } from '@/features/ops/admin'
+import { Choices, PageHeader, ReadState, Section, useCollection } from '@/features/ops/admin'
 import { Field } from '@/shared/ui/Field'
 import Monitor from './Monitor'
 import { Templates } from './Templates'
@@ -10,7 +10,7 @@ export function HealthWorkspace() {
   const { t } = useTranslation('accounts')
   const [params, setParams] = useSearchParams()
   const [tool, setTool] = useState('monitor')
-  const accounts = useResource('listAccounts', {})
+  const accounts = useCollection('listAccounts')
   const current = accounts.data?.items.find(a => a.id === params.get('account'))
   return <>
     <PageHeader description={t('healthHint')} />

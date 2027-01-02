@@ -4,7 +4,9 @@ use crate::{
     connector::Failure,
     oauth::{Error, Provider, Tokens},
 };
+use aws_smithy_eventstream::frame::{DecodedFrame, MessageFrameDecoder};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use bytes::Buf;
 use hmac::{Hmac, Mac};
 use inference::chat::Proof;
 use reqwest::RequestBuilder;
@@ -107,62 +109,44 @@ pub(crate) struct Events {
     total: usize,
 }
 
-fn word(b: &[u8]) -> Result<u32, Proof> {
-    Ok(u32::from_be_bytes(
-        b.try_into().map_err(|_| Proof::Unknown)?,
-    ))
-}
-
-fn chunk_header(mut headers: &[u8]) -> Option<()> {
-    let mut chunk = false;
-    let mut event = false;
-    while !headers.is_empty() {
-        let (&n, rest) = headers.split_first()?;
-        let (name, rest) = rest.split_at_checked(n as usize)?;
-        if rest.first() != Some(&7) {
-            return None;
-        }
-        let n = u16::from_be_bytes(rest.get(1..3)?.try_into().ok()?);
-        let (value, next) = rest.get(3..)?.split_at_checked(n as usize)?;
-        match name {
-            b":message-type" if value == b"event" && !event => event = true,
-            b":event-type" if value == b"chunk" && !chunk => chunk = true,
-            b":content-type" if value == b"application/json" => {}
-            _ => return None,
-        }
-        headers = next;
-    }
-    (chunk && event).then_some(())
-}
-
 impl Events {
     pub fn push(&mut self, input: &[u8]) -> Result<Vec<u8>, Proof> {
-        self.total += input.len();
-        if self.total > LIMITS.total_bytes * 2 {
+        if input.len() > LIMITS.total_bytes * 2 - self.total {
             return Err(Proof::Unknown);
         }
+        self.total += input.len();
         self.pending.extend_from_slice(input);
         let mut out = Vec::new();
-        while self.pending.len() >= 12 {
-            let len = word(&self.pending[..4])? as usize;
-            let headers = word(&self.pending[4..8])? as usize;
-            if !(16..=LIMITS.event_bytes * 2).contains(&len)
-                || headers > len - 16
-                || headers > 16384
-                || crc32fast::hash(&self.pending[..8]) != word(&self.pending[8..12])?
-            {
+        while self.pending.len() >= 8 {
+            // Bedrock budgets are smaller than the generic AWS limits. Peek
+            // without consuming the prelude, even if it is all we get before EOF.
+            let mut sizes = &self.pending[..];
+            if sizes.get_u32() as usize > LIMITS.event_bytes * 2 || sizes.get_u32() > 16_384 {
                 return Err(Proof::Unknown);
             }
-            if self.pending.len() < len {
+            let mut bytes = &self.pending[..];
+            let DecodedFrame::Complete(frame) = MessageFrameDecoder::new()
+                .decode_frame(&mut bytes)
+                .map_err(|_| Proof::Unknown)?
+            else {
                 break;
+            };
+            self.pending.advance(self.pending.len() - bytes.len());
+            let (mut event, mut chunk, mut json) = (false, false, false);
+            for h in frame.headers() {
+                let value = h.value().as_string().map_err(|_| Proof::Unknown)?.as_str();
+                match (h.name().as_str(), value) {
+                    (":message-type", "event") if !event => event = true,
+                    (":event-type", "chunk") if !chunk => chunk = true,
+                    (":content-type", "application/json") if !json => json = true,
+                    _ => return Err(Proof::Unknown),
+                }
             }
-            let frame = self.pending.split_to(len);
-            if crc32fast::hash(&frame[..len - 4]) != word(&frame[len - 4..])? {
+            if !(event && chunk) {
                 return Err(Proof::Unknown);
             }
-            chunk_header(&frame[12..12 + headers]).ok_or(Proof::Unknown)?;
-            let wrapper: Value = serde_json::from_slice(&frame[12 + headers..len - 4])
-                .map_err(|_| Proof::Unknown)?;
+            let wrapper: Value =
+                serde_json::from_slice(frame.payload()).map_err(|_| Proof::Unknown)?;
             let payload = STANDARD
                 .decode(wrapper["bytes"].as_str().ok_or(Proof::Unknown)?)
                 .map_err(|_| Proof::Unknown)?;

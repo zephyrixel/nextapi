@@ -299,7 +299,7 @@ impl PaymentRail for Rail {
             Channel::Wxpay(c) => c.query(self, r).await,
         }
     }
-    async fn refund(&self, r: RefundRequest) -> Result<RefundFact, Failure> {
+    async fn prepare_refund(&self, r: RefundRequest) -> Result<PreparedRefund<'_>, Failure> {
         self.validate_refund(&r.action)?;
         if r.amount.currency != self.price.currency
             || r.amount.scale != 2
@@ -308,11 +308,11 @@ impl PaymentRail for Rail {
             return Err(Failure::Rejected);
         }
         match &self.channel {
-            Channel::Stripe(c) => c.refund(self, r).await,
+            Channel::Stripe(c) => c.refund(self, r),
             Channel::Airwallex(c) => c.refund(self, r).await,
-            Channel::Easypay(c) => c.refund(self, r).await,
-            Channel::Alipay(c) => c.refund(self, r.action, Some(r.amount)).await,
-            Channel::Wxpay(c) => c.refund(self, r.action, Some(r.amount)).await,
+            Channel::Easypay(c) => c.refund(self, r),
+            Channel::Alipay(c) => c.refund(self, r.action, Some(r.amount)),
+            Channel::Wxpay(c) => c.refund(self, r.action, Some(r.amount)),
         }
     }
     async fn query_refund(&self, r: RefundRef) -> Result<RefundFact, Failure> {
@@ -321,8 +321,8 @@ impl PaymentRail for Rail {
             Channel::Stripe(c) => c.query_refund(self, r).await,
             Channel::Airwallex(c) => c.query_refund(self, r).await,
             Channel::Easypay(_) => Ok(RefundFact::Unknown(r)),
-            Channel::Alipay(c) => c.refund(self, r, None).await,
-            Channel::Wxpay(c) => c.refund(self, r, None).await,
+            Channel::Alipay(c) => c.refund(self, r, None)?.await,
+            Channel::Wxpay(c) => c.refund(self, r, None)?.await,
         }
     }
     fn acknowledge(&self, outcome: NoticeOutcome) -> RailReply {
@@ -353,22 +353,44 @@ fn valid_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-async fn send(req: RequestBuilder) -> Result<(reqwest::header::HeaderMap, Vec<u8>), Failure> {
-    let mut res = req.send().await.map_err(|_| Failure::UnknownOutcome)?;
-    if !res.status().is_success() {
-        return Err(Failure::UnknownOutcome);
-    }
-    let mut data = Vec::new();
-    while let Some(part) = res.chunk().await.map_err(|_| Failure::UnknownOutcome)? {
-        if data.len() + part.len() > 512 * 1024 {
+type Response = (reqwest::header::HeaderMap, Vec<u8>);
+
+// Building never sends. Refunds can persist their dispatch decision between
+// preparing a complete request and polling the response future.
+fn prepare(
+    req: RequestBuilder,
+) -> Result<impl Future<Output = Result<Response, Failure>>, Failure> {
+    let (client, request) = req.build_split();
+    let request = request.map_err(|_| Failure::Rejected)?;
+    Ok(async move {
+        let mut res = client
+            .execute(request)
+            .await
+            .map_err(|_| Failure::UnknownOutcome)?;
+        if !res.status().is_success() {
             return Err(Failure::UnknownOutcome);
         }
-        data.extend_from_slice(&part);
-    }
-    Ok((std::mem::take(res.headers_mut()), data))
+        let mut data = Vec::new();
+        while let Some(part) = res.chunk().await.map_err(|_| Failure::UnknownOutcome)? {
+            if data.len() + part.len() > 512 * 1024 {
+                return Err(Failure::UnknownOutcome);
+            }
+            data.extend_from_slice(&part);
+        }
+        Ok((std::mem::take(res.headers_mut()), data))
+    })
 }
-async fn json_response(req: RequestBuilder) -> Result<Value, Failure> {
-    serde_json::from_slice(&send(req).await?.1).map_err(|_| Failure::UnknownOutcome)
+async fn send(req: RequestBuilder) -> Result<Response, Failure> {
+    prepare(req)?.await
+}
+
+fn json_response(
+    req: RequestBuilder,
+) -> Result<impl Future<Output = Result<Value, Failure>>, Failure> {
+    let response = prepare(req)?;
+    Ok(
+        async move { serde_json::from_slice(&response.await?.1).map_err(|_| Failure::UnknownOutcome) },
+    )
 }
 fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, Invalid> {
     v[key]

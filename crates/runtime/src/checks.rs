@@ -289,13 +289,8 @@ impl DirectBinding {
             .ok_or(Error::Missing)?;
         let platform = provider.upstream().ok_or(Error::Denied)?;
         let account = id.try_into().map_err(|_| Error::Denied)?;
-        if !self
-            .catalog
-            .accounts(Some(account))
-            .await?
-            .iter()
-            .any(|a| policy::can_bind_direct(a.enabled, a.direct, a.platform == platform))
-        {
+        let a = self.catalog.account(account).await?;
+        if !policy::can_bind_direct(a.enabled, a.direct, a.platform == platform) {
             return Err(Error::Denied);
         }
         let session = binding.session;

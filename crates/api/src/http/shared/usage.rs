@@ -1,5 +1,5 @@
 use crate::http::{
-    dto::{MeterValue, datetime as instant},
+    dto::MeterValue,
     error::Error,
     page::{self, ListQuery, Page},
     write::id,
@@ -55,39 +55,25 @@ pub async fn usage_page(
     actor: &access::Actor,
     mut q: ListQuery,
 ) -> Result<Page<CallView>> {
-    let limit = page::limit(q.limit)?;
-    let snapshot = q.snapshot(actor.id, actor.revision)?;
-    let as_of = snapshot.at;
-    let before = snapshot
-        .before
-        .as_deref()
-        .map(|value| {
-            let (time, row) = value.split_once('|').ok_or(Error::InvalidInput)?;
-            Ok::<_, Error>((instant(time)?, id(row)?))
-        })
-        .transpose()?;
-    let filter = Filter {
-        from: q.from.as_deref().map(instant).transpose()?,
-        until: Some(
-            q.to.as_deref()
-                .map(instant)
-                .transpose()?
-                .unwrap_or(as_of)
-                .min(as_of),
-        ),
+    let snapshot = q.snapshot("usage", actor.id, actor.revision)?;
+    let filter = call_filter(q, &snapshot)?;
+    let rows = usage.usage(actor.id, None, filter).await?;
+    Ok(snapshot.page(rows.into_iter().map(view), |row| {
+        format!("{}|{}", row.created_at, row.id)
+    }))
+}
+
+pub(crate) fn call_filter(q: ListQuery, snapshot: &page::Snapshot) -> Result<Filter> {
+    let (from, until) = snapshot.window(&q)?;
+    Ok(Filter {
+        from,
+        until: Some(until),
         group: q.group_id.as_deref().map(id).transpose()?,
         state: q.status,
         model: q.model,
-        before,
-        limit: i64::from(limit) + 1,
-    };
-    let rows = usage.usage(actor.id, None, filter).await?;
-    let as_of = as_of.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-    Ok(
-        snapshot.page(rows.into_iter().map(view), limit, as_of, |row| {
-            format!("{}|{}", row.created_at, row.id)
-        }),
-    )
+        before: snapshot.before.as_deref().map(page::position).transpose()?,
+        limit: snapshot.fetch_limit(),
+    })
 }
 
 pub(crate) fn view(row: Call) -> CallView {

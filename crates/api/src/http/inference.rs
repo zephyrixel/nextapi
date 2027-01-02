@@ -4,7 +4,7 @@ mod models;
 mod objects;
 mod search;
 pub mod socket;
-use crate::http::{response::tagged, write::id};
+use crate::http::{response::conditional, write::id};
 use ::inference::chat::Chat;
 use application::{
     invocations::{self, Start},
@@ -13,7 +13,6 @@ use application::{
 use axum::{
     Router,
     extract::{Path, Query, State},
-    http::StatusCode,
 };
 pub use entry::{Access, Calls};
 use gateway::{chat, invoke::entry::Scope};

@@ -50,7 +50,7 @@ impl Parser {
     }
 
     pub fn finish(self, model: &str) -> Result<Part, Error> {
-        let mut reply: Reply = serde_json::from_slice(&self.bytes).map_err(|_| Error::Malformed)?;
+        let mut reply: Reply = crate::safeguard::reply(&self.bytes)?;
         if reply.object != "list"
             || reply.model != self.upstream
             || reply.data.len() != self.count

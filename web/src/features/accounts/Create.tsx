@@ -1,12 +1,12 @@
 import { useTranslation } from 'react-i18next'
-import { Command, ReadState, useResource } from '@/features/ops/admin'
+import { Command, ReadState, useCollection } from '@/features/ops/admin'
 import { Field } from '@/shared/ui/Field'
 import { Input } from '@/shared/ui/primitives/input'
 import { useAccountFields } from './useAccountFields'
 
 export default function CreateAccount({ done }: { done: (id: string) => void }) {
   const { t } = useTranslation('accounts')
-  const groups = useResource('listGroups', {})
+  const groups = useCollection('listGroups')
   const { platform, access, set } = useAccountFields()
   const rows = groups.data?.items ?? []
   const platforms = new Set(rows.flatMap(g => [g.platform, ...Object.values(g.adapters ?? {})]))

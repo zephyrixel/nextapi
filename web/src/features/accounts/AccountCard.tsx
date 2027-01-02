@@ -2,7 +2,7 @@ import { lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import type { Schema } from '@/api/http'
-import { Choices, Command, Details, ReadState, useResource } from '@/features/ops/admin'
+import { Choices, Command, Details, ReadState, useResource, useCollection } from '@/features/ops/admin'
 import { Field } from '@/shared/ui/Field'
 import { Input } from '@/shared/ui/primitives/input'
 
@@ -85,7 +85,7 @@ function Edit({ account, etag, session, update }: EditorProps & { account: Accou
     const next = { ...draft, ...fields }
     update({ [section]: next.name !== base.name || Object.keys(changes(next, capacity)).length ? next : undefined })
   }
-  const groups = useResource('listGroups', {}, !capacity)
+  const groups = useCollection('listGroups', 'all', !capacity)
   const changed = base.revision !== account.revision
   const values = (a: Schema['AccountView']) => capacity ? a.capacity : [a.name, a.cost_multiplier, a.group_ids.join(', '), t(a.enabled ? 'active' : 'paused')].join(' · ')
   return <>

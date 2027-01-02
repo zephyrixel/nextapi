@@ -7,7 +7,7 @@ pub use request::{count_request, request};
 use crate::{
     DecodeError as Error,
     chat::{Calls, LIMITS, Part},
-    sse::{FrameState, Signal},
+    sse::{Frame, FrameState},
 };
 use inference::chat::{ServiceTier, Tool, Usage};
 use serde::{Deserialize, Serialize};
@@ -242,7 +242,7 @@ impl Parser {
 
     fn compaction(self) -> Result<Part, Error> {
         use serde_json::json;
-        let c: Compaction = serde_json::from_slice(&self.document).map_err(|_| Error::Malformed)?;
+        let c: Compaction = crate::safeguard::reply(&self.document)?;
         if c.object != "response.compaction" || c.output.is_empty() || c.output.len() > 64 {
             return Err(Error::Malformed);
         }
@@ -303,7 +303,12 @@ impl Parser {
         self
     }
 
-    pub fn push(&mut self, bytes: &[u8], model: &str, stream: bool) -> Result<Vec<Part>, Error> {
+    pub fn push(
+        &mut self,
+        mut bytes: &[u8],
+        model: &str,
+        stream: bool,
+    ) -> Result<Vec<Part>, Error> {
         if !stream {
             if bytes.len() > LIMITS.total_bytes.saturating_sub(self.document.len()) {
                 return Err(Error::SizeLimit);
@@ -312,10 +317,7 @@ impl Parser {
             return Ok(vec![]);
         }
         let mut ready = Vec::new();
-        for signal in self.frames.push(bytes, &LIMITS)? {
-            let Signal::Data { event, value } = signal else {
-                continue;
-            };
+        while let Some(Frame { event, value }) = self.frames.next(&mut bytes, &LIMITS)? {
             if self.terminal.is_some() {
                 return Err(Error::EventOrder);
             }
@@ -335,8 +337,7 @@ impl Parser {
         if self.compact {
             return self.compaction();
         }
-        let mut response: Response =
-            serde_json::from_slice(&self.document).map_err(|_| Error::Malformed)?;
+        let mut response: Response = crate::safeguard::reply(&self.document)?;
         self.restore_names(&mut response.output)?;
         let units = response.validate(&self.tools)?;
         response.project(self.upstream.as_deref().unwrap_or(model), model, self.call)?;

@@ -3,12 +3,17 @@ use ::ledger::WalletSource;
 use application::vouchers::{List, Manage};
 use commerce::voucher::{Benefit, VoucherCounts, VoucherOffer, VoucherRecord};
 use core_types::{GroupId, UserId};
-use sqlx::Row as _;
 
 use application::{
     announcements::{Announcement, BulletinBoard, Publication, Publish},
     write::Failure,
 };
+
+projection!(VoucherRecordRow => VoucherRecord {
+    registration_only: bool, concurrency: Option<i32>, group_id: Option<i64>,
+    days: Option<i32>, id: i64, value: String, beneficiary: Option<i64>,
+    redeemed_by: Option<i64>, redeemed_at: Option<Time>, expires_at: Time, state: String,
+});
 
 #[derive(Clone)]
 pub struct PgCommunity {
@@ -288,7 +293,7 @@ impl List for PgCommunity {
         owner: Option<i64>,
         before: Option<i64>,
     ) -> std::result::Result<Vec<VoucherRecord>, Failure> {
-        Ok(sqlx::query(
+        Ok(sqlx::query_as::<_, VoucherRecordRow>(
             "SELECT id,registration_only,concurrency,group_id,days,value::text,beneficiary,redeemed_by,redeemed_at,expires_at,
                 CASE WHEN redeemed_at IS NOT NULL THEN 'redeemed'
                      WHEN revoked_at IS NOT NULL THEN 'revoked'
@@ -298,19 +303,7 @@ impl List for PgCommunity {
         )
         .bind(owner)
         .bind(before)
-        .try_map(|row| Ok(VoucherRecord {
-                id: row.try_get("id")?,
-                registration_only: row.try_get("registration_only")?,
-                concurrency: row.try_get("concurrency")?,
-                group_id: row.try_get("group_id")?,
-                days: row.try_get("days")?,
-                value: row.try_get("value")?,
-                beneficiary: row.try_get("beneficiary")?,
-                redeemed_by: row.try_get("redeemed_by")?,
-                redeemed_at: row.try_get("redeemed_at")?,
-                expires_at: row.try_get("expires_at")?,
-                state: row.try_get("state")?,
-            })).fetch_all(&self.ordinary).await.map_err(Error::from)?)
+        .fetch_all(&self.ordinary).await.map(project_rows).map_err(Error::from)?)
     }
 
     async fn voucher_counts(&self) -> std::result::Result<VoucherCounts, Failure> {

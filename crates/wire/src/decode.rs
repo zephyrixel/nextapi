@@ -1,7 +1,6 @@
 pub struct DecodeBudget {
     pub total_bytes: usize,
     pub event_bytes: usize,
-    pub batch_events: usize,
     pub tool_bytes: usize,
 }
 
@@ -9,7 +8,7 @@ pub struct DecodeBudget {
 pub enum DecodeError {
     SizeLimit,
     Malformed,
-    DuplicateField,
+    Refused,
     ModelConflict,
     Unsupported,
     Truncated,

@@ -1,3 +1,23 @@
+// Pure named projections. SQLx owns column decoding here, while the target
+// type belongs to another crate and must stay independent of the database.
+// Delegate field conversions to domain TryFrom via SQLx. Keep multi-field rules explicit.
+macro_rules! projection {
+    ($row:ident => $target:path { $($(#[$attr:meta])* $field:ident : $ty:ty),+ $(,)? }) => {
+        #[derive(sqlx::FromRow)]
+        struct $row { $($(#[$attr])* $field: $ty),+ }
+
+        impl From<$row> for $target {
+            fn from(row: $row) -> Self {
+                Self { $($field: row.$field),+ }
+            }
+        }
+    };
+}
+
+fn project_rows<T>(rows: Vec<impl Into<T>>) -> Vec<T> {
+    rows.into_iter().map(Into::into).collect()
+}
+
 mod accounts;
 mod affiliates;
 mod audit;

@@ -50,7 +50,7 @@ impl Parser {
         value: &str,
         model: &str,
     ) -> Result<Part, Error> {
-        let mut event: Event = serde_json::from_str(value).map_err(|_| Error::Malformed)?;
+        let mut event: Event = crate::safeguard::reply(value.as_bytes())?;
         if let Some(response) = &mut event.response {
             self.restore_names(&mut response.output)?;
         }

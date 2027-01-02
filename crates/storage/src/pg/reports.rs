@@ -7,7 +7,26 @@ use application::overview::{Operations, USER_PAGE_LENGTH, UsageScope, Workspace}
 use application::write::Failure;
 use core_types::UserId;
 use gateway::usage::ManagementCall;
-use sqlx::Row;
+
+projection!(ProviderActivityRow => ProviderActivity {
+    id: i64, name: String, active: i64, capacity: i32, attempts: i64, rejected: i64,
+    unknown: i64, p95_ms: Option<i64>, health: Option<String>, checked_at: Option<Time>,
+    units: String, cost: String,
+});
+
+projection!(MemberRow => Member {
+    id: i64, name: String, platform: String, rpm: i32, default_rpm: i32,
+    price_factor: String,
+});
+
+projection!(UsageBucketRow => UsageBucket {
+    day: Option<String>, model: Option<String>, calls: i64, settled: i64, released: i64,
+    reviews: i64, tokens: String, charge: String,
+});
+
+projection!(PaymentTotalsRow => PaymentTotals {
+    currency: String, paid: i64, received: String, refunded: String,
+});
 
 #[derive(Clone)]
 pub struct PgOverview {
@@ -21,7 +40,7 @@ impl Reports for PgOverview {
     async fn workspace(&self, user: UserId, at: Time) -> Result<Workspace> {
         let (groups, platform_quotas, usage) = tokio::try_join!(
             self.user_groups(user.get()),
-            self.platform_quotas(user),
+            self.platform_quotas(user, at),
             self.usage_buckets(UsageScope::Member(user), at),
         )?;
         Ok(Workspace {
@@ -50,7 +69,7 @@ impl Reports for PgOverview {
         before: Option<i64>,
         name: Option<&str>,
     ) -> Result<Vec<UserSummary>> {
-        Ok(sqlx::query("SELECT u.id,coalesce(u.display_name,u.name) display_name,u.enabled,u.revision,
+        Ok(sqlx::query_as::<_, UserSummaryRow>("SELECT u.id,coalesce(u.display_name,u.name) display_name,u.enabled,u.revision,
             ARRAY(SELECT m.group_id FROM memberships m WHERE m.user_id=u.id ORDER BY m.group_id) AS groups,
             c.ceiling capacity,c.rpm
             FROM users u JOIN capacity c ON c.kind='user' AND c.resource_id=u.id
@@ -59,11 +78,11 @@ impl Reports for PgOverview {
               AND ($3::text IS NULL OR strpos(lower(coalesce(u.display_name,u.name)),lower($3))>0)
             ORDER BY u.id DESC LIMIT $4")
         .bind(group).bind(before).bind(name).bind((USER_PAGE_LENGTH+1) as i64)
-        .try_map(user_summary).fetch_all(&self.ordinary).await.map_err(Error::from)?)
+        .fetch_all(&self.ordinary).await.map(project_rows).map_err(Error::from)?)
     }
 
     async fn activity(&self, at: Time, accounts: &[i64]) -> Result<Vec<ProviderActivity>> {
-        Ok(sqlx::query("WITH stats AS (
+        Ok(sqlx::query_as::<_, ProviderActivityRow>("WITH stats AS (
             SELECT a.account_id,count(*) attempts,sum(a.cost) cost,
                 count(*) FILTER (WHERE a.acceptance='rejected') rejected,
                 count(*) FILTER (WHERE a.acceptance='unknown') unknown,
@@ -71,7 +90,7 @@ impl Reports for PgOverview {
                   (ORDER BY (extract(epoch FROM (a.finished_at-a.started_at))*1000)::bigint) p95_ms,
                 sum(c.settled_tokens) FILTER (WHERE a.ordinal=c.generation) units
             FROM attempts a JOIN report_calls c ON c.id=a.call_id
-            WHERE a.started_at>=date_trunc('day',$1::timestamptz,'UTC') AND a.started_at<=$1
+            WHERE a.started_at>=date_trunc('day',$1::timestamptz,'UTC') AND a.started_at<$1
                 AND (cardinality($2::bigint[])=0 OR a.account_id=ANY($2)) GROUP BY a.account_id
         ), busy AS (
             SELECT resource_id,count(*) active FROM slot WHERE kind='account'
@@ -87,74 +106,49 @@ impl Reports for PgOverview {
             WHERE cardinality($2)=0 OR a.id=ANY($2)
             ORDER BY active DESC,attempts DESC,a.id LIMIT 100")
         .bind(at).bind(accounts)
-        .try_map(|row: sqlx::postgres::PgRow| {
-            Ok(ProviderActivity {
-                id: row.try_get("id")?,
-                name: row.try_get("name")?,
-                active: row.try_get("active")?,
-                capacity: row.try_get("capacity")?,
-                attempts: row.try_get("attempts")?,
-                rejected: row.try_get("rejected")?,
-                unknown: row.try_get("unknown")?,
-                p95_ms: row.try_get("p95_ms")?,
-                health: row.try_get("health")?,
-                checked_at: row.try_get("checked_at")?,
-                units: row.try_get("units")?,
-                cost: row.try_get("cost")?,
-            })
-        }).fetch_all(&self.ordinary).await.map_err(Error::from)?)
+        .fetch_all(&self.ordinary).await.map(project_rows).map_err(Error::from)?)
     }
 }
 
 impl MemberReports for PgOverview {
     async fn user_groups(&self, user: i64) -> Result<Vec<Member>> {
-        Ok(sqlx::query(
+        Ok(sqlx::query_as::<_, MemberRow>(
             "SELECT g.id,g.name,c.platform,coalesce(m.rpm_override,m.rpm) rpm,coalesce(m.price_factor,1)::text price_factor,m.rpm default_rpm
             FROM memberships m JOIN groups g ON g.id=m.group_id JOIN channels c ON c.group_id=g.id
             WHERE m.user_id=$1 ORDER BY g.id",
         )
         .bind(user)
-        .try_map(|row: sqlx::postgres::PgRow| {
-            Ok(Member {
-                id: row.try_get("id")?,
-                name: row.try_get("name")?,
-                platform: row.try_get("platform")?,
-                rpm: row.try_get("rpm")?,
-                default_rpm: row.try_get("default_rpm")?,
-                price_factor: row.try_get("price_factor")?,
-            })
-        })
         .fetch_all(&self.ordinary)
-        .await.map_err(Error::from)?)
+        .await.map(project_rows).map_err(Error::from)?)
     }
 
-    async fn platform_quotas(&self, user: UserId) -> Result<Vec<serde_json::Value>> {
+    async fn platform_quotas(&self, user: UserId, at: Time) -> Result<Vec<serde_json::Value>> {
         Ok(sqlx::query_scalar("SELECT jsonb_build_object('platform',p.name,'period',l.dimension,
         'ceiling',l.ceiling::text,'used',coalesce(w.used,0)::text,'held',coalesce(w.held,0)::text,'ends_at',w.ends_at)
         FROM platforms p JOIN hard_limits l ON l.scope_kind='platform' AND l.scope_id=p.id
         LEFT JOIN quota_windows w ON w.generation=l.id AND w.scope_kind=l.scope_kind AND w.scope_id=p.id
-           AND w.starts_at<=now() AND now()<w.ends_at
+           AND w.starts_at<=$2 AND $2<w.ends_at
         WHERE EXISTS(SELECT FROM memberships m JOIN channels c USING(group_id) WHERE m.user_id=$1 AND c.platform=p.name)
-        ORDER BY p.name,l.dimension").bind(user.get()).fetch_all(&self.ordinary).await.map_err(Error::from)?)
+        ORDER BY p.name,l.dimension").bind(user.get()).bind(at).fetch_all(&self.ordinary).await.map_err(Error::from)?)
     }
 
     async fn member_details(&self, user: UserId) -> Result<UserSummary> {
-        Ok(sqlx::query("SELECT u.id,coalesce(u.display_name,u.name) display_name,u.enabled,u.revision,
+        Ok(sqlx::query_as::<_, UserSummaryRow>("SELECT u.id,coalesce(u.display_name,u.name) display_name,u.enabled,u.revision,
             ARRAY(SELECT m.group_id FROM memberships m WHERE m.user_id=u.id ORDER BY m.group_id) AS groups,
             c.ceiling capacity,c.rpm
             FROM users u JOIN capacity c ON c.kind='user' AND c.resource_id=u.id
             WHERE u.id=$1 AND u.deleted_at IS NULL")
         .bind(user.get())
-        .try_map(user_summary).fetch_one(&self.ordinary).await.map_err(Error::from)?)
+        .fetch_one(&self.ordinary).await.map_err(Error::from)?.into())
     }
 }
 
 impl UsageReports for PgOverview {
     async fn usage_buckets(&self, scope: UsageScope, at: Time) -> Result<Vec<UsageBucket>> {
-        Ok(sqlx::query(
+        Ok(sqlx::query_as::<_, UsageBucketRow>(
             "WITH source AS (
             SELECT (created_at AT TIME ZONE 'UTC')::date AS day, model,state,amount,settled_tokens
-            FROM report_calls WHERE ($1::bigint IS NULL OR user_id=$1) AND created_at<=$2
+            FROM report_calls WHERE ($1::bigint IS NULL OR user_id=$1) AND created_at<$2
                 AND created_at>=date_trunc('day',$2::timestamptz,'UTC')-interval '144 hours'
         ) SELECT day::text,model,count(*) AS calls,
             count(*) FILTER (WHERE state='settled') settled,
@@ -167,20 +161,9 @@ impl UsageReports for PgOverview {
         )
         .bind(scope.member().map(UserId::get))
         .bind(at)
-        .try_map(|row: sqlx::postgres::PgRow| {
-            Ok(UsageBucket {
-                day: row.try_get("day")?,
-                model: row.try_get("model")?,
-                calls: row.try_get("calls")?,
-                settled: row.try_get("settled")?,
-                released: row.try_get("released")?,
-                reviews: row.try_get("reviews")?,
-                tokens: row.try_get("tokens")?,
-                charge: row.try_get("charge")?,
-            })
-        })
         .fetch_all(&self.ordinary)
         .await
+        .map(project_rows)
         .map_err(Error::from)?)
     }
 
@@ -220,38 +203,24 @@ impl UsageReports for PgOverview {
 
 impl PgOverview {
     async fn payment_totals(&self, at: Time) -> Result<Vec<PaymentTotals>> {
-        Ok(sqlx::query(
+        Ok(sqlx::query_as::<_, PaymentTotalsRow>(
             "SELECT currency::text,
                 count(*) FILTER (WHERE kind='receipt') paid,
                 coalesce(sum(minor) FILTER (WHERE kind='receipt'),0)::text received,
                 coalesce(sum(minor) FILTER (WHERE kind='refund'),0)::numeric(38,0)::text refunded
              FROM cashflow_events
-             WHERE recognized_at BETWEEN date_trunc('day',$1::timestamptz,'UTC') AND $1
+             WHERE recognized_at>=date_trunc('day',$1::timestamptz,'UTC') AND recognized_at<$1
              GROUP BY currency ORDER BY currency",
         )
         .bind(at)
-        .try_map(|row: sqlx::postgres::PgRow| {
-            Ok(PaymentTotals {
-                currency: row.try_get("currency")?,
-                paid: row.try_get("paid")?,
-                received: row.try_get("received")?,
-                refunded: row.try_get("refunded")?,
-            })
-        })
         .fetch_all(&self.ordinary)
         .await
+        .map(project_rows)
         .map_err(Error::from)?)
     }
 }
 
-fn user_summary(row: sqlx::postgres::PgRow) -> std::result::Result<UserSummary, sqlx::Error> {
-    Ok(UserSummary {
-        id: row.try_get("id")?,
-        display_name: row.try_get("display_name")?,
-        enabled: row.try_get("enabled")?,
-        revision: row.try_get("revision")?,
-        groups: row.try_get("groups")?,
-        capacity: row.try_get("capacity")?,
-        rpm: row.try_get("rpm")?,
-    })
-}
+projection!(UserSummaryRow => UserSummary {
+    id: i64, display_name: String, enabled: bool, revision: i64, groups: Vec<i64>,
+    capacity: i32, rpm: i32,
+});

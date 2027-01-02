@@ -4,7 +4,10 @@ use core_types::Amount;
 use core_types::UserId;
 
 use ::ledger::reconciliation::Wallet;
-use sqlx::Row;
+
+projection!(WalletRow => Wallet {
+    booked: String, held: String, available: String,
+});
 
 #[derive(Clone)]
 pub struct PgLedger {
@@ -13,8 +16,8 @@ pub struct PgLedger {
 
 impl PgLedger {
     pub async fn wallet(self, user: UserId) -> Result<Wallet> {
-        Ok(sqlx::query("SELECT booked::text,held::text,(booked-held)::text available FROM wallets WHERE owner_id=$1")
-            .bind(user.get()).try_map(|row| Ok(Wallet { booked: row.try_get("booked")?, held: row.try_get("held")?, available: row.try_get("available")? })).fetch_one(&self.ordinary).await?)
+        Ok(sqlx::query_as::<_, WalletRow>("SELECT booked::text,held::text,(booked-held)::text available FROM wallets WHERE owner_id=$1")
+            .bind(user.get()).fetch_one(&self.ordinary).await?.into())
     }
 }
 

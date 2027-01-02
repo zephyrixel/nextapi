@@ -5,36 +5,18 @@ use application::operations::{
     LogLevel, Preference, ProbeEffect, ProbeTemplate, ReportDelivery, TemplateChange,
 };
 use application::write::Failure;
-use sqlx::{Row as _, postgres::PgRow};
 
-fn read_probe_template(row: PgRow) -> sqlx::Result<ProbeTemplate> {
-    Ok(ProbeTemplate {
-        id: row.try_get("id")?,
-        name: row.try_get("name")?,
-        seconds: row.try_get("seconds")?,
-        revision: row.try_get("revision")?,
-        references: row.try_get("references")?,
-    })
-}
+projection!(ProbeTemplateRow => ProbeTemplate {
+    id: i64, name: String, seconds: i32, revision: i64, references: Vec<i64>,
+});
 
-fn read_probe_effect(row: PgRow) -> sqlx::Result<ProbeEffect> {
-    Ok(ProbeEffect {
-        id: row.try_get("id")?,
-        revision: row.try_get("revision")?,
-        seconds: row.try_get("seconds")?,
-        eligible: row.try_get("eligible")?,
-    })
-}
+projection!(ProbeEffectRow => ProbeEffect {
+    id: i64, revision: i64, seconds: Option<i32>, eligible: bool,
+});
 
-fn read_report_delivery(row: PgRow) -> sqlx::Result<ReportDelivery> {
-    Ok(ReportDelivery {
-        id: row.try_get("id")?,
-        kind: row.try_get("kind")?,
-        state: row.try_get("state")?,
-        attempts: row.try_get("attempts")?,
-        created_at: row.try_get("created_at")?,
-    })
-}
+projection!(ReportDeliveryRow => ReportDelivery {
+    id: i64, kind: String, state: String, attempts: i32, created_at: String,
+});
 
 #[derive(Clone)]
 pub struct PgOperations {
@@ -43,21 +25,19 @@ pub struct PgOperations {
 
 impl application::operations::ProbeTemplates for PgOperations {
     async fn templates(&self) -> std::result::Result<Vec<ProbeTemplate>, Failure> {
-        Ok(sqlx::query("SELECT id,name,seconds,revision,ARRAY(SELECT a.id FROM accounts a
+        Ok(sqlx::query_as::<_, ProbeTemplateRow>("SELECT id,name,seconds,revision,ARRAY(SELECT a.id FROM accounts a
          WHERE a.probe_template=t.id ORDER BY a.id) AS \"references\" FROM probe_templates t ORDER BY t.id")
-            .try_map(read_probe_template)
-            .fetch_all(&self.ordinary).await.map_err(Error::from)?)
+            .fetch_all(&self.ordinary).await.map(project_rows).map_err(Error::from)?)
     }
     async fn probe_impact(
         &self,
         accounts: &[i64],
     ) -> std::result::Result<Vec<ProbeEffect>, Failure> {
-        Ok(sqlx::query("SELECT s.id,coalesce(a.revision,0) revision,a.probe_seconds seconds,
+        Ok(sqlx::query_as::<_, ProbeEffectRow>("SELECT s.id,coalesce(a.revision,0) revision,a.probe_seconds seconds,
           au.account_id IS NOT NULL AND au.leased_until IS NULL eligible FROM unnest($1::bigint[]) s(id)
           LEFT JOIN accounts a USING(id) LEFT JOIN account_authorizations au ON au.account_id=s.id ORDER BY s.id")
           .bind(accounts)
-            .try_map(read_probe_effect)
-            .fetch_all(&self.ordinary).await.map_err(Error::from)?)
+            .fetch_all(&self.ordinary).await.map(project_rows).map_err(Error::from)?)
     }
 }
 
@@ -71,10 +51,9 @@ impl PgOperations {
             .await?
             .map(|(enabled, hour_utc)| Preference { enabled, hour_utc })
             .unwrap_or_default();
-        let log=sqlx::query("SELECT id,kind,state,attempts,created_at::text FROM ops_mail m WHERE owner_id=$1 ORDER BY m.id DESC LIMIT 50")
+        let log=sqlx::query_as::<_, ReportDeliveryRow>("SELECT id,kind,state,attempts,created_at::text FROM ops_mail m WHERE owner_id=$1 ORDER BY m.id DESC LIMIT 50")
            .bind(user)
-            .try_map(read_report_delivery)
-            .fetch_all(&self.ordinary).await?;
+            .fetch_all(&self.ordinary).await.map(project_rows)?;
         Ok((p, log))
     }
 }

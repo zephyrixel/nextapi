@@ -1,18 +1,54 @@
 use crate::http::{
     dto::{NullableEdit, present},
     error::Error,
-    page::Page,
-    write::{WriteRequest, text, typed_ids},
+    page::{self, ListQuery, Page, Snapshot},
+    write::{WriteRequest, id, text, typed_ids},
 };
 use application::catalog::{
-    Account, Availability, Change, Edit, Group, NewGroup, Read, WakeAccount, multiplier,
+    Account, Availability, Change, Edit, Filter, Group, NewGroup, Read, WakeAccount, multiplier,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 type Result<T> = std::result::Result<T, Error>;
 
-pub async fn group_page(catalog: &impl Read) -> Result<Page<GroupView>> {
-    Ok(catalog.groups(None).await?.into_iter().map(group).collect())
+fn filter(q: ListQuery, snapshot: &Snapshot) -> Result<Filter> {
+    let (from, until) = snapshot.window(&q)?;
+    Ok(Filter {
+        group: q.group_id.as_deref().map(id).transpose()?,
+        model: q.model,
+        from,
+        until: Some(until),
+        limit: snapshot.fetch_limit(),
+        ..Default::default()
+    })
+}
+
+pub async fn group_page(
+    catalog: &impl Read,
+    actor: &access::Actor,
+    mut q: ListQuery,
+) -> Result<Page<GroupView>> {
+    let snapshot = q.snapshot("groups", actor.id, actor.revision)?;
+    if q.status.is_some() {
+        return Err(Error::InvalidInput);
+    }
+    let mut f = filter(q, &snapshot)?;
+    if let Some(cursor) = &snapshot.before {
+        let (order, position) = cursor.split_once('|').ok_or(Error::InvalidInput)?;
+        f.after_order = Some(order.parse().map_err(|_| Error::InvalidInput)?);
+        f.before = Some(page::position(position)?);
+    }
+    let rows = catalog.groups(f).await?;
+    Ok(snapshot
+        .page(rows.into_iter(), |g| {
+            format!(
+                "{}|{}|{}",
+                g.sort_order,
+                page::timestamp(g.created_at),
+                g.id
+            )
+        })
+        .map(group))
 }
 
 pub async fn add_group(
@@ -45,21 +81,33 @@ pub async fn add_group(
 }
 
 pub async fn group_view(catalog: &impl Read, id: core_types::GroupId) -> Result<GroupView> {
-    catalog
-        .groups(Some(id))
-        .await?
-        .pop()
-        .map(group)
-        .ok_or(Error::NotFound)
+    Ok(group(catalog.group(id).await?))
 }
 
-pub async fn account_page(catalog: &impl Read) -> Result<Page<AccountView>> {
-    Ok(catalog
-        .accounts(None)
-        .await?
-        .into_iter()
-        .map(account)
-        .collect())
+pub async fn account_page(
+    catalog: &impl Read,
+    actor: &access::Actor,
+    mut q: ListQuery,
+) -> Result<Page<AccountView>> {
+    let snapshot = q.snapshot("accounts", actor.id, actor.revision)?;
+    let enabled = match q.status.as_deref() {
+        Some("enabled") => Some(true),
+        Some("disabled") => Some(false),
+        None => None,
+        _ => return Err(Error::InvalidInput),
+    };
+    let rows = catalog
+        .accounts(Filter {
+            enabled,
+            before: snapshot.before.as_deref().map(page::position).transpose()?,
+            ..filter(q, &snapshot)?
+        })
+        .await?;
+    Ok(snapshot
+        .page(rows.into_iter(), |a| {
+            format!("{}|{}", page::timestamp(a.created_at), a.id)
+        })
+        .map(account))
 }
 
 pub async fn edit_account(
@@ -135,12 +183,7 @@ fn account(row: Account) -> AccountView {
     }
 }
 pub async fn account_view(catalog: &impl Read, id: core_types::AccountId) -> Result<AccountView> {
-    catalog
-        .accounts(Some(id))
-        .await?
-        .pop()
-        .map(account)
-        .ok_or(Error::NotFound)
+    Ok(account(catalog.account(id).await?))
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

@@ -4,7 +4,7 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::HeaderMap,
-    response::{IntoResponse, Response},
+    response::Response,
     routing::get,
 };
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,7 @@ use utoipa::ToSchema;
 use crate::http::{
     dto::{Money, NullableEdit},
     error::{Error, ErrorEnvelope},
+    response::tagged,
     session::User,
     write::{metadata, revision, text},
 };
@@ -93,19 +94,15 @@ async fn view(control: &impl SettingsStore, actor: &Actor, section: Section) -> 
         (None, Some(enabled)) => SettingValue::Flag(enabled),
         _ => return Err(Error::Unavailable),
     };
-    let rev = row.revision.to_string();
-    Ok((
-        [("etag", format!("\"{rev}\""))],
-        Json(SettingsView {
-            section,
-            revision: rev.clone(),
-            fields: vec![Setting::Value {
-                name: name.into(),
-                value,
-            }],
-        }),
-    )
-        .into_response())
+    let view = SettingsView {
+        section,
+        revision: row.revision.to_string(),
+        fields: vec![Setting::Value {
+            name: name.into(),
+            value,
+        }],
+    };
+    Ok(tagged(&view.revision, &view))
 }
 
 #[utoipa::path(

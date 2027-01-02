@@ -1,6 +1,10 @@
 use super::*;
 use application::notifications::reports::{self, DAILY, DailyWindow, ReportMail, SLOW};
 
+projection!(ReportMailRow => ReportMail {
+    id: i64, recipient: String, kind: String, detail: String, attempts: i32,
+});
+
 impl PgOperations {
     pub async fn schedule_reports(&self) -> Result<()> {
         let now: Time = sqlx::query_scalar("SELECT now()")
@@ -44,7 +48,7 @@ impl PgOperations {
 
     /// Recheck the current subscription, address and per-kind permissions before limiting.
     pub async fn next_notice(&self) -> Result<Option<ReportMail>> {
-        Ok(sqlx::query(
+        Ok(sqlx::query_as::<_, ReportMailRow>(
             "WITH selected AS (
                 SELECT m.id,r.recipient FROM ops_mail m
                 JOIN unnest($1::text[],$2::text[]) a(kind,scope) ON a.kind=m.kind
@@ -58,15 +62,8 @@ impl PgOperations {
         .bind(reports::AUDIENCES.map(|(kind, _)| kind).as_slice())
         .bind(reports::AUDIENCES.map(|(_, scope)| scope).as_slice())
         .bind(reports::LEASE_SECONDS)
-        .try_map(|row| Ok(ReportMail {
-            id: row.try_get("id")?,
-            recipient: row.try_get("recipient")?,
-            kind: row.try_get("kind")?,
-            detail: row.try_get("detail")?,
-            attempts: row.try_get("attempts")?,
-        }))
         .fetch_optional(&self.ordinary)
-        .await?)
+        .await?.map(Into::into))
     }
 
     pub async fn sent_notice(&self, notice: &ReportMail, ok: bool) -> Result<()> {

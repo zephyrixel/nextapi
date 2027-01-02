@@ -1,7 +1,6 @@
 #[cfg(feature = "fixtures")]
 use core_types::{AccountId, CallId};
 use inference::chat::Proof;
-use std::collections::VecDeque;
 use wire::native::{self, Input};
 use wire::{
     chat::{Part, ResponseDecoder},
@@ -29,13 +28,12 @@ pub(crate) enum Wrapper {
 pub struct Exchange {
     wrapper: Option<Wrapper>,
     display: Option<String>,
-    guard: crate::safeguard::Guardrail,
-    refused: bool,
     response: reqwest::Response,
     #[cfg(feature = "fixtures")]
     pull: Option<(AccountId, CallId)>,
     decoder: Option<Decoder>,
-    pending: VecDeque<Part>,
+    chunk: bytes::Bytes,
+    pending: std::vec::IntoIter<Part>,
 }
 
 fn check_response(response: &reqwest::Response, stream: bool, binary: bool) -> Result<(), Proof> {
@@ -64,6 +62,13 @@ fn check_response(response: &reqwest::Response, stream: bool, binary: bool) -> R
     Ok(())
 }
 
+fn proof(error: wire::DecodeError) -> Proof {
+    match error {
+        wire::DecodeError::Refused => Proof::Rejected,
+        _ => Proof::Unknown,
+    }
+}
+
 impl Exchange {
     pub fn credits_consumed(&self) -> Option<u64> {
         match &self.wrapper {
@@ -71,17 +76,23 @@ impl Exchange {
             _ => None,
         }
     }
-    pub fn refused(&self) -> bool {
-        self.refused
-    }
     pub async fn next(&mut self, input: &Input) -> Result<Part, Proof> {
         let model = self.display.as_deref().unwrap_or(input.model());
         loop {
-            if let Some(part) = self.pending.pop_front() {
+            if let Some(part) = self.pending.next() {
                 return Ok(part);
             }
-            match self.response.chunk().await.map_err(|_| Proof::Unknown)? {
-                Some(chunk) => {
+            // Bound decoding work and queued output independently of HTTP chunk boundaries.
+            let next = if self.chunk.is_empty() {
+                self.response.chunk().await.map_err(|_| Proof::Unknown)?
+            } else {
+                Some(std::mem::take(&mut self.chunk))
+            };
+            match next {
+                Some(mut chunk) => {
+                    if chunk.len() > wire::chat::LIMITS.event_bytes {
+                        self.chunk = chunk.split_off(wire::chat::LIMITS.event_bytes);
+                    }
                     let chunk = match &mut self.wrapper {
                         Some(Wrapper::Bedrock(events)) => events.push(&chunk)?.into(),
                         Some(Wrapper::Internal(reply)) => {
@@ -92,10 +103,6 @@ impl Exchange {
                     if chunk.is_empty() {
                         continue;
                     }
-                    if self.guard.push(&chunk) {
-                        self.refused = true;
-                        return Err(Proof::Rejected);
-                    }
                     let parts = match self.decoder.as_mut().ok_or(Proof::Unknown)? {
                         Decoder::Action(d) => d.push(&chunk),
                         Decoder::Embeddings(decoder) => decoder.push(&chunk),
@@ -104,7 +111,7 @@ impl Exchange {
                         Decoder::Responses(decoder) => decoder.push(&chunk, model, input.stream()),
                         Decoder::Messages(decoder) => decoder.push(&chunk, model, input.stream()),
                     };
-                    self.pending.extend(parts.map_err(|_| Proof::Unknown)?);
+                    self.pending = parts.map_err(proof)?.into_iter();
                 }
                 None => {
                     match &mut self.wrapper {
@@ -112,26 +119,18 @@ impl Exchange {
                         Some(Wrapper::Internal(reply)) => {
                             let bytes = reply.finish(input.stream())?;
                             if !bytes.is_empty() {
-                                if self.guard.push(&bytes) {
-                                    self.refused = true;
-                                    return Err(Proof::Rejected);
-                                }
                                 let parts = match self.decoder.as_mut().ok_or(Proof::Unknown)? {
                                     Decoder::Messages(d) => d.push(&bytes, model, input.stream()),
                                     Decoder::Generate(d) => d.push(&bytes, model, input.stream()),
                                     _ => return Err(Proof::Unknown),
                                 }
-                                .map_err(|_| Proof::Unknown)?;
+                                .map_err(proof)?;
                                 if !parts.is_empty() {
                                     return Err(Proof::Unknown);
                                 }
                             }
                         }
                         None => {}
-                    }
-                    if self.guard.finish() {
-                        self.refused = true;
-                        return Err(Proof::Rejected);
                     }
                     #[cfg(feature = "fixtures")]
                     if let Some(value) = self.response.headers().get("x-simulation-next-bound") {
@@ -161,7 +160,7 @@ impl Exchange {
                         Decoder::Responses(decoder) => decoder.finish(model, input.stream()),
                         Decoder::Messages(decoder) => decoder.finish(model, input.stream()),
                     }
-                    .map_err(|_| Proof::Unknown);
+                    .map_err(proof);
                 }
             }
         }
@@ -185,10 +184,9 @@ impl Exchange {
             wrapper,
             display,
             response,
-            guard: Default::default(),
-            refused: false,
             decoder: Some(decoder),
-            pending: VecDeque::new(),
+            chunk: bytes::Bytes::new(),
+            pending: Default::default(),
             #[cfg(feature = "fixtures")]
             pull: None,
         })
