@@ -31,3 +31,30 @@ impl Input {
         Some((std::str::from_utf8(prompt).ok()?, source))
     }
 }
+
+pub fn synchronous(count: u8, configured: bool) -> bool {
+    count == 1 && configured
+}
+pub fn accepts_source(platform: &str, has_source: bool) -> bool {
+    platform != "grok" || !has_source
+}
+
+pub struct Task {
+    pub call_id: i64,
+    pub batch_id: i64,
+    pub state: String,
+    pub retain_until: chrono::DateTime<chrono::Utc>,
+}
+
+pub struct Entry {
+    pub task: Task,
+    pub grant_id: i64,
+    pub model: String,
+}
+
+pub fn pending(state: &str) -> bool {
+    matches!(
+        state.parse(),
+        Ok(super::ImageState::Queued | super::ImageState::Sending)
+    )
+}

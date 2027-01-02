@@ -1,5 +1,6 @@
 """Verify Cargo's declared edges (including inactive ones) against the §2.1 table."""
 import json
+import re
 from pathlib import Path
 import subprocess
 
@@ -24,8 +25,13 @@ def check(members):
     for name, deps in members.items():
         for dep in deps:
             target = dep["name"]
+            if name in {"nextapi", "storage"} and target == "utoipa":
+                raise ValueError(f"{name}: OpenAPI belongs in api")
             if target in members:
                 graph[name].add(target)
+            elif name == "access" and target == "ipnet":
+                # Pure address parsing for API key restrictions. No network I/O.
+                continue
             elif name in DOMAIN and target not in PURE:
                 raise ValueError(f"{name}: external {target} needs domain review")
     for start, blocked in [("providers", {"commerce", "ledger", "payments"}),
@@ -51,6 +57,23 @@ def check(members):
     return graph
 
 
+def check_sources():
+    # Composition may merge already bound routers and start the server.
+    forbidden = {
+        "nextapi": r"\baxum\s*::\s*(?!(?:serve|Router)\b)|\butoipa\b|\bOpenApi\b"
+                   r"|\.\s*(?:route|route_service|nest|nest_service|fallback|route_layer)\s*\(",
+        "runtime": r"\bstorage\s*::\s*(?:\{[^;]*?\b)?pg\b",
+    }
+    for name, pattern in forbidden.items():
+        for path in (ROOT / "crates" / name / "src").rglob("*.rs"):
+            if "tests" in path.parts or path.name == "tests.rs":
+                continue
+            source = re.sub(r"(?ms)^#\[cfg\(test\)\]\s*mod tests\s*\{.*?^}", "", path.read_text())
+            source = re.sub(r"(?m)^\s*//.*", "", source)
+            if match := re.search(pattern, source):
+                raise ValueError(f"{path.relative_to(ROOT)}: unexpected {match.group()!r}")
+
+
 def metadata():
     return json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1",
                                                "--all-features", "--locked"], cwd=ROOT))
@@ -60,9 +83,11 @@ if __name__ == "__main__":
     data = metadata()
     packages = {p["name"]: p["dependencies"] for p in data["packages"] if p["id"] in data["workspace_members"]}
     graph = check(packages)
+    check_sources()
     for src, dest, kind in [("providers", "payments", "dev"), ("payments", "wire", "build"),
                             ("inference", "reqwest", None), ("gateway", "nextapi", None),
-                            ("wire", "sqlx", "dev"), ("pool", "ledger", "build")]:
+                            ("wire", "sqlx", "dev"), ("pool", "ledger", "build"),
+                            ("storage", "utoipa", None), ("nextapi", "utoipa", None)]:
         bad = dict(packages)
         bad[src] = [*bad[src], {"name": dest, "kind": kind, "optional": True, "rename": "alias"}]
         try:
@@ -70,4 +95,4 @@ if __name__ == "__main__":
         except ValueError:
             continue
         raise AssertionError((src, dest, kind))
-    print(f"{len(graph)} crates · {sum(map(len, graph.values()))} direct edges · 6 prohibited samples rejected")
+    print(f"{len(graph)} crates · {sum(map(len, graph.values()))} direct edges · 8 prohibited samples rejected")

@@ -1,14 +1,11 @@
 use crate::http::{
-    dto::{Money, Reference, parse_instant, usd_amount},
+    dto::{Money, Reference, datetime, usd_amount, usd_money},
     error::{Error, ErrorEnvelope},
     page::Page,
     session::{Admin, User},
     write,
 };
-use application::{
-    finance::{AccountLimits, Archive, Limits, Reconciliation, Repair},
-    notifications::Notices,
-};
+use application::finance::{AccountLimits, Archive, Limits, Reconciliation, Repair};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -42,14 +39,6 @@ pub struct WindowCheck {
     pub expected_used: String,
     pub expected_held: String,
     pub matched: bool,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct Notice {
-    pub id: String,
-    pub call_id: String,
-    pub kind: String,
-    pub created_at: String,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -107,7 +96,7 @@ pub async fn archive<S: Archive>(
     headers: HeaderMap,
 ) -> Result<Json<Reference>> {
     let cmd = write::authenticated(&actor, &headers, None, &q.until)?;
-    let result = repairs.archive(cmd, instant(&q.until)?).await?;
+    let result = repairs.archive(cmd, datetime(&q.until)?).await?;
     Ok(Json(Reference {
         id: result.to_string(),
         revision: "1".into(),
@@ -116,26 +105,6 @@ pub async fn archive<S: Archive>(
 #[derive(serde::Deserialize)]
 pub struct Until {
     until: String,
-}
-
-#[utoipa::path(get,path="/api/v2/notices",operation_id="listNotices", tag="finance",
- responses((status=200,body=Page<Notice>),(status="default",body=ErrorEnvelope)))]
-pub async fn notices<S: Notices>(
-    State(signals): State<S>,
-    User(actor): User,
-) -> Result<Json<Page<Notice>>> {
-    Ok(page(
-        signals
-            .notices(actor.id.try_into()?)
-            .await?
-            .into_iter()
-            .map(|n| Notice {
-                id: n.id.to_string(),
-                call_id: n.call_id.to_string(),
-                kind: n.kind,
-                created_at: n.created_at.to_rfc3339(),
-            }),
-    ))
 }
 
 #[utoipa::path(get,path="/api/v2/admin/reconciliation/windows",operation_id="reconcileWindows", tag="finance",
@@ -249,10 +218,7 @@ pub async fn account_limits<S: AccountLimits>(
             .map(|limit| AccountLimit {
                 id: limit.id.to_string(),
                 period: limit.period,
-                ceiling: Money {
-                    amount: limit.ceiling,
-                    currency: "USD".into(),
-                },
+                ceiling: usd_money(limit.ceiling),
             })
             .collect(),
     ))
@@ -260,11 +226,6 @@ pub async fn account_limits<S: AccountLimits>(
 
 fn page<T>(items: impl IntoIterator<Item = T>) -> Json<Page<T>> {
     Json(items.into_iter().collect())
-}
-
-fn instant(value: &str) -> Result<chrono::DateTime<chrono::Utc>> {
-    parse_instant(value)?;
-    value.parse().map_err(|_| Error::InvalidInput)
 }
 
 pub fn routes<C: Reconciliation, R: Repair, L: Limits, A: AccountLimits>(
@@ -309,8 +270,4 @@ pub fn archive_route<S: Archive>(archive_store: S) -> Router {
         "/admin/operations/archive",
         post(archive::<S>).with_state(archive_store),
     )
-}
-
-pub fn notices_route<S: Notices>(signals: S) -> Router {
-    Router::new().route("/notices", get(notices::<S>).with_state(signals))
 }

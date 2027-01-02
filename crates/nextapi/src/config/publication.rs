@@ -76,10 +76,16 @@ impl PublicationInput {
                 contact: self.contact,
                 icon: self.icon,
                 documents,
-                public_groups: self.public_groups,
+                public_groups: self
+                    .public_groups
+                    .into_iter()
+                    .map(TryInto::try_into)
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| "invalid public content")?,
                 login_terms: self.login_terms,
                 login_revision,
-            },
+            }
+            .for_visitors(),
             ExternalGroups {
                 registration: self.external_group,
                 first_binding: self.first_binding_group,
@@ -103,7 +109,6 @@ impl PublicationInput {
                 !d.title.trim().is_empty() && d.title.len() <= 128 && d.body.len() <= 32768
             })
             && self.public_groups.len() <= 64
-            && self.public_groups.iter().all(|&g| g > 0)
     }
 }
 

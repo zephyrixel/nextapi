@@ -479,12 +479,9 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         Err(StorageError::Denied)
     ));
     let reviewer = identity
-        .issue(
-            plan.invocation().user.get(),
-            1,
+        .issue_request(
+            &access::session::SessionRequest::authenticated(plan.invocation().user.get(), 1, 1),
             &rand::random::<[u8; 32]>(),
-            None,
-            None,
         )
         .await?;
     review
@@ -650,12 +647,13 @@ async fn one_permit_one_debit_and_no_resurrection() -> Result<(), Box<dyn std::e
         .await?;
     let owner = identity.login("owner").await?;
     let actor = identity
-        .issue(
-            owner.id,
-            owner.revision,
+        .issue_request(
+            &access::session::SessionRequest::authenticated(
+                owner.id,
+                owner.revision,
+                owner.password_generation,
+            ),
             &rand::random::<[u8; 32]>(),
-            None,
-            Some(owner.password_generation),
         )
         .await?;
     let report = application::usage::Read::diagnostic(&usage, &actor, first.lease().call.get())

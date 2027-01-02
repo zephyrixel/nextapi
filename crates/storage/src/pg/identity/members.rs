@@ -1,9 +1,6 @@
 use crate::pg::*;
 use access::identity::GrantInvalidation;
-use application::{
-    members::{Create, Manage},
-    write::Failure,
-};
+use application::{members::Manage, write::Failure};
 use core_types::GroupId;
 
 #[derive(Clone)]
@@ -11,13 +8,13 @@ pub struct PgMemberAdmin {
     pub(in crate::pg) ordinary: PgPool,
 }
 
-impl Create for PgMemberAdmin {
-    async fn create_member(
+impl PgMemberAdmin {
+    pub async fn create_member(
         &self,
         write: AuthenticatedWrite,
         name: String,
         verifier: String,
-    ) -> std::result::Result<i64, Failure> {
+    ) -> Result<i64> {
         let cmd = Command::authenticated(write, "create_member", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
@@ -26,11 +23,10 @@ impl Create for PgMemberAdmin {
                 .bind(name)
                 .bind(verifier)
                 .execute(&mut *w.tx)
-                .await
-                .map_err(Error::from)?;
+                .await?;
             identity::provision_user(&mut w.tx, w.id).await?;
         }
-        Ok(w.commit().await?)
+        w.commit().await
     }
 }
 

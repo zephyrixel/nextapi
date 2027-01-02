@@ -4,6 +4,12 @@ use crate::{
 };
 use core_types::AccountId;
 
+impl Invocation {
+    pub fn uses_grok_media(&self) -> bool {
+        self.channel == Some(Platform::Grok)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum MediaOperation {
     Speech,
@@ -50,6 +56,17 @@ pub fn capability(operation: &str) -> &str {
 }
 
 impl MediaOperation {
+    pub fn accepts_upstream(self, platform: Option<&str>, media_protocol: bool) -> bool {
+        match self {
+            Self::GrokVideo => platform == Some(Platform::Grok.as_str()),
+            _ => media_protocol,
+        }
+    }
+
+    pub fn streaming(self) -> bool {
+        matches!(self, Self::Realtime)
+    }
+
     pub fn capability(self) -> &'static str {
         match self {
             Self::GrokVideo => "video",

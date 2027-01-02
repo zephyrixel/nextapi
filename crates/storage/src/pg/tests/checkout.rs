@@ -1,4 +1,5 @@
 use super::{Error, TestResult, operation, quote, setup};
+use application::write::{AuthenticatedWrite, WriteMeta};
 use commerce::*;
 use core_types::{Currency, InstantUtc, OrderId};
 use std::sync::OnceLock;
@@ -83,11 +84,25 @@ async fn payment_and_refund_replay() -> TestResult {
     let db = &orders.ordinary;
     let user = identity.login("member").await?;
     let buyer = identity
-        .issue(user.id, user.revision, b"buyer", None, None)
+        .issue_request(
+            &access::session::SessionRequest::authenticated(
+                user.id,
+                user.revision,
+                user.password_generation,
+            ),
+            b"buyer",
+        )
         .await?;
     let user = identity.login("admin").await?;
     let admin = identity
-        .issue(user.id, user.revision, b"admin", None, None)
+        .issue_request(
+            &access::session::SessionRequest::authenticated(
+                user.id,
+                user.revision,
+                user.password_generation,
+            ),
+            b"admin",
+        )
         .await?;
     let terms = quote();
     let rails = [Rail {
@@ -160,10 +175,7 @@ async fn payment_and_refund_replay() -> TestResult {
     )
     .await
     .map_err(Error::from)?;
-    for item in [
-        commerce::order::Summary::from(row),
-        list.into_iter().next().unwrap(),
-    ] {
+    for item in [row, list.into_iter().next().unwrap()] {
         assert_eq!(
             OrderState::at(item.paid_at, item.cancelled_at, item.expires_at, at),
             OrderState::Late
@@ -176,8 +188,7 @@ async fn payment_and_refund_replay() -> TestResult {
         async move {
             application::checkout::RefundRequests::request(
                 refunds,
-                buyer,
-                application::write::WriteMeta::console(key, vec![2]),
+                AuthenticatedWrite::new(buyer, WriteMeta::console(key, vec![2])),
                 RefundApplication {
                     order,
                     minor: 200,
@@ -194,7 +205,10 @@ async fn payment_and_refund_replay() -> TestResult {
     };
     let approve = || {
         (
-            application::write::WriteMeta::console("approve".into(), vec![3]),
+            AuthenticatedWrite::new(
+                &admin,
+                WriteMeta::console("synthetic-approval".into(), vec![3]),
+            ),
             Approval {
                 order,
                 request,
@@ -203,10 +217,10 @@ async fn payment_and_refund_replay() -> TestResult {
         )
     };
     let (cmd, input) = approve();
-    let (action, fresh) = refunds.approve(&admin, cmd, input).await?;
+    let (action, fresh) = refunds.approve(cmd, input).await?;
     assert!(fresh);
     let (cmd, input) = approve();
-    assert_eq!(refunds.approve(&admin, cmd, input).await?, (action, false));
+    assert_eq!(refunds.approve(cmd, input).await?, (action, false));
 
     // Stop after the first dispatch commit, before the network send.
     assert!(refunds.claim(action).await?.unwrap().send);

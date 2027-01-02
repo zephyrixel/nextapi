@@ -74,6 +74,10 @@ pub struct Quote {
 }
 
 impl Quote {
+    pub fn credit_minor(&self) -> Option<i64> {
+        self.principal_minor.checked_add(self.bonus_minor)
+    }
+
     pub fn published(mut self, publication: Option<&Publication>) -> Option<Self> {
         if let Some(p) = publication {
             if !p.applies_to(&self.product_revision) {
@@ -176,7 +180,42 @@ pub struct Summary {
     pub cancelled_at: Option<DateTime<Utc>>,
 }
 
+pub struct Order {
+    pub summary: Summary,
+    pub state: OrderState,
+    pub next_action: Option<NextAction>,
+}
+
+pub struct PlacedOrder {
+    pub order: Order,
+    pub pending_external_action: bool,
+}
+
+impl Order {
+    pub fn placed(self, channel_configured: bool) -> PlacedOrder {
+        PlacedOrder {
+            pending_external_action: channel_configured
+                && self
+                    .next_action
+                    .as_ref()
+                    .is_some_and(NextAction::is_pending),
+            order: self,
+        }
+    }
+}
+
 impl Summary {
+    /// List and detail use the same cutoff. Only a pending order can expose an action.
+    pub fn at(self, at: DateTime<Utc>) -> Order {
+        let state = self.state(at);
+        Order {
+            summary: self,
+            state,
+            next_action: (state == OrderState::Pending)
+                .then_some(NextAction::Checkout(crate::CheckoutAction::Pending)),
+        }
+    }
+
     pub fn state(&self, at: DateTime<Utc>) -> OrderState {
         OrderState::at(self.paid_at, self.cancelled_at, self.expires_at, at)
     }
@@ -207,11 +246,9 @@ impl NextAction {
 }
 
 pub fn next_action(stored: Option<NextAction>, awaiting_wechat: bool) -> NextAction {
-    stored.unwrap_or_else(|| {
-        if awaiting_wechat {
-            NextAction::WechatAuthorization
-        } else {
-            NextAction::Checkout(crate::CheckoutAction::Pending)
-        }
-    })
+    match (stored, awaiting_wechat) {
+        (Some(action), _) => action,
+        (None, true) => NextAction::WechatAuthorization,
+        (None, false) => NextAction::Checkout(crate::CheckoutAction::Pending),
+    }
 }

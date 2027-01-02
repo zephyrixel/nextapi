@@ -46,6 +46,23 @@ pub fn validate(rate: &Rate, meter: MeterSpec) -> Result<(), PricingError> {
     Ok(())
 }
 
+/// A published rate covers the entire base range. Volume breaks belong to its steps.
+pub fn supports_terms(
+    source: &str,
+    currency: &str,
+    timezone: &str,
+    tier: Option<&str>,
+    from: &str,
+    to: Option<&str>,
+) -> bool {
+    matches!(source, "explicit" | "channel" | "catalog" | "approved")
+        && currency == "USD"
+        && timezone == "UTC"
+        && tier.is_none()
+        && from == "0"
+        && to.is_none()
+}
+
 pub fn supports_rate(
     meter: MeterSpec,
     split: bool,

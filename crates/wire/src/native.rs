@@ -21,6 +21,75 @@ pub enum Input {
 }
 
 impl Input {
+    pub fn moderation_text(&self, recent: usize) -> String {
+        match self {
+            Self::Conversation(c, _) => {
+                let start = if recent == 0 {
+                    0
+                } else {
+                    c.messages
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .filter(|(_, m)| matches!(m, ::inference::chat::Message::User { .. }))
+                        .nth(recent - 1)
+                        .map_or(0, |(i, _)| i)
+                };
+                c.messages[start..]
+                    .iter()
+                    .filter_map(|m| m.content())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+            Self::Action(action) => {
+                let body = &action.body;
+                if action.kind == action::Kind::SystemOne {
+                    return body.to_string();
+                }
+                let mut texts: Vec<_> = [
+                    "query",
+                    "input",
+                    "text",
+                    "prompt",
+                    "instructions",
+                    "system_instruction",
+                ]
+                .iter()
+                .filter_map(|key| body[*key].as_str())
+                .collect();
+                for content in body["contents"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .chain(body.get("systemInstruction"))
+                {
+                    if let Some(parts) = content["parts"].as_array() {
+                        texts.extend(parts.iter().filter_map(|p| p["text"].as_str()));
+                    }
+                }
+                texts.join("\n")
+            }
+            Self::Embeddings(e) => e.texts().join("\n"),
+            Self::Generate { body, .. } => body.prompt_text(recent),
+        }
+    }
+
+    pub fn countable(&self) -> bool {
+        self.valid()
+            && !match self {
+                Input::Conversation(c, _) => {
+                    c.stream
+                        || c.native.retain
+                        || c.native.reasoning.is_some()
+                        || c.max_tokens.is_some()
+                        || c.service_tier.is_some()
+                }
+                Input::Generate { body, .. } => {
+                    body.max_output().is_some() || body.cached_content.is_some()
+                }
+                _ => true,
+            }
+    }
     pub fn compact(&self) -> bool {
         matches!(self,Self::Conversation(c,_) if c.native.compact)
     }

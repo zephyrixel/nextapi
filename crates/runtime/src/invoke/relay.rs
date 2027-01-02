@@ -96,8 +96,7 @@ impl Call {
         let checked = permit.checked();
         let lease = permit.lease();
         let account = permit.consume();
-        let stale =
-            || Interrupted::new(Proof::NotSent, "authorization_changed", Error::Unsatisfied);
+        let stale = || Interrupted::new(Proof::NotSent, "authorization_changed", Error::Denied);
         match (
             &self.execution.deployment,
             self.target.for_account(account).map_err(|_| stale())?,
@@ -113,9 +112,9 @@ impl Call {
                     )
                     .await
                     .map_err(|_| stale())?;
-                let bound = client.bind(&tokens, request, &facts).map_err(|_| {
-                    Interrupted::new(Proof::NotSent, "adaptation", Error::Unsatisfied)
-                })?;
+                let bound = client
+                    .bind(&tokens, request, &facts)
+                    .map_err(|_| Interrupted::new(Proof::NotSent, "adaptation", Error::Denied))?;
                 if self.output.is_closed()
                     || self.execution.shutdown.is_cancelled()
                     || checked.elapsed() >= Duration::from_secs(27)

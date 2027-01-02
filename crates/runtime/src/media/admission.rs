@@ -1,6 +1,6 @@
-use crate::{Error, moderation, sealing::Sealer, upstream::Connections};
-use application::catalog::Read as _;
+use crate::{Error, moderation};
 use application::write::WriteMeta;
+use gateway::media::jobs::{Access, Job};
 use gateway::{
     chat::Invocation,
     media::{
@@ -11,16 +11,11 @@ use gateway::{
 use ledger::MeterSpec;
 use providers::media::Client;
 use std::sync::Arc;
-use storage::pg::production::{Access, Job};
 use tokio::sync::Semaphore;
 
 type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Clone)]
-pub struct Transport {
-    pub connections: Arc<Connections>,
-    pub sealing: Arc<Sealer>,
-}
+use crate::upstream::Transport;
 
 #[derive(Clone)]
 pub struct MediaClient {
@@ -35,6 +30,7 @@ pub struct MediaLaunch {
     pub admission_budget: Arc<Semaphore>,
     pub media_jobs: storage::PgMediaJobs,
     pub screening: crate::moderation::Inspection,
+    pub downloads: Arc<Semaphore>,
 }
 
 pub async fn client(
@@ -44,7 +40,7 @@ pub async fn client(
     operation: &str,
     upstream: Option<&str>,
 ) -> Result<Client> {
-    let config = outbound.transport.as_ref().ok_or(Error::Unsatisfied)?;
+    let config = outbound.transport.as_ref().ok_or(Error::Denied)?;
     super::client(
         &config.connections,
         &config.sealing,
@@ -62,19 +58,11 @@ pub struct Request<'a> {
     pub model: &'a str,
     pub meter: MeterSpec,
     pub bound: Option<u32>,
-    pub voice: Option<&'a storage::pg::voices::Voice>,
+    pub voice: Option<&'a gateway::media::voices::Voice>,
     pub prompt: Option<&'a str>,
 }
 
 pub type Intent = media::Launch<(Job, Client)>;
-
-pub async fn uses_grok(catalog_store: &storage::PgCatalog, i: &Invocation) -> Result<bool> {
-    Ok(catalog_store
-        .groups(Some(i.group))
-        .await?
-        .first()
-        .is_some_and(|g| g.platform == "grok"))
-}
 
 pub async fn begin(
     launch: &MediaLaunch,
@@ -87,11 +75,7 @@ pub async fn begin(
         .try_acquire()
         .map_err(|_| Error::Capacity)?;
     let op = r.operation.capability();
-    let config = launch
-        .outbound
-        .transport
-        .as_ref()
-        .ok_or(Error::Unsatisfied)?;
+    let config = launch.outbound.transport.as_ref().ok_or(Error::Denied)?;
     let mut catalog = launch
         .catalog
         .catalog_for(i.group, r.model, None, r.meter)
@@ -102,30 +86,36 @@ pub async fn begin(
         .await?;
     catalog
         .personalize(context, false)
-        .map_err(|_| Error::Unsatisfied)?;
+        .map_err(|_| Error::Denied)?;
     let owner = r.voice.map(|v| v.account_id.try_into()).transpose()?;
     let (provider, model) = admission::select(&catalog, owner, |name| {
         let (provider, upstream) = config.connections.oauth.get_key_value(name)?;
         let (protocol, model) = upstream.route(&catalog.route.model, op)?;
-        let supports = if matches!(r.operation, MediaOperation::GrokVideo) {
-            upstream.upstream() == Some("grok")
-        } else {
-            matches!(protocol, providers::connector::Protocol::Media)
-        };
-        supports.then_some((model.upstream.as_str(), (provider, model)))
+        r.operation
+            .accepts_upstream(
+                upstream.upstream(),
+                matches!(protocol, providers::connector::Protocol::Media),
+            )
+            .then_some((model.upstream.as_str(), (provider, model)))
     })
-    .ok_or(Error::Unsatisfied)?;
+    .ok_or(Error::Denied)?;
     let bound = r
         .operation
         .bound(r.bound, model.context_tokens)
-        .map_err(|_| Error::InvalidInput)?;
+        .map_err(|_| Error::Invalid)?;
     let target = admission::Target {
         provider,
         upstream: &model.upstream,
         account: owner,
     };
-    let plan = admission::plan(catalog, i.clone(), Some(target), op == "realtime", bound)
-        .map_err(|_| Error::Unsatisfied)?;
+    let plan = admission::plan(
+        catalog,
+        i.clone(),
+        Some(target),
+        r.operation.streaming(),
+        bound,
+    )
+    .map_err(|_| Error::Denied)?;
     if let Some(prompt) = r.prompt {
         moderation::inspect(
             &launch.screening,

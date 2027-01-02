@@ -61,10 +61,11 @@ pub fn browser_redirect(headers: &HeaderMap) -> bool {
 pub mod options;
 pub mod resets;
 
+use super::Operation;
 use application::{
     login::Outcome,
     members::Identities,
-    registration::{FlowEnd, FlowStart, ReturnedFlow},
+    registration::{ExternalBegin, ExternalReturn, FlowEnd, FlowStart, Issuers, ReturnedFlow},
     write::Failure,
 };
 use axum::{
@@ -74,12 +75,11 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use std::future::Future;
 
 #[utoipa::path(get,path="/api/v2/me/identities",tag="super::federation",operation_id="linkedIdentities",
     responses((status=200,body=[String]),(status="default",body=super::error::ErrorEnvelope)))]
 pub async fn identities<I: Identities>(
-    State((store, issuers)): State<(I, Option<std::sync::Arc<[(String, String)]>>)>,
+    State((store, issuers)): State<(I, Option<Issuers>)>,
     super::session::User(actor): super::session::User,
 ) -> Result<Json<Vec<String>>, Error> {
     let Some(issuers) = issuers else {
@@ -95,22 +95,19 @@ pub async fn identities<I: Identities>(
     ))
 }
 
-type SessionCookie = Result<Option<Vec<u8>>, Failure>;
+type Begin = Operation<ExternalBegin, FlowStart>;
+type Finish = Operation<ExternalReturn, FlowEnd>;
 
 #[utoipa::path(post,path="/api/v2/oauth/{provider}/start",tag="super::federation",operation_id="startAuthorization",
     params(("provider"=String,Path),Destination),request_body=Start,
     responses((status=200,body=AuthorizationLink),(status="default",body=super::error::ErrorEnvelope)))]
-pub async fn start<S, F>(
-    State((origin, start)): State<(String, S)>,
+pub async fn start(
+    State((origin, start)): State<(String, Begin)>,
     Path(name): Path<String>,
     headers: HeaderMap,
     Query(destination): Query<Destination>,
     Json(input): Json<Start>,
-) -> Result<Response, Error>
-where
-    S: Fn(String, Purpose, Result<Option<String>, Failure>, Result<Vec<u8>, Failure>) -> F,
-    F: Future<Output = Result<FlowStart, Error>>,
-{
+) -> Result<Response, Error> {
     let return_path = match destination.return_to {
         Some(path)
             if !matches!(
@@ -123,7 +120,13 @@ where
         value => Ok(value),
     };
     let session = super::session::session_digest(&headers).map_err(|_| Failure::Authentication);
-    let flow = start(name, input.into(), return_path, session).await?;
+    let flow = start(ExternalBegin {
+        name,
+        purpose: input.into(),
+        return_path,
+        session,
+    })
+    .await?;
     let path = flow
         .callback
         .strip_prefix(&origin)
@@ -136,25 +139,21 @@ where
         .into_response())
 }
 
-async fn callback<C, F>(
-    State((origin, finish)): State<(String, C)>,
+async fn callback(
+    State((origin, finish)): State<(String, Finish)>,
     Path(name): Path<String>,
     headers: HeaderMap,
     OriginalUri(uri): OriginalUri,
     Query(query): Query<Callback>,
-) -> Result<Response, Error>
-where
-    C: Fn(String, ReturnedFlow, SessionCookie) -> F,
-    F: Future<Output = Result<FlowEnd, Error>>,
-{
+) -> Result<Response, Error> {
     let browser = flow_browser(&headers);
     let session = cookie(&headers, "session")
         .map(|cookie| cookie.map(super::session::digest))
         .map_err(|_| Failure::Authentication);
     let browser_return = browser_redirect(&headers);
-    let flow = finish(
-        uri.path().to_owned(),
-        ReturnedFlow {
+    let flow = finish(ExternalReturn {
+        path: uri.path().to_owned(),
+        flow: ReturnedFlow {
             name,
             state: query.state,
             browser: browser
@@ -164,22 +163,38 @@ where
             code: query.code,
         },
         session,
-    )
+    })
     .await?;
-    if let Some(Outcome::Factor { flow_id }) = &flow.login
+    callback_response(flow, browser_return, &origin)
+}
+
+fn callback_response(flow: FlowEnd, browser_return: bool, origin: &str) -> Result<Response, Error> {
+    let (login, destination) = match flow {
+        FlowEnd::AccountAuthorized => (None, Some("/admin/accounts".to_owned())),
+        FlowEnd::Bound { return_path } => (None, return_path),
+        FlowEnd::Login {
+            outcome,
+            return_path,
+        } => (Some(outcome), return_path),
+    };
+    if let Some(Outcome::Factor { flow_id }) = &login
         && browser_return
     {
-        return Ok(pending_factor(flow_id, &origin));
+        return Ok(pending_factor(flow_id, origin));
     }
-    let mut response = flow.login.map_or_else(
+    let mut response = login.map_or_else(
         || StatusCode::NO_CONTENT.into_response(),
-        |outcome| super::control::sessions::login_response(outcome, &origin),
+        |outcome| super::control::sessions::login_response(outcome, origin),
     );
     if browser_return {
         *response.status_mut() = StatusCode::SEE_OTHER;
         response.headers_mut().insert(
             "location",
-            flow.redirect.parse().map_err(|_| Error::Unavailable)?,
+            destination
+                .as_deref()
+                .unwrap_or("/auth/callback")
+                .parse()
+                .map_err(|_| Error::Unavailable)?,
         );
         *response.body_mut() = axum::body::Body::empty();
     }
@@ -205,34 +220,65 @@ fn pending_factor(flow: &str, origin: &str) -> Response {
         .into_response()
 }
 
-pub fn routes<I, S, SF, C, CF>(
+pub fn routes<I: Identities>(
     origin: String,
     store: I,
-    issuers: Option<Vec<(String, String)>>,
-    start_flow: S,
-    finish: C,
-) -> Router
-where
-    I: Identities,
-    S: Fn(String, Purpose, Result<Option<String>, Failure>, Result<Vec<u8>, Failure>) -> SF
-        + Clone
-        + Send
-        + Sync
-        + 'static,
-    SF: Future<Output = Result<FlowStart, Error>> + Send + 'static,
-    C: Fn(String, ReturnedFlow, SessionCookie) -> CF + Clone + Send + Sync + 'static,
-    CF: Future<Output = Result<FlowEnd, Error>> + Send + 'static,
-{
-    let callback = get(callback::<C, CF>).with_state((origin.clone(), finish));
+    issuers: Option<Issuers>,
+    start_flow: Begin,
+    finish: Finish,
+) -> Router {
+    let callback = get(callback).with_state((origin.clone(), finish));
     Router::new()
         .route(
             "/me/identities",
-            get(identities::<I>).with_state((store, issuers.map(Into::into))),
+            get(identities::<I>).with_state((store, issuers)),
         )
         .route(
             "/oauth/{provider}/start",
-            post(start::<S, SF>).with_state((origin, start_flow)),
+            post(start).with_state((origin, start_flow)),
         )
         .route("/oauth/{provider}/callback", callback.clone())
         .route("/auth/callback/{provider}", callback)
+}
+
+pub mod checks;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_destinations_follow_the_completed_flow() {
+        for (flow, expected) in [
+            (FlowEnd::AccountAuthorized, "/admin/accounts"),
+            (FlowEnd::Bound { return_path: None }, "/auth/callback"),
+            (
+                FlowEnd::Bound {
+                    return_path: Some("/profile".into()),
+                },
+                "/profile",
+            ),
+            (
+                FlowEnd::Login {
+                    outcome: Outcome::Factor {
+                        flow_id: "synthetic-flow".into(),
+                    },
+                    return_path: Some("/purchase".into()),
+                },
+                "/auth/callback?step=challenge",
+            ),
+        ] {
+            let response = callback_response(flow, true, "synthetic-origin").unwrap();
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert_eq!(response.headers()["location"], expected);
+        }
+    }
+
+    #[test]
+    fn api_callbacks_do_not_redirect() {
+        let response =
+            callback_response(FlowEnd::AccountAuthorized, false, "synthetic-origin").unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert!(!response.headers().contains_key("location"));
+    }
 }

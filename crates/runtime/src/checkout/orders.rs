@@ -1,14 +1,15 @@
 use super::Channel;
 use application::{
-    checkout::{Order, Orders, PlacedOrder},
+    checkout::Orders,
     write::{Failure, WriteMeta},
 };
 use commerce::{
-    CheckoutAction, ConfirmPayment, OrderState, Place, PlaceOrder,
-    order::{NextAction, Summary},
+    ConfirmPayment, Place, PlaceOrder,
+    order::{NextAction, Order, PlacedOrder},
 };
 use core_types::{OrderId, UserId};
-use storage::{PgOrders, PgPayments, StorageError};
+use std::sync::Arc;
+use storage::{PgOrders, PgPayments};
 
 #[derive(Clone)]
 pub struct Checkout {
@@ -28,30 +29,15 @@ impl Orders for Checkout {
         )
         .await?;
         let order = self.order(place.buyer.get(), id.get()).await?;
-        let pending_external_action = self.channel.is_some()
-            && order
-                .next_action
-                .as_ref()
-                .is_some_and(NextAction::is_pending);
-        Ok(PlacedOrder {
-            order,
-            pending_external_action,
-        })
+        Ok(order.placed(self.channel.is_some()))
     }
 
     async fn order(&self, owner: i64, id: i64) -> Result<Order, Failure> {
-        let summary: Summary = self.orders.order(owner, id).await?.into();
-        let state = summary.state(chrono::Utc::now());
-        let next_action = if state == OrderState::Pending {
-            Some(self.pending_action(id).await?)
-        } else {
-            None
-        };
-        Ok(Order {
-            summary,
-            state,
-            next_action,
-        })
+        let mut order = self.orders.order(owner, id).await?.at(chrono::Utc::now());
+        if let Some(action) = &mut order.next_action {
+            *action = self.pending_action(id).await?;
+        }
+        Ok(order)
     }
 
     async fn cancel(&self, owner: i64, id: i64) -> Result<Order, Failure> {
@@ -76,14 +62,8 @@ impl Checkout {
         {
             let action = checkout
                 .sealed_action
-                .map(|mut sealed| {
-                    super::open(&channel.sealing, id, &mut sealed).map(NextAction::from)
-                })
-                .transpose()
-                .map_err(|error| match error {
-                    crate::Error::InvalidInput => Failure::Invalid,
-                    _ => Failure::Unavailable,
-                })?;
+                .map(|mut sealed| super::open(&channel.sealing, id, &mut sealed))
+                .transpose()?;
             (
                 action,
                 payments::requires_wechat_authorization(
@@ -98,42 +78,10 @@ impl Checkout {
     }
 }
 
-impl From<super::StoredAction> for NextAction {
-    fn from(action: super::StoredAction) -> Self {
-        use super::StoredAction as Stored;
-        let action = match action {
-            Stored::QrCode { value } => CheckoutAction::QrCode(value),
-            Stored::Redirect { url } => CheckoutAction::Redirect(url),
-            Stored::Component { reference } => CheckoutAction::Component { reference },
-            Stored::WechatAuthorization => return Self::WechatAuthorization,
-            Stored::WechatBridge {
-                app_id,
-                timestamp,
-                nonce,
-                package,
-                signature,
-            } => CheckoutAction::WechatBridge(commerce::Bridge {
-                app_id,
-                timestamp,
-                nonce,
-                package,
-                signature,
-            }),
-            Stored::Pending => CheckoutAction::Pending,
-        };
-        Self::Checkout(action)
-    }
-}
-
 pub async fn notice(
-    payments: &PgPayments,
-    rails: Option<&[payments::Rail]>,
-    method: &str,
-    revision: Option<u64>,
-    notice: commerce::BoundedNotice,
+    (payments, rails): (PgPayments, Option<Arc<[payments::Rail]>>),
+    (method, revision, notice): (String, Option<u64>, commerce::BoundedNotice),
 ) -> Result<commerce::RailReply, Failure> {
-    let rails = rails.ok_or(Failure::Missing)?;
-    ConfirmPayment::notify(payments, rails, method, revision, notice)
-        .await
-        .map_err(|error: StorageError| error.into())
+    let rails = rails.as_deref().ok_or(Failure::Missing)?;
+    Ok(ConfirmPayment::notify(&payments, rails, &method, revision, notice).await?)
 }

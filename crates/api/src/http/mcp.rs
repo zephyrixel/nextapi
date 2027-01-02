@@ -248,7 +248,7 @@ async fn message<S: Store>(
     }
     match msg.method.as_str() {
         "tools/list" => Ok(success(
-            json!({"tools":tools::list(a.actor.admin,&a.tools)}),
+            json!({"tools":tools::list(|scope| scope.allowed(a.actor.admin, &a.tools))}),
         )),
         "tools/call" => {
             if msg.params.as_object().is_none_or(|params| {
@@ -261,10 +261,10 @@ async fn message<S: Store>(
             let Some(tool) = msg.params["name"].as_str().and_then(tools::lookup) else {
                 return Ok(rpc_error(id, -32602, "Unknown tool"));
             };
-            let allowed = tool.allowed(a.actor.admin, &a.tools);
+            let allowed = tool.scope.allowed(a.actor.admin, &a.tools);
             connection
                 .mcp
-                .audit_tool(a.actor.id, a.delegation, tool.name, allowed)
+                .audit_tool(a.actor.id, a.delegation, tool.scope.name, allowed)
                 .await
                 .map_err(|e| Error::from(e).into_response())?;
             if !allowed {
@@ -272,7 +272,7 @@ async fn message<S: Store>(
             }
             let binding = Binding {
                 delegation: a.delegation,
-                tool: tool.name,
+                tool: tool.scope.name,
                 session,
                 access: hash,
             };

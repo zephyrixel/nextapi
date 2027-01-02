@@ -1,9 +1,10 @@
 use super::*;
-use gateway::ModerationDecision;
 use gateway::chat::Invocation;
 use gateway::moderation::{
-    Configuration, Event, EventSelection, Mode, Policy, RecordedEvent, Review, ReviewAction,
+    Configuration, Event, EventSelection, Mode, ModerationDecision, Policy, RecordedEvent, Review,
+    ReviewAction,
 };
+use sqlx::{Row as _, postgres::PgRow};
 
 pub struct Guard {
     pub config: Configuration,
@@ -68,32 +69,22 @@ impl TryFrom<PolicyRow> for Guard {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct EventRow {
-    id: i64,
-    group_id: i64,
-    user_id: i64,
-    grant_id: i64,
-    revision: i64,
-    call_id: i64,
-    kind: String,
-    outcome: String,
-    score: Option<i32>,
-    created_at: String,
-    expires_at: String,
-    reversed: bool,
-    session: bool,
-}
-
-impl From<EventRow> for RecordedEvent {
-    fn from(row: EventRow) -> Self {
-        Self {
-            id: row.id, group_id: row.group_id, user_id: row.user_id, grant_id: row.grant_id,
-            revision: row.revision, call_id: row.call_id, kind: row.kind, outcome: row.outcome,
-            score: row.score, created_at: row.created_at, expires_at: row.expires_at,
-            reversed: row.reversed, session: row.session,
-        }
-    }
+fn read_event(row: PgRow) -> sqlx::Result<RecordedEvent> {
+    Ok(RecordedEvent {
+        id: row.try_get("id")?,
+        group_id: row.try_get("group_id")?,
+        user_id: row.try_get("user_id")?,
+        grant_id: row.try_get("grant_id")?,
+        revision: row.try_get("revision")?,
+        call_id: row.try_get("call_id")?,
+        kind: row.try_get("kind")?,
+        outcome: row.try_get("outcome")?,
+        score: row.try_get("score")?,
+        created_at: row.try_get("created_at")?,
+        expires_at: row.try_get("expires_at")?,
+        reversed: row.try_get("reversed")?,
+        session: row.try_get("session")?,
+    })
 }
 
 #[derive(Clone)]
@@ -207,7 +198,7 @@ impl PgModeration {
               WHERE NOT moderation_blocks.exempt OR moderation_blocks.until_at<=now()")
                 .bind(group).bind(revision).bind(user).bind(session).bind(event).execute(&mut *tx).await?;
         }
-        if blocked || fact.decision == ModerationDecision::Observe {
+        if fact.decision.notifiable() {
             sqlx::query("SELECT notify_operators('moderation',$3,format('Moderation event %s',$3::bigint)) FROM moderation_policies
                 WHERE group_id=$1 AND revision=$2 AND notify").bind(group).bind(revision).bind(event).execute(&mut *tx).await?;
         }
@@ -215,15 +206,18 @@ impl PgModeration {
         Ok(())
     }
     pub async fn moderation_events(&self, q: EventSelection) -> Result<Vec<RecordedEvent>> {
-        let before = q.before
+        let before = q
+            .before
             .map(|at| Time::from_timestamp_micros(at.as_micros()).ok_or(Error::Invalid))
             .transpose()?;
-        Ok(sqlx::query_as::<_, EventRow>("SELECT id,group_id,user_id,grant_id,revision,call_id,
+        Ok(sqlx::query("SELECT id,group_id,user_id,grant_id,revision,call_id,
             kind,outcome,score,created_at::text,expires_at::text,reversed_at IS NOT NULL reversed,session_hash IS NOT NULL session
             FROM moderation_events e WHERE group_id=$1 AND ($2::bigint IS NULL OR user_id=$2)
             AND ($3::text IS NULL OR outcome=$3) AND ($4::timestamptz IS NULL OR created_at<$4)
             AND (cardinality($5::bigint[])=0 OR id=ANY($5)) AND expires_at>now() ORDER BY e.id DESC LIMIT 100")
-          .bind(q.group).bind(q.user).bind(q.outcome).bind(before).bind(q.ids).fetch_all(&self.ordinary).await?.into_iter().map(RecordedEvent::from).collect())
+          .bind(q.group).bind(q.user).bind(q.outcome).bind(before).bind(q.ids)
+            .try_map(read_event)
+            .fetch_all(&self.ordinary).await?)
     }
     pub async fn moderate_action(&self, write: AuthenticatedWrite, review: Review) -> Result<i64> {
         let cmd = Command::authenticated(write, command::MODERATION, None);
@@ -314,17 +308,18 @@ impl PgModeration {
 }
 
 impl application::moderation::Reviews for PgModeration {
-    async fn events(&self, filter: EventSelection) -> std::result::Result<Vec<RecordedEvent>, application::write::Failure> {
+    async fn events(
+        &self,
+        filter: EventSelection,
+    ) -> std::result::Result<Vec<RecordedEvent>, application::write::Failure> {
         Ok(self.moderation_events(filter).await?)
     }
 
-    async fn review(&self, write: AuthenticatedWrite, review: Review) -> std::result::Result<i64, application::write::Failure> {
+    async fn review(
+        &self,
+        write: AuthenticatedWrite,
+        review: Review,
+    ) -> std::result::Result<i64, application::write::Failure> {
         Ok(self.moderate_action(write, review).await?)
-    }
-}
-
-impl application::moderation::Results for super::command::PgOperationResults {
-    async fn replay(&self, write: &AuthenticatedWrite) -> std::result::Result<Option<i64>, application::write::Failure> {
-        Ok(self.replay_moderation(write).await?)
     }
 }

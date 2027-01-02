@@ -1,17 +1,8 @@
 use super::*;
-use application::write::WriteMeta;
 use core_types::GroupId;
 use pool::routes::{CheckedPublication, Compatibility};
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Defaults {
-    pub group_id: Option<String>,
-    pub fallback_model: Option<String>,
-}
 
 impl PgCatalog {
     /// Only an undeclared alias may use a second, independently authorized group.
@@ -61,11 +52,13 @@ pub struct PgRoutingAdmin {
 
 impl PgRoutingAdmin {
     pub async fn set_defaults(
-        &self,
-        write: AuthenticatedWrite,
-        revision: i64,
-        group: Option<GroupId>,
-        fallback: Option<String>,
+        self,
+        (write, revision, group, fallback): (
+            AuthenticatedWrite,
+            i64,
+            Option<GroupId>,
+            Option<String>,
+        ),
     ) -> Result<i64> {
         let cmd = Command::authenticated(write, "routing_defaults", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
@@ -92,14 +85,10 @@ impl PgRoutingAdmin {
     }
 
     pub async fn publish_routes(
-        &self,
-        actor: &access::Actor,
-        write: WriteMeta,
-        group: i64,
-        revision: i64,
-        policy: CheckedPublication,
+        self,
+        (write, group, revision, policy): (AuthenticatedWrite, i64, i64, CheckedPublication),
     ) -> Result<i64> {
-        let cmd = Command::by(write, actor, "publish_routes", Some(group));
+        let cmd = Command::authenticated(write, "publish_routes", Some(group));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             // The domain chooses the compatibility rule. PostgreSQL checks it
@@ -138,11 +127,8 @@ impl PgRoutingAdmin {
     }
 
     pub async fn copy_group(
-        &self,
-        write: AuthenticatedWrite,
-        source: GroupId,
-        revision: i64,
-        name: &str,
+        self,
+        (write, source, revision, name): (AuthenticatedWrite, GroupId, i64, String),
     ) -> Result<GroupId> {
         let cmd = Command::authenticated(write, "copy_group", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;

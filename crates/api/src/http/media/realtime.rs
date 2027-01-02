@@ -43,3 +43,86 @@ where
             }
         })
 }
+
+use crate::http::{
+    error::Error,
+    inference::{Calls, Credential},
+    write::metadata,
+};
+use application::{invocations::Start, write::WriteMeta};
+use axum::{
+    Router,
+    extract::{Query, State},
+    http::HeaderMap,
+    routing::get,
+};
+use gateway::{
+    chat::Invocation,
+    invoke::entry::Scope,
+    media::realtime::{self, Session},
+};
+use serde::{Deserialize, Serialize};
+use wire::native::action::{Action, Kind};
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Options {
+    model: String,
+    seconds: Option<u32>,
+}
+
+pub fn routes<F, T>(calls: Calls, tasks: TaskTracker, start: F) -> Router
+where
+    F: Fn(Invocation, WriteMeta, String, u32, mpsc::Receiver<String>) -> T
+        + Send
+        + Sync
+        + Clone
+        + 'static,
+    T: Future<Output = Option<Replies>> + Send + 'static,
+{
+    let connect = get(connect::<F, T>).with_state((calls, tasks, start));
+    Router::new()
+        .route("/realtime", connect.clone())
+        .route("/v1/realtime", connect)
+}
+
+async fn connect<F, T>(
+    State((calls, tasks, start)): State<(Calls, TaskTracker, F)>,
+    headers: HeaderMap,
+    auth: Credential,
+    ws: WebSocketUpgrade,
+    Query(options): Query<Options>,
+) -> Result<Response, Error>
+where
+    F: Fn(Invocation, WriteMeta, String, u32, mpsc::Receiver<String>) -> T
+        + Send
+        + Sync
+        + Clone
+        + 'static,
+    T: Future<Output = Option<Replies>> + Send + 'static,
+{
+    let invocation = auth.authenticate(&calls.gate, Scope::Realtime).await?;
+    match realtime::session(invocation.uses_grok_media(), options.seconds)
+        .ok_or(Error::InvalidInput)?
+    {
+        Session::Stream => Ok(upgrade(ws, tasks, move |audio| async move {
+            let input = Action::new(Kind::Realtime, options.model, serde_json::json!({})).input();
+            let request = Start {
+                command: auth.command(invocation),
+                input,
+                fallback: None,
+                diagnostics: false,
+            };
+            let (_, replies) = (calls.start)(request, auth.intent, Some(audio))
+                .await
+                .ok()?;
+            Some(replies)
+        })),
+        Session::Metered(seconds) => {
+            let meta = metadata(&headers, None, &(invocation.grant.get(), &options))?;
+            Ok(upgrade(ws, tasks, move |audio| {
+                start(invocation, meta, options.model, seconds, audio)
+            }))
+        }
+    }
+}

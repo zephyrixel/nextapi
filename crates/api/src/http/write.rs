@@ -42,12 +42,49 @@ pub fn revision(headers: &HeaderMap) -> Result<i64, Error> {
         .and_then(|s| s.strip_suffix('"'))
         .ok_or(Error::InvalidInput)?)
 }
+pub(crate) fn nonnegative(value: &str) -> Result<i64, Error> {
+    value
+        .parse::<i64>()
+        .ok()
+        .filter(|&n| n >= 0)
+        .ok_or(Error::InvalidInput)
+}
+
 pub fn id(value: &str) -> Result<i64, Error> {
     value
         .parse::<i64>()
         .ok()
-        .filter(|&v| v > 0)
+        .filter(|&n| n > 0)
         .ok_or(Error::InvalidInput)
+}
+
+/// Noncanonical versions are mismatches, including on operations checked only after replay.
+pub(crate) fn canonical_revision(value: &str) -> Option<i64> {
+    value.parse::<i64>().ok().filter(|n| n.to_string() == value)
+}
+
+/// Creates omit both fields. An update carries the complete version pair.
+pub(crate) fn existing(
+    key: Option<&str>,
+    revision: Option<&str>,
+) -> Result<Option<(i64, i64)>, Error> {
+    match (key, revision) {
+        (None, None) => Ok(None),
+        (Some(key), Some(revision)) => Ok(Some((id(key)?, id(revision)?))),
+        _ => Err(Error::InvalidInput),
+    }
+}
+
+pub(crate) fn ids(values: &[String]) -> Result<Vec<i64>, Error> {
+    values.iter().map(|value| id(value)).collect()
+}
+
+pub(crate) fn account_query(value: &str) -> Result<Vec<i64>, Error> {
+    let accounts = value.split(',').map(id).collect::<Result<Vec<_>, _>>()?;
+    if !pool::resources::valid_batch_size(accounts.len()) {
+        return Err(Error::InvalidInput);
+    }
+    Ok(accounts)
 }
 
 pub fn typed_id<T: TryFrom<i64, Error = core_types::IdError>>(value: &str) -> Result<T, Error> {

@@ -5,7 +5,7 @@ use crate::http::{error::Error, session::digest};
 use axum::{Router, extract::State, response::Response, routing::get};
 use gateway::invoke::delivery::DeliveryError;
 use inference::chat::Chat;
-use std::future::Future;
+
 use tokio::{
     sync::mpsc,
     time::{Duration, timeout},
@@ -19,41 +19,58 @@ use wire::{
 type Result<T> = std::result::Result<T, Error>;
 pub type Frames = mpsc::Receiver<std::result::Result<Vec<u8>, DeliveryError>>;
 
-pub trait SocketOperations: Clone + Send + Sync + 'static {
-    fn authorize(&self, credential: &Credential) -> impl Future<Output = Result<()>> + Send;
-    fn start_turn(
+use gateway::invoke::entry::Scope;
+
+impl super::Calls {
+    async fn authorize(&self, credential: &Credential) -> Result<()> {
+        credential.authenticate(&self.gate, Scope::Socket).await?;
+        Ok(())
+    }
+    async fn start_turn(
         &self,
         credential: &Credential,
         input: Input,
         turn: Vec<u8>,
-    ) -> impl Future<Output = Result<Frames>> + Send;
+    ) -> Result<Frames> {
+        let invocation = credential
+            .authenticate(&self.gate, Scope::Inference)
+            .await?;
+        let mut command = credential.command(invocation);
+        command.turn = Some(turn);
+        let start = application::invocations::Start {
+            command,
+            input,
+            fallback: None,
+            diagnostics: false,
+        };
+        let (_, frames) = (self.start)(start, credential.intent.clone(), None)
+            .await
+            .map_err(|error| Error::from(error.code))?;
+        Ok(frames)
+    }
 }
 
 #[derive(Clone)]
-struct Calls<O> {
-    operations: O,
+struct Calls {
+    operations: super::Calls,
     tasks: TaskTracker,
     shutdown: CancellationToken,
 }
 
-pub fn routes<O: SocketOperations>(
-    operations: O,
-    tasks: TaskTracker,
-    shutdown: CancellationToken,
-) -> Router {
+pub fn routes(operations: super::Calls, tasks: TaskTracker, shutdown: CancellationToken) -> Router {
     let calls = Calls {
         operations,
         tasks,
         shutdown,
     };
-    let responses = get(responses::<O>).with_state(calls.clone());
+    let responses = get(responses).with_state(calls.clone());
     Router::new()
         .route("/responses", responses.clone())
         .route("/v1/responses", responses.clone())
         .route("/backend-api/codex/responses", responses)
         .route(
             "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
-            get(live::<O>).with_state(calls),
+            get(live).with_state(calls),
         )
 }
 
@@ -67,28 +84,28 @@ enum Session {
     Live(LiveSession),
 }
 
-async fn responses<O: SocketOperations>(
-    State(calls): State<Calls<O>>,
+async fn responses(
+    State(calls): State<Calls>,
     material: Credential,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
     upgrade(calls, material, ws, Session::Responses).await
 }
 
-async fn live<O: SocketOperations>(
-    State(calls): State<Calls<O>>,
+async fn live(
+    State(calls): State<Calls>,
     material: Credential,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
     upgrade(calls, material, ws, Session::Live(LiveSession::default())).await
 }
 
-async fn upgrade<O: SocketOperations>(
+async fn upgrade(
     Calls {
         operations,
         tasks,
         shutdown,
-    }: Calls<O>,
+    }: Calls,
     material: Credential,
     ws: WebSocketUpgrade,
     mode: Session,
@@ -146,7 +163,7 @@ async fn send(socket: &mut WebSocket, text: String) -> Result<()> {
 async fn serve(
     mut socket: WebSocket,
     mut mode: Session,
-    operations: impl SocketOperations,
+    operations: super::Calls,
     shutdown: tokio_util::sync::CancellationToken,
     material: Credential,
 ) -> Result<()> {
@@ -183,7 +200,7 @@ async fn serve(
 async fn exchange(
     socket: &mut WebSocket,
     mode: &mut Session,
-    operations: &impl SocketOperations,
+    operations: &super::Calls,
     material: &Credential,
     raw: &str,
 ) -> Result<()> {

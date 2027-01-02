@@ -93,43 +93,13 @@ pub trait Batches: Clone + Send + Sync + 'static {
 }
 
 pub trait Availability: Clone + Send + Sync + 'static {
-    fn group_platform(&self, platform: Option<&str>) -> bool;
+    fn platform(&self, platform: Option<&str>) -> pool::resources::Platform;
     fn adapter_model(&self, adapter: &str, model: &str) -> bool;
-    fn account_mode(&self, platform: &str, mode: &str) -> bool;
 }
 
-pub trait WakeAccount: Clone + Send + Sync + 'static {
-    fn wake_account(&self, account: i64) -> impl Future<Output = ()> + Send;
-}
-
-impl<F, Fut> WakeAccount for F
-where
-    F: Fn(i64) -> Fut + Clone + Send + Sync + 'static,
-    Fut: Future<Output = ()> + Send,
-{
-    async fn wake_account(&self, account: i64) {
-        self(account).await;
-    }
-}
-
-pub struct Capability {
-    pub platform: String,
-    pub model: String,
-    pub access_mode: &'static str,
-    pub limit: u32,
-    pub fallback: bool,
-    pub billable: bool,
-}
-
-pub trait Capabilities: Clone + Send + Sync + 'static {
-    fn capabilities(
-        &self,
-        user: i64,
-        groups: &[i64],
-        operation: &str,
-        meter: ledger::MeterSpec,
-    ) -> impl Future<Output = Result<Vec<Capability>, Failure>> + Send;
-}
+/// Notify waiters after an account change or the release of a review lease.
+pub type WakeAccount =
+    std::sync::Arc<dyn Fn(i64) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 pub trait Management: Clone + Send + Sync + 'static {
     fn edit_group(
@@ -154,4 +124,81 @@ pub trait Management: Clone + Send + Sync + 'static {
         account: i64,
         expected: i64,
     ) -> impl Future<Output = Result<(), Failure>> + Send;
+}
+
+pub fn multiplier(value: &str) -> Result<Amount, Failure> {
+    ledger::charge::usd(value)
+        .ok()
+        .filter(|n| (0..=100_000_000).contains(&n.atoms()))
+        .ok_or(Failure::Invalid)
+}
+
+impl NewGroup {
+    pub fn validate(self, directory: &impl Availability) -> Result<Self, Failure> {
+        if self.members.is_empty()
+            || !pool::resources::valid_group_models(
+                self.mixed,
+                Some(&self.platform),
+                &self.models,
+                &self.display_upstream,
+                &self.adapters,
+                |adapter, model| directory.adapter_model(adapter, model),
+            )
+        {
+            return Err(Failure::Denied);
+        }
+        Ok(self)
+    }
+}
+
+impl Change {
+    pub fn scheduling(self) -> Result<Scheduling, Failure> {
+        let schedule = Scheduling {
+            enabled: self.enabled,
+            ceiling: self.capacity,
+        };
+        if self.name.is_some() || self.groups.is_some() || self.cost.is_some() || !schedule.valid()
+        {
+            return Err(Failure::Denied);
+        }
+        Ok(schedule)
+    }
+
+    pub async fn apply(
+        self,
+        write: AuthenticatedWrite,
+        existing: (i64, i64),
+        edit: &impl Edit,
+        catalog: &impl Read,
+        wake: &WakeAccount,
+    ) -> Result<Account, Failure> {
+        let id = edit.save_account(write, Some(existing), self).await?;
+        let account = catalog
+            .accounts(Some(id))
+            .await?
+            .pop()
+            .ok_or(Failure::Missing)?;
+        wake(id.get()).await;
+        Ok(account)
+    }
+}
+
+pub async fn apply_schedule(
+    batches: &impl Batches,
+    wake: &WakeAccount,
+    write: AuthenticatedWrite,
+    expected: i64,
+    snapshot: i64,
+    edit: Scheduling,
+) -> Result<Vec<(i64, i64)>, Failure> {
+    if write.revision != expected {
+        return Err(Failure::Stale);
+    }
+    let batch = batches.schedule(write, snapshot, edit).await?;
+    let mut applied = Vec::with_capacity(batch.ids.len());
+    for (id, revision) in batch.ids.into_iter().zip(batch.revisions) {
+        wake(id).await;
+        applied.push((id, revision + 1));
+    }
+    Ok(applied)
 }

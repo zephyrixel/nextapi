@@ -3,6 +3,33 @@ use application::catalog::{Batches as _, Read as _};
 
 #[tokio::test]
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
+async fn stored_proxy_names_never_fall_through_to_configured_transports() -> TestResult {
+    use pool::resources::proxies::Target;
+
+    let routes = setup("proxy_targets").await?.proxy_routes();
+    assert!(matches!(
+        routes.target("example").await?,
+        Target::Transport("example")
+    ));
+    assert!(matches!(
+        routes.target("@example").await,
+        Err(Error::Missing)
+    ));
+    sqlx::query(
+        "INSERT INTO proxy_routes(id,name,transport,fallback) VALUES (1,'@example','primary','backup')",
+    )
+    .execute(&routes.ordinary)
+    .await?;
+    let Target::Route(route) = routes.target("@example").await? else {
+        panic!("expected a stored route");
+    };
+    assert_eq!(route.transport, "primary");
+    assert_eq!(route.fallback.as_deref(), Some("backup"));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn route_publication_is_versioned_and_preserves_selection() -> TestResult {
     let s = media_storage("publication", "gemini").await?;
     let admin = s.identity().login("admin").await?;
@@ -16,7 +43,14 @@ async fn route_publication_is_versioned_and_preserves_selection() -> TestResult 
         .revision;
     let actor = s
         .identity()
-        .issue(admin.id, admin.revision, b"publication", None, None)
+        .issue_request(
+            &access::session::SessionRequest::authenticated(
+                admin.id,
+                admin.revision,
+                admin.password_generation,
+            ),
+            b"publication",
+        )
         .await?;
     let routing_admin = s.routing_admin();
     let publish = |key: &str, order| {
@@ -29,13 +63,15 @@ async fn route_publication_is_versioned_and_preserves_selection() -> TestResult 
         .check(|_| true, |_| true, |_, _| true)
         .ok()
         .expect("empty rule list is valid");
-        routing_admin.publish_routes(
-            &actor,
-            application::write::WriteMeta::console(key.into(), b"policy".to_vec()),
+        routing_admin.clone().publish_routes((
+            AuthenticatedWrite::new(
+                &actor,
+                application::write::WriteMeta::console(key.into(), b"policy".to_vec()),
+            ),
             10,
             version,
             policy,
-        )
+        ))
     };
     let published = publish("publish", 3).await?;
     assert_eq!(publish("publish", 3).await?, published);
@@ -78,7 +114,14 @@ async fn account_batch_rechecks_scope_before_applying() -> TestResult {
     let member = s.identity().login("member").await?;
     let actor = s
         .identity()
-        .issue(member.id, member.revision, b"batch", None, None)
+        .issue_request(
+            &access::session::SessionRequest::authenticated(
+                member.id,
+                member.revision,
+                member.password_generation,
+            ),
+            b"batch",
+        )
         .await?;
     let edit = || pool::resources::Scheduling {
         enabled: Some(false),
@@ -135,7 +178,7 @@ async fn disconnected_account_rejects_in_flight_probe() -> TestResult {
     s.account_bindings()
         .revoke_authorization(admin.id.try_into()?, admin.revision, account)
         .await?;
-    let sample = monitor::Sample {
+    let sample = application::resources::checks::Observation {
         origin: "manual",
         status: "healthy",
         duration_ms: 1,

@@ -1,7 +1,6 @@
 mod bootstrap;
 mod composition;
 mod config;
-mod http;
 mod integrations;
 mod lifecycle;
 mod mail;
@@ -21,7 +20,7 @@ async fn run() -> Result<(), &'static str> {
     use api::cli::{Command, print_json};
     match Command::parse(std::env::args().skip(1))? {
         Command::Version => print_json(&release()?),
-        Command::ExportContract => print_json(&http::contract()),
+        Command::ExportContract => print_json(&api::contract::export()),
         Command::Releases(paths) => {
             if paths.is_empty() {
                 return Err("expected at least one trusted release binary");

@@ -17,26 +17,7 @@ pub struct Mail {
     pub attempts: i32,
 }
 
-pub struct Registration<'a> {
-    pub digest: &'a [u8],
-    pub address: &'a str,
-    pub verifier: &'a str,
-    pub limit: Option<u32>,
-    pub group: Option<i64>,
-    pub promotion: Option<&'a [u8]>,
-    pub referral: Option<&'a str>,
-    pub invitation: Option<&'a [u8]>,
-    pub terms: Option<&'a str>,
-}
-
-pub struct Challenge<'a> {
-    pub purpose: &'static str,
-    pub user: Option<i64>,
-    pub address: &'a str,
-    pub generation: Option<i64>,
-    pub digest: &'a [u8],
-    pub sealed: &'a [u8],
-}
+use application::registration::email::{Challenge, Registration};
 
 #[derive(Clone)]
 pub struct PgAccounts {
@@ -59,9 +40,9 @@ impl PgAccounts {
                 generation=excluded.generation,digest=excluded.digest,sealed=excluded.sealed,
                 attempts=0,due_at=now(),issued_at=now()
             WHERE email_challenges.issued_at < now()-interval '60 seconds'")
-            .bind(c.purpose).bind(c.address).bind(c.generation).bind(c.digest).bind(c.sealed).bind(c.user)
+            .bind(c.kind.name()).bind(c.address).bind(c.kind.generation()).bind(c.digest).bind(c.sealed).bind(c.kind.owner())
             .execute(&self.ordinary).await?;
-        if matches!(c.purpose, "login" | "notify") && result.rows_affected() == 0 {
+        if c.kind.must_issue() && result.rows_affected() == 0 {
             return Err(Error::Rate);
         }
         Ok(())
@@ -256,10 +237,8 @@ pub struct PgPersonalProfile {
 
 impl PgPersonalProfile {
     pub async fn rename(
-        &self,
-        write: AuthenticatedWrite,
-        display_name: String,
-        avatar: Option<String>,
+        self,
+        (write, display_name, avatar): (AuthenticatedWrite, String, Option<String>),
     ) -> Result<()> {
         let user = write.actor;
         let cmd = Command::authenticated(write, "rename", Some(user));
@@ -269,7 +248,7 @@ impl PgPersonalProfile {
                 .bind(w.command.actor)
                 .bind(display_name).bind(avatar)
                 .fetch_one(&mut *w.tx)
-                .await?;
+                .await.map_err(Error::from)?;
         }
         w.commit().await?;
         Ok(())

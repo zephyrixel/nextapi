@@ -17,16 +17,16 @@ pub(super) async fn resolve(
     let Some((kind, call)) = wire::native::objects::reference(input) else {
         return Ok(None);
     };
-    let call = call.ok_or(Error::InvalidInput)?;
+    let call = call.ok_or(Error::Invalid)?;
     let mut row = objects
         .objects(i, kind, Some(call), None, 1)
         .await?
         .pop()
-        .ok_or(Error::NotFound)?;
+        .ok_or(Error::Missing)?;
     if !invoke::objects::model_matches(input.model(), &row.model) {
-        return Err(Error::Unsatisfied);
+        return Err(Error::Denied);
     }
-    let sealing = sealing.ok_or(Error::Unsatisfied)?;
+    let sealing = sealing.ok_or(Error::Denied)?;
     let bytes = sealing.open(context(kind, call).as_bytes(), &mut row.sealed)?;
     let remote = std::str::from_utf8(bytes)
         .map_err(|_| Error::Unavailable)?
@@ -39,12 +39,12 @@ pub(super) async fn resolve(
             a.version = row.version;
             a.stored_tokens = row.tokens.and_then(|n| u32::try_from(n).ok());
             if a.kind == Kind::Cache(Cache::Update) {
-                let end = wire::native::objects::requested_expiry(a).ok_or(Error::InvalidInput)?;
-                a.seconds = invoke::objects::renewal_seconds(row.expires_at, end)
-                    .ok_or(Error::InvalidInput)?;
+                let end = wire::native::objects::requested_expiry(a).ok_or(Error::Invalid)?;
+                a.seconds =
+                    invoke::objects::renewal_seconds(row.expires_at, end).ok_or(Error::Invalid)?;
             }
         }
-        _ => return Err(Error::InvalidInput),
+        _ => return Err(Error::Invalid),
     }
     Ok(Some(row.binding))
 }
@@ -64,10 +64,10 @@ impl Call {
                 return Ok(());
             }
             Kind::Cache(Cache::Delete) => Change::Delete {
-                id: a.reference.ok_or(Error::InvalidInput)?,
+                id: a.reference.ok_or(Error::Invalid)?,
             },
             Kind::Cache(Cache::Get | Cache::Update) => {
-                let id = a.reference.ok_or(Error::InvalidInput)?;
+                let id = a.reference.ok_or(Error::Invalid)?;
                 wire::native::objects::public_reference(&mut doc, "cache", id);
                 let end = providers::objects::expiry(&doc).ok_or(Error::Upstream)?;
                 *body = serde_json::to_vec(&doc).map_err(|_| Error::Unavailable)?;
@@ -97,11 +97,7 @@ impl Call {
                 if !invoke::objects::valid_remote(kind, remote) {
                     return Err(Error::Upstream);
                 }
-                let sealing = self
-                    .execution
-                    .deployment
-                    .sealer()
-                    .ok_or(Error::Unsatisfied)?;
+                let sealing = self.execution.deployment.sealer().ok_or(Error::Denied)?;
                 let sealed =
                     sealing.seal(context(kind, call).as_bytes(), remote.as_bytes().to_vec())?;
                 wire::native::objects::public_reference(&mut doc, kind, call);
@@ -109,7 +105,7 @@ impl Call {
                 let upstream = match self.target.for_account(lease.account)? {
                     Target::Remote { request, .. } => request.upstream().to_owned(),
                     #[cfg(feature = "fixtures")]
-                    Target::Fixture(_) => return Err(Error::Unsatisfied),
+                    Target::Fixture(_) => return Err(Error::Denied),
                 };
                 Change::Create {
                     kind,
@@ -118,7 +114,7 @@ impl Call {
                     authorization_generation: self
                         .plan
                         .authorization(lease.account)
-                        .ok_or(Error::Unsatisfied)?,
+                        .ok_or(Error::Denied)?,
                     expires_at,
                     tokens,
                 }

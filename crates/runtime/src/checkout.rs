@@ -1,9 +1,12 @@
 use crate::{Error, sealing::Sealer};
+use commerce::{CheckoutAction, NextAction};
 use core_types::OrderId;
 use payments::Rail;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+// The stored shape predates the current order API. Keep old sealed actions readable
+// independently of changes to the public response.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum StoredAction {
@@ -27,13 +30,13 @@ enum StoredAction {
     Pending,
 }
 
-pub fn seal(sealing: &Sealer, id: OrderId, action: commerce::CheckoutAction) -> Option<Vec<u8>> {
+fn seal(sealing: &Sealer, id: OrderId, action: CheckoutAction) -> Option<Vec<u8>> {
     let action = match action {
-        commerce::CheckoutAction::QrCode(value) => StoredAction::QrCode { value },
-        commerce::CheckoutAction::Redirect(url) => StoredAction::Redirect { url },
-        commerce::CheckoutAction::Component { reference } => StoredAction::Component { reference },
-        commerce::CheckoutAction::Pending => StoredAction::Pending,
-        commerce::CheckoutAction::WechatBridge(bridge) => StoredAction::WechatBridge {
+        CheckoutAction::QrCode(value) => StoredAction::QrCode { value },
+        CheckoutAction::Redirect(url) => StoredAction::Redirect { url },
+        CheckoutAction::Component { reference } => StoredAction::Component { reference },
+        CheckoutAction::Pending => StoredAction::Pending,
+        CheckoutAction::WechatBridge(bridge) => StoredAction::WechatBridge {
             app_id: bridge.app_id,
             timestamp: bridge.timestamp,
             nonce: bridge.nonce,
@@ -49,9 +52,37 @@ pub fn seal(sealing: &Sealer, id: OrderId, action: commerce::CheckoutAction) -> 
         .ok()
 }
 
-fn open(sealing: &Sealer, id: i64, sealed: &mut [u8]) -> Result<StoredAction, Error> {
+fn open(sealing: &Sealer, id: i64, sealed: &mut [u8]) -> Result<NextAction, Error> {
     let bytes = sealing.open(format!("checkout/{id}").as_bytes(), sealed)?;
-    serde_json::from_slice(bytes).map_err(|_| Error::Unavailable)
+    serde_json::from_slice::<StoredAction>(bytes)
+        .map(NextAction::from)
+        .map_err(|_| Error::Unavailable)
+}
+
+impl From<StoredAction> for NextAction {
+    fn from(action: StoredAction) -> Self {
+        let action = match action {
+            StoredAction::QrCode { value } => CheckoutAction::QrCode(value),
+            StoredAction::Redirect { url } => CheckoutAction::Redirect(url),
+            StoredAction::Component { reference } => CheckoutAction::Component { reference },
+            StoredAction::WechatAuthorization => return Self::WechatAuthorization,
+            StoredAction::WechatBridge {
+                app_id,
+                timestamp,
+                nonce,
+                package,
+                signature,
+            } => CheckoutAction::WechatBridge(commerce::Bridge {
+                app_id,
+                timestamp,
+                nonce,
+                package,
+                signature,
+            }),
+            StoredAction::Pending => CheckoutAction::Pending,
+        };
+        Self::Checkout(action)
+    }
 }
 
 pub mod wechat;

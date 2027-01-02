@@ -24,6 +24,7 @@ pub trait BrowserCheckout: Clone + Send + Sync + 'static {
 }
 
 pub trait Products: Clone + Send + Sync + 'static {
+    fn billing_enabled(&self) -> impl Future<Output = Result<bool, Failure>> + Send;
     fn publications(
         &self,
     ) -> impl Future<Output = Result<Vec<commerce::Publication>, Failure>> + Send;
@@ -34,16 +35,21 @@ pub trait Products: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), Failure>> + Send;
 }
 
-pub struct Order {
-    pub summary: commerce::order::Summary,
-    pub state: commerce::OrderState,
-    pub next_action: Option<commerce::order::NextAction>,
+use commerce::products::{Catalog, Offer};
+
+pub async fn public_offers<'a>(
+    catalog: &'a Catalog,
+    store: &impl Products,
+) -> Result<Vec<(&'a Offer, commerce::Quote)>, Failure> {
+    let publications = store.publications().await?;
+    if catalog.has_rails && store.billing_enabled().await? {
+        Ok(catalog.published(&publications))
+    } else {
+        Ok(Vec::new())
+    }
 }
 
-pub struct PlacedOrder {
-    pub order: Order,
-    pub pending_external_action: bool,
-}
+use commerce::order::{Order, PlacedOrder};
 
 pub trait Orders: Clone + Send + Sync + 'static {
     fn place(
@@ -77,8 +83,7 @@ pub trait ManageOrders: Clone + Send + Sync + 'static {
 pub trait RefundRequests: Clone + Send + Sync + 'static {
     fn request(
         &self,
-        actor: &access::Actor,
-        write: crate::write::WriteMeta,
+        write: crate::write::AuthenticatedWrite,
         request: commerce::RefundApplication,
     ) -> impl Future<Output = Result<core_types::RefundId, Failure>> + Send;
     fn pending_refunds(
@@ -86,13 +91,4 @@ pub trait RefundRequests: Clone + Send + Sync + 'static {
         actor: &access::Actor,
         order: i64,
     ) -> impl Future<Output = Result<Vec<commerce::refund::Pending>, Failure>> + Send;
-}
-
-pub trait ApproveRefund: Clone + Send + Sync + 'static {
-    fn approve(
-        &self,
-        actor: &access::Actor,
-        write: crate::write::WriteMeta,
-        approval: commerce::Approval,
-    ) -> impl Future<Output = Result<core_types::RefundId, Failure>> + Send;
 }

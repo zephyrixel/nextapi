@@ -15,6 +15,22 @@ pub struct Call {
     pub ended: bool,
     pub created_at: DateTime<Utc>,
 }
+
+impl Call {
+    /// A split records input as part of the total. Cached input is a subset, never a third charge.
+    pub fn quantities(&self) -> Option<impl Iterator<Item = (&'static str, i64)>> {
+        let total = self.units?;
+        let (first, output) = match self.input_units {
+            Some(input) => (
+                ("input_tokens", input),
+                Some(("output_tokens", total - input)),
+            ),
+            None => ((self.meter.name(), total), None),
+        };
+        Some(std::iter::once(first).chain(output))
+    }
+}
+
 pub struct Attempt {
     pub id: i64,
     pub account_id: i64,
@@ -86,3 +102,34 @@ pub struct ManagementCall {
     pub units: Option<i64>,
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
+
+pub struct GrantUsage {
+    pub rates: Vec<GrantRate>,
+    pub price_factor: String,
+    pub rpm: i32,
+    pub grant_id: i64,
+    pub as_of: DateTime<Utc>,
+    pub since: DateTime<Utc>,
+    pub calls: i64,
+    pub amount: String,
+    pub limits: Vec<GrantLimit>,
+}
+
+pub type GrantLimit = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<DateTime<Utc>>,
+);
+
+pub type GrantRate = (
+    String,
+    String,
+    String,
+    i64,
+    Option<String>,
+    Option<String>,
+    String,
+);

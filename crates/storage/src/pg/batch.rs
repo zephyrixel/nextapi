@@ -1,31 +1,12 @@
 use super::*;
 use core_types::{CallId, InstantUtc};
 use gateway::MediaJobs;
+use gateway::media::jobs::Remote;
 use gateway::media::{BatchJob, BatchQueue, BatchTask};
-use production::Access;
+use sqlx::Row;
 
 pub(super) fn time(until: InstantUtc) -> Result<Time> {
     Time::from_timestamp_micros(until.as_micros()).ok_or(Error::Invalid)
-}
-
-#[derive(sqlx::FromRow)]
-pub struct Remote {
-    pub id: i64,
-    pub model: String,
-    pub protocol: String,
-    #[sqlx(flatten)]
-    pub access: Access,
-}
-
-#[derive(sqlx::FromRow)]
-struct Claim {
-    #[sqlx(flatten)]
-    remote: Remote,
-    input_name: String,
-    pub remote_name: Option<String>,
-    pub output_name: Option<String>,
-    next_poll: Option<Time>,
-    cleanup_at: Option<Time>,
 }
 
 impl PgMediaJobs {
@@ -80,7 +61,7 @@ pub(super) async fn bind(pool: &PgPool, call: CallId, remote: &str) -> Result<()
 impl BatchQueue for PgMediaJobs {
     type Access = Remote;
     async fn remote_batch(&self) -> Result<Option<BatchJob<Remote>>> {
-        let Some(claim)=sqlx::query_as::<_,Claim>("WITH due AS (
+        let Some(row)=sqlx::query("WITH due AS (
             SELECT call_id FROM batch_files WHERE next_poll<=now() OR cleanup_at<=now()
              ORDER BY least(next_poll,cleanup_at) LIMIT 1 FOR UPDATE SKIP LOCKED
         ), claim AS (
@@ -98,22 +79,33 @@ impl BatchQueue for PgMediaJobs {
             .fetch_optional(&self.ordinary).await? else {return Ok(None)};
         let instant =
             |t: Time| InstantUtc::from_micros(t.timestamp_micros()).map_err(|_| Error::Invalid);
-        let task = if let Some(cleanup) = claim.cleanup_at {
+        let remote = Remote {
+            id: row.try_get("id")?,
+            model: row.try_get("model")?,
+            protocol: row.try_get("protocol")?,
+            access: production::access(&row)?,
+        };
+        let task = if let Some(cleanup) = row.try_get("cleanup_at")? {
             BatchTask::Cleanup {
-                input: claim.input_name,
-                output: claim.output_name,
+                input: row.try_get("input_name")?,
+                output: row.try_get("output_name")?,
                 until: instant(cleanup)?,
             }
         } else {
             BatchTask::Poll {
-                remote: claim.remote_name.ok_or(Error::Invalid)?,
-                until: instant(claim.next_poll.ok_or(Error::Invalid)?)?,
+                remote: row
+                    .try_get::<Option<String>, _>("remote_name")?
+                    .ok_or(Error::Invalid)?,
+                until: instant(
+                    row.try_get::<Option<Time>, _>("next_poll")?
+                        .ok_or(Error::Invalid)?,
+                )?,
             }
         };
         Ok(Some(BatchJob {
-            call: claim.remote.id.try_into()?,
+            call: remote.id.try_into()?,
             task,
-            access: claim.remote,
+            access: remote,
         }))
     }
 

@@ -1,5 +1,4 @@
-use application::site::PublicSiteStore;
-use std::{future::Future, sync::Arc};
+use std::sync::Arc;
 
 use axum::{
     Json, Router,
@@ -50,39 +49,52 @@ pub struct PublicPrice {
     pub cached: Option<String>,
 }
 
-pub fn routes<C, F, E, I>(content: C, image: I) -> Router
-where
-    C: Fn() -> F + Clone + Send + Sync + 'static,
-    F: Future<Output = Result<PublicContent, E>> + Send + 'static,
-    E: IntoResponse + 'static,
-    I: Fn(&str) -> Option<Arc<[u8]>> + Clone + Send + Sync + 'static,
-{
+type Published = Option<Arc<application::site::Publication>>;
+type Metadata = crate::http::Operation<(), application::site::PublicSite>;
+type Prices = crate::http::Operation<Vec<core_types::GroupId>, Vec<application::site::PublicPrice>>;
+
+pub fn routes(
+    publication: Published,
+    prices: Prices,
+    site: Metadata,
+    registration_open: bool,
+) -> Router {
     Router::new()
         .route(
+            "/public/site",
+            get(public_site).with_state((site, registration_open)),
+        )
+        .route(
             "/public/content",
-            get(public_content::<C, F, E>).with_state(content),
+            get(public_content).with_state((publication.clone(), prices)),
         )
         .route(
             "/public/documents/{id}/image",
-            get(document_image::<I>).with_state(image),
+            get(document_image).with_state(publication),
         )
 }
 
 #[utoipa::path(get,path="/api/v2/public/content",operation_id="publicContent",
     responses((status=200,body=PublicContent),(status="default",body=ErrorEnvelope)))]
-pub async fn public_content<C, F, E>(State(read): State<C>) -> Result<Json<PublicContent>, E>
-where
-    C: Fn() -> F,
-    F: Future<Output = Result<PublicContent, E>>,
-{
-    read().await.map(Json)
+pub async fn public_content(
+    State((publication, read)): State<(Published, Prices)>,
+) -> Result<Json<PublicContent>, Error> {
+    let groups = publication
+        .as_deref()
+        .map(|site| site.public_groups.clone())
+        .unwrap_or_default();
+    Ok(Json(content(publication.as_deref(), read(groups).await?)))
 }
 
-async fn document_image<I: Fn(&str) -> Option<Arc<[u8]>>>(
-    State(image): State<I>,
+async fn document_image(
+    State(site): State<Published>,
     Path(id): Path<String>,
 ) -> Result<Response, Error> {
-    let bytes = image(&id).ok_or(Error::NotFound)?;
+    let bytes = site
+        .as_ref()
+        .and_then(|p| p.documents.iter().find(|doc| doc.id == id))
+        .and_then(|doc| doc.png.as_ref())
+        .ok_or(Error::NotFound)?;
     Ok((
         [
             ("content-type", "image/png"),
@@ -94,7 +106,7 @@ async fn document_image<I: Fn(&str) -> Option<Arc<[u8]>>>(
         .into_response())
 }
 
-pub fn content(
+fn content(
     publication: Option<&application::site::Publication>,
     prices: Vec<application::site::PublicPrice>,
 ) -> PublicContent {
@@ -106,13 +118,13 @@ pub fn content(
     let Some(publication) = publication else {
         return limits;
     };
-    let visible = access::site::visible(publication.admin_only, false);
     PublicContent {
         admin_only: publication.admin_only,
-        contact: publication.contact.clone().filter(|_| visible),
-        icon: publication.icon.clone().filter(|_| visible),
+        contact: publication.contact.clone(),
+        icon: publication.icon.clone(),
         documents: publication
-            .published()
+            .documents
+            .iter()
             .map(|document| Document {
                 id: document.id.clone(),
                 has_image: document.png.is_some(),
@@ -154,10 +166,10 @@ pub struct Site {
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn public_site<S: PublicSiteStore>(
-    State((site, registration_open)): State<(S, bool)>,
+pub async fn public_site(
+    State((site, registration_open)): State<(Metadata, bool)>,
 ) -> Result<Response, Error> {
-    let row = site.public_site().await?;
+    let row = site(()).await?;
     let revision = row.revision.to_string();
     Ok(tagged(
         &revision,
@@ -168,11 +180,4 @@ pub async fn public_site<S: PublicSiteStore>(
             revision: revision.clone(),
         },
     ))
-}
-
-pub fn metadata<S: PublicSiteStore>(store: S, registration_open: bool) -> Router {
-    Router::new().route(
-        "/public/site",
-        get(public_site::<S>).with_state((store, registration_open)),
-    )
 }

@@ -5,6 +5,9 @@ version = 4
 [[package]]
 name = "access"
 version = "0.1.0"
+dependencies = [
+ "ipnet",
+]
 
 [[package]]
 name = "adler2"
@@ -76,7 +79,6 @@ dependencies = [
  "gateway",
  "hex",
  "inference",
- "ipnet",
  "ledger",
  "pool",
  "rand 0.8.8",
@@ -105,6 +107,7 @@ dependencies = [
  "gateway",
  "ledger",
  "pool",
+ "serde",
  "serde_json",
 ]
 
@@ -1929,7 +1932,6 @@ dependencies = [
  "futures-util",
  "gateway",
  "hex",
- "inference",
  "ledger",
  "outbound",
  "payments",
@@ -1947,8 +1949,6 @@ dependencies = [
  "tokio-util",
  "tower",
  "url",
- "utoipa",
- "wire",
 ]
 
 [[package]]
@@ -2261,6 +2261,7 @@ dependencies = [
 name = "pool"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "core-types",
  "inference",
  "serde",
@@ -2731,7 +2732,6 @@ dependencies = [
  "sqlx",
  "storage",
  "tencent-cloud-common",
- "thiserror 2.0.27",
  "tokio",
  "tokio-rustls",
  "tokio-util",

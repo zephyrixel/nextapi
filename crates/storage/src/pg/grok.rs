@@ -1,41 +1,38 @@
 use super::*;
 
-#[derive(sqlx::FromRow)]
-pub struct Policy {
-    pub media: bool,
-    pub team: bool,
-    pub free_calls: Option<i32>,
-    pub used: i64,
-    pub reset_at: Time,
-}
-
+use application::resources::connectors::{Access, Change};
 #[derive(Clone)]
 pub struct PgGrok {
     pub(super) ordinary: PgPool,
 }
 
 impl PgGrok {
-    pub async fn grok_policy(&self, account: i64) -> Result<Policy> {
-        Ok(sqlx::query_as("SELECT g.media, g.team IS NOT NULL team,g.free_calls,g.reset_at,
+    pub async fn grok_policy(self, account: i64) -> Result<Access> {
+        let (media,team,free_calls,reset_at,used)=sqlx::query_as("SELECT g.media, g.team IS NOT NULL team,g.free_calls,g.reset_at,
             (SELECT count(*) FROM grok_usage x
              WHERE x.account_id=g.account_id AND x.started_at>=g.reset_at
              AND EXISTS (SELECT FROM attempts a WHERE a.call_id=x.call_id
                          AND capacity_owner(a.account_id)=x.account_id AND a.acceptance='accepted')) used
             FROM grok_access g JOIN account_authorizations a ON a.account_id=g.account_id AND a.generation=g.authorization_generation
-            WHERE g.account_id=capacity_owner($1)").bind(account).fetch_one(&self.ordinary).await?)
+            WHERE g.account_id=capacity_owner($1)").bind(account).fetch_one(&self.ordinary).await?;
+        Ok(Access {
+            media,
+            team,
+            free_calls,
+            used,
+            reset_at,
+        })
     }
-}
 
-impl PgGrok {
-    pub async fn set_grok_policy(
-        &self,
-        write: AuthenticatedWrite,
-        account: i64,
-        media: bool,
-        team: Option<Vec<u8>>,
-        limit: Option<i32>,
-        reset: bool,
-    ) -> Result<()> {
+    pub async fn set_grok_policy(self, change: Change) -> Result<()> {
+        let Change {
+            write,
+            account,
+            media,
+            team,
+            limit,
+            reset,
+        } = change;
         let cmd = Command::authenticated(write, "grok_policy", Some(account));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {

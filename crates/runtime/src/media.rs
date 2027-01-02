@@ -1,15 +1,13 @@
 //! Provider adapters for durable jobs. The scheduler owns no request state.
 use crate::{Error, sealing::Sealer, upstream::Connections};
+use gateway::media::jobs::{Access, Pending, Remote};
 use gateway::{
     MediaJobs,
     media::{BatchReader, BatchStatus, Failure, ImageSubmission},
 };
 use providers::media::Client;
 use std::sync::Arc;
-use storage::{
-    PgMediaJobs,
-    pg::{media::Pending, production::Access, proxies::ProxyRoutes},
-};
+use storage::{PgMediaJobs, ProxyRoutes};
 use tokio::time::{Duration, sleep, timeout};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -107,23 +105,25 @@ pub async fn client(
     operation: &str,
     upstream: Option<&str>,
 ) -> Result<Client, Error> {
-    let provider = config
-        .oauth
-        .get(&access.provider)
-        .ok_or(Error::Unsatisfied)?;
-    let (_, model) = provider.route(alias, operation).ok_or(Error::Unsatisfied)?;
+    let provider = config.oauth.get(&access.provider).ok_or(Error::Denied)?;
+    let (_, model) = provider.route(alias, operation).ok_or(Error::Denied)?;
     if upstream.is_some_and(|u| u != model.upstream) {
-        return Err(Error::Unsatisfied);
+        return Err(Error::Denied);
     }
-    let tokens = sealing.tokens(
-        access.owner_id,
-        provider,
-        std::mem::take(&mut access.sealed),
-    )?;
+    let tokens = sealing
+        .tokens(
+            access.owner_id,
+            provider,
+            std::mem::take(&mut access.sealed),
+        )
+        .map_err(crate::error::oauth)?;
     if tokens.expires_at.is_none_or(|at| at <= chrono::Utc::now()) {
         return Err(Error::Forbidden);
     }
-    let (provider, _) = config.routed(routes, provider, &access.egress).await?;
+    let (provider, _) = config
+        .routed(routes, provider, &access.egress)
+        .await
+        .map_err(crate::error::oauth)?;
     Ok(Client::new(provider, tokens))
 }
 
@@ -200,7 +200,7 @@ struct Reader {
     sealing: Arc<Sealer>,
 }
 
-async fn open(app: &Runtime, remote: storage::pg::batch::Remote) -> Result<Reader, ()> {
+async fn open(app: &Runtime, remote: Remote) -> Result<Reader, ()> {
     let config = &app.config;
     let access = remote.access;
     let provider = config.oauth.get(&access.provider).ok_or(())?;

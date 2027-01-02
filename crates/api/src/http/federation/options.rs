@@ -28,11 +28,11 @@ pub enum Region {
     Sgp,
 }
 
-impl From<registration::Widget> for Widget {
-    fn from(widget: registration::Widget) -> Self {
+impl From<registration::ChallengeProvider> for Widget {
+    fn from(widget: registration::ChallengeProvider) -> Self {
         match widget {
-            registration::Widget::Tencent { app_id } => Self::Tencent { app_id },
-            registration::Widget::Aliyun {
+            registration::ChallengeProvider::Tencent { app_id } => Self::Tencent { app_id },
+            registration::ChallengeProvider::Aliyun {
                 region,
                 prefix,
                 scene_id,
@@ -88,54 +88,48 @@ pub struct Signup {
     pub terms: Option<String>,
     pub terms_revision: Option<String>,
     pub turnstile_site_key: Option<String>,
-    pub captcha: Option<registration::Widget>,
+    pub captcha: Option<registration::ChallengeProvider>,
 }
 
 pub struct Configured {
     pub signup: Option<Signup>,
     pub email_recovery: bool,
     pub providers: Vec<LoginOption>,
-    pub offers: Vec<commerce::products::Offer>,
-    pub has_rails: bool,
+    pub products: Arc<commerce::products::Catalog>,
 }
 
 #[utoipa::path(get, path="/api/v2/public/integrations", operation_id="integrationOptions",
     tag="super::federation::options", responses((status=200,body=IntegrationOptions),(status="default",body=ErrorEnvelope)))]
-pub async fn list<S: Products, F, Fut>(
-    State((config, store, billing)): State<(Option<Arc<Configured>>, S, F)>,
-) -> Result<Json<IntegrationOptions>, Error>
-where
-    F: Fn() -> Fut + Send + Sync,
-    Fut: std::future::Future<Output = Result<bool, application::write::Failure>> + Send,
-{
+pub async fn list<S: Products>(
+    State((config, store)): State<(Option<Arc<Configured>>, S)>,
+) -> Result<Json<IntegrationOptions>, Error> {
     let enabled = config.is_some();
     let signup = config.as_ref().and_then(|cfg| cfg.signup.as_ref());
     let mut methods = Vec::new();
     if let Some(config) = &config {
-        let publications = store.publications().await?;
-        if config.has_rails && billing().await? {
-            for (offer, quote) in commerce::products::published(&config.offers, &publications) {
-                methods.push(PaymentOption {
-                    product_id: quote.product_id,
-                    product_revision: quote.product_revision,
-                    title: quote.title,
-                    credit: Tender {
-                        currency: "USD".into(),
-                        minor_units: (quote.principal_minor + quote.bonus_minor).to_string(),
-                        scale: 2,
-                    },
-                    bonus_minor: quote.bonus_minor.to_string(),
-                    fee_bps: quote.fee_bps,
-                    timeout_minutes: quote.timeout_minutes,
-                    method: serde_json::from_value(serde_json::json!(offer.method))
-                        .map_err(|_| Error::Unavailable)?,
-                    total: Tender {
-                        currency: offer.price.currency.code().into(),
-                        minor_units: offer.price.minor_units.to_string(),
-                        scale: offer.price.scale,
-                    },
-                });
-            }
+        for (offer, quote) in application::checkout::public_offers(&config.products, &store).await?
+        {
+            let credit = quote.credit_minor().ok_or(Error::Unavailable)?;
+            methods.push(PaymentOption {
+                product_id: quote.product_id,
+                product_revision: quote.product_revision,
+                title: quote.title,
+                credit: Tender {
+                    currency: "USD".into(),
+                    minor_units: credit.to_string(),
+                    scale: 2,
+                },
+                bonus_minor: quote.bonus_minor.to_string(),
+                fee_bps: quote.fee_bps,
+                timeout_minutes: quote.timeout_minutes,
+                method: serde_json::from_value(serde_json::json!(offer.method))
+                    .map_err(|_| Error::Unavailable)?,
+                total: Tender {
+                    currency: offer.price.currency.code().into(),
+                    minor_units: offer.price.minor_units.to_string(),
+                    scale: offer.price.scale,
+                },
+            });
         }
     }
     Ok(Json(IntegrationOptions {
@@ -157,13 +151,9 @@ where
     }))
 }
 
-pub fn routes<S: Products, F, Fut>(config: Option<Arc<Configured>>, store: S, billing: F) -> Router
-where
-    F: Fn() -> Fut + Clone + Send + Sync + 'static,
-    Fut: std::future::Future<Output = Result<bool, application::write::Failure>> + Send + 'static,
-{
+pub fn routes<S: Products>(config: Option<Arc<Configured>>, store: S) -> Router {
     Router::new().route(
         "/public/integrations",
-        get(list::<S, F, Fut>).with_state((config, store, billing)),
+        get(list::<S>).with_state((config, store)),
     )
 }

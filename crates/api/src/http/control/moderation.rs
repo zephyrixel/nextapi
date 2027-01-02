@@ -2,9 +2,9 @@ use crate::http::{
     dto::parse_instant,
     error::{Error, ErrorEnvelope},
     session::User,
-    write::{authenticated, id, text, typed_id},
+    write::{authenticated, canonical_revision, id, text, typed_id},
 };
-use application::moderation::{Detector, Inspection, Results, Reviews};
+use application::moderation::{Detector, Inspection, Publication, Reviews};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -47,33 +47,49 @@ impl ModerationPolicy {
             mode: p.mode.as_str().into(),
             detector: config.detector,
             model: config.model,
-            threshold: p.threshold, sample_bps: p.sample_bps,
+            threshold: p.threshold,
+            sample_bps: p.sample_bps,
             recent_turns: config.recent_turns,
             excluded: p.excluded.into_iter().map(|id| id.to_string()).collect(),
-            strikes: config.strikes, ban_minutes: config.ban_minutes,
-            session_minutes: config.session_minutes, retention_days: config.retention_days,
-            scan_images: p.scan_images, notify: config.notify, keyword_count: config.keyword_count,
+            strikes: config.strikes,
+            ban_minutes: config.ban_minutes,
+            session_minutes: config.session_minutes,
+            retention_days: config.retention_days,
+            scan_images: p.scan_images,
+            notify: config.notify,
+            keyword_count: config.keyword_count,
         }
     }
 
     fn into_config(self) -> Result<(Option<i64>, Configuration)> {
         // A noncanonical revision still fails the locked comparison after the probe.
-        let revision = self.revision.parse::<i64>().ok().filter(|n| n.to_string() == self.revision);
-        Ok((revision, Configuration {
-            policy: Policy {
-                group: typed_id(&self.group_id)?,
-                mode: Mode::parse(&self.mode).ok_or(Error::InvalidInput)?,
-                threshold: self.threshold, sample_bps: self.sample_bps,
-                excluded: self.excluded.iter().map(|value| value.parse().map_err(|_| Error::InvalidInput)).collect::<Result<_>>()?,
-                scan_images: self.scan_images,
+        let revision = canonical_revision(&self.revision);
+        Ok((
+            revision,
+            Configuration {
+                policy: Policy {
+                    group: typed_id(&self.group_id)?,
+                    mode: Mode::parse(&self.mode).ok_or(Error::InvalidInput)?,
+                    threshold: self.threshold,
+                    sample_bps: self.sample_bps,
+                    excluded: self
+                        .excluded
+                        .iter()
+                        .map(|value| value.parse().map_err(|_| Error::InvalidInput))
+                        .collect::<Result<_>>()?,
+                    scan_images: self.scan_images,
+                },
+                detector: self.detector,
+                model: self.model,
+                recent_turns: self.recent_turns,
+                strikes: self.strikes,
+                ban_minutes: self.ban_minutes,
+                session_minutes: self.session_minutes,
+                retention_days: self.retention_days,
+                notify: self.notify,
+                keyword_count: self.keyword_count,
             },
-            detector: self.detector,
-            model: self.model,
-            recent_turns: self.recent_turns,
-            strikes: self.strikes, ban_minutes: self.ban_minutes,
-            session_minutes: self.session_minutes, retention_days: self.retention_days,
-            notify: self.notify, keyword_count: self.keyword_count,
-        }))
+        ))
     }
 }
 
@@ -97,10 +113,19 @@ pub struct ModerationEvent {
 impl From<RecordedEvent> for ModerationEvent {
     fn from(e: RecordedEvent) -> Self {
         Self {
-            id: e.id.to_string(), group_id: e.group_id.to_string(), user_id: e.user_id.to_string(),
-            grant_id: e.grant_id.to_string(), revision: e.revision.to_string(), call_id: e.call_id.to_string(),
-            kind: e.kind, outcome: e.outcome, score: e.score,
-            created_at: e.created_at, expires_at: e.expires_at, reversed: e.reversed, session: e.session,
+            id: e.id.to_string(),
+            group_id: e.group_id.to_string(),
+            user_id: e.user_id.to_string(),
+            grant_id: e.grant_id.to_string(),
+            revision: e.revision.to_string(),
+            call_id: e.call_id.to_string(),
+            kind: e.kind,
+            outcome: e.outcome,
+            score: e.score,
+            created_at: e.created_at,
+            expires_at: e.expires_at,
+            reversed: e.reversed,
+            session: e.session,
         }
     }
 }
@@ -138,13 +163,19 @@ pub async fn status<S: Inspection>(
     actor.require("moderation")?;
     let status = inspection.status(actor.id, id(&group)?).await?;
     Ok(Json(GuardStatus {
-        policy: status.policy.map(|(revision, config)| ModerationPolicy::new(revision, config)),
-        scanners: status.scanners.into_iter().map(|scanner| Scanner {
-            name: scanner.name,
-            engine: scanner.engine,
-            models: scanner.models,
-            images: scanner.images,
-        }).collect(),
+        policy: status
+            .policy
+            .map(|(revision, config)| ModerationPolicy::new(revision, config)),
+        scanners: status
+            .scanners
+            .into_iter()
+            .map(|scanner| Scanner {
+                name: scanner.name,
+                engine: scanner.engine,
+                models: scanner.models,
+                images: scanner.images,
+            })
+            .collect(),
         available: status.available,
     }))
 }
@@ -176,19 +207,25 @@ pub struct GuardUpdate {
 }
 #[utoipa::path(put,path="/api/v2/admin/moderation",tag="moderation",operation_id="publishModeration",params(("Idempotency-Key"=String,Header)),request_body=GuardUpdate,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
-pub async fn publish<D: Detector, R: Results>(
-    State((detector, results)): State<(D, R)>,
+pub async fn publish<D: Detector>(
+    State(detector): State<D>,
     User(actor): User,
     h: HeaderMap,
     Json(body): Json<GuardUpdate>,
 ) -> Result<Json<String>> {
     actor.require("moderation")?;
     let cmd = authenticated(&actor, &h, None, &body)?;
-    if let Some(id) = results.replay(&cmd).await? {
-        return Ok(Json(id.to_string()));
-    }
-    let (expected, config) = body.policy.into_config()?;
-    let id = detector.publish(actor.id, cmd, expected, config, body.replace, body.remove).await?;
+    let input = body
+        .policy
+        .into_config()
+        .map(|(expected, config)| Publication {
+            expected,
+            config,
+            replace: body.replace,
+            remove: body.remove,
+        })
+        .map_err(|_| application::write::Failure::Invalid);
+    let id = detector.publish(cmd, input).await?;
     Ok(Json(id.to_string()))
 }
 #[derive(Deserialize, ToSchema)]
@@ -205,11 +242,13 @@ pub async fn preview<S: Inspection>(
     Json(body): Json<KeywordPreview>,
 ) -> Result<Json<Vec<u32>>> {
     actor.require("moderation")?;
-    if body.sample.len() > 16384 {
+    if body.sample.len() > gateway::moderation::MAX_PREVIEW_BYTES {
         return Err(Error::InvalidInput);
     }
     let group = id(&body.group_id)?;
-    Ok(Json(inspection.preview(actor.id, group, &body.sample).await?))
+    Ok(Json(
+        inspection.preview(actor.id, group, &body.sample).await?,
+    ))
 }
 #[utoipa::path(post,path="/api/v2/admin/moderation/events",tag="moderation",operation_id="moderationEvents",request_body=EventFilter,
  responses((status=200,body=[ModerationEvent]),(status="default",body=ErrorEnvelope)))]
@@ -219,7 +258,7 @@ pub async fn events<S: Reviews>(
     Json(q): Json<EventFilter>,
 ) -> Result<Json<Vec<ModerationEvent>>> {
     actor.require("moderation")?;
-    if q.ids.len() > 100 {
+    if q.ids.len() > gateway::moderation::MAX_EVENTS {
         return Err(Error::InvalidInput);
     }
     Ok(Json(
@@ -231,7 +270,10 @@ pub async fn events<S: Reviews>(
                 before: q.before.as_deref().map(parse_instant).transpose()?,
                 ids: q.ids.iter().map(|value| id(value)).collect::<Result<_>>()?,
             })
-            .await?.into_iter().map(ModerationEvent::from).collect(),
+            .await?
+            .into_iter()
+            .map(ModerationEvent::from)
+            .collect(),
     ))
 }
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -255,30 +297,46 @@ pub async fn action<S: Reviews>(
     let cmd = authenticated(&actor, &h, None, &q)?;
     let review = Review::new(
         id(&q.group_id)?,
-        q.events.iter().map(|value| id(value)).collect::<Result<_>>()?,
+        q.events
+            .iter()
+            .map(|value| id(value))
+            .collect::<Result<_>>()?,
         &q.action,
         text(q.reason)?,
         q.minutes,
-    ).ok_or(Error::InvalidInput)?;
-    Ok(Json(
-        reviews
-            .review(cmd, review)
-            .await?
-            .to_string(),
-    ))
+    )
+    .ok_or(Error::InvalidInput)?;
+    Ok(Json(reviews.review(cmd, review).await?.to_string()))
 }
 
-pub fn routes<I: Inspection, D: Detector, R: Results, V: Reviews>(
+pub fn routes<I: Inspection, D: Detector, V: Reviews>(
     inspection: I,
     detector: D,
-    results: R,
     reviews: V,
 ) -> Router {
     Router::new()
-        .route("/admin/moderation/{id}", get(status::<I>).with_state(inspection.clone()))
-        .route("/admin/moderation", put(publish::<D, R>).with_state((detector.clone(), results)))
-        .route("/admin/moderation/test", post(probe::<D>).with_state(detector))
-        .route("/admin/moderation/preview", post(preview::<I>).with_state(inspection))
-        .route("/admin/moderation/events", post(events::<V>).with_state(reviews.clone()))
-        .route("/admin/moderation/actions", post(action::<V>).with_state(reviews))
+        .route(
+            "/admin/moderation/{id}",
+            get(status::<I>).with_state(inspection.clone()),
+        )
+        .route(
+            "/admin/moderation",
+            put(publish::<D>).with_state(detector.clone()),
+        )
+        .route(
+            "/admin/moderation/test",
+            post(probe::<D>).with_state(detector),
+        )
+        .route(
+            "/admin/moderation/preview",
+            post(preview::<I>).with_state(inspection),
+        )
+        .route(
+            "/admin/moderation/events",
+            post(events::<V>).with_state(reviews.clone()),
+        )
+        .route(
+            "/admin/moderation/actions",
+            post(action::<V>).with_state(reviews),
+        )
 }

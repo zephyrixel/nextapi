@@ -1,10 +1,11 @@
 use super::failure;
+use gateway::media::jobs::Job;
 use gateway::{
     invoke::delivery::DeliveryError,
     media::{ResultData, VideoQueue, realtime},
 };
 use providers::media::Client;
-use storage::{PgMediaJobs, pg::production::Job};
+use storage::PgMediaJobs;
 use tokio::{
     sync::mpsc,
     time::{Duration, Instant, interval, timeout},
@@ -56,4 +57,49 @@ pub fn start(
         }
     });
     replies
+}
+
+use super::admission::{MediaLaunch, Request, begin};
+use gateway::{
+    media::admission::MediaOperation,
+    meter::{CallOperation, spec},
+};
+
+#[derive(Clone)]
+pub struct Realtime {
+    pub launch: MediaLaunch,
+    pub tasks: TaskTracker,
+    pub shutdown: CancellationToken,
+}
+impl Realtime {
+    pub async fn connect(
+        self,
+        i: gateway::chat::Invocation,
+        meta: application::write::WriteMeta,
+        model: String,
+        seconds: u32,
+        input: mpsc::Receiver<String>,
+    ) -> Option<mpsc::Receiver<Result<Vec<u8>, DeliveryError>>> {
+        let request = Request {
+            operation: MediaOperation::Realtime,
+            model: &model,
+            meter: spec(CallOperation::VoiceSession),
+            bound: Some(seconds),
+            voice: None,
+            prompt: None,
+        };
+        let (job, client) = begin(&self.launch, &i, meta, request)
+            .await
+            .ok()?
+            .dispatch?;
+        Some(start(
+            self.tasks,
+            self.launch.media_jobs,
+            job,
+            client,
+            seconds,
+            self.shutdown,
+            input,
+        ))
+    }
 }

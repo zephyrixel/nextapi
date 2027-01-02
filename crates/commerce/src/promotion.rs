@@ -37,10 +37,6 @@ impl State {
     }
 }
 
-pub fn valid_terms<T: Ord>(start: T, end: T, limit: i32, reward: &core_types::Amount) -> bool {
-    start < end && limit > 0 && reward.atoms() > 0
-}
-
 pub struct Offer {
     pub label: String,
     pub domain: Option<String>,
@@ -48,6 +44,16 @@ pub struct Offer {
     pub starts_at: chrono::DateTime<chrono::Utc>,
     pub ends_at: chrono::DateTime<chrono::Utc>,
     pub use_limit: i32,
+}
+
+impl Offer {
+    pub fn valid(&self) -> bool {
+        self.starts_at < self.ends_at
+            && self.use_limit > 0
+            && self.reward.atoms() > 0
+            && !self.label.chars().any(char::is_control)
+            && (1..=128).contains(&self.label.trim().len())
+    }
 }
 
 pub struct Campaign {

@@ -14,6 +14,8 @@ pub struct Invocation {
     pub grant: GrantId,
     pub dedicated: bool,
     pub group: GroupId,
+    /// Channel at authentication, used to select the input protocol before routing.
+    pub channel: Option<Platform>,
     pub revision: i64,
 }
 

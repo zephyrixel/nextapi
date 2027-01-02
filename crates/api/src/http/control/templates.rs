@@ -1,9 +1,10 @@
 use super::super::{
+    Operation,
     error::{Error, ErrorEnvelope},
     session::Admin,
     write,
 };
-use application::notifications::{self, ProbeFailure, Template, Templates};
+use application::notifications::{self, Template, Templates};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -11,7 +12,6 @@ use axum::{
     routing,
 };
 use serde::{Deserialize, Serialize};
-use std::future::Future;
 use utoipa::ToSchema;
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -107,7 +107,7 @@ pub async fn save<S: Templates>(
         locale: body.locale,
         title: body.title,
         body: body.body,
-        revision: parse_revision(&body.revision)?,
+        revision: write::nonnegative(&body.revision)?,
     };
     templates.set_template(cmd, template).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -124,7 +124,7 @@ pub async fn restore<S: Templates>(
     Json(body): Json<RestoreTemplate>,
 ) -> Result<StatusCode, Error> {
     Template::defaults(&event, &locale)?;
-    let expected = parse_revision(&body.revision)?;
+    let expected = write::nonnegative(&body.revision)?;
     let cmd = write::authenticated(
         &actor,
         &headers,
@@ -135,14 +135,6 @@ pub async fn restore<S: Templates>(
         .restore_template(cmd, &event, &locale, expected)
         .await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-fn parse_revision(revision: &str) -> Result<i64, Error> {
-    revision
-        .parse::<i64>()
-        .ok()
-        .filter(|rev| *rev >= 0)
-        .ok_or(Error::InvalidInput)
 }
 
 pub fn routes<S: Templates>(templates: S, origin: String) -> Router {
@@ -172,33 +164,15 @@ pub struct MailProbe {
 
 #[utoipa::path(post,path="/api/v2/admin/mail/probe",operation_id="testSubmission", tag = "templates",request_body=MailProbe,
  responses((status=204),(status="default",body=ErrorEnvelope)))]
-pub async fn probe<F, Fut>(
-    State(submit): State<F>,
+pub async fn probe(
+    State(submit): State<Operation<(i64, bool), ()>>,
     Admin(actor): Admin,
     Json(body): Json<MailProbe>,
-) -> Result<StatusCode, Error>
-where
-    F: Fn(i64, bool) -> Fut + Clone + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), ProbeFailure>> + Send + 'static,
-{
-    submit(actor.id, body.deliver)
-        .await
-        .map_err(|error| match error {
-            ProbeFailure::InvalidConfiguration => Error::InvalidInput,
-            ProbeFailure::MissingSubmission => Error::Unsatisfied,
-            ProbeFailure::Upstream => Error::Upstream,
-            ProbeFailure::Operation(failure) => Error::from(failure),
-        })?;
+) -> Result<StatusCode, Error> {
+    submit((actor.id, body.deliver)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub fn probe_route<F, Fut>(submit: F) -> Router
-where
-    F: Fn(i64, bool) -> Fut + Clone + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), ProbeFailure>> + Send + 'static,
-{
-    Router::new().route(
-        "/admin/mail/probe",
-        routing::post(probe::<F, Fut>).with_state(submit),
-    )
+pub fn probe_route(submit: Operation<(i64, bool), ()>) -> Router {
+    Router::new().route("/admin/mail/probe", routing::post(probe).with_state(submit))
 }

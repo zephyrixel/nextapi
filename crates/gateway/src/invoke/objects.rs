@@ -73,3 +73,10 @@ impl Change {
         })
     }
 }
+
+pub fn valid_ttl(seconds: u32) -> bool {
+    (1..=86400).contains(&seconds)
+}
+pub fn valid_expiry(now: DateTime<Utc>, expiry: DateTime<Utc>) -> bool {
+    expiry > now && expiry <= now + Duration::days(1)
+}

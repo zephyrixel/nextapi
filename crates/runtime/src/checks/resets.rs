@@ -1,6 +1,6 @@
-use crate::{Error, sealing::Sealer, upstream::Connections};
+use crate::Error;
 use application::{
-    resets::{CreditOffer, Credits},
+    resets::{Claim, CreditOffer, Credits, ResetAuthorization, UNCONFIRMED},
     write::{AuthenticatedWrite, Failure},
 };
 use providers::{
@@ -8,14 +8,8 @@ use providers::{
     resets::Credit,
 };
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
-use storage::pg::resets::ResetAuthorization;
 
-#[derive(Clone)]
-pub struct Transport {
-    pub connections: Arc<Connections>,
-    pub sealing: Arc<Sealer>,
-}
+use crate::upstream::Transport;
 
 #[derive(Clone)]
 pub struct Offers {
@@ -34,15 +28,18 @@ struct Offer {
 
 impl Offer {
     async fn fetch(offers: &Offers, id: i64) -> Result<Self, Error> {
-        let config = offers.transport.as_ref().ok_or(Error::Unsatisfied)?;
+        let config = offers.transport.as_ref().ok_or(Error::Denied)?;
         let authorization = offers.resets.reset_authorization(id).await?;
         let auth = &authorization.auth;
         let source = config
             .connections
             .oauth
             .get(&auth.provider)
-            .ok_or(Error::Unsatisfied)?;
-        let tokens = config.sealing.tokens(id, source, auth.sealed.clone())?;
+            .ok_or(Error::Denied)?;
+        let tokens = config
+            .sealing
+            .tokens(id, source, auth.sealed.clone())
+            .map_err(crate::error::oauth)?;
         let (provider, _) = config
             .connections
             .routed(
@@ -50,11 +47,15 @@ impl Offer {
                 source,
                 &offers
                     .account_egress
-                    .egress(id.try_into().map_err(|_| Error::NotFound)?)
+                    .egress(id.try_into().map_err(|_| Error::Missing)?)
                     .await?,
             )
-            .await?;
-        let credit = provider.credit(&tokens).await?;
+            .await
+            .map_err(crate::error::oauth)?;
+        let credit = provider
+            .credit(&tokens)
+            .await
+            .map_err(crate::error::oauth)?;
         Ok(Self {
             authorization,
             provider,
@@ -62,22 +63,26 @@ impl Offer {
             credit,
         })
     }
-    fn ticket(&self) -> Option<String> {
-        let c = self.credit.as_ref()?;
-        Some(hex::encode(Sha256::digest(format!(
-            "reset/{}/{}/{}/{}",
-            self.authorization.auth.account_id, self.authorization.binding_id, c.grant, c.remaining
-        ))))
+    fn summary(&self) -> CreditOffer {
+        let ticket = self.credit.as_ref().map(|credit| {
+            hex::encode(Sha256::digest(format!(
+                "reset/{}/{}/{}/{}",
+                self.authorization.auth.account_id,
+                self.authorization.binding_id,
+                credit.grant,
+                credit.remaining
+            )))
+        });
+        CreditOffer {
+            ticket,
+            remaining: self.credit.as_ref().map_or(0, |credit| credit.remaining),
+        }
     }
 }
 
 impl Credits for Offers {
     async fn credit(&self, id: i64) -> Result<CreditOffer, Failure> {
-        let offer = Offer::fetch(self, id).await.map_err(failure)?;
-        Ok(CreditOffer {
-            ticket: offer.ticket(),
-            remaining: offer.credit.map_or(0, |credit| credit.remaining),
-        })
+        Ok(Offer::fetch(self, id).await?.summary())
     }
 
     async fn redeem(
@@ -89,37 +94,25 @@ impl Credits for Offers {
         if let Some(id) = self.results.replay_reset(&cmd).await? {
             return Ok(self.resets.reset_outcome(id).await?);
         }
-        let offer = Offer::fetch(self, account).await.map_err(failure)?;
-        if offer.ticket().as_ref() != Some(&ticket) {
-            return Err(Failure::Conflict);
-        }
+        let offer = Offer::fetch(self, account).await?;
+        offer.summary().confirm(&ticket)?;
         let credit = offer.credit.ok_or(Failure::Conflict)?;
-        let (id, fresh) = self
+        let claim = self
             .resets
             .claim_reset(cmd, &offer.authorization.auth, &ticket)
             .await?;
-        if fresh {
-            let outcome = offer
-                .provider
-                .redeem(&offer.tokens, credit, &ticket)
-                .await
-                .unwrap_or("review");
-            self.resets.finish_reset(id, outcome).await?;
-        }
+        let id = match claim {
+            Claim::Replay(id) => id,
+            Claim::Redeem(id) => {
+                let outcome = offer
+                    .provider
+                    .redeem(&offer.tokens, credit, &ticket)
+                    .await
+                    .unwrap_or(UNCONFIRMED);
+                self.resets.finish_reset(id, outcome).await?;
+                id
+            }
+        };
         Ok(self.resets.reset_outcome(id).await?)
-    }
-}
-
-fn failure(error: Error) -> Failure {
-    match error {
-        Error::InvalidInput => Failure::Invalid,
-        Error::Unauthenticated => Failure::Authentication,
-        Error::Forbidden => Failure::Forbidden,
-        Error::NotFound => Failure::Missing,
-        Error::Conflict => Failure::Conflict,
-        Error::RevisionMismatch => Failure::Stale,
-        Error::Unsatisfied => Failure::Denied,
-        Error::RateLimited => Failure::Rate,
-        _ => Failure::Unavailable,
     }
 }

@@ -95,11 +95,13 @@ impl Snapshot {
 
 impl PgPricing {
     pub async fn save_tariff(
-        &self,
-        write: AuthenticatedWrite,
-        group: core_types::GroupId,
-        expected_revision: String,
-        policy: Replacement,
+        self,
+        (write, group, expected_revision, policy): (
+            AuthenticatedWrite,
+            core_types::GroupId,
+            String,
+            Replacement,
+        ),
     ) -> Result<i64> {
         let cmd = Command::authenticated(write, "tariff", Some(group.get()));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;

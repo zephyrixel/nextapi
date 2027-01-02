@@ -19,14 +19,9 @@ sha2.workspace = true
 hex.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 serde_json.workspace = true
-core-types.workspace = true
 chrono = { workspace = true, features = ["clock"] }
-inference.workspace = true
-wire.workspace = true
 access.workspace = true
-ledger.workspace = true
 commerce.workspace = true
-gateway.workspace = true
 pool.workspace = true
 providers.workspace = true
 payments.workspace = true
@@ -34,9 +29,11 @@ storage.workspace = true
 axum.workspace = true
 serde.workspace = true
 tokio.workspace = true
-utoipa.workspace = true
 
 [dev-dependencies]
+core-types.workspace = true
+gateway.workspace = true
+ledger.workspace = true
 tower.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["macros"] }

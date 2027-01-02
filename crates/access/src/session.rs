@@ -5,11 +5,18 @@ pub struct ConsolePolicy {
 }
 
 impl ConsolePolicy {
-    pub fn throttle(self, actor: &crate::Actor) -> Result<bool, crate::Denial> {
-        if !actor.admin && self.admin_only {
+    pub fn throttle(
+        self,
+        actor: &crate::Actor,
+        heavy: bool,
+    ) -> Result<Option<(&'static str, i64)>, crate::Denial> {
+        if !crate::site::visible(self.admin_only, actor.admin) {
             return Err(crate::Denial::OutsideScope);
         }
-        Ok(!actor.admin || !self.exempt_admin_control)
+        if actor.admin && self.exempt_admin_control {
+            return Ok(None);
+        }
+        Ok(Some(if heavy { ("heavy", 60) } else { ("user", 1200) }))
     }
 
     pub fn admin(actor: &crate::Actor) -> Result<(), crate::Denial> {
@@ -55,6 +62,81 @@ pub fn next_login_step(factor: Option<String>, email: Option<String>) -> LoginSt
 pub struct SessionRequest {
     pub user: i64,
     pub revision: i64,
-    pub generation: Option<i64>,
-    pub replace: Option<Vec<u8>>,
+    pub generation: i64,
+    replace: Option<Vec<u8>>,
+}
+
+impl SessionRequest {
+    pub fn authenticated(user: i64, revision: i64, generation: i64) -> Self {
+        Self {
+            user,
+            revision,
+            generation,
+            replace: None,
+        }
+    }
+    pub fn refresh(actor: &crate::Actor, digest: Vec<u8>) -> Self {
+        Self {
+            replace: Some(digest),
+            ..Self::authenticated(actor.id, actor.revision, actor.password_generation)
+        }
+    }
+    pub fn previous_session(&self) -> Option<&[u8]> {
+        self.replace.as_deref()
+    }
+    pub fn first_authentication(&self) -> bool {
+        self.replace.is_none()
+    }
+}
+
+pub const FACTOR_DIGITS: usize = 6;
+pub const FACTOR_SECONDS: i64 = 30;
+pub const FACTOR_LIMIT: i64 = 6;
+
+pub enum Verification {
+    Factor,
+    Email,
+}
+
+pub fn is_factor_code(code: &str) -> bool {
+    code.len() == FACTOR_DIGITS
+}
+
+pub fn verification(flow: &str, code: &str) -> Option<Verification> {
+    if !crate::registration::valid_code(flow) {
+        return None;
+    }
+    if is_factor_code(code) {
+        Some(Verification::Factor)
+    } else {
+        crate::registration::valid_code(code).then_some(Verification::Email)
+    }
+}
+
+pub fn email_fallback(name: &str) -> bool {
+    name.contains('@')
+}
+pub const LOGIN_LIMIT: i64 = 20;
+pub const REAUTH_LIMIT: i64 = 5;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn challenges_short_circuit_in_login_order() {
+        let email = || Some("user@example.invalid".to_owned());
+        assert!(matches!(
+            next_login_step(Some("synthetic-flow".into()), email()),
+            LoginStep::Factor(flow) if flow == "synthetic-flow"
+        ));
+        assert!(matches!(
+            next_login_step(None, email()),
+            LoginStep::ConfirmEmail(address) if address == "user@example.invalid"
+        ));
+        assert!(matches!(
+            next_login_step(None, None),
+            LoginStep::IssueSession
+        ));
+    }
 }

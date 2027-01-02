@@ -35,6 +35,11 @@ impl<'a> Directory<'a> {
         })
     }
 
+    pub fn direct(&self, platform: &str, alias: &str) -> bool {
+        self.matching(platform, alias)
+            .any(|(_, provider, _)| provider.direct())
+    }
+
     pub fn model(&self, platform: &str, alias: &str) -> Option<&'a Model> {
         self.matching(platform, alias)
             .next()

@@ -117,6 +117,15 @@ pub struct Tokens {
     pub expires_at: Option<DateTime<Utc>>,
 }
 
+impl Tokens {
+    /// Imported authorizations must already be usable when the batch is accepted.
+    pub fn import_expiry(&self, now: DateTime<Utc>) -> Result<DateTime<Utc>, Error> {
+        self.expires_at
+            .filter(|expires| *expires > now && !self.access_token.trim().is_empty())
+            .ok_or(Error::Invalid)
+    }
+}
+
 #[derive(Deserialize)]
 struct Exchange {
     id_token: Option<String>,

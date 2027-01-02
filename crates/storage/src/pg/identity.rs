@@ -64,19 +64,20 @@ impl PgIdentity {
             .ok_or(Error::Authentication)
     }
 
-    pub async fn issue(
+    pub async fn issue_request(
         &self,
-        user: i64,
-        revision: i64,
+        request: &access::session::SessionRequest,
         digest: &[u8],
-        old: Option<&[u8]>,
-        generation: Option<i64>,
     ) -> Result<Actor> {
+        let user = request.user;
+        let revision = request.revision;
+        let generation = request.generation;
+        let old = request.previous_session();
         let mut tx = self.ordinary.begin().await?;
         // Serialize session creation and refresh with password rotation.
         sqlx::query(
             "SELECT id FROM users WHERE id=$1 AND enabled AND revision=$2
-            AND ($3::bigint IS NULL OR password_generation=$3) FOR SHARE",
+            AND password_generation=$3 FOR SHARE",
         )
         .bind(user)
         .bind(revision)
@@ -93,7 +94,7 @@ impl PgIdentity {
         }
         sqlx::query("INSERT INTO sessions(digest,user_id,revision,expires_at,authenticated_at)
             SELECT $1,id,revision,now()+$5::integer * interval '1 second',CASE WHEN $4 THEN now() END FROM users WHERE id=$2 AND revision=$3 AND enabled")
-            .bind(digest).bind(user).bind(revision).bind(old.is_none()).bind(access::session::LIFETIME_SECONDS as i32).execute(&mut *tx).await?;
+            .bind(digest).bind(user).bind(revision).bind(request.first_authentication()).bind(access::session::LIFETIME_SECONDS as i32).execute(&mut *tx).await?;
         tx.commit().await?;
         session(&self.ordinary, digest).await
     }
@@ -114,12 +115,10 @@ pub struct PgDelegations {
 
 impl PgDelegations {
     pub async fn delegate(
-        &self,
-        write: AuthenticatedWrite,
-        user: i64,
-        expected: i64,
-        permissions: Permissions,
+        self,
+        (write, user, expected, permissions): (AuthenticatedWrite, i64, i64, Permissions),
     ) -> Result<i64> {
+        let next = expected.checked_add(1).ok_or(Error::Invalid)?;
         let cmd = Command::authenticated(write, "delegate", Some(user));
         let Permissions {
             scopes,
@@ -153,7 +152,8 @@ impl PgDelegations {
                 .bind(w.id).bind(expected).bind(scopes).bind(w.command.actor).bind(batch_groups).bind(review_groups).bind(order_instances).bind(reconciliation_owners).bind(setting_sections)
                 .fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
         }
-        w.commit().await
+        w.commit().await?;
+        Ok(next)
     }
 }
 
@@ -181,16 +181,4 @@ pub(super) async fn provision_user(tx: &mut Tx<'_>, user: i64) -> Result<()> {
         .execute(&mut **tx)
         .await?;
     Ok(())
-}
-
-impl application::login::Delegations for PgDelegations {
-    async fn delegate(
-        &self,
-        write: AuthenticatedWrite,
-        user: i64,
-        expected: i64,
-        permissions: Permissions,
-    ) -> std::result::Result<i64, application::write::Failure> {
-        Ok(PgDelegations::delegate(self, write, user, expected, permissions).await?)
-    }
 }

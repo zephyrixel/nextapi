@@ -5,8 +5,8 @@ use super::{
 };
 use application::write::WriteMeta;
 use gateway::chat::Invocation;
+use gateway::media::voices::Voice;
 use providers::media::{self, Client, Failure};
-use storage::pg::voices::Voice;
 
 type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -20,11 +20,11 @@ pub async fn load(voices: &storage::PgVoices, i: &Invocation, key: i64) -> Resul
         .voices(i, Some(key))
         .await?
         .pop()
-        .ok_or(Error::NotFound)
+        .ok_or(Error::Missing)
 }
 pub async fn ready(voices: &storage::PgVoices, i: &Invocation, key: i64) -> Result<Voice> {
     let v = load(voices, i, key).await?;
-    if v.state != "ready" || v.remote_id.is_none() {
+    if !v.ready() {
         return Err(Error::Conflict);
     }
     Ok(v)
@@ -74,7 +74,7 @@ pub async fn create(
                 .iter()
                 .find(|(_, p)| p.route(model, "voices").is_some())
         })
-        .ok_or(Error::Unsatisfied)?;
+        .ok_or(Error::Denied)?;
     let (key, fresh) = voices
         .voices
         .create_voice(cmd, i, model, name, provider)
@@ -100,12 +100,7 @@ pub async fn change(
     name: Option<&str>,
 ) -> Result<(), Error> {
     let v = ready(&voices.voices, i, key).await?;
-    let revision = v
-        .revision
-        .parse::<i64>()
-        .ok()
-        .filter(|&value| value > 0)
-        .ok_or(Error::InvalidInput)?;
+    let revision = v.revision;
     if !voices
         .voices
         .change_voice(cmd, key, i, revision, name.is_none())
@@ -135,4 +130,34 @@ pub async fn preview(
     media::voices::preview(&client, &voice.remote_id.ok_or(Error::Conflict)?)
         .await
         .map_err(|_| Error::Upstream)
+}
+
+impl application::audio::Voices for VoiceService {
+    async fn list(&self, i: &Invocation) -> Result<Vec<Voice>> {
+        Ok(self.voices.voices(i, None).await?)
+    }
+    async fn detail(&self, i: &Invocation, key: i64) -> Result<Voice> {
+        load(&self.voices, i, key).await
+    }
+    async fn preview(&self, i: &Invocation, key: i64) -> Result<(&'static str, Vec<u8>)> {
+        preview(self, i, key).await
+    }
+    async fn create(
+        &self,
+        i: &Invocation,
+        meta: WriteMeta,
+        model: &str,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Voice> {
+        super::audio::duration(&bytes).ok_or(Error::Invalid)?;
+        create(self, i, meta, model, name, bytes).await
+    }
+    async fn rename(&self, i: &Invocation, meta: WriteMeta, key: i64, name: &str) -> Result<Voice> {
+        change(self, meta, i, key, Some(name)).await?;
+        load(&self.voices, i, key).await
+    }
+    async fn delete(&self, i: &Invocation, meta: WriteMeta, key: i64) -> Result<()> {
+        change(self, meta, i, key, None).await
+    }
 }

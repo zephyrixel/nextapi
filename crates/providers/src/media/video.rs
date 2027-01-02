@@ -1,15 +1,9 @@
 use super::{Client, Failure, Result, handle, json, send};
+use inference::media::VideoProtocol;
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
 
 const ARK: &str = "/api/v3/contents/generations/tasks";
-
-#[derive(Clone, Copy)]
-pub enum Video {
-    Seedance,
-    Grok,
-    Standard,
-}
 
 pub enum Status {
     Pending,
@@ -22,67 +16,67 @@ pub enum Submission {
     Immediate(Value),
 }
 
-impl Video {
-    fn path(self) -> &'static str {
-        match self {
-            Self::Seedance => ARK,
-            _ => "/v1/videos",
-        }
+fn path(protocol: VideoProtocol) -> &'static str {
+    match protocol {
+        VideoProtocol::Seedance => ARK,
+        _ => "/v1/videos",
     }
+}
 
-    fn task_path(self, id: &str) -> Result<String> {
-        let id = Value::String(id.to_owned());
-        Ok(format!("{}/{}", self.path(), handle(&id)?))
-    }
+fn task_path(protocol: VideoProtocol, id: &str) -> Result<String> {
+    let id = Value::String(id.to_owned());
+    Ok(format!("{}/{}", path(protocol), handle(&id)?))
+}
 
-    pub async fn submit(
-        self,
-        client: &Client,
-        operation: &str,
-        model: &str,
-        mut input: Value,
-    ) -> Result<Submission> {
-        let path = match self {
-            Self::Seedance => self.path().to_owned(),
-            _ => format!("{}/{operation}", self.path()),
-        };
-        input["model"] = model.into();
-        let reply = json(client.request(Method::POST, &path)?.json(&input)).await?;
-        if rejected(&reply) {
-            return Err(Failure::Rejected);
-        }
-        let key = if matches!(self, Self::Seedance) {
-            "id"
-        } else {
-            "request_id"
-        };
-        if matches!(self, Self::Grok) && reply.get(key).is_none() {
-            return Ok(Submission::Immediate(reply));
-        }
-        Ok(Submission::Accepted(handle(&reply[key])?.to_owned()))
+pub async fn submit(
+    protocol: VideoProtocol,
+    client: &Client,
+    operation: &str,
+    model: &str,
+    mut input: Value,
+) -> Result<Submission> {
+    let path = match protocol {
+        VideoProtocol::Seedance => path(protocol).to_owned(),
+        _ => format!("{}/{operation}", path(protocol)),
+    };
+    input["model"] = model.into();
+    let reply = json(client.request(Method::POST, &path)?.json(&input)).await?;
+    if rejected(&reply) {
+        return Err(Failure::Rejected);
     }
+    let key = if matches!(protocol, VideoProtocol::Seedance) {
+        "id"
+    } else {
+        "request_id"
+    };
+    if matches!(protocol, VideoProtocol::Grok) && reply.get(key).is_none() {
+        return Ok(Submission::Immediate(reply));
+    }
+    Ok(Submission::Accepted(handle(&reply[key])?.to_owned()))
+}
 
-    pub async fn query(self, client: &Client, id: &str) -> Result<Status> {
-        let reply = json(client.request(Method::GET, &self.task_path(id)?)?).await?;
-        Ok(match reply["status"].as_str() {
-            _ if rejected(&reply) => Status::Rejected,
-            Some("done" | "completed" | "succeeded") => Status::Complete(reply),
-            _ => Status::Pending,
-        })
-    }
+pub async fn query(protocol: VideoProtocol, client: &Client, id: &str) -> Result<Status> {
+    let reply = json(client.request(Method::GET, &task_path(protocol, id)?)?).await?;
+    Ok(match reply["status"].as_str() {
+        _ if rejected(&reply) => Status::Rejected,
+        Some("done" | "completed" | "succeeded") => Status::Complete(reply),
+        _ => Status::Pending,
+    })
+}
 
-    pub async fn cancel(self, client: &Client, id: &str) -> Result<u16> {
-        let reply = send(client.request(Method::DELETE, &self.task_path(id)?)?).await?;
-        Ok(reply.status().as_u16())
-    }
+pub async fn cancel(protocol: VideoProtocol, client: &Client, id: &str) -> Result<u16> {
+    let reply = send(client.request(Method::DELETE, &task_path(protocol, id)?)?).await?;
+    Ok(reply.status().as_u16())
+}
 
-    pub fn confirmed_cancel(status: u16) -> bool {
-        status == StatusCode::NO_CONTENT.as_u16()
-    }
+pub fn confirmed_cancel(status: u16) -> bool {
+    status == StatusCode::NO_CONTENT.as_u16()
+}
 
-    pub async fn artifact(self, client: &Client, reply: &Value) -> Result<Vec<u8>> {
-        client.video(reply, matches!(self, Self::Seedance)).await
-    }
+pub async fn artifact(protocol: VideoProtocol, client: &Client, reply: &Value) -> Result<Vec<u8>> {
+    client
+        .video(reply, matches!(protocol, VideoProtocol::Seedance))
+        .await
 }
 
 fn rejected(reply: &Value) -> bool {
@@ -148,4 +142,43 @@ pub async fn understand(
             .transpose()?,
     };
     Ok((measured, reply))
+}
+
+pub fn encode(
+    input: inference::media::VideoInput,
+    prompt: &str,
+    height: u16,
+    duration: u32,
+    file: Option<Vec<u8>>,
+) -> Value {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use inference::media::VideoInput;
+    use serde_json::json;
+    let mut body = match input {
+        VideoInput::Grok => return json!({"duration":duration,"prompt":prompt}),
+        VideoInput::Seedance {
+            ratio,
+            generate_audio,
+            watermark,
+        } => json!({
+            "content":[{"type":"text","text":prompt}],"ratio":ratio,"generate_audio":generate_audio,"watermark":watermark
+        }),
+        VideoInput::Standard { aspect_ratio, edit } => {
+            let mut body = json!({"prompt":prompt});
+            if let Some(bytes) = file {
+                body["video"] =
+                    json!({"url":format!("data:video/mp4;base64,{}",STANDARD.encode(bytes))});
+            }
+            if edit {
+                return body;
+            }
+            if let Some(ratio) = aspect_ratio {
+                body["aspect_ratio"] = ratio.into();
+            }
+            body
+        }
+    };
+    body["duration"] = duration.into();
+    body["resolution"] = format!("{height}p").into();
+    body
 }

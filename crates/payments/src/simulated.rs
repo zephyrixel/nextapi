@@ -25,7 +25,9 @@ impl Simulated {
     pub fn issue_notice(&self, payment: Payment) -> String {
         hex::encode(self.signed(payment).finalize().into_bytes())
     }
-    pub fn verify_notice(&self, payment: Payment, proof: &str) -> bool {
-        hex::decode(proof).is_ok_and(|bytes| self.signed(payment).verify_slice(&bytes).is_ok())
+    pub fn verify_notice(&self, payment: Payment, currency: &str, proof: &str) -> bool {
+        currency == "USD"
+            && hex::decode(proof)
+                .is_ok_and(|bytes| self.signed(payment).verify_slice(&bytes).is_ok())
     }
 }

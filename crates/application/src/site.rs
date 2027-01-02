@@ -1,15 +1,5 @@
 use core_types::GroupId;
 
-pub fn public_groups(
-    admin_only: bool,
-    groups: &[i64],
-) -> Result<Vec<GroupId>, core_types::IdError> {
-    if !access::site::visible(admin_only, false) {
-        return Ok(Vec::new());
-    }
-    groups.iter().copied().map(GroupId::try_from).collect()
-}
-
 pub enum Setting {
     Title,
     OrdersOpen,
@@ -76,7 +66,7 @@ pub struct Publication {
     pub contact: Option<String>,
     pub icon: Option<String>,
     pub documents: Vec<Document>,
-    pub public_groups: Vec<i64>,
+    pub public_groups: Vec<GroupId>,
     pub login_terms: Option<String>,
     pub login_revision: Option<String>,
 }
@@ -94,18 +84,18 @@ impl Publication {
         self.login_revision.clone()
     }
 
-    pub fn check(&self, revision: Option<&str>) -> Result<(), crate::write::Failure> {
-        check_terms(self.login_revision.as_deref(), revision)
-    }
-
-    pub fn published(&self) -> impl Iterator<Item = &Document> {
-        self.documents
-            .iter()
-            .filter(|document| access::site::visible(self.admin_only, false) && document.published)
-    }
-
-    pub fn public_groups(&self) -> Result<Vec<GroupId>, core_types::IdError> {
-        public_groups(self.admin_only, &self.public_groups)
+    /// Project once at deployment load. Documents and their image routes
+    /// always see the same set. Login terms apply even on an admin-only site.
+    pub fn for_visitors(mut self) -> Self {
+        if access::site::visible(self.admin_only, false) {
+            self.documents.retain(|doc| doc.published);
+        } else {
+            self.documents.clear();
+            self.public_groups.clear();
+            self.contact = None;
+            self.icon = None;
+        }
+        self
     }
 }
 
@@ -139,8 +129,58 @@ pub fn registration_open(admin_only: bool, email_registration_open: bool) -> boo
     access::site::visible(admin_only, false) && email_registration_open
 }
 
-pub trait PublicSiteStore: Clone + Send + Sync + 'static {
-    fn public_site(
-        &self,
-    ) -> impl std::future::Future<Output = Result<PublicSite, crate::write::Failure>> + Send;
+/// The public price list is the intersection of visible groups, published meters and callable routes.
+pub fn visible_prices(
+    rows: Vec<PublicPrice>,
+    mut available: impl FnMut(&PublicPrice, &'static str) -> bool,
+) -> Result<Vec<PublicPrice>, crate::write::Failure> {
+    let mut prices = Vec::new();
+    for row in rows {
+        let meter =
+            ledger::MeterSpec::named(&row.dimension).ok_or(crate::write::Failure::Invalid)?;
+        if gateway::meter::CallOperation::NAMED
+            .iter()
+            .any(|&(op, operation)| {
+                op != "live" && gateway::meter::spec(operation) == meter && available(&row, op)
+            })
+        {
+            prices.push(row);
+        }
+    }
+    Ok(prices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_content_and_attachments_share_visibility_without_hiding_terms() {
+        for admin_only in [true, false] {
+            let documents = [true, false].map(|published| Document {
+                id: format!("synthetic-{published}"),
+                png: Some(vec![0].into()),
+                title: "Synthetic document".into(),
+                body: String::new(),
+                published,
+            });
+            let site = Publication {
+                admin_only,
+                documents: documents.into(),
+                contact: Some("synthetic".into()),
+                icon: Some("https://example.invalid/icon".into()),
+                public_groups: vec![GroupId::try_from(1_i64).unwrap()],
+                login_terms: Some("Synthetic terms".into()),
+                login_revision: Some("synthetic-revision".into()),
+            }
+            .for_visitors();
+            assert_eq!(site.documents.len(), usize::from(!admin_only));
+            assert!(site.documents.iter().all(|doc| doc.published));
+            assert_eq!(site.public_groups.is_empty(), admin_only);
+            assert_eq!(site.contact.is_none(), admin_only);
+            assert_eq!(site.icon.is_none(), admin_only);
+            assert!(site.login_terms.is_some());
+            assert!(site.login_revision.is_some());
+        }
+    }
 }

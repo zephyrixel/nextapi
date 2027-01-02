@@ -77,19 +77,15 @@ impl Session {
     }
 
     pub(super) async fn still_admin(&self, digest: Vec<u8>, previous: &Actor) -> bool {
-        (self.load)(digest).await.is_ok_and(|actor| {
-            actor.admin && actor.id == previous.id && actor.revision == previous.revision
-        })
+        (self.load)(digest)
+            .await
+            .is_ok_and(|actor| actor.same_admin(previous))
     }
 
     pub async fn user(&self, parts: &axum::http::request::Parts) -> Result<Actor, Error> {
         let actor = (self.load)(session_digest(&parts.headers)?).await?;
-        if self.policy.throttle(&actor).map_err(|_| Error::Forbidden)? {
-            let (category, limit) = if parts.extensions.get::<Heavy>().is_some() {
-                ("heavy", 60)
-            } else {
-                ("user", 1200)
-            };
+        let heavy = parts.extensions.get::<Heavy>().is_some();
+        if let Some((category, limit)) = self.policy.throttle(&actor, heavy)? {
             (self.throttle)(category, actor.id, limit).await?;
         }
         Ok(actor)

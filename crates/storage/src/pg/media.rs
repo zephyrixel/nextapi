@@ -14,23 +14,14 @@ impl From<InvalidBatch> for Error {
     }
 }
 
-#[derive(sqlx::FromRow)]
-pub struct Pending {
-    pub id: i64,
-    pub batch_id: i64,
-    pub account: i64,
-    pub provider: String,
-    pub alias: String,
-    pub upstream: String,
-    pub sealed: Vec<u8>,
-    pub protocol: String,
-}
+use gateway::media::jobs::Pending;
+use pool::resources::proxies::Egress;
 
 impl PgMediaJobs {
     pub async fn image_material(
         &self,
         job: &Pending,
-    ) -> Result<(i64, Vec<u8>, monitor::Egress, serde_json::Value)> {
+    ) -> Result<(i64, Vec<u8>, Egress, serde_json::Value)> {
         let (root, sealed, proxy, groups, headers, cost, factor, margin): (_, _, _, _, _, String, Option<String>, i32)=sqlx::query_as("SELECT h.account_id,h.sealed,owner.proxy_name,ARRAY(SELECT group_id FROM account_groups WHERE account_id=j.account_id),owner.header_overrides,owner.cost_multiplier::text,q.price_factor::text,g.min_margin_bps+g.buffer_bps
             FROM image_jobs j JOIN calls c ON c.id=j.call_id JOIN quotes q ON q.id=c.id
             JOIN grants k ON k.id=j.grant_id AND k.user_id=j.owner_id AND k.group_id=j.group_id AND k.revision=q.grant_revision
@@ -46,7 +37,7 @@ impl PgMediaJobs {
         if !catalog::supports_margin(&cost, factor.as_deref(), margin)? {
             return Err(Error::Stale);
         }
-        Ok((root, sealed, monitor::Egress { proxy, groups }, headers))
+        Ok((root, sealed, Egress { proxy, groups }, headers))
     }
     pub async fn enqueue(
         &self,
@@ -139,12 +130,22 @@ impl ImageQueue for PgMediaJobs {
 
     async fn claim_image(&self) -> Result<Option<(CallId, Pending)>> {
         let mut tx = self.ordinary.begin().await?;
-        let Some(job)=sqlx::query_as::<_,Pending>("SELECT j.call_id id,j.batch_id,j.account_id account,j.provider,c.model alias,j.upstream,j.sealed,coalesce(j.protocol,'images') protocol
+        let Some((id,batch_id,account,provider,alias,upstream,sealed,protocol))=sqlx::query_as("SELECT j.call_id id,j.batch_id,j.account_id account,j.provider,c.model alias,j.upstream,j.sealed,coalesce(j.protocol,'images') protocol
             FROM image_jobs j JOIN calls c ON c.id=j.call_id
             WHERE j.provider IS NOT NULL AND j.state='queued' AND c.state='running' AND j.expires_at>clock_timestamp()
             AND NOT EXISTS(SELECT FROM image_jobs s WHERE capacity_owner(s.account_id)=capacity_owner(j.account_id) AND s.state='sending')
             ORDER BY j.call_id LIMIT 1 FOR UPDATE OF c SKIP LOCKED")
             .fetch_optional(&mut *tx).await? else{return Ok(None)};
+        let job = Pending {
+            id,
+            batch_id,
+            account,
+            provider,
+            alias,
+            upstream,
+            sealed,
+            protocol,
+        };
         sqlx::query("SELECT 1 FROM accounts WHERE id=capacity_owner($1) FOR NO KEY UPDATE")
             .bind(job.account)
             .fetch_one(&mut *tx)
@@ -235,9 +236,10 @@ impl PgMediaJobs {
         grant: i64,
         ip: std::net::IpAddr,
     ) -> Result<Invocation> {
-        let (id, group, revision): (i64, i64, i64) = sqlx::query_as(
-            "SELECT nextval('entity_id'),k.group_id,k.revision
+        let row = sqlx::query(
+            "SELECT nextval('entity_id') call_id,k.user_id,k.id,k.group_id,k.revision,c.platform
             FROM grants g JOIN LATERAL active_grant(g.digest,$3::text::inet) k ON g.id=k.id
+            LEFT JOIN channels c ON c.group_id=k.group_id
             WHERE g.user_id=$1 AND g.id=$2",
         )
         .bind(user)
@@ -245,14 +247,7 @@ impl PgMediaJobs {
         .bind(ip.to_canonical().to_string())
         .fetch_one(&self.ordinary)
         .await?;
-        Ok(Invocation {
-            id: id.try_into()?,
-            user: user.try_into()?,
-            group: group.try_into()?,
-            grant: grant.try_into()?,
-            dedicated: false,
-            revision,
-        })
+        runs::invocation(row, false)
     }
 
     pub async fn images(
@@ -272,5 +267,70 @@ impl PgMediaJobs {
             WHERE j.owner_id=$1 AND j.retain_until>now() AND ($3::bigint IS NULL OR j.batch_id=$3)
             ORDER BY j.call_id DESC LIMIT 100")
             .bind(user).bind(ip.to_canonical().to_string()).bind(batch).fetch_all(&self.ordinary).await?)
+    }
+}
+
+use gateway::media::images::{Entry, Task};
+impl From<Image> for Task {
+    fn from(row: Image) -> Self {
+        Self {
+            call_id: row.call_id,
+            batch_id: row.batch_id,
+            state: row.state,
+            retain_until: row.retain_until,
+        }
+    }
+}
+impl application::images::Jobs for PgMediaJobs {
+    async fn owner(
+        &self,
+        user: i64,
+        grant: i64,
+        ip: std::net::IpAddr,
+    ) -> std::result::Result<Invocation, application::write::Failure> {
+        Ok(self.owned_grant(user, grant, ip).await?)
+    }
+    async fn list(
+        &self,
+        user: i64,
+        ip: std::net::IpAddr,
+        batch: Option<i64>,
+    ) -> std::result::Result<Vec<Entry>, application::write::Failure> {
+        Ok(self
+            .images(user, ip, batch)
+            .await?
+            .into_iter()
+            .map(|r| Entry {
+                task: Task {
+                    call_id: r.call_id,
+                    batch_id: r.batch_id,
+                    state: r.state,
+                    retain_until: r.retain_until,
+                },
+                model: r.model,
+                grant_id: r.grant_id,
+            })
+            .collect())
+    }
+    async fn task(
+        &self,
+        inv: &Invocation,
+        id: i64,
+        action: ImageAction,
+    ) -> std::result::Result<Task, application::write::Failure> {
+        Ok(self.image(inv, id, action).await?.into())
+    }
+    async fn batch(
+        &self,
+        inv: &Invocation,
+        id: i64,
+        action: ImageAction,
+    ) -> std::result::Result<Vec<Task>, application::write::Failure> {
+        Ok(self
+            .batch(inv, id, action)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
 }

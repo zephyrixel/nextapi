@@ -1,19 +1,22 @@
 use crate::http::{
+    Operation,
     dto::{Reference, Tender},
     error::{Error, ErrorEnvelope},
     session::User,
-    write::{WriteRequest, id, text},
+    write::{authenticated, id, text},
 };
-use application::checkout::{ApproveRefund, RefundRequests};
+use application::{checkout::RefundRequests, write::AuthenticatedWrite};
 use axum::{
     Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
+use commerce::RefundApplication;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+type Approve = Operation<(AuthenticatedWrite, commerce::Approval), core_types::RefundId>;
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -46,15 +49,14 @@ pub async fn request_refund<S: RefundRequests>(
     headers: HeaderMap,
     Json(body): Json<RefundRequest>,
 ) -> Result<(StatusCode, Json<Reference>)> {
-    if body.amount.scale != 2 || body.amount.currency != "USD" {
+    if !RefundApplication::accepts(&body.amount.currency, body.amount.scale) {
         return Err(Error::InvalidInput);
     }
-    let write = WriteRequest::console(&actor, &headers).metadata(None, &(order, &body))?;
+    let write = authenticated(&actor, &headers, None, &(order, &body))?;
     let row = refunds
         .request(
-            &actor,
             write,
-            commerce::RefundApplication {
+            RefundApplication {
                 order: order.try_into()?,
                 minor: id(&body.amount.minor_units)?,
                 reason: text(body.reason)?,
@@ -81,8 +83,8 @@ pub async fn request_refund<S: RefundRequests>(
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn approve_refund<S: ApproveRefund>(
-    State(refunds): State<S>,
+pub async fn approve_refund(
+    State(approve): State<Approve>,
     User(actor): User,
     headers: HeaderMap,
     Json(body): Json<RefundApproval>,
@@ -90,13 +92,13 @@ pub async fn approve_refund<S: ApproveRefund>(
     actor
         .require("approve_refund")
         .map_err(|_| Error::Forbidden)?;
-    let write = WriteRequest::console(&actor, &headers).metadata(None, &body)?;
+    let write = authenticated(&actor, &headers, None, &body)?;
     let approval = commerce::Approval {
         order: id(&body.order_id)?.try_into()?,
         request: id(&body.request_id)?.try_into()?,
         reason: text(body.reason)?,
     };
-    let row = refunds.approve(&actor, write, approval).await?.get();
+    let row = approve((write, approval)).await?.get();
     Ok((
         StatusCode::ACCEPTED,
         Json(Reference {
@@ -133,8 +135,8 @@ pub async fn pending_refunds<S: RefundRequests>(
                 id: row.id.to_string(),
                 amount: Tender {
                     minor_units: row.minor.to_string(),
-                    currency: "USD".into(),
-                    scale: 2,
+                    currency: RefundApplication::CURRENCY.into(),
+                    scale: RefundApplication::SCALE,
                 },
                 reason: row.reason,
             })
@@ -142,7 +144,7 @@ pub async fn pending_refunds<S: RefundRequests>(
     ))
 }
 
-pub fn routes<R: RefundRequests, A: ApproveRefund>(requests: R, approvals: A) -> Router {
+pub fn routes<R: RefundRequests>(requests: R, approvals: Approve) -> Router {
     Router::new()
         .route(
             "/orders/{id}/refund-requests",
@@ -152,8 +154,5 @@ pub fn routes<R: RefundRequests, A: ApproveRefund>(requests: R, approvals: A) ->
             "/admin/orders/{id}/refunds",
             get(pending_refunds::<R>).with_state(requests),
         )
-        .route(
-            "/admin/refunds",
-            post(approve_refund::<A>).with_state(approvals),
-        )
+        .route("/admin/refunds", post(approve_refund).with_state(approvals))
 }

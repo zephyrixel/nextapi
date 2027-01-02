@@ -17,7 +17,7 @@ fn verify(input: &str, stored: &str) -> bool {
     })
 }
 
-pub async fn verify_with_permit(
+pub(crate) async fn verify_with_permit(
     permit: tokio::sync::OwnedSemaphorePermit,
     password: String,
     verifier: String,
@@ -35,7 +35,7 @@ pub async fn verify_with_permit(
     }
 }
 
-pub async fn password_hash(
+pub(crate) async fn password_hash(
     budget: std::sync::Arc<tokio::sync::Semaphore>,
     password: String,
     previous: Option<(String, String)>,

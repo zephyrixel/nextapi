@@ -1,17 +1,12 @@
 use super::*;
+use application::resources::{
+    Policy, Replacement,
+    transfer::{ImportAccount, ImportProxy, Preview, Transfer},
+};
 use core_types::{AccountId, GroupId};
 use pool::resources::ImportDecision;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-pub struct Replacement {
-    pub account: i64,
-    pub revision: i64,
-    pub provider: String,
-    pub platform: String,
-    pub sealed: Vec<u8>,
-    pub expires: Time,
-}
 impl PgGovernance {
     pub async fn replace_authorizations(
         &self,
@@ -29,55 +24,11 @@ impl PgGovernance {
                 ON CONFLICT(account_id) DO UPDATE SET provider=$2,sealed=$3,expires_at=$4,generation=nextval('entity_id'),
                 health='unknown',checked_at=NULL,leased_until=NULL,next_check=now(),proposed_models=NULL,sampled_models_at=NULL")
                 .bind(row.account).bind(row.provider).bind(row.sealed).bind(row.expires).execute(&mut *w.tx).await?;
-                sqlx::query("DELETE FROM probe_samples WHERE account_id=$1")
-                    .bind(row.account)
-                    .execute(&mut *w.tx)
-                    .await?;
-                sqlx::query("DELETE FROM model_pauses WHERE account_id=$1 OR account_id IN(SELECT id FROM accounts WHERE parent_id=$1)")
-             .bind(row.account).execute(&mut *w.tx).await?;
-                sqlx::query(
-                    "INSERT INTO audit(actor,action,subject) VALUES($1,'account_authorize',$2)",
-                )
-                .bind(w.command.actor)
-                .bind(row.account)
-                .execute(&mut *w.tx)
-                .await?;
+                oauth::record_binding_change(&mut w.tx, w.command.actor, row.account).await?;
             }
         }
         w.commit().await
     }
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ImportAccount {
-    pub source: String,
-    pub external_id: String,
-    pub name: String,
-    pub platform: String,
-    pub capacity: i32,
-    pub cost_multiplier: String,
-    pub groups: Vec<String>,
-    pub proxy: Option<String>,
-}
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ImportProxy {
-    pub name: String,
-    pub transport: String,
-    pub fallback: Option<String>,
-    pub expires_at: Option<Time>,
-}
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Transfer {
-    pub accounts: Vec<ImportAccount>,
-    pub proxies: Vec<ImportProxy>,
-}
-#[derive(Serialize)]
-pub struct Preview {
-    pub preview_id: String,
-    pub changes: BTreeMap<String, String>,
 }
 
 impl PgResourceInventory {
@@ -101,7 +52,9 @@ impl PgResourceInventory {
                 name: p.name,
                 transport: p.transport,
                 fallback: p.fallback,
-                expires_at: p.expires_at.and_then(|at| Time::from_timestamp_micros(at.as_micros())),
+                expires_at: p
+                    .expires_at
+                    .and_then(|at| Time::from_timestamp_micros(at.as_micros())),
             })
             .collect();
         Ok(Transfer { accounts, proxies })
@@ -147,12 +100,14 @@ impl PgGovernance {
     }
 
     pub async fn reconcile_sample(
-        &self,
-        write: AuthenticatedWrite,
-        account: i64,
-        call: core_types::CallId,
-        invoice: &str,
-        paid: &core_types::Amount,
+        self,
+        (write, account, call, invoice, paid): (
+            AuthenticatedWrite,
+            i64,
+            core_types::CallId,
+            String,
+            core_types::Amount,
+        ),
     ) -> Result<()> {
         let cmd = Command::authenticated(write, "reconcile_cost", Some(account));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
@@ -163,7 +118,7 @@ impl PgGovernance {
             )
             .bind(w.id)
             .bind(call.get())
-            .bind(numeric(paid))
+            .bind(numeric(&paid))
             .bind(invoice)
             .fetch_optional(&mut *w.tx)
             .await?
@@ -219,22 +174,13 @@ async fn link(tx: &mut Tx<'_>, account: i64, groups: &[i64]) -> Result<()> {
     Ok(())
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Policy {
-    pub headers: Value,
-    pub enabled: bool,
-    pub daily_samples: i32,
-    pub upstream_rate: String,
-}
-
 #[derive(Clone)]
 pub struct PgAccountReports {
     pub(super) ordinary: PgPool,
 }
 
 impl PgAccountReports {
-    pub async fn account_policy(&self, account: AccountId) -> Result<Value> {
+    pub async fn account_policy(self, account: AccountId) -> Result<Value> {
         Ok(sqlx::query_scalar("SELECT jsonb_build_object('headers',a.header_overrides,'revision',a.revision::text,
           'enabled',coalesce(p.enabled,false),'daily_samples',p.daily_samples,'upstream_rate',p.upstream_rate::text)
           FROM accounts a LEFT JOIN cost_policies p ON p.account_id=a.id WHERE id=$1").bind(account.get()).fetch_one(&self.ordinary).await?)
@@ -308,12 +254,14 @@ impl PgGovernance {
     }
 
     pub async fn shadow(
-        &self,
-        write: AuthenticatedWrite,
-        parent: i64,
-        name: String,
-        dimension: String,
-        groups: &[i64],
+        self,
+        (write, parent, name, dimension, groups): (
+            AuthenticatedWrite,
+            i64,
+            String,
+            String,
+            Vec<i64>,
+        ),
     ) -> Result<i64> {
         let cmd = Command::authenticated(write, "create_shadow", None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
@@ -327,14 +275,14 @@ impl PgGovernance {
             let allowed_groups: bool = sqlx::query_scalar(
                 "SELECT NOT EXISTS(SELECT FROM unnest($2::bigint[]) wanted
                     WHERE NOT EXISTS(SELECT FROM account_groups WHERE account_id=$1 AND group_id=wanted))"
-            ).bind(parent).bind(groups).fetch_one(&mut *w.tx).await?;
+            ).bind(parent).bind(&groups).fetch_one(&mut *w.tx).await?;
             if !pool::resources::can_shadow(is_root, allowed_groups) {
                 return Err(Error::Denied);
             }
             sqlx::query("INSERT INTO accounts(id,name,platform,cost_multiplier,enabled,parent_id,quota_dimension,proxy_name,direct)
              SELECT $1,$2,platform,cost_multiplier,false,id,$4,proxy_name,direct FROM accounts WHERE id=$3")
                 .bind(w.id).bind(name).bind(parent).bind(dimension).execute(&mut *w.tx).await?;
-            link(&mut w.tx, w.id, groups).await?;
+            link(&mut w.tx, w.id, &groups).await?;
         }
         w.commit().await
     }
@@ -359,17 +307,15 @@ impl PgGovernance {
 
     // Passive probes sample real settled usage, never submit a synthetic paid inference.
     pub async fn sample_costs(
-        &self,
-        write: AuthenticatedWrite,
-        group: i64,
-        accounts: &[i64],
+        self,
+        (write, group, accounts): (AuthenticatedWrite, i64, Vec<i64>),
     ) -> Result<i64> {
         let cmd = Command::authenticated(write, "sample_costs", Some(group));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             let ids:Vec<i64>=sqlx::query_scalar("SELECT p.account_id FROM cost_policies p JOIN account_groups ag USING(account_id)
                 WHERE p.enabled AND ag.group_id=$1 AND p.account_id=ANY($2) ORDER BY p.account_id FOR UPDATE OF p")
-                .bind(group).bind(accounts).fetch_all(&mut *w.tx).await?;
+                .bind(group).bind(&accounts).fetch_all(&mut *w.tx).await?;
             if ids.is_empty() || ids.len() != accounts.len() {
                 return Err(Error::Denied);
             }

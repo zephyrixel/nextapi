@@ -1,37 +1,31 @@
 use crate::integrations::Integrations;
 use api::http::federation::options::{Configured, LoginOption, Signup};
-use application::registration::{email_restricts_external, provider_registration};
+use application::registration::{BrowserProvider, provider_registration};
 
 pub fn public(config: &Integrations) -> Configured {
     let mail = config.email.as_ref();
-    let email_restricted = mail.is_some_and(|mail| {
-        email_restricts_external(
-            mail.config.registration_open,
-            mail.config.require_invitation,
-            mail.challenge_required(),
-            mail.config.registration_terms.is_some(),
-        )
-    });
+    let email_restricted = mail.is_some_and(|m| m.policy.restricts_external());
     let signup = mail
         .filter(|mail| {
             application::site::registration_open(
                 config.publication.admin_only,
-                mail.config.registration_open,
+                mail.policy.registration_open,
             )
         })
         .map(|mail| Signup {
-            invitation_required: mail.config.require_invitation,
-            terms: mail.config.registration_terms.clone(),
-            terms_revision: mail.terms_revision(),
-            turnstile_site_key: mail.config.turnstile.as_ref().map(|t| t.site_key.clone()),
-            captcha: mail.captcha.as_ref().map(|c| c.widget()),
+            invitation_required: mail.policy.require_invitation,
+            terms: mail.registration_terms.clone(),
+            terms_revision: mail.policy.terms_revision.clone(),
+            turnstile_site_key: mail.challenge.site_key(),
+            captcha: mail.challenge.presentation(),
         });
     let providers = config
         .connections
         .oauth
         .iter()
         .filter(|(_, provider)| {
-            !provider.direct() && (!config.publication.admin_only || provider.upstream().is_some())
+            BrowserProvider::select(provider.direct(), provider.upstream().is_some())
+                .is_ok_and(|kind| kind.visible(config.publication.admin_only))
         })
         .map(|(name, provider)| LoginOption {
             setup_only: provider.setup_only(),
@@ -48,11 +42,6 @@ pub fn public(config: &Integrations) -> Configured {
         signup,
         email_recovery: mail.is_some(),
         providers,
-        offers: config
-            .rails
-            .iter()
-            .filter_map(commerce::products::Offer::from_rail)
-            .collect(),
-        has_rails: !config.rails.is_empty(),
+        products: commerce::products::Catalog::from_rails(&config.rails).into(),
     }
 }

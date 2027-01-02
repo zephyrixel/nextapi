@@ -37,14 +37,6 @@ pub struct Attribute {
     revision: String,
 }
 
-fn number(value: &str) -> Result<i64> {
-    value
-        .parse::<i64>()
-        .ok()
-        .filter(|v| *v >= 0)
-        .ok_or(Error::InvalidInput)
-}
-
 impl From<stored::ProfileField> for ProfileField {
     fn from(field: stored::ProfileField) -> Self {
         Self {
@@ -62,12 +54,12 @@ impl TryFrom<ProfileField> for stored::ProfileField {
     type Error = Error;
     fn try_from(field: ProfileField) -> Result<Self> {
         Ok(Self {
-            id: field.id.as_deref().map(number).transpose()?,
+            id: field.id.as_deref().map(write::nonnegative).transpose()?,
             name: field.name,
             kind: field.kind,
             position: field.position,
             from_display_name: field.from_display_name,
-            revision: number(&field.revision)?,
+            revision: write::nonnegative(&field.revision)?,
         })
     }
 }
@@ -87,10 +79,10 @@ impl TryFrom<Attribute> for stored::Attribute {
     type Error = Error;
     fn try_from(value: Attribute) -> Result<Self> {
         Ok(Self {
-            user_id: number(&value.user_id)?,
-            field_id: number(&value.field_id)?,
+            user_id: write::nonnegative(&value.user_id)?,
+            field_id: write::nonnegative(&value.field_id)?,
             value: value.value,
-            revision: number(&value.revision)?,
+            revision: write::nonnegative(&value.revision)?,
         })
     }
 }

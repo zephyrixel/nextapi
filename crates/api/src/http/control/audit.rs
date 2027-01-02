@@ -61,17 +61,14 @@ pub async fn list<S: Audit>(
     Admin(_): Admin,
     Query(query): Query<AuditQuery>,
 ) -> Result<Json<Page<AuditEvent>>> {
-    let limit = query.limit.unwrap_or(50);
-    if !(1..=100).contains(&limit) {
-        return Err(Error::InvalidInput);
-    }
+    let limit = crate::http::page::limit(query.limit.map(u32::from))?;
     let before = query.before.as_deref().map(write::id).transpose()?;
     let items = audit
         .audit_entries(before, None, i64::from(limit) + 1)
         .await?;
     Ok(Json(Page::with_cursor(
         items.into_iter().map(AuditEvent::from),
-        usize::from(limit),
+        limit as usize,
         |event| event.id.clone(),
     )))
 }

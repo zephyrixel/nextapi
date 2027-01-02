@@ -14,12 +14,12 @@ use gateway::{
     Invoke,
     call::{self as chat, Admit, Finish, Invocation, Lease, Permit, Plan, Proof, Start},
     invoke::admission::{CommitError, Outcome, Runtime},
-    invoke::{self, Binding, Catalog, Failure, Planner, Rejection, Targets},
+    invoke::{self, Binding, Catalog, Failure, Planner, Targets},
 };
 use pool::WaitRoom;
 use providers::adaptation::{Intent, Purpose};
 use std::sync::OnceLock;
-use storage::pg::runs::AdmissionTiming;
+use storage::AdmissionTiming;
 use tokio::{
     sync::mpsc,
     time::{Duration, Instant, timeout},
@@ -80,36 +80,6 @@ impl Timing {
     }
 }
 
-impl From<Error> for DeliveryError {
-    fn from(error: Error) -> Self {
-        let code = match error {
-            Error::InvalidInput => FailureCode::InvalidInput,
-            Error::Unauthenticated => FailureCode::Unauthenticated,
-            Error::Forbidden => FailureCode::Forbidden,
-            Error::NotFound => FailureCode::NotFound,
-            Error::Conflict => FailureCode::Conflict,
-            Error::RevisionMismatch => FailureCode::RevisionMismatch,
-            Error::Unsatisfied => FailureCode::Unsatisfied,
-            Error::RateLimited => FailureCode::RateLimited,
-            Error::Capacity => FailureCode::Capacity,
-            Error::Upstream => FailureCode::Upstream,
-            Error::Unavailable => FailureCode::Unavailable,
-            Error::Timeout => FailureCode::Timeout,
-        };
-        Self::from_code(code)
-    }
-}
-
-impl From<Rejection> for Error {
-    fn from(reason: Rejection) -> Self {
-        match reason {
-            Rejection::InvalidInput => Self::InvalidInput,
-            Rejection::Forbidden => Self::Forbidden,
-            Rejection::Unsatisfied => Self::Unsatisfied,
-        }
-    }
-}
-
 type Delivery = Result<Vec<u8>, DeliveryError>;
 
 #[derive(Clone)]
@@ -158,7 +128,7 @@ impl Driver {
         }))
     }
 
-    pub fn request(&self, input: Input, intent: Intent) -> Request<'_> {
+    fn request(&self, input: Input, intent: Intent) -> Request<'_> {
         Request {
             app: &self.0,
             input,
@@ -248,7 +218,7 @@ struct Call {
     timing: Option<Timing>,
 }
 
-pub struct Request<'a> {
+struct Request<'a> {
     app: &'a std::sync::Arc<Services>,
     pub input: Input,
     pub intent: Intent,
@@ -341,7 +311,7 @@ impl<'a> Planner for Request<'a> {
     ) -> Result<&inference::chat::Chat> {
         let operation = self.input.operation();
         let Input::Conversation(chat, _) = &mut self.input else {
-            return Err(Error::InvalidInput);
+            return Err(Error::Invalid);
         };
         let call = call.get();
         let mut sealed = self
@@ -355,10 +325,10 @@ impl<'a> Planner for Request<'a> {
             .execution
             .deployment
             .sealer()
-            .ok_or(Error::Unsatisfied)?;
+            .ok_or(Error::Denied)?;
         let raw = sealing
             .open(&history::context(call, operation, upstream), &mut sealed)
-            .map_err(|_| Error::Unsatisfied)?;
+            .map_err(|_| Error::Denied)?;
         chat.native.prefix = wire::history::restore(raw).map_err(|_| Error::Unavailable)?;
         Ok(chat)
     }
@@ -384,7 +354,7 @@ impl Request<'_> {
             .execution
             .deployment
             .integrations()
-            .ok_or(Error::Unsatisfied)?;
+            .ok_or(Error::Denied)?;
         let (plan, route) = command.count_plan(&mut self).await?;
         let (provider, platform, protocol, model) = match route {
             Route::Remote {
@@ -395,7 +365,7 @@ impl Request<'_> {
             } if providers::connector::supports_count(protocol, platform, local) => {
                 (provider, platform, protocol, model)
             }
-            _ => return Err(Error::Unsatisfied),
+            _ => return Err(Error::Denied),
         };
         let request = protocol
             .prepare(
@@ -406,10 +376,10 @@ impl Request<'_> {
                 &self.intent,
                 Purpose::Count,
             )
-            .map_err(Error::from)?;
-        let account = plan.candidate(None).ok_or(Error::Unsatisfied)?;
+            .map_err(crate::error::adaptation)?;
+        let account = plan.candidate(None).ok_or(Error::Denied)?;
         if local {
-            return request.estimated_input_tokens().ok_or(Error::InvalidInput);
+            return request.estimated_input_tokens().ok_or(Error::Invalid);
         }
         let (client, tokens, facts) = config
             .credentials(
@@ -419,12 +389,13 @@ impl Request<'_> {
                 account,
                 provider,
             )
-            .await?;
+            .await
+            .map_err(crate::error::oauth)?;
         client
             .count_tokens(&tokens, &request, &facts, model)
             .await
             .map_err(|error| match error {
-                providers::oauth::Error::Limited => Error::RateLimited,
+                providers::oauth::Error::Limited => Error::Rate,
                 _ => Error::Upstream,
             })
     }
@@ -464,7 +435,7 @@ impl Request<'_> {
         let Self { app, input, intent } = self;
         let started = Instant::now();
         if !input.valid() {
-            return Err(Error::InvalidInput.into());
+            return Err(Error::Invalid.into());
         }
         let capacity = app
             .admission_budget
@@ -586,3 +557,6 @@ impl Runtime for Call {
         );
     }
 }
+
+mod entry;
+pub use entry::{Access, Usage};

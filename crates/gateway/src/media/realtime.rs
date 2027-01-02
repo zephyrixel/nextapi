@@ -15,6 +15,18 @@ pub fn usage(meter: MeterSpec, elapsed: Duration, seconds: u32) -> Option<u32> {
     )
 }
 
+pub enum Session {
+    Stream,
+    Metered(u32),
+}
+pub fn session(stream: bool, seconds: Option<u32>) -> Option<Session> {
+    if stream {
+        seconds.is_none().then_some(Session::Stream)
+    } else {
+        limit(seconds).map(Session::Metered)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

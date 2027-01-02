@@ -4,7 +4,7 @@ use crate::http::{
     session::{Admin, Session, session_digest},
     write::{authenticated, typed_id},
 };
-use application::monitoring::{Capacity, Load, Reports, Settings};
+use application::monitoring::{Capacity, Events, Load, Reports, Settings};
 use axum::{
     Extension, Json, Router,
     extract::{
@@ -233,14 +233,9 @@ pub async fn events<M: Reports>(
     Admin(_): Admin,
     Query(q): Query<EventFilter>,
 ) -> Result<Json<SystemEvents>> {
-    if q.source
-        .as_deref()
-        .is_some_and(|v| !matches!(v, "gateway" | "probe" | "maintenance"))
-    {
-        return Err(Error::InvalidInput);
-    }
+    let source = q.source.as_deref().map(Events::source).transpose()?;
     let events = monitoring
-        .system_events(q.source, q.before.as_deref().map(datetime).transpose()?)
+        .system_events(source, q.before.as_deref().map(datetime).transpose()?)
         .await?;
     Ok(Json(SystemEvents {
         last_sample: events.last_sample.map(|t| t.to_rfc3339()),

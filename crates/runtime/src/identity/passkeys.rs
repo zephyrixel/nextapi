@@ -2,26 +2,22 @@ use access::{Actor, session::SessionRequest};
 use application::{
     login::Outcome,
     passkeys::{Ceremony, Credential, Device, Flow, Passkeys, device_name},
-    site::check_terms,
     write::Failure,
 };
 use rand::{Rng, rngs::OsRng};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
-use storage::{PgFactors, PgIdentity, PgMembers, PgPasskeys, RedisWaitRoom};
+use storage::{PgPasskeys, RedisWaitRoom};
 use webauthn_rs::prelude::*;
 
 #[derive(Clone)]
 pub struct Driver {
     pub devices: PgPasskeys,
-    pub identity: PgIdentity,
-    pub factors: PgFactors,
-    pub members: PgMembers,
+    pub issuer: super::sessions::Issuer,
     pub waiting: Arc<RedisWaitRoom>,
     pub origin: String,
-    pub terms_revision: Option<Option<String>>,
-    pub admin_only: bool,
+    pub terms: application::login::Terms,
 }
 
 impl Driver {
@@ -35,13 +31,6 @@ impl Driver {
             .and_then(|builder| builder.build())
             .map_err(|_| Failure::Denied)?;
         Ok((auth, rp.into()))
-    }
-
-    fn terms(&self, expected: Option<&str>) -> Result<(), Failure> {
-        if let Some(revision) = &self.terms_revision {
-            check_terms(revision.as_deref(), expected)?;
-        }
-        Ok(())
     }
 
     async fn credentials(
@@ -161,10 +150,10 @@ impl Passkeys for Driver {
     }
 
     async fn login(&self, name: String, terms: Option<String>) -> Result<Flow, Failure> {
-        self.terms(terms.as_deref())?;
-        let user = self.identity.login(&name).await?;
+        self.terms.check(terms.as_deref())?;
+        let user = self.issuer.identity.login(&name).await?;
         self.waiting
-            .throttle_subject("passkey", user.id, 20)
+            .throttle_subject("passkey", user.id, access::session::LOGIN_LIMIT)
             .await?;
         let (auth, rp) = self.site()?;
         let keys: Vec<_> = self
@@ -204,7 +193,7 @@ impl Passkeys for Driver {
         let (auth, rp) = self.site()?;
         let (state, terms): (PasskeyAuthentication, Option<String>) =
             serde_json::from_value(ceremony.state).map_err(|_| Failure::Unavailable)?;
-        self.terms(terms.as_deref())?;
+        self.terms.check(terms.as_deref())?;
         let result = auth
             .finish_passkey_authentication(&credential, &state)
             .map_err(|_| Failure::Authentication)?;
@@ -226,31 +215,18 @@ impl Passkeys for Driver {
                 json!(key),
             )
             .await?;
-        if let Some(terms) = terms {
-            self.members.login_consent(ceremony.user_id, &terms).await?;
-        }
-        if let Some(flow_id) =
-            super::password::start_factor(&self.factors, ceremony.user_id, ceremony.generation)
-                .await?
-        {
-            return Ok(Outcome::Factor { flow_id });
-        }
-        let (actor, value) = super::password::issue(
-            &self.identity,
-            &self.members,
-            self.admin_only,
-            SessionRequest {
-                user: ceremony.user_id,
-                revision: ceremony.revision,
-                generation: Some(ceremony.generation),
-                replace: None,
-            },
-        )
-        .await?;
-        Ok(Outcome::Authenticated {
-            actor: Box::new(actor),
-            value,
-        })
+        self.issuer
+            .finish(
+                SessionRequest::authenticated(
+                    ceremony.user_id,
+                    ceremony.revision,
+                    ceremony.generation,
+                ),
+                terms.as_deref(),
+                None,
+                None,
+            )
+            .await
     }
 
     async fn edit(&self, user: i64, id: i64, name: Option<String>) -> Result<(), Failure> {

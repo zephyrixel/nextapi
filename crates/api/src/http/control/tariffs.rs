@@ -1,4 +1,5 @@
-use application::write::{AuthenticatedWrite, Failure};
+use crate::http::Operation;
+use application::write::AuthenticatedWrite;
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -29,42 +30,26 @@ pub struct Period {
 
 impl From<tariff::Period> for Period {
     fn from(period: tariff::Period) -> Self {
-        let tariff::Period {
-            layer,
-            zone,
-            weekdays,
-            start_minute,
-            end_minute,
-            factor,
-        } = period;
         Self {
-            layer,
-            zone,
-            weekdays,
-            start_minute,
-            end_minute,
-            factor,
+            layer: period.layer,
+            zone: period.zone,
+            weekdays: period.weekdays,
+            start_minute: period.start_minute,
+            end_minute: period.end_minute,
+            factor: period.factor,
         }
     }
 }
 
 impl From<Period> for tariff::Period {
     fn from(period: Period) -> Self {
-        let Period {
-            layer,
-            zone,
-            weekdays,
-            start_minute,
-            end_minute,
-            factor,
-        } = period;
         Self {
-            layer,
-            zone,
-            weekdays,
-            start_minute,
-            end_minute,
-            factor,
+            layer: period.layer,
+            zone: period.zone,
+            weekdays: period.weekdays,
+            start_minute: period.start_minute,
+            end_minute: period.end_minute,
+            factor: period.factor,
         }
     }
 }
@@ -89,36 +74,24 @@ impl From<tariff::Tariff> for Tariff {
     }
 }
 
-pub fn routes<R, Read, W, Write>(read: R, write: W) -> Router
-where
-    R: Fn(GroupId) -> Read + Clone + Send + Sync + 'static,
-    Read: Future<Output = Result<tariff::Tariff, Failure>> + Send + 'static,
-    W: Fn(AuthenticatedWrite, GroupId, String, Replacement) -> Write
-        + Clone
-        + Send
-        + Sync
-        + 'static,
-    Write: Future<Output = Result<i64, Failure>> + Send + 'static,
-{
+type Read = Operation<GroupId, tariff::Tariff>;
+type Write = Operation<(AuthenticatedWrite, GroupId, String, Replacement), i64>;
+pub fn routes(read: Read, write: Write) -> Router {
     Router::new().route(
         "/admin/groups/{id}/tariff",
-        get(tariff::<R, Read>)
+        get(tariff)
             .with_state(read)
-            .merge(axum::routing::put(change_tariff::<W, Write>).with_state(write)),
+            .merge(axum::routing::put(change_tariff).with_state(write)),
     )
 }
 
 #[utoipa::path(get,path="/api/v2/admin/groups/{id}/tariff",operation_id="getTariff",params(("id"=String,Path)),
  responses((status=200,body=Tariff),(status="default",body=ErrorEnvelope)))]
-pub async fn tariff<R, Read>(
-    State(read): State<R>,
+pub async fn tariff(
+    State(read): State<Read>,
     Admin(_): Admin,
     Path(group): Path<String>,
-) -> Result<Json<Tariff>, Error>
-where
-    R: Fn(GroupId) -> Read,
-    Read: Future<Output = Result<tariff::Tariff, Failure>>,
-{
+) -> Result<Json<Tariff>, Error> {
     let group = write::id(&group)?
         .try_into()
         .map_err(|_| Error::InvalidInput)?;
@@ -127,17 +100,13 @@ where
 
 #[utoipa::path(put,path="/api/v2/admin/groups/{id}/tariff",operation_id="saveTariff",params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=Tariff,
  responses((status=200,content_type="application/json",body=String),(status="default",body=ErrorEnvelope)))]
-pub async fn change_tariff<W, Write>(
-    State(save): State<W>,
+pub async fn change_tariff(
+    State(save): State<Write>,
     Admin(actor): Admin,
     Path(group): Path<String>,
     headers: HeaderMap,
     Json(body): Json<Tariff>,
-) -> Result<Json<String>, Error>
-where
-    W: Fn(AuthenticatedWrite, GroupId, String, Replacement) -> Write,
-    Write: Future<Output = Result<i64, Failure>>,
-{
+) -> Result<Json<String>, Error> {
     let group: GroupId = write::id(&group)?
         .try_into()
         .map_err(|_| Error::InvalidInput)?;
@@ -148,12 +117,12 @@ where
         body.periods.into_iter().map(Into::into).collect(),
     )
     .map_err(|_| Error::InvalidInput)?;
-    let revision = save(
+    let revision = save((
         AuthenticatedWrite::new(&actor, meta),
         group,
         body.revision,
         policy,
-    )
+    ))
     .await?;
     Ok(Json(revision.to_string()))
 }

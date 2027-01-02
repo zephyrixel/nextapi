@@ -1,4 +1,4 @@
-use super::{Error, admission::Transport};
+use crate::{Error, sealing::Sealer, upstream::Transport};
 use application::catalog::Read as _;
 use application::write::WriteMeta;
 use gateway::{
@@ -15,10 +15,19 @@ pub struct Submission {
     pub transport: Option<Transport>,
     pub jobs: PgMediaJobs,
     pub screening: crate::moderation::Inspection,
+    pub downloads: Downloads,
+    pub shutdown: tokio_util::sync::CancellationToken,
 }
 
-impl Submission {
-    pub async fn screen(
+impl application::images::Generate for Submission {
+    fn configured(&self) -> bool {
+        self.transport.is_some()
+    }
+    async fn wait(&self, inv: &Invocation, batch: i64) -> Result<Option<Vec<u8>>, Error> {
+        self.downloads.wait(inv, batch, &self.shutdown).await
+    }
+
+    async fn screen(
         &self,
         inv: &Invocation,
         prompt: &str,
@@ -34,7 +43,7 @@ impl Submission {
         .await
     }
 
-    pub async fn submit(
+    async fn submit(
         &self,
         meta: WriteMeta,
         inv: Invocation,
@@ -48,10 +57,10 @@ impl Submission {
                 .groups(Some(inv.group))
                 .await?
                 .pop()
-                .ok_or(Error::NotFound)?
+                .ok_or(Error::Missing)?
                 .platform;
-            if platform == "grok" && input.source.is_some() {
-                return Err(Error::Unsatisfied);
+            if !images::accepts_source(&platform, input.source.is_some()) {
+                return Err(Error::Denied);
             }
             let (provider, protocol, model) = config
                 .connections
@@ -63,7 +72,7 @@ impl Submission {
                         .into_iter()
                         .find_map(|op| p.route(&alias, op).map(|(_, model)| (name, op, model)))
                 })
-                .ok_or(Error::Unsatisfied)?;
+                .ok_or(Error::Denied)?;
             let context = format!("image/{}/{provider}", inv.id.get());
             ImageSource::Provider {
                 provider,
@@ -87,19 +96,18 @@ impl Submission {
             )
             .await?)
     }
-}
-
-pub async fn clean_edit(image: Vec<u8>) -> Result<Vec<u8>, Error> {
-    tokio::task::spawn_blocking(move || providers::images::clean_png(image))
-        .await
-        .map_err(|_| Error::Unavailable)?
-        .ok_or(Error::InvalidInput)
+    async fn clean_edit(&self, image: Vec<u8>) -> Result<Vec<u8>, Error> {
+        tokio::task::spawn_blocking(move || providers::images::clean_png(image))
+            .await
+            .map_err(|_| Error::Unavailable)?
+            .ok_or(Error::Invalid)
+    }
 }
 
 const SEALED: &[u8] = b"\x00nextapi/media\x01";
 
 pub(super) fn seal_image(
-    sealing: &crate::sealing::Sealer,
+    sealing: &Sealer,
     id: i64,
     image: Vec<u8>,
 ) -> Result<Vec<u8>, gateway::media::Failure> {
@@ -114,29 +122,23 @@ pub(super) fn seal_image(
 
 #[derive(Clone)]
 pub struct Downloads {
+    pub jobs: PgMediaJobs,
     pub slots: Arc<Semaphore>,
-    pub transport: Option<Transport>,
+    pub sealing: Option<Arc<Sealer>>,
+}
+
+fn open_image(sealing: Option<&Sealer>, id: i64, mut data: Vec<u8>) -> Result<Vec<u8>, Error> {
+    let Some(sealed) = data.strip_prefix(SEALED) else {
+        return Ok(data);
+    };
+    let prefix = data.len() - sealed.len();
+    let sealing = sealing.ok_or(Error::Unavailable)?;
+    Ok(sealing.open_artifact(id, &mut data[prefix..])?.to_vec())
 }
 
 impl Downloads {
-    fn open(&self, id: i64, data: Vec<u8>) -> Result<Vec<u8>, Error> {
-        let Some(sealed) = data.strip_prefix(SEALED) else {
-            return Ok(data);
-        };
-        let prefix = data.len() - sealed.len();
-        let mut data = data;
-        let config = self.transport.as_ref().ok_or(Error::Unavailable)?;
-        Ok(config
-            .sealing
-            .open_artifact(id, &mut data[prefix..])?
-            .to_vec())
-    }
-}
-
-impl Downloads {
-    pub async fn wait(
+    async fn wait(
         &self,
-        jobs: &PgMediaJobs,
         invocation: &Invocation,
         id: i64,
         shutdown: &tokio_util::sync::CancellationToken,
@@ -152,12 +154,13 @@ impl Downloads {
             if Instant::now() >= deadline {
                 return Ok(None);
             }
-            let job = jobs.image(invocation, id, ImageAction::Read).await?;
+            let job = self.jobs.image(invocation, id, ImageAction::Read).await?;
             match job.state.parse() {
                 Ok(ImageState::Queued | ImageState::Sending) => continue,
                 Ok(ImageState::Completed) => {
                     let _slot = self.slots.try_acquire().map_err(|_| Error::Capacity)?;
-                    let (_, output) = self.content(jobs, invocation, id).await?;
+                    let (_, output) =
+                        application::images::Download::content(self, invocation, id).await?;
                     return Ok(Some(output));
                 }
                 _ => return Err(Error::Upstream),
@@ -174,69 +177,83 @@ fn mime(platform: &str) -> (&'static str, &'static str) {
     }
 }
 
-impl Downloads {
-    pub async fn content(
+impl application::images::Download for Downloads {
+    async fn content(
         &self,
-        jobs: &PgMediaJobs,
         invocation: &Invocation,
         id: i64,
     ) -> Result<(&'static str, Vec<u8>), Error> {
-        let task = jobs
+        let task = self
+            .jobs
             .image(invocation, id, gateway::media::ImageAction::Content)
             .await?;
-        let data = self.open(task.call_id, task.output.ok_or(Error::NotFound)?)?;
+        let data = open_image(
+            self.sealing.as_deref(),
+            task.call_id,
+            task.output.ok_or(Error::Missing)?,
+        )?;
         Ok((mime(&task.platform).0, data))
     }
 
-    pub async fn archive(
+    async fn archive(
         &self,
-        jobs: &PgMediaJobs,
         invocation: &Invocation,
         id: i64,
     ) -> Result<Vec<(String, Vec<u8>)>, Error> {
-        use gateway::media::{ImageAction, ImageState};
-        let items = jobs.batch(invocation, id, ImageAction::Content).await?;
-        if items.iter().any(|item| {
-            matches!(
-                item.state.parse(),
-                Ok(ImageState::Queued | ImageState::Sending)
-            )
-        }) {
+        use gateway::media::ImageAction;
+        let items = self
+            .jobs
+            .batch(invocation, id, ImageAction::Content)
+            .await?;
+        if items.iter().any(|item| images::pending(&item.state)) {
             return Err(Error::Conflict);
         }
         let mut files = Vec::new();
         for item in items {
             if let Some(output) = item.output {
                 let name = format!("{}.{}", item.call_id, mime(&item.platform).1);
-                files.push((name, self.open(item.call_id, output)?));
+                files.push((
+                    name,
+                    open_image(self.sealing.as_deref(), item.call_id, output)?,
+                ));
             }
         }
         if files.is_empty() {
-            return Err(Error::NotFound);
+            return Err(Error::Missing);
         }
         Ok(files)
     }
 }
 
+pub async fn authorize(
+    jobs: PgMediaJobs,
+    waiting: Arc<storage::RedisWaitRoom>,
+    user: i64,
+    grant: i64,
+    ip: std::net::IpAddr,
+) -> Result<Invocation, Error> {
+    let inv = jobs.owned_grant(user, grant, ip).await?;
+    let (category, limit) = gateway::invoke::entry::Scope::Images.budget();
+    waiting
+        .throttle_subject(category, inv.grant.get(), limit)
+        .await?;
+    Ok(inv)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{sealing::Sealer, upstream::Connections};
 
     #[test]
     fn historical_and_sealed_artifacts_share_download_path() {
-        let sealing = Arc::new(Sealer::new(&[2; 32]).unwrap());
-        let downloads = Downloads {
-            slots: Arc::new(Semaphore::new(1)),
-            transport: Some(Transport {
-                connections: Arc::new(Connections::new(Default::default(), Default::default())),
-                sealing: sealing.clone(),
-            }),
-        };
+        let sealing = Sealer::new(&[2; 32]).unwrap();
         let content = b"historical image bytes".to_vec();
-        assert_eq!(downloads.open(41, content.clone()).unwrap(), content);
+        assert_eq!(open_image(None, 41, content.clone()).unwrap(), content);
         let sealed = seal_image(&sealing, 41, content.clone()).unwrap();
-        assert_eq!(downloads.open(41, sealed.clone()).unwrap(), content);
-        assert!(downloads.open(42, sealed).is_err());
+        assert_eq!(
+            open_image(Some(&sealing), 41, sealed.clone()).unwrap(),
+            content
+        );
+        assert!(open_image(Some(&sealing), 42, sealed).is_err());
     }
 }

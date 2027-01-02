@@ -55,6 +55,8 @@ impl From<Rejection> for DeliveryError {
             Rejection::InvalidInput => FailureCode::InvalidInput,
             Rejection::Forbidden => FailureCode::Forbidden,
             Rejection::Unsatisfied => FailureCode::Unsatisfied,
+            Rejection::Capacity => FailureCode::Capacity,
+            Rejection::Upstream => FailureCode::Upstream,
         })
     }
 }

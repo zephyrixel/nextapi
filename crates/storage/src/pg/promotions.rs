@@ -1,6 +1,6 @@
 use super::*;
 use application::{promotions::Promotions, write::Failure};
-use commerce::promotion::{self, Award, Campaign, Offer, State};
+use commerce::promotion::{Award, Campaign, Offer, State};
 
 #[derive(sqlx::FromRow)]
 struct CampaignRow {
@@ -54,12 +54,7 @@ impl Promotions for PgPromotions {
         };
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
-            if !promotion::valid_terms(
-                offer.starts_at,
-                offer.ends_at,
-                offer.use_limit,
-                &offer.reward,
-            ) {
+            if !offer.valid() {
                 return Err(Failure::Invalid);
             }
             let sql = if existing.is_some() {

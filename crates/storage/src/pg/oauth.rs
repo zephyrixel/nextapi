@@ -2,37 +2,20 @@ use super::*;
 
 use pool::resources::checks::Pause;
 
-#[derive(sqlx::FromRow)]
-pub struct ModelPause {
-    pub model: String,
-    pub reason: String,
-    pub retry_at: Option<Time>,
-}
+use application::registration::PendingFlow;
+use application::resources::checks::{Credential, Observation};
+use pool::resources::checks::{ModelPause, Status};
+use pool::resources::proxies::Egress;
+use sqlx::{Row, postgres::PgRow};
 
-#[derive(sqlx::FromRow)]
-pub struct Status {
-    pub health: String,
-    pub expires_at: Time,
-    pub checked_at: Option<Time>,
-}
-
-#[derive(sqlx::FromRow)]
-pub struct Flow {
-    pub provider: String,
-    pub verifier: Vec<u8>,
-    pub session_digest: Option<Vec<u8>>,
-    pub account_id: Option<i64>,
-    pub register: bool,
-    pub return_path: Option<String>,
-}
-
-#[derive(sqlx::FromRow)]
-pub struct Authorization {
-    pub account_id: i64,
-    pub provider: String,
-    pub sealed: Vec<u8>,
-    pub generation: i64,
-    pub expires_at: Time,
+pub(super) fn credential(row: &PgRow) -> sqlx::Result<Credential> {
+    Ok(Credential {
+        account_id: row.try_get("account_id")?,
+        provider: row.try_get("provider")?,
+        sealed: row.try_get("sealed")?,
+        generation: row.try_get("generation")?,
+        expires_at: row.try_get("expires_at")?,
+    })
 }
 
 #[derive(Clone)]
@@ -52,7 +35,7 @@ impl PgInferenceAccess {
         plan: &gateway::chat::Plan,
         generation: i64,
         provider: &str,
-    ) -> Result<(i64, Vec<u8>, super::monitor::Egress, serde_json::Value)> {
+    ) -> Result<(i64, Vec<u8>, Egress, serde_json::Value)> {
         let invocation = plan.invocation();
         let (root, sealed, proxy, groups, headers, cost, factor, margin): (_, _, _, _, _, String, Option<String>, i32)=sqlx::query_as(
             "SELECT auth.account_id,auth.sealed,owner.proxy_name,ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id),owner.header_overrides,owner.cost_multiplier::text,coalesce((SELECT price_factor FROM quotes WHERE id=$9),m.price_factor,1)::text,g.min_margin_bps+g.buffer_bps
@@ -82,12 +65,12 @@ impl PgInferenceAccess {
         if !catalog::supports_margin(&cost, factor.as_deref(), margin)? {
             return Err(Error::Stale);
         }
-        Ok((root, sealed, monitor::Egress { proxy, groups }, headers))
+        Ok((root, sealed, Egress { proxy, groups }, headers))
     }
 }
 
 impl PgOAuth {
-    pub async fn start_flow(&self, state: &[u8], browser: &[u8], flow: Flow) -> Result<()> {
+    pub async fn start_flow(&self, state: &[u8], browser: &[u8], flow: PendingFlow) -> Result<()> {
         sqlx::query("INSERT INTO authorization_flows(state_digest,browser_digest,provider,verifier,session_digest,account_id,register,return_path)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
             .bind(state).bind(browser).bind(flow.provider).bind(flow.verifier).bind(flow.session_digest)
@@ -96,11 +79,25 @@ impl PgOAuth {
     }
 
     // Commit the consume before any network call. A failed exchange needs a fresh flow.
-    pub async fn take_flow(&self, state: &[u8], browser: &[u8], provider: &str) -> Result<Flow> {
-        sqlx::query_as("DELETE FROM authorization_flows
+    pub async fn take_flow(
+        &self,
+        state: &[u8],
+        browser: &[u8],
+        provider: &str,
+    ) -> Result<PendingFlow> {
+        let (provider,verifier,session_digest,account_id,register,return_path)=sqlx::query_as("DELETE FROM authorization_flows
             WHERE state_digest=$1 AND browser_digest=$2 AND provider=$3 AND expires_at>clock_timestamp()
             RETURNING provider,verifier,session_digest,account_id,register,return_path")
-            .bind(state).bind(browser).bind(provider).fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)
+            .bind(state).bind(browser).bind(provider)
+            .fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)?;
+        Ok(PendingFlow {
+            provider,
+            verifier,
+            session_digest,
+            account_id,
+            register,
+            return_path,
+        })
     }
 
     async fn sync_organization(
@@ -122,9 +119,8 @@ impl PgOAuth {
         &self,
         issuer: &str,
         subject: &str,
-        register: bool,
+        action: application::registration::ExternalLogin,
         display: Option<String>,
-        group: Option<i64>,
         organization: Option<(String, serde_json::Value)>,
     ) -> Result<(i64, i64, i64)> {
         let mut tx = self.ordinary.begin().await?;
@@ -141,9 +137,7 @@ impl PgOAuth {
             tx.commit().await?;
             return Ok(existing);
         }
-        if !register {
-            return Err(Error::Authentication);
-        }
+        let group = action.provision()?;
         // No matching on name or email. An empty verifier cannot pass Argon2 verification.
         let (user,generation):(i64,i64) = sqlx::query_as(
             "WITH n AS (SELECT nextval('entity_id') id)
@@ -209,6 +203,25 @@ pub struct PgAccountBindings {
     pub(super) ordinary: PgPool,
 }
 
+/// Both rotating material in place and establishing a new binding invalidate
+/// observations of the previous generation, including pauses on shadow accounts.
+pub(super) async fn record_binding_change(tx: &mut Tx<'_>, actor: i64, account: i64) -> Result<()> {
+    sqlx::query("DELETE FROM probe_samples WHERE account_id=$1")
+        .bind(account)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("DELETE FROM model_pauses WHERE account_id=$1 OR account_id IN(SELECT id FROM accounts WHERE parent_id=$1)")
+            .bind(account)
+            .execute(&mut **tx)
+            .await?;
+    sqlx::query("INSERT INTO audit(actor,action,subject) VALUES($1,'account_authorize',$2)")
+        .bind(actor)
+        .bind(account)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 impl PgAccountBindings {
     pub async fn authorize_account(
         &self,
@@ -233,19 +246,7 @@ impl PgAccountBindings {
                 ON CONFLICT(account_id) DO UPDATE SET authorization_generation=excluded.authorization_generation,media=false,team=NULL,free_calls=NULL,reset_at=clock_timestamp()")
                 .bind(account.get()).execute(&mut *tx).await?;
         }
-        sqlx::query("DELETE FROM probe_samples WHERE account_id=$1")
-            .bind(account.get())
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM model_pauses WHERE account_id=$1 OR account_id IN(SELECT id FROM accounts WHERE parent_id=$1)")
-            .bind(account.get())
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("INSERT INTO audit(actor,action,subject) VALUES($1,'account_authorize',$2)")
-            .bind(actor)
-            .bind(account.get())
-            .execute(&mut *tx)
-            .await?;
+        record_binding_change(&mut tx, actor, account.get()).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -269,7 +270,7 @@ impl PgAccountReports {
         &self,
         account: core_types::AccountId,
     ) -> Result<(Status, Vec<ModelPause>)> {
-        let status = sqlx::query_as(
+        let (health,expires_at,checked_at) = sqlx::query_as(
             "SELECT CASE WHEN health='healthy' AND (expires_at<=now() OR next_check<=now()) THEN 'unknown' ELSE health END health,expires_at,checked_at FROM account_authorizations WHERE account_id=capacity_owner($1)",
         )
         .bind(account.get())
@@ -282,7 +283,21 @@ impl PgAccountReports {
         .bind(account.get())
         .fetch_all(&self.ordinary)
         .await?;
-        Ok((status, pauses))
+        Ok((
+            Status {
+                health,
+                expires_at,
+                checked_at,
+            },
+            pauses
+                .into_iter()
+                .map(|(model, reason, retry_at)| ModelPause {
+                    model,
+                    reason,
+                    retry_at,
+                })
+                .collect(),
+        ))
     }
 }
 
@@ -357,8 +372,8 @@ impl PgAccountChecks {
         &self,
         account: core_types::AccountId,
         scheduled: bool,
-    ) -> Result<Authorization> {
-        sqlx::query_as(
+    ) -> Result<Credential> {
+        sqlx::query(
             "UPDATE account_authorizations SET generation=nextval('entity_id'),
             leased_until=clock_timestamp()+interval '45 seconds'
             WHERE account_id=$1 AND (NOT $2 OR next_check<=clock_timestamp()) AND EXISTS(SELECT FROM accounts WHERE id=$1 AND enabled) AND (leased_until IS NULL OR leased_until<=clock_timestamp())
@@ -366,6 +381,7 @@ impl PgAccountChecks {
         )
         .bind(account.get())
         .bind(scheduled)
+        .try_map(|row| credential(&row))
         .fetch_optional(&self.renewal)
         .await?
         .ok_or(Error::Conflict)
@@ -373,7 +389,7 @@ impl PgAccountChecks {
 
     // A rotating refresh value can be invalidated by the exchange itself.
     // Commit it before the independent resource probe, retaining the same lease.
-    pub async fn save_rotation(&self, auth: &Authorization) -> Result<()> {
+    pub async fn save_rotation(&self, auth: &Credential) -> Result<()> {
         sqlx::query("UPDATE account_authorizations SET sealed=$3,expires_at=$4,health='unknown',
             next_check=now() WHERE account_id=$1 AND generation=$2 AND leased_until>clock_timestamp()
             AND EXISTS(SELECT FROM accounts WHERE id=$1 AND enabled)
@@ -385,9 +401,9 @@ impl PgAccountChecks {
 
     pub async fn complete_check(
         &self,
-        auth: &Authorization,
+        auth: &Credential,
         health: pool::resources::checks::Health,
-        sample: monitor::Sample<'_>,
+        sample: Observation<'_>,
     ) -> Result<Time> {
         use pool::resources::checks::{self as policy, Schedule};
         let schedule = health.schedule();

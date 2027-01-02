@@ -18,6 +18,17 @@ pub struct Actor {
 }
 
 impl Actor {
+    pub fn require_group(&self, group: i64) -> Result<i64, Denial> {
+        self.groups
+            .contains(&group)
+            .then_some(group)
+            .ok_or(Denial::OutsideScope)
+    }
+
+    pub fn same_admin(&self, previous: &Self) -> bool {
+        self.admin && self.id == previous.id && self.revision == previous.revision
+    }
+
     pub fn require(&self, action: &str) -> Result<(), Denial> {
         if self.admin || self.scopes.iter().any(|s| s == action) {
             Ok(())

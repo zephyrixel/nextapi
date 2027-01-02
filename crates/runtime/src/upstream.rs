@@ -1,3 +1,4 @@
+use pool::resources::proxies::{self, Egress, EgressError, Target};
 use providers::{
     adaptation::Clients,
     oauth::{self, Provider},
@@ -15,27 +16,23 @@ pub struct Bridge {
 pub struct Proxy {
     profiles: Clients,
     client: reqwest::Client,
-    pub groups: Vec<i64>,
-    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub fallback: Option<String>,
+    pub policy: proxies::Transport,
 }
 
 impl Proxy {
-    pub fn new(
-        profiles: Clients,
-        client: reqwest::Client,
-        groups: Vec<i64>,
-        expires_at: Option<chrono::DateTime<chrono::Utc>>,
-        fallback: Option<String>,
-    ) -> Self {
+    pub fn new(profiles: Clients, client: reqwest::Client, policy: proxies::Transport) -> Self {
         Self {
             profiles,
             client,
-            groups,
-            expires_at,
-            fallback,
+            policy,
         }
     }
+}
+
+#[derive(Clone)]
+pub struct Transport {
+    pub connections: Arc<Connections>,
+    pub sealing: Arc<crate::sealing::Sealer>,
 }
 
 pub struct Connections {
@@ -48,70 +45,36 @@ impl Connections {
         Self { proxies, oauth }
     }
 
-    pub fn proxy<'a>(
+    pub(crate) fn active_proxy<'a>(
         &'a self,
-        name: &'a str,
+        target: &'a Target<'_>,
         groups: &[i64],
-    ) -> Result<(&'a str, &'a Proxy), oauth::Error> {
-        self.select_proxy(name, groups, None)
+    ) -> Result<&'a str, oauth::Error> {
+        target
+            .resolve(chrono::Utc::now(), groups, |name| {
+                self.proxies.get(name).map(|p| &p.policy)
+            })
+            .map_err(|error| match error {
+                EgressError::Denied => oauth::Error::Denied,
+                EgressError::Unavailable => oauth::Error::Unavailable,
+            })
     }
 
-    pub fn resolve_route<'a>(
-        &'a self,
-        route: &'a pool::resources::proxies::Route,
-        groups: &[i64],
-    ) -> Result<(&'a str, &'a Proxy), oauth::Error> {
-        self.select_proxy(
-            &route.transport,
-            groups,
-            Some((route.expires_at.map(core_types::InstantUtc::as_micros), route.fallback.as_deref())),
-        )
-    }
-
-    fn select_proxy<'a>(
-        &'a self,
-        name: &'a str,
-        groups: &[i64],
-        route: Option<(Option<i64>, Option<&'a str>)>,
-    ) -> Result<(&'a str, &'a Proxy), oauth::Error> {
-        let now = chrono::Utc::now();
-        pool::resources::route_egress(
-            name,
-            route.map(|(at, fallback)| (at.is_none_or(|at| at > now.timestamp_micros()), fallback)),
-            groups,
-            |name| {
-                self.proxies.get(name).map(|proxy| pool::resources::Egress {
-                    transport: proxy,
-                    groups: &proxy.groups,
-                    active: proxy.expires_at.is_none_or(|at| at > now),
-                    fallback: proxy.fallback.as_deref(),
-                })
-            },
-        )
-        .map_err(|error| match error {
-            pool::resources::EgressError::Denied => oauth::Error::Denied,
-            pool::resources::EgressError::Unavailable => oauth::Error::Unavailable,
-        })
-    }
     pub async fn routed(
         &self,
         routes: &storage::ProxyRoutes,
         provider: &Provider,
-        egress: &storage::pg::monitor::Egress,
+        egress: &Egress,
     ) -> Result<(Provider, Option<String>), oauth::Error> {
         let Some(name) = egress.proxy.as_deref() else {
             return Ok((provider.clone(), None));
         };
-        let route;
-        let (active, proxy) = if name.starts_with('@') {
-            route = routes
-                .proxy_route(name)
-                .await
-                .map_err(|_| oauth::Error::Unavailable)?;
-            self.resolve_route(&route, &egress.groups)?
-        } else {
-            self.proxy(name, &egress.groups)?
-        };
+        let target = routes
+            .target(name)
+            .await
+            .map_err(|_| oauth::Error::Unavailable)?;
+        let active = self.active_proxy(&target, &egress.groups)?;
+        let proxy = self.proxies.get(active).ok_or(oauth::Error::Unavailable)?;
         Ok((
             provider.with_egress(proxy.client.clone(), &proxy.profiles)?,
             Some(active.into()),

@@ -45,6 +45,22 @@ pub enum ModerationDecision {
 }
 
 impl ModerationDecision {
+    /// Apply the final decision, which may differ from recorded evidence in observe mode.
+    pub fn admit(self) -> Result<(), crate::invoke::Rejection> {
+        use crate::invoke::Rejection;
+        match self {
+            Self::Allow | Self::Observe => Ok(()),
+            Self::Block => Err(Rejection::Forbidden),
+            Self::Review | Self::Unknown(Unavailable::Unsupported) => Err(Rejection::Unsatisfied),
+            Self::Unknown(Unavailable::Overload) => Err(Rejection::Capacity),
+            Self::Unknown(Unavailable::Detector) => Err(Rejection::Upstream),
+        }
+    }
+
+    pub fn notifiable(self) -> bool {
+        matches!(self, Self::Block | Self::Observe)
+    }
+
     pub fn outcome(self) -> &'static str {
         match self {
             Self::Allow => "pass",
@@ -102,6 +118,10 @@ impl Configuration {
     }
 }
 
+pub const PROBE_LIMIT: i64 = 5;
+pub const MAX_PREVIEW_BYTES: usize = 16 * 1024;
+pub const MAX_EVENTS: usize = 100;
+
 pub struct EventSelection {
     pub group: i64,
     pub user: Option<i64>,
@@ -134,9 +154,20 @@ pub struct Review {
 }
 
 impl Review {
-    pub fn new(group: i64, events: Vec<i64>, action: &str, reason: String, minutes: Option<i32>) -> Option<Self> {
+    pub fn new(
+        group: i64,
+        events: Vec<i64>,
+        action: &str,
+        reason: String,
+        minutes: Option<i32>,
+    ) -> Option<Self> {
         let action = ReviewAction::parse(action, minutes, events.len(), &reason)?;
-        Some(Self { group, events, action, reason })
+        Some(Self {
+            group,
+            events,
+            action,
+            reason,
+        })
     }
 }
 
@@ -367,7 +398,7 @@ pub enum ReviewAction {
 
 impl ReviewAction {
     pub fn parse(name: &str, minutes: Option<i32>, count: usize, reason: &str) -> Option<Self> {
-        if !(1..=100).contains(&count)
+        if !(1..=MAX_EVENTS).contains(&count)
             || reason.is_empty()
             || !reason.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
         {
@@ -389,5 +420,26 @@ impl ReviewAction {
             Self::Unblock => "unblock",
             Self::Exempt(_) => "exempt",
         }
+    }
+}
+
+impl Configuration {
+    /// An omitted word list preserves both the encrypted value and the stored count.
+    pub fn update_words(
+        &mut self,
+        current_count: i32,
+        previous: Vec<String>,
+        replace: Option<Vec<String>>,
+        remove: Option<u32>,
+    ) -> Result<Option<Vec<String>>, InvalidPolicy> {
+        let edit = Policy::edit_words(previous, replace, remove)?;
+        self.keyword_count = edit
+            .as_ref()
+            .map_or(current_count, |words| words.len() as i32);
+        Ok(edit)
+    }
+
+    pub fn validate_detector(&self, images: Option<bool>) -> Result<(), InvalidPolicy> {
+        self.policy.validate(self.keyword_count as usize, images)
     }
 }

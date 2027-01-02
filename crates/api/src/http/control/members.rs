@@ -1,4 +1,5 @@
 use crate::http::{
+    Operation,
     dto::Reference,
     error::{Error, ErrorEnvelope},
     member_write::{self, MemberBatch, UserStatus},
@@ -6,8 +7,8 @@ use crate::http::{
     write::{WriteRequest, authenticated, revision},
 };
 use application::{
-    members::{Create, Identities, Manage},
-    write::Failure,
+    members::{Identities, Manage},
+    write::AuthenticatedWrite,
 };
 use axum::{
     Json, Router,
@@ -16,9 +17,9 @@ use axum::{
     routing::{get, patch, post, put},
 };
 use serde::{Deserialize, Serialize};
-use std::future::Future;
 use utoipa::ToSchema;
 
+type Create = Operation<(AuthenticatedWrite, String, String), i64>;
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Deserialize, ToSchema)]
@@ -30,24 +31,14 @@ pub struct NewMember {
 
 #[utoipa::path(post,path="/api/v2/admin/users",tag="members",operation_id="createMember",request_body=NewMember,
  params(("Idempotency-Key"=String,Header)),responses((status=201,body=Reference),(status="default",body=ErrorEnvelope)))]
-pub async fn create<C, H, F>(
-    State((members, hash)): State<(C, H)>,
+pub async fn create(
+    State(create_member): State<Create>,
     Admin(actor): Admin,
     h: HeaderMap,
     Json(input): Json<NewMember>,
-) -> Result<(StatusCode, Json<Reference>)>
-where
-    C: Create,
-    H: Fn(String) -> F + Clone + Send + Sync + 'static,
-    F: Future<Output = std::result::Result<String, Failure>> + Send,
-{
-    let name = input.name;
-    if !access::registration::valid_local_name(&name) {
-        return Err(Error::InvalidInput);
-    }
-    let cmd = authenticated(&actor, &h, None, &name)?;
-    let verifier = hash(input.password).await?;
-    let key = members.create_member(cmd, name, verifier).await?;
+) -> Result<(StatusCode, Json<Reference>)> {
+    let cmd = authenticated(&actor, &h, None, &input.name)?;
+    let key = create_member((cmd, input.name, input.password)).await?;
     Ok((
         StatusCode::CREATED,
         Json(Reference {
@@ -146,7 +137,7 @@ pub async fn set_rpm<M: Manage>(
 ) -> Result<StatusCode> {
     let cmd = authenticated(&actor, &headers, Some(user), &(group, &body))?;
     let rpm = match body {
-        RateChange::Set { rpm } if (0..=1_000_000).contains(&rpm) => Some(rpm),
+        RateChange::Set { rpm } if pool::capacity::GROUP_RPM.contains(&rpm) => Some(rpm),
         RateChange::Clear => None,
         _ => return Err(Error::InvalidInput),
     };
@@ -161,19 +152,13 @@ pub async fn set_rpm<M: Manage>(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub fn routes<C, M, I, H, F>(create_member: C, manage: M, identities_store: I, hash: H) -> Router
-where
-    C: Create,
-    M: Manage,
-    I: Identities,
-    H: Fn(String) -> F + Clone + Send + Sync + 'static,
-    F: Future<Output = std::result::Result<String, Failure>> + Send + 'static,
-{
+pub fn routes<M: Manage, I: Identities>(
+    create_member: Create,
+    manage: M,
+    identities_store: I,
+) -> Router {
     Router::new()
-        .route(
-            "/admin/users",
-            post(create::<C, H, F>).with_state((create_member, hash)),
-        )
+        .route("/admin/users", post(create).with_state(create_member))
         .route(
             "/admin/users/batch",
             put(change::<M>).with_state(manage.clone()),

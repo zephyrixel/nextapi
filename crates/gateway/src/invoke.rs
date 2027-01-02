@@ -30,6 +30,8 @@ pub enum Rejection {
     InvalidInput,
     Forbidden,
     Unsatisfied,
+    Capacity,
+    Upstream,
 }
 
 /// Selection failures can be exposed by a different rule than admission failures.
@@ -177,6 +179,15 @@ pub fn relay_error_cause(cause: &str) -> &str {
     }
 }
 
+pub mod objects;
+pub mod registration;
+
+pub mod evidence;
+
+pub mod delivery;
+
+pub mod entry;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,10 +215,3 @@ mod tests {
         assert!(!retry(Proof::Rejected, false, 2, 3, "authorization"));
     }
 }
-
-pub mod objects;
-pub mod registration;
-
-pub mod evidence;
-
-pub mod delivery;

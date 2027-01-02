@@ -3,15 +3,18 @@ pub mod announcements;
 pub mod audit;
 pub mod candidates;
 pub mod catalog;
+pub mod connectors;
+pub mod costs;
+pub mod defaults;
 pub mod dispatch;
 pub mod overview;
 pub mod pricing;
 pub mod profiles;
 pub mod proxies;
-pub mod routes;
 pub mod routing;
 pub mod settings;
 pub mod site;
+pub mod transfers;
 
 pub mod factors;
 pub mod finance;
@@ -37,3 +40,8 @@ pub mod templates;
 pub mod usage;
 pub mod vouchers;
 pub mod wallet;
+
+pub mod accounts;
+pub mod monitor;
+pub mod notifications;
+pub mod registration;

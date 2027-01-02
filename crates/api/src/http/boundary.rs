@@ -269,13 +269,8 @@ pub async fn enforce(
         let socket = request.method() == Method::GET
             && (path.ends_with("/responses") || path.starts_with("/ws/"));
         let intent = super::inference::read_intent(headers, path, socket)?;
-        gateway::invoke::require_provider_policy(&intent, boundary.provider_policy).map_err(
-            |error| match error {
-                gateway::invoke::Rejection::InvalidInput => Error::InvalidInput,
-                gateway::invoke::Rejection::Forbidden => Error::Forbidden,
-                gateway::invoke::Rejection::Unsatisfied => Error::Unsatisfied,
-            },
-        )?;
+        gateway::invoke::require_provider_policy(&intent, boundary.provider_policy)
+            .map_err(application::write::Failure::from)?;
         Some(intent)
     } else {
         None

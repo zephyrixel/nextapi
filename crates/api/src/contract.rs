@@ -14,7 +14,7 @@ fn complete(mut api: OpenApi, meters: BTreeMap<&str, serde_json::Value>) -> Open
         "live",
     ]
     .into_iter()
-    .filter_map(|name| crate::http::profiles::profiles(name).map(|profile| (name, profile)))
+    .filter_map(|name| wire::profiles::for_operation(name).map(|profile| (name, profile)))
     .collect();
     let extensions = api.extensions.get_or_insert_with(Default::default);
     extensions.insert("x-input-profiles".into(), serde_json::json!(profiles));
@@ -22,8 +22,8 @@ fn complete(mut api: OpenApi, meters: BTreeMap<&str, serde_json::Value>) -> Open
     api
 }
 
-pub fn export(mut openapi: OpenApi) -> OpenApi {
-    openapi.merge(ControlApi::openapi());
+pub fn export() -> OpenApi {
+    let openapi = ControlApi::openapi();
     let meters = gateway::meter::CallOperation::NAMED
         .iter()
         .map(|&(name, operation)| {
@@ -50,6 +50,45 @@ pub fn export(mut openapi: OpenApi) -> OpenApi {
 
 #[derive(utoipa::OpenApi)]
 #[openapi(paths(
+    crate::http::control::tariffs::tariff,
+    crate::http::control::tariffs::change_tariff,
+    crate::http::control::profiles::profiles,
+    crate::http::control::profiles::save_profiles,
+    crate::http::control::candidates::candidates,
+    crate::http::health::ingress,
+    crate::http::control::monitor::monitor,
+    crate::http::control::monitor::policy,
+    crate::http::control::monitor::sync,
+    crate::http::media::images::console::list,
+    crate::http::media::images::console::create,
+    crate::http::media::images::console::change,
+    crate::http::media::images::console::download,
+    crate::http::control::site::public_content,
+    crate::http::control::registration::domain,
+    crate::http::control::registration::check_promotion,
+    crate::http::control::accounts::bind,
+    crate::http::control::registration::check_invitation,
+    crate::http::control::registration::request_email,
+    crate::http::control::registration::confirm_email,
+    crate::http::control::accounts::verify_session,
+    crate::http::control::accounts::end_all,
+    crate::http::control::accounts::change_password,
+    crate::http::control::accounts::update_profile,
+    crate::http::control::accounts::unlink,
+    crate::http::control::overview::workspace,
+    crate::http::control::overview::operations,
+    crate::http::control::overview::activity,
+    crate::http::control::overview::users,
+    crate::http::federation::checks::check,
+    crate::http::federation::checks::status,
+    crate::http::federation::checks::refresh,
+    crate::http::federation::checks::refresh_batch,
+    crate::http::federation::checks::disconnect,
+    crate::http::control::pricing::create_price,
+    crate::http::control::pricing::preview_route,
+    crate::http::control::pricing::preview_price,
+    crate::http::control::settings::get_settings,
+    crate::http::control::settings::update_settings,
     crate::http::control::catalog::capabilities,
     crate::http::control::catalog::list_groups,
     crate::http::control::catalog::create_group,
@@ -75,25 +114,25 @@ pub fn export(mut openapi: OpenApi) -> OpenApi {
     crate::http::control::announcements::edit,
     crate::http::control::announcements::withdraw,
     crate::http::control::metrics::metrics,
-    crate::http::control::operations::traffic,
-    crate::http::control::operations::rebuild,
+    crate::http::control::operations::traffic::traffic,
+    crate::http::control::operations::traffic::rebuild,
     crate::http::control::operations::policy,
     crate::http::control::operations::update,
     crate::http::control::operations::level,
     crate::http::control::operations::set_level,
-    crate::http::control::operations::reports,
-    crate::http::control::operations::subscribe,
-    crate::http::control::operations::test,
+    crate::http::control::operations::reports::reports,
+    crate::http::control::operations::reports::subscribe,
+    crate::http::control::operations::reports::test,
     crate::http::control::operations::backup_status,
     crate::http::control::operations::request_backup,
     crate::http::control::operations::preview,
     crate::http::control::operations::jobs,
     crate::http::control::operations::clean,
     crate::http::control::operations::cancel,
-    crate::http::control::operations::templates,
-    crate::http::control::operations::save,
-    crate::http::control::operations::impact,
-    crate::http::control::operations::apply,
+    crate::http::control::operations::probes::templates,
+    crate::http::control::operations::probes::save,
+    crate::http::control::operations::probes::impact,
+    crate::http::control::operations::probes::apply,
     crate::http::control::moderation::status,
     crate::http::control::moderation::probe,
     crate::http::control::moderation::publish,
@@ -153,7 +192,7 @@ pub fn export(mut openapi: OpenApi) -> OpenApi {
     crate::http::control::finance::create_limit,
     crate::http::control::finance::reset_account_limit,
     crate::http::control::finance::reconcile,
-    crate::http::control::finance::notices,
+    crate::http::control::signals::notices,
     crate::http::control::finance::windows,
     crate::http::control::finance::rebuild_window,
     crate::http::control::finance::archive,

@@ -3,34 +3,30 @@ use commerce::top_up::{self, Decision, Payment};
 use commerce::{Evidence, Offers, OrderWriter, PaymentWriter, Place, Placed, Quote};
 use core_types::OrderId;
 use core_types::{InstantUtc, UserId};
+use sqlx::{Row as _, postgres::PgRow};
 
-#[derive(sqlx::FromRow)]
-pub struct Order {
-    pub id: i64,
-    pub owner_id: i64,
-    pub instance_id: i64,
-    pub product: String,
-    pub minor_units: i64,
-    pub currency: String,
-    pub created_at: Time,
-    pub expires_at: Time,
-    pub paid_at: Option<Time>,
-    pub cancelled_at: Option<Time>,
+fn read_order(row: PgRow) -> sqlx::Result<commerce::order::Summary> {
+    Ok(commerce::order::Summary {
+        id: row.try_get("id")?,
+        product: row.try_get("product")?,
+        minor_units: row.try_get("minor_units")?,
+        currency: row.try_get("currency")?,
+        created_at: row.try_get("created_at")?,
+        expires_at: row.try_get("expires_at")?,
+        paid_at: row.try_get("paid_at")?,
+        cancelled_at: row.try_get("cancelled_at")?,
+    })
 }
 
-impl From<Order> for commerce::order::Summary {
-    fn from(order: Order) -> Self {
-        Self {
-            id: order.id,
-            product: order.product,
-            minor_units: order.minor_units,
-            currency: order.currency,
-            created_at: order.created_at,
-            expires_at: order.expires_at,
-            paid_at: order.paid_at,
-            cancelled_at: order.cancelled_at,
-        }
-    }
+#[derive(sqlx::FromRow)]
+pub(super) struct PaymentOrder {
+    id: i64,
+    owner_id: i64,
+    pub(super) instance_id: i64,
+    pub(super) product: String,
+    pub(super) minor_units: i64,
+    pub(super) currency: String,
+    pub(super) paid_at: Option<Time>,
 }
 
 /// Placement has no authority to confirm payments or issue refunds.
@@ -86,12 +82,7 @@ impl PgOrders {
             Offers::Simulated => return Err(Error::Denied),
         };
         let (credit, minutes) = match &selected {
-            Some((_, q)) => (
-                q.principal_minor
-                    .checked_add(q.bonus_minor)
-                    .ok_or(Error::Invalid)?,
-                q.timeout_minutes,
-            ),
+            Some((_, q)) => (q.credit_minor().ok_or(Error::Invalid)?, q.timeout_minutes),
             None => (top_up::PRICE_MINOR, 30),
         };
         let expires: Time = sqlx::query_scalar(
@@ -192,11 +183,13 @@ async fn select_quote(
 }
 
 impl PgOrders {
-    pub async fn order(&self, owner: i64, id: i64) -> Result<Order> {
-        Ok(sqlx::query_as("SELECT id,owner_id,orders.instance_id,product,coalesce(e.minor,minor_units) minor_units,
+    pub async fn order(&self, owner: i64, id: i64) -> Result<commerce::order::Summary> {
+        Ok(sqlx::query("SELECT id,product,coalesce(e.minor,minor_units) minor_units,
              coalesce(e.currency,orders.currency)::text currency,created_at,expires_at,paid_at,cancelled_at
              FROM orders LEFT JOIN external_checkouts e ON e.order_id=id WHERE owner_id=$1 AND id=$2")
-            .bind(owner).bind(id).fetch_one(&self.ordinary).await?)
+            .bind(owner).bind(id)
+            .try_map(read_order)
+            .fetch_one(&self.ordinary).await?)
     }
 
     pub async fn cancel_order(&self, owner: i64, id: i64) -> Result<()> {
@@ -289,7 +282,10 @@ impl PaymentWriter for PgPayments {
             Evidence::Capture(payment) => payment,
         };
         let mut tx = self.callback.begin().await?;
-        let row:Order=sqlx::query_as("SELECT id,owner_id,instance_id,product,minor_units,currency::text,created_at,expires_at,paid_at,cancelled_at FROM orders WHERE id=$1 AND NOT EXISTS(SELECT FROM external_checkouts WHERE order_id=$1) FOR UPDATE")
+        let row: PaymentOrder = sqlx::query_as(
+            "SELECT id,owner_id,instance_id,product,minor_units,currency::text,paid_at FROM orders
+             WHERE id=$1 AND NOT EXISTS(SELECT FROM external_checkouts WHERE order_id=$1) FOR UPDATE",
+        )
             .bind(fact.order.get()).fetch_one(&mut *tx).await?;
         let transaction = sqlx::query_scalar(
             "SELECT transaction_id FROM simulated_captures
@@ -320,7 +316,7 @@ impl PgPayments {
     pub(super) async fn post_order(
         &self,
         mut tx: Tx<'_>,
-        row: Order,
+        row: PaymentOrder,
         transaction: i64,
         principal: core_types::Amount,
     ) -> Result<()> {
@@ -365,7 +361,7 @@ impl application::checkout::ManageOrders for PgOrders {
         actor: &access::Actor,
         query: commerce::order::Query,
     ) -> std::result::Result<Vec<commerce::order::Summary>, application::write::Failure> {
-        Ok(sqlx::query_as::<_, Order>("SELECT id,owner_id,orders.instance_id,product,coalesce(e.minor,minor_units) minor_units,
+        Ok(sqlx::query("SELECT id,product,coalesce(e.minor,minor_units) minor_units,
             coalesce(e.currency,orders.currency)::text currency,created_at,expires_at,paid_at,cancelled_at
             FROM orders LEFT JOIN external_checkouts e ON e.order_id=id WHERE ($1::bigint IS NULL OR id<$1) AND created_at<=$2
               AND ($3::timestamptz IS NULL OR created_at>=$3) AND ($4::timestamptz IS NULL OR created_at<$4)
@@ -373,7 +369,8 @@ impl application::checkout::ManageOrders for PgOrders {
               AND orders.instance_id IN (SELECT visible_order_instances($7,$8))
             ORDER BY id DESC LIMIT $6").bind(query.before).bind(query.at).bind(query.from).bind(query.to).bind(query.paid).bind(query.limit)
             .bind(actor.id).bind(actor.revision)
-            .fetch_all(&self.ordinary).await.map_err(Error::from)?.into_iter().map(Into::into).collect())
+            .try_map(read_order)
+            .fetch_all(&self.ordinary).await.map_err(Error::from)?)
     }
 
     /// Only reconnect a missing projection to the original receipt and

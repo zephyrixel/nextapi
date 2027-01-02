@@ -20,8 +20,8 @@ pub mod finance;
 pub mod image_stores;
 pub mod keys;
 pub mod login;
-pub mod monitoring;
 pub mod moderation;
+pub mod monitoring;
 pub mod passkeys;
 pub mod profiles;
 pub mod promotions;
@@ -32,3 +32,11 @@ pub mod signals;
 pub mod subscriptions;
 pub mod usage;
 pub mod vouchers;
+
+pub mod invocations;
+
+pub mod audio;
+pub mod images;
+pub mod video;
+
+pub mod resources;

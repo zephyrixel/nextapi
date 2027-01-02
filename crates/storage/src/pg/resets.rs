@@ -1,11 +1,8 @@
 use super::*;
 
-#[derive(sqlx::FromRow)]
-pub struct ResetAuthorization {
-    #[sqlx(flatten)]
-    pub auth: oauth::Authorization,
-    pub binding_id: i64,
-}
+use application::resets::{Claim, ResetAuthorization};
+use application::resources::checks::Credential;
+use sqlx::Row;
 
 #[derive(Clone)]
 pub struct PgResets {
@@ -14,13 +11,19 @@ pub struct PgResets {
 
 impl PgResets {
     pub async fn reset_authorization(&self, account: i64) -> Result<ResetAuthorization> {
-        sqlx::query_as(
+        sqlx::query(
             "SELECT account_id,provider,sealed,generation,expires_at,binding_id
             FROM account_authorizations g JOIN accounts a ON g.account_id=a.id
             WHERE account_id=$1 AND a.enabled AND NOT a.direct AND a.platform='claude'
             AND expires_at>now()",
         )
         .bind(account)
+        .try_map(|row| {
+            Ok(ResetAuthorization {
+                auth: oauth::credential(&row)?,
+                binding_id: row.try_get("binding_id")?,
+            })
+        })
         .fetch_optional(&self.ordinary)
         .await?
         .ok_or(Error::Denied)
@@ -29,9 +32,9 @@ impl PgResets {
     pub async fn claim_reset(
         &self,
         write: AuthenticatedWrite,
-        auth: &oauth::Authorization,
+        auth: &Credential,
         ticket: &str,
-    ) -> Result<(i64, bool)> {
+    ) -> Result<Claim> {
         let cmd = Command::authenticated(write, command::REDEEM_RESET, None);
         let mut write = command::begin_admin(&self.ordinary, cmd).await?;
         let fresh = write.fresh;
@@ -56,7 +59,7 @@ impl PgResets {
             .await?
             .ok_or(Error::Conflict)?;
         }
-        Ok((write.commit().await?, fresh))
+        Ok(Claim::committed(write.commit().await?, fresh))
     }
 
     pub async fn reset_outcome(&self, id: i64) -> Result<String> {

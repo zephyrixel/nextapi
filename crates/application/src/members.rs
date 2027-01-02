@@ -74,15 +74,6 @@ pub struct MemberChannel {
     pub models: Vec<String>,
 }
 
-pub trait Create: Clone + Send + Sync + 'static {
-    fn create_member(
-        &self,
-        write: AuthenticatedWrite,
-        name: String,
-        verifier: String,
-    ) -> impl Future<Output = Result<i64, Failure>> + Send;
-}
-
 pub trait Manage: Clone + Send + Sync + 'static {
     fn change_members(
         &self,

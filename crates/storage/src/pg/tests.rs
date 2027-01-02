@@ -2,6 +2,7 @@
 use super::*;
 use ::ledger::{Adjustment, MeterSpec, charge::usd};
 use application::finance::Reconciliation as _;
+use application::operations::{ReportCommands as _, SettingsCommands as _};
 use application::subscriptions::Write as _;
 use application::write::{Adjustments as _, OperationResults as _};
 use commerce::{Offers, Place, Placed, Quote};
@@ -56,6 +57,164 @@ fn operation(key: &str, value: u8) -> WriteMeta {
 
 #[tokio::test]
 #[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
+async fn factor_consumption_rechecks_time_and_invalidates_previous_sessions() -> TestResult {
+    let db = setup("synthetic_factor").await?;
+    let identity = db.identity();
+    let member = identity.login("member").await?;
+    let session = access::session::SessionRequest::authenticated(
+        member.id,
+        member.revision,
+        member.password_generation,
+    );
+    let previous = [7; 32];
+    identity.issue_request(&session, &previous).await?;
+    let factors = db.factors();
+    factors
+        .enroll(
+            member.id,
+            member.password_generation,
+            b"synthetic-enrollment".to_vec(),
+        )
+        .await?;
+    let pending = || factors.factor(Some(member.id), None, true);
+    let mut stale = pending().await?.unwrap();
+    stale.step -= 1;
+    assert!(matches!(
+        factors.consume_factor(stale, None, false).await,
+        Err(Error::Authentication)
+    ));
+    assert!(!factors.enabled(member.id).await?);
+    identity.load(&previous).await?;
+
+    // A period can end between the two database reads. Retry only at that boundary.
+    let current = pending().await?.unwrap();
+    let step = current.step;
+    match factors.consume_factor(current, None, false).await {
+        Err(Error::Authentication) => {
+            let next = pending().await?.unwrap();
+            assert!(next.step > step);
+            factors.consume_factor(next, None, false).await?;
+        }
+        result => {
+            result?;
+        }
+    }
+    assert!(factors.enabled(member.id).await?);
+    assert!(matches!(
+        identity.load(&previous).await,
+        Err(Error::Authentication)
+    ));
+    assert!(matches!(
+        identity.issue_request(&session, &[8; 32]).await,
+        Err(Error::Authentication)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
+async fn refresh_consumes_one_session_and_checks_generation_under_lock() -> TestResult {
+    use access::session::SessionRequest;
+    let db = setup("session_refresh").await?;
+    let identity = db.identity();
+    let member = identity.login("member").await?;
+    let initial =
+        SessionRequest::authenticated(member.id, member.revision, member.password_generation);
+    let actor = identity.issue_request(&initial, &[1; 32]).await?;
+    let refresh = SessionRequest::refresh(&actor, vec![1; 32]);
+    let lifetime_and_time = || {
+        sqlx::query_as::<_, (bool, bool)>(
+            "SELECT CASE WHEN authenticated_at IS NOT NULL
+                     THEN expires_at = authenticated_at + interval '8 hours'
+                     ELSE expires_at BETWEEN now() + interval '7 hours 59 minutes'
+                                         AND now() + interval '8 hours'
+                END, authenticated_at IS NOT NULL
+         FROM sessions WHERE user_id=$1",
+        )
+        .bind(actor.id)
+        .fetch_one(&identity.ordinary)
+    };
+    assert_eq!(lifetime_and_time().await?, (true, true));
+    let (first, second) = tokio::join!(
+        identity.issue_request(&refresh, &[2; 32]),
+        identity.issue_request(&refresh, &[3; 32])
+    );
+    let current = match (first, second) {
+        (Ok(_), Err(Error::Authentication)) => vec![2; 32],
+        (Err(Error::Authentication), Ok(_)) => vec![3; 32],
+        _ => panic!("exactly one refresh can consume the previous session"),
+    };
+    assert!(matches!(
+        identity.load(&[1; 32]).await,
+        Err(Error::Authentication)
+    ));
+    assert_eq!(lifetime_and_time().await?, (true, false));
+    sqlx::query("UPDATE users SET password_generation=password_generation+1 WHERE id=$1")
+        .bind(actor.id)
+        .execute(&identity.ordinary)
+        .await?;
+    let stale = SessionRequest::refresh(&actor, current.clone());
+    assert!(matches!(
+        identity.issue_request(&stale, &[4; 32]).await,
+        Err(Error::Authentication)
+    ));
+    assert!(matches!(
+        identity.issue_request(&initial, &[5; 32]).await,
+        Err(Error::Authentication)
+    ));
+    assert_eq!(identity.load(&current).await?.id, actor.id);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
+async fn disabled_mail_allows_replay_but_never_enqueues_another_report() -> TestResult {
+    use application::{operations::test_report, write::Failure};
+    let db = setup("report_replay").await?;
+    let identity = db.identity();
+    let admin = identity.login("admin").await?;
+    let actor = identity
+        .issue_request(
+            &access::session::SessionRequest::authenticated(
+                admin.id,
+                admin.revision,
+                admin.password_generation,
+            ),
+            &[7; 32],
+        )
+        .await?;
+    sqlx::query("INSERT INTO report_preferences(owner_id,enabled,hour_utc) VALUES($1,true,0)")
+        .bind(actor.id)
+        .execute(&identity.ordinary)
+        .await?;
+    let commands = db.operation_commands();
+    let meta = || operation("synthetic-report", 1);
+    assert_eq!(
+        test_report(&commands, &actor, meta(), false).await,
+        Err(Failure::Denied)
+    );
+    let saved = test_report(&commands, &actor, meta(), true)
+        .await
+        .map_err(Error::from)?;
+    assert_eq!(
+        test_report(&commands, &actor, meta(), false).await,
+        Ok(saved)
+    );
+    assert_eq!(
+        test_report(&commands, &actor, operation("synthetic-report", 2), false).await,
+        Err(Failure::Conflict)
+    );
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ops_mail WHERE owner_id=$1 AND kind='test'")
+            .bind(actor.id)
+            .fetch_one(&identity.ordinary)
+            .await?;
+    assert_eq!(count, 1);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL via tools/m0/postgres.py"]
 async fn write_operations_bind_their_own_permission_and_replay_namespace() -> TestResult {
     let storage = setup("operation_scope").await?;
     let identity = storage.identity();
@@ -65,23 +224,32 @@ async fn write_operations_bind_their_own_permission_and_replay_namespace() -> Te
         .execute(&storage.admission().ordinary)
         .await?;
     let actor = identity
-        .issue(member.id, member.revision, b"operation-scope", None, None)
+        .issue_request(
+            &access::session::SessionRequest::authenticated(
+                member.id,
+                member.revision,
+                member.password_generation,
+            ),
+            b"operation-scope",
+        )
         .await?;
     let commands = storage.operation_commands();
     let results = storage.operation_results();
     let metadata = || operation("same-key", 1);
-    let preference = || operations::Preference {
+    let preference = || application::operations::Preference {
         enabled: false,
         hour_utc: 0,
     };
 
     let saved = commands
         .change_report(&actor, metadata(), Some(preference()))
-        .await?;
+        .await
+        .map_err(Error::from)?;
     assert_eq!(
         commands
             .change_report(&actor, metadata(), Some(preference()))
-            .await?,
+            .await
+            .map_err(Error::from)?,
         saved
     );
     assert_eq!(
@@ -95,11 +263,11 @@ async fn write_operations_bind_their_own_permission_and_replay_namespace() -> Te
         commands
             .request_backup(AuthenticatedWrite::new(&actor, metadata()))
             .await,
-        Err(Error::Stale)
+        Err(application::write::Failure::Stale)
     ));
     assert!(matches!(
-        results.replay_test_report(&actor, metadata()).await,
-        Err(Error::Stale)
+        commands.replay_test_report(&actor, metadata()).await,
+        Err(application::write::Failure::Stale)
     ));
     Ok(())
 }
@@ -117,7 +285,14 @@ async fn session_and_adjustment_authority() -> TestResult {
     let admin = identity.login("admin").await?;
     let member = identity.login("member").await?;
     identity
-        .issue(admin.id, admin.revision, b"session", None, None)
+        .issue_request(
+            &access::session::SessionRequest::authenticated(
+                admin.id,
+                admin.revision,
+                admin.password_generation,
+            ),
+            b"session",
+        )
         .await?;
     let actor = identity.load(b"session").await?;
     let change = |who: &accounts::Login, owner: i64, amount: &str| Adjustment {
@@ -226,7 +401,14 @@ async fn session_and_adjustment_authority() -> TestResult {
         .execute(&admission.ordinary)
         .await?;
     let current = identity
-        .issue(admin.id, admin.revision + 1, b"new", None, None)
+        .issue_request(
+            &access::session::SessionRequest::authenticated(
+                admin.id,
+                admin.revision + 1,
+                admin.password_generation,
+            ),
+            b"new",
+        )
         .await?;
     assert!(!current.admin && current.require("adjust").is_err());
     sqlx::query("UPDATE sessions SET expires_at=now()")
@@ -655,7 +837,17 @@ async fn media_handoff_and_uncertain_submission() -> TestResult {
                     .await,
                 Err(Error::Stale)
             ));
-            let (_, old) = media_jobs.reserve_poll().await?.unwrap();
+            // SQLx queues the stale transaction's rollback on drop. Wait for its
+            // row lock before testing the worker's nonblocking SKIP LOCKED claim.
+            let due: bool = sqlx::query_scalar(
+                "SELECT next_poll <= clock_timestamp() FROM media_jobs WHERE call_id=$1 FOR UPDATE",
+            )
+            .bind(id)
+            .fetch_one(db)
+            .await?;
+            assert!(due);
+            let (reserved, old) = media_jobs.reserve_poll().await?.unwrap();
+            assert_eq!(reserved, id);
             sqlx::query("UPDATE media_jobs SET next_poll=now() WHERE call_id=$1")
                 .bind(id)
                 .execute(db)
@@ -720,7 +912,14 @@ async fn delegated_replay_keeps_its_scope_across_tasks() -> TestResult {
     let adjustments = storage.adjustments();
     let user = identity.login("admin").await?;
     let admin = identity
-        .issue(user.id, user.revision, b"admin", None, None)
+        .issue_request(
+            &access::session::SessionRequest::authenticated(
+                user.id,
+                user.revision,
+                user.password_generation,
+            ),
+            b"admin",
+        )
         .await?;
     let owner = identity.login("member").await?.id.try_into()?;
     let redirect = "https://example.invalid/callback";
@@ -784,6 +983,7 @@ async fn delegated_replay_keeps_its_scope_across_tasks() -> TestResult {
 
 #[tokio::test]
 async fn moderation_distinguishes_scope_evidence_and_mode() {
+    use gateway::invoke::Rejection;
     use gateway::moderation::{
         Input, Mode, ModerationDecision::*, Policy, Screening, Subject, Unavailable,
     };
@@ -791,6 +991,7 @@ async fn moderation_distinguishes_scope_evidence_and_mode() {
         id: 1.try_into().unwrap(),
         user: 2.try_into().unwrap(),
         group: 3.try_into().unwrap(),
+        channel: None,
         grant: 4.try_into().unwrap(),
         dedicated: false,
         revision: 1,
@@ -822,12 +1023,15 @@ async fn moderation_distinguishes_scope_evidence_and_mode() {
             .await
             .decision
     };
-    assert_eq!(assess(&policy, Ok(4999)).await, Allow);
-    assert_eq!(assess(&policy, Ok(5000)).await, Block);
-    assert_eq!(
-        assess(&policy, Err(Unavailable::Detector)).await,
-        Unknown(Unavailable::Detector)
-    );
+    let pass = assess(&policy, Ok(4999)).await;
+    assert!(pass.admit().is_ok() && !pass.notifiable());
+    let hit = assess(&policy, Ok(5000)).await;
+    assert_eq!(hit.admit(), Err(Rejection::Forbidden));
+    assert!(hit.notifiable());
+    let unknown = assess(&policy, Err(Unavailable::Detector)).await;
+    assert_eq!(unknown.admit(), Err(Rejection::Upstream));
+    assert!(!unknown.notifiable());
+    assert_eq!(policy.overload().decision.admit(), Err(Rejection::Capacity));
     let image = Input {
         image: Some("image"),
         ..input()
@@ -843,7 +1047,7 @@ async fn moderation_distinguishes_scope_evidence_and_mode() {
     assert_eq!(policy.screen(subject(), 0), Screening::Background);
     assert_eq!(assess(&policy, Ok(5000)).await, Observe);
     let overload = policy.overload();
-    assert_eq!(overload.decision, Observe);
+    assert!(overload.decision.admit().is_ok());
     assert_eq!(overload.events[0].decision, Unknown(Unavailable::Overload));
 }
 
@@ -984,7 +1188,14 @@ async fn member_changes_preserve_distinct_grant_and_subscription_effects() -> Te
     let identity = storage.identity();
     let admin = identity.login("admin").await?;
     let actor = identity
-        .issue(admin.id, admin.revision, b"admin", None, None)
+        .issue_request(
+            &access::session::SessionRequest::authenticated(
+                admin.id,
+                admin.revision,
+                admin.password_generation,
+            ),
+            b"admin",
+        )
         .await?;
     let member = identity.login("member").await?;
     let db = &storage.admission().ordinary;
@@ -1053,7 +1264,14 @@ async fn member_changes_preserve_distinct_grant_and_subscription_effects() -> Te
     assert!(revoked(211).await?);
 
     identity
-        .issue(member.id, revision + 2, b"member", None, None)
+        .issue_request(
+            &access::session::SessionRequest::authenticated(
+                member.id,
+                revision + 2,
+                member.password_generation,
+            ),
+            b"member",
+        )
         .await?;
     member_admin
         .set_enabled(write("disable"), member.id, revision + 2, false)

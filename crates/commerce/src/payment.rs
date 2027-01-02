@@ -274,7 +274,7 @@ impl ConfirmPayment {
             || receipt.amount.currency.code() != q.currency
             || receipt.transaction.trim().is_empty()
             || checkout.remote.is_some() && checkout.remote != receipt.charge.remote
-            || q.principal_minor.checked_add(q.bonus_minor) != Some(order.credit)
+            || q.credit_minor() != Some(order.credit)
             || order.currency != "USD"
             || order.product != q.product_id
         {

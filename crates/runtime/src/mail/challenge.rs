@@ -2,7 +2,7 @@
 use aliyun_captcha_rust_sdk::{
     AliyunCaptchaClient, CaptchaEndpoint, VerifyIntelligentCaptchaRequest,
 };
-use application::registration::{Region, Widget};
+use application::registration::{ChallengeProvider, Region};
 use serde::Deserialize;
 
 #[cfg(test)]
@@ -195,9 +195,9 @@ impl Verifier {
         self.verify(proof, ip).await
     }
 
-    pub fn widget(&self) -> Widget {
+    pub fn widget(&self) -> ChallengeProvider {
         match self {
-            Self::Tencent { app_id, .. } => Widget::Tencent {
+            Self::Tencent { app_id, .. } => ChallengeProvider::Tencent {
                 app_id: app_id.to_string(),
             },
             Self::Aliyun {
@@ -205,7 +205,7 @@ impl Verifier {
                 prefix,
                 scene_id,
                 ..
-            } => Widget::Aliyun {
+            } => ChallengeProvider::Aliyun {
                 region: *region,
                 prefix: prefix.clone(),
                 scene_id: scene_id.clone(),
@@ -266,4 +266,53 @@ struct Ticket<'a> {
 #[serde(rename_all = "PascalCase")]
 struct Verdict {
     captcha_code: i64,
+}
+
+pub struct Signup {
+    client: reqwest::Client,
+    turnstile: Option<Turnstile>,
+    captcha: Option<Verifier>,
+}
+
+impl Signup {
+    pub fn new(
+        client: reqwest::Client,
+        turnstile: Option<Turnstile>,
+        captcha: Option<Cloud>,
+    ) -> Result<Self, &'static str> {
+        let captcha = captcha.map(|c| c.configure(&client)).transpose()?;
+        Ok(Self {
+            client,
+            turnstile,
+            captcha,
+        })
+    }
+    pub fn site_key(&self) -> Option<String> {
+        self.turnstile.as_ref().map(|t| t.site_key.clone())
+    }
+    pub fn presentation(&self) -> Option<ChallengeProvider> {
+        self.captcha.as_ref().map(Verifier::widget)
+    }
+    async fn verify(&self, origin: &str, ip: IpAddr, response: Option<&str>) -> bool {
+        if let Some(captcha) = &self.captcha {
+            captcha.verify_signup(response, ip).await
+        } else if let Some(turnstile) = &self.turnstile {
+            turnstile
+                .verify_signup(&self.client, origin, response)
+                .await
+        } else {
+            true
+        }
+    }
+    pub(crate) async fn signup(
+        &self,
+        origin: &str,
+        ip: IpAddr,
+        response: Option<&str>,
+    ) -> Result<(), application::write::Failure> {
+        self.verify(origin, ip, response)
+            .await
+            .then_some(())
+            .ok_or(application::write::Failure::Forbidden)
+    }
 }

@@ -1,4 +1,4 @@
-use crate::sealing::{self, Sealer};
+use crate::sealing::Sealer;
 use access::Actor;
 use application::{
     factors::{Authenticator, Factor, Sensitive},
@@ -22,15 +22,10 @@ impl Authenticator for Verification {
 
     async fn enroll(&self, actor: &Actor) -> Result<String, Failure> {
         let seed = Secret::generate_secret();
-        let sealed = self
-            .sealing
-            .as_ref()
-            .ok_or(Failure::Denied)?
-            .seal(
-                format!("totp/{}", actor.id).as_bytes(),
-                seed.to_bytes().map_err(|_| Failure::Unavailable)?,
-            )
-            .map_err(seal_failure)?;
+        let sealed = self.sealing.as_ref().ok_or(Failure::Denied)?.seal(
+            format!("totp/{}", actor.id).as_bytes(),
+            seed.to_bytes().map_err(|_| Failure::Unavailable)?,
+        )?;
         self.factors
             .enroll(actor.id, actor.password_generation, sealed)
             .await?;
@@ -76,28 +71,28 @@ impl Verification {
         disable: bool,
     ) -> Result<(i64, i64, i64), Failure> {
         self.waiting
-            .throttle_subject("totp", factor.user_id, 6)
+            .throttle_subject("totp", factor.user_id, access::session::FACTOR_LIMIT)
             .await?;
         let aad = format!("totp/{}", factor.user_id);
         let secret = self
             .sealing
             .as_ref()
             .ok_or(Failure::Denied)?
-            .open(aad.as_bytes(), &mut factor.sealed)
-            .map_err(seal_failure)?;
-        let totp = TOTP::new(Algorithm::SHA1, 6, 0, 30, secret.to_vec())
-            .map_err(|_| Failure::Unavailable)?;
-        if code.len() != 6 || !totp.check(code, (factor.step * 30) as u64) {
+            .open(aad.as_bytes(), &mut factor.sealed)?;
+        let totp = TOTP::new(
+            Algorithm::SHA1,
+            access::session::FACTOR_DIGITS,
+            0,
+            access::session::FACTOR_SECONDS as u64,
+            secret.to_vec(),
+        )
+        .map_err(|_| Failure::Unavailable)?;
+        if !access::session::is_factor_code(code)
+            || !totp.check(code, (factor.step * access::session::FACTOR_SECONDS) as u64)
+        {
             return Err(Failure::Authentication);
         }
         Ok(self.factors.consume_factor(factor, flow, disable).await?)
-    }
-}
-
-fn seal_failure(error: sealing::Error) -> Failure {
-    match error {
-        sealing::Error::Invalid => Failure::Invalid,
-        sealing::Error::Unavailable => Failure::Unavailable,
     }
 }
 
@@ -108,37 +103,29 @@ pub struct Confirmation {
     pub waiting: Arc<RedisWaitRoom>,
 }
 
-pub enum ConfirmationError {
-    Rejected(Failure),
-    Capacity,
-}
-
-impl From<Failure> for ConfirmationError {
-    fn from(error: Failure) -> Self {
-        Self::Rejected(error)
-    }
-}
-
 impl Confirmation {
-    pub async fn verify(
-        &self,
-        user: i64,
-        name: &str,
-        password: String,
-    ) -> Result<(), ConfirmationError> {
+    pub async fn verify(&self, user: i64, name: &str, password: String) -> Result<(), Failure> {
         self.waiting
-            .throttle_subject("reauth", user, 5)
+            .throttle_subject("reauth", user, access::session::REAUTH_LIMIT)
             .await
             .map_err(Failure::from)?;
         let current = self.identity.login(name).await.map_err(Failure::from)?;
         if !access::session::valid_presented_password(&password) {
-            return Err(Failure::Invalid.into());
+            return Err(Failure::Invalid);
         }
         let permit = self
             .budget
             .clone()
             .try_acquire_owned()
-            .map_err(|_| ConfirmationError::Capacity)?;
-        Ok(crate::credentials::verify_with_permit(permit, password, current.verifier).await?)
+            .map_err(|_| Failure::Capacity)?;
+        crate::credentials::verify_with_permit(permit, password, current.verifier).await
     }
+}
+
+pub async fn reauthenticate(
+    (confirmation, verification): (Confirmation, Verification),
+    (user, name, password, code): (i64, String, String, Option<String>),
+) -> Result<(), Failure> {
+    confirmation.verify(user, &name, password).await?;
+    verification.sensitive(user, code.as_deref()).await
 }

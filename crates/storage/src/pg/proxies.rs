@@ -1,6 +1,6 @@
 use super::*;
-use application::proxies::Quality;
-use pool::resources::proxies::Route;
+use pool::resources::proxies::{Quality, Route, Target, is_route};
+use sqlx::{Row as _, postgres::PgRow};
 
 #[derive(sqlx::FromRow)]
 struct RouteRow {
@@ -21,20 +21,25 @@ impl TryFrom<RouteRow> for Route {
             name: row.name,
             transport: row.transport,
             fallback: row.fallback,
-            expires_at: row.expires_at.map(|at| {
-                core_types::InstantUtc::from_micros(at.timestamp_micros()).map_err(|_| Error::Invalid)
-            }).transpose()?,
+            expires_at: row
+                .expires_at
+                .map(|at| {
+                    core_types::InstantUtc::from_micros(at.timestamp_micros())
+                        .map_err(|_| Error::Invalid)
+                })
+                .transpose()?,
         })
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct QualityRow {
-    name: String,
-    samples: i64,
-    succeeded: i64,
-    p95: Option<i32>,
-    linked: Vec<i64>,
+fn read_quality(row: PgRow) -> sqlx::Result<Quality> {
+    Ok(Quality {
+        name: row.try_get("name")?,
+        samples: row.try_get("samples")?,
+        succeeded: row.try_get("succeeded")?,
+        p95: row.try_get("p95")?,
+        linked: row.try_get("linked")?,
+    })
 }
 
 /// Outbound requests can resolve one named route without listing the inventory.
@@ -50,11 +55,15 @@ pub struct ProxyRoutes {
 }
 
 impl ProxyRoutes {
-    pub async fn proxy_route(&self, name: &str) -> Result<Route> {
-        sqlx::query_as::<_, RouteRow>("SELECT * FROM proxy_routes WHERE name=$1")
+    pub async fn target<'a>(&self, name: &'a str) -> Result<Target<'a>> {
+        if !is_route(name) {
+            return Ok(Target::Transport(name));
+        }
+        let row = sqlx::query_as::<_, RouteRow>("SELECT * FROM proxy_routes WHERE name=$1")
             .bind(name)
             .fetch_one(&self.ordinary)
-            .await?.try_into()
+            .await?;
+        Ok(Target::Route(row.try_into()?))
     }
 }
 
@@ -67,10 +76,17 @@ impl PgResourceInventory {
     pub async fn proxy_routes(&self) -> Result<Vec<Route>> {
         sqlx::query_as::<_, RouteRow>("SELECT * FROM proxy_routes ORDER BY id")
             .fetch_all(&self.ordinary)
-            .await?.into_iter().map(Route::try_from).collect()
+            .await?
+            .into_iter()
+            .map(Route::try_from)
+            .collect()
     }
 
-    pub async fn proxy_groups(&self, accounts: &control::AccountSelection) -> Result<Vec<i64>> {
+    pub async fn proxy_groups(
+        &self,
+        accounts: &[(core_types::AccountId, i64)],
+    ) -> Result<Vec<i64>> {
+        let accounts: control::AccountSelection = accounts.iter().copied().collect();
         Ok(sqlx::query_scalar(
             "SELECT DISTINCT group_id FROM account_groups WHERE account_id=ANY($1)",
         )
@@ -80,14 +96,13 @@ impl PgResourceInventory {
     }
 
     pub async fn proxy_quality(&self, names: &[String]) -> Result<Vec<Quality>> {
-        Ok(sqlx::query_as::<_, QualityRow>("SELECT p.name,count(s.id) samples,count(s.id) FILTER(WHERE s.status='healthy') succeeded,
+        Ok(sqlx::query("SELECT p.name,count(s.id) samples,count(s.id) FILTER(WHERE s.status='healthy') succeeded,
             percentile_disc(0.95) WITHIN GROUP(ORDER BY duration_ms) p95,
             ARRAY(SELECT id FROM accounts WHERE proxy_name=p.name ORDER BY id) linked
             FROM unnest($1::text[]) p(name) LEFT JOIN probe_samples s ON s.proxy_name=p.name AND s.sampled_at>now()-interval '24 hours'
-            GROUP BY p.name ORDER BY p.name").bind(names).fetch_all(&self.ordinary).await?
-            .into_iter().map(|row| Quality {
-                name: row.name, samples: row.samples, succeeded: row.succeeded, p95: row.p95, linked: row.linked,
-            }).collect())
+            GROUP BY p.name ORDER BY p.name").bind(names)
+            .try_map(read_quality)
+            .fetch_all(&self.ordinary).await?)
     }
 }
 
@@ -97,7 +112,7 @@ pub struct PgProxies {
 }
 
 impl PgProxies {
-    pub async fn save_proxy(
+    async fn save_proxy(
         &self,
         write: AuthenticatedWrite,
         route: Route,
@@ -107,7 +122,10 @@ impl PgProxies {
         let cmd = Command::authenticated(write, "save_proxy", target);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
-            let expires_at = route.expires_at.map(|at| Time::from_timestamp_micros(at.as_micros()).ok_or(Error::Invalid)).transpose()?;
+            let expires_at = route
+                .expires_at
+                .map(|at| Time::from_timestamp_micros(at.as_micros()).ok_or(Error::Invalid))
+                .transpose()?;
             sqlx::query("LOCK TABLE proxy_routes IN SHARE ROW EXCLUSIVE MODE")
                 .execute(&mut *w.tx)
                 .await?;
@@ -126,12 +144,7 @@ impl PgProxies {
         Ok(())
     }
 
-    pub async fn delete_proxy(
-        &self,
-        write: AuthenticatedWrite,
-        proxy: i64,
-        rev: i64,
-    ) -> Result<()> {
+    async fn delete_proxy(&self, write: AuthenticatedWrite, proxy: i64, rev: i64) -> Result<()> {
         let cmd = Command::authenticated(write, "remove_proxy", Some(proxy));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
@@ -143,10 +156,8 @@ impl PgProxies {
     }
 
     pub async fn clear_limit(
-        &self,
-        write: AuthenticatedWrite,
-        limit: i64,
-        model: String,
+        self,
+        (write, limit, model): (AuthenticatedWrite, i64, String),
     ) -> Result<()> {
         let cmd = Command::authenticated(write, "clear_limit", Some(limit));
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
@@ -164,23 +175,30 @@ impl application::proxies::Inventory for PgResourceInventory {
         Ok(self.proxy_routes().await?)
     }
 
-    async fn quality(&self, names: &[String]) -> std::result::Result<Vec<Quality>, application::write::Failure> {
+    async fn quality(
+        &self,
+        names: &[String],
+    ) -> std::result::Result<Vec<Quality>, application::write::Failure> {
         Ok(self.proxy_quality(names).await?)
     }
 }
 
 impl application::proxies::Commands for PgProxies {
-    async fn save(&self, write: AuthenticatedWrite, route: Route, allowed: &[i64]) -> std::result::Result<(), application::write::Failure> {
+    async fn save(
+        &self,
+        write: AuthenticatedWrite,
+        route: Route,
+        allowed: &[i64],
+    ) -> std::result::Result<(), application::write::Failure> {
         Ok(self.save_proxy(write, route, allowed).await?)
     }
 
-    async fn delete(&self, write: AuthenticatedWrite, proxy: i64, revision: i64) -> std::result::Result<(), application::write::Failure> {
+    async fn delete(
+        &self,
+        write: AuthenticatedWrite,
+        proxy: i64,
+        revision: i64,
+    ) -> std::result::Result<(), application::write::Failure> {
         Ok(self.delete_proxy(write, proxy, revision).await?)
-    }
-}
-
-impl application::proxies::ModelLimits for PgProxies {
-    async fn clear(&self, write: AuthenticatedWrite, account: i64, model: String) -> std::result::Result<(), application::write::Failure> {
-        Ok(self.clear_limit(write, account, model).await?)
     }
 }

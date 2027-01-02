@@ -99,7 +99,7 @@ try {
   assert.equal(await download.getAttribute('download'), 'endpoint.ps1')
   assert.equal(decodeURIComponent((await download.getAttribute('href')).split(',')[1]),
     `$env:OPENAI_BASE_URL = "${origin}/backend-api/codex"\n`)
-  await page.locator('a[href="/keys?create=1"]').click()
+  await page.locator('header a.primary-link[href="/keys?create=1"]').click()
   await page.locator('[name=group_ids]').selectOption(group.id)
   await page.locator('[name=label]').fill('Notebook')
   await page.locator('[name=address_policy]').fill('127.0.0.0/8')

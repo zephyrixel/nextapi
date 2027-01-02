@@ -1,7 +1,7 @@
-use super::tools::{Arguments, Operation};
+use super::tools::{self, Arguments, Operation};
 use super::{Dispatch, Error, Result, Value, json};
 use crate::http::{
-    control::{catalog, keys, overview, subscriptions, usage},
+    shared::{adjustments, catalog, keys, overview, profile, subscriptions, usage},
     write::{WriteRequest, text, typed_id},
 };
 use access::{Actor, delegation::Binding};
@@ -102,13 +102,13 @@ where
     M: Manage,
     C: MemberChannels,
 {
-    async fn run(&self, operation: Operation, call: Call<'_>) -> Result<Value> {
+    async fn run(&self, operation: tools::MembersOp, call: Call<'_>) -> Result<Value> {
         let (member_admin, members) = (&self.manage, &self.channels);
         let user = call.actor.id;
         let (write, target, args) = call.write();
-        use Operation::*;
+        use tools::MembersOp::*;
         match operation {
-            UserListChannels => output(
+            Channels => output(
                 members
                     .member_channels(user.try_into()?)
                     .await?
@@ -116,11 +116,10 @@ where
                     .map(crate::http::mcp::views::member_channel)
                     .collect::<Vec<_>>(),
             ),
-            AdminUpdateUser => {
+            Update => {
                 update_member(member_admin, write, target, args).await?;
                 Ok(json!({}))
             }
-            _ => Err(Error::InvalidInput),
         }
     }
 }
@@ -133,45 +132,41 @@ impl<K> KeyTools<K>
 where
     K: Keys,
 {
-    async fn run(&self, operation: Operation, call: Call<'_>) -> Result<Value> {
+    async fn run(&self, operation: tools::KeysOp, call: Call<'_>) -> Result<Value> {
         let keys = &self.keys;
         let user = call.actor.id;
         let (write, target, args) = call.write();
         let resource = || required(target);
-        use Operation::*;
+        use tools::KeysOp::*;
         match operation {
-            UserListApiKeys => output(keys::key_page(keys, user).await?),
-            UserGetApiKey => output(keys::read(keys, user, resource()?).await?),
-            UserCreateApiKey => output(keys::issue_key(keys, write, input(args)?).await?),
-            UserUpdateApiKey => {
-                output(keys::edit_key(keys, write, resource()?, input(args)?).await?)
-            }
-            UserDeleteApiKey => {
+            List => output(keys::key_page(keys, user).await?),
+            Read => output(keys::read(keys, user, resource()?).await?),
+            Create => output(keys::issue_key(keys, write, input(args)?).await?),
+            Update => output(keys::edit_key(keys, write, resource()?, input(args)?).await?),
+            Delete => {
                 keys::remove_key(keys, write, resource()?).await?;
                 Ok(json!({}))
             }
-            _ => Err(Error::InvalidInput),
         }
     }
 }
 
-pub struct CatalogTools<C, E, M, A, W> {
+pub struct CatalogTools<C, E, M, A> {
     pub catalog: C,
     pub edit: E,
     pub management: M,
     pub availability: A,
-    pub wake: W,
+    pub wake: WakeAccount,
 }
 
-impl<C, E, M, A, W> CatalogTools<C, E, M, A, W>
+impl<C, E, M, A> CatalogTools<C, E, M, A>
 where
     C: Read,
     E: Edit,
     M: Management,
     A: Availability,
-    W: WakeAccount,
 {
-    async fn run(&self, operation: Operation, call: Call<'_>) -> Result<Value> {
+    async fn run(&self, operation: tools::CatalogOp, call: Call<'_>) -> Result<Value> {
         let (catalog, catalog_admin, management, model_routes, waiting) = (
             &self.catalog,
             &self.edit,
@@ -181,15 +176,15 @@ where
         );
         let (write, target, args) = call.write();
         let resource = || required(target);
-        use Operation::*;
+        use tools::CatalogOp::*;
         match operation {
-            AdminListGroups => output(catalog::group_page(catalog).await?),
-            AdminGetGroup => output(catalog::group_view(catalog, resource()?.try_into()?).await?),
-            AdminCreateGroup => output(
+            ListGroups => output(catalog::group_page(catalog).await?),
+            GetGroup => output(catalog::group_view(catalog, resource()?.try_into()?).await?),
+            CreateGroup => output(
                 catalog::add_group(catalog, catalog_admin, model_routes, write, input(args)?)
                     .await?,
             ),
-            AdminUpdateGroup => {
+            UpdateGroup => {
                 let name = args
                     .get("name")
                     .map(|v| text(input(v.clone())?))
@@ -202,17 +197,15 @@ where
                     .await?;
                 Ok(json!({"id":resource()?.to_string()}))
             }
-            AdminDeleteGroup => {
+            DeleteGroup => {
                 let expected = write.revision()?;
                 let cmd = write.authenticated(target, &())?;
                 management.delete_group(cmd, resource()?, expected).await?;
                 Ok(json!({}))
             }
-            AdminListAccounts => output(catalog::account_page(catalog).await?),
-            AdminGetAccount => {
-                output(catalog::account_view(catalog, resource()?.try_into()?).await?)
-            }
-            AdminUpdateAccount | AdminSetAccountSchedulable => output(
+            ListAccounts => output(catalog::account_page(catalog).await?),
+            GetAccount => output(catalog::account_view(catalog, resource()?.try_into()?).await?),
+            UpdateAccount | SetAccountSchedulable => output(
                 catalog::edit_account(
                     catalog,
                     catalog_admin,
@@ -223,7 +216,7 @@ where
                 )
                 .await?,
             ),
-            AdminClearAccountError => {
+            ClearAccountError => {
                 let expected = write.revision()?;
                 let cmd = write.authenticated(target, &())?;
                 management
@@ -231,7 +224,6 @@ where
                     .await?;
                 Ok(json!({}))
             }
-            _ => Err(Error::InvalidInput),
         }
     }
 }
@@ -246,7 +238,7 @@ where
     R: Reports + MemberReports + UsageReports,
     U: application::usage::Read,
 {
-    async fn run(&self, operation: Operation, call: Call<'_>) -> Result<Value> {
+    async fn run(&self, operation: tools::ReportsOp, call: Call<'_>) -> Result<Value> {
         let (overview, usage) = (&self.overview, &self.usage);
         let actor = call.actor;
         let user = actor.id;
@@ -254,7 +246,7 @@ where
             target, body: args, ..
         } = call.args;
         let resource = || required(target);
-        use Operation::*;
+        use tools::ReportsOp::*;
         match operation {
             UserGetPlatformQuotas => output(overview.platform_quotas(user.try_into()?).await?),
             UserListGroups => {
@@ -334,7 +326,6 @@ where
                         .collect::<Vec<_>>(),
                 )
             }
-            _ => Err(Error::InvalidInput),
         }
     }
 }
@@ -351,15 +342,15 @@ where
     W: SubscriptionWrite,
     A: Adjustments,
 {
-    async fn run(&self, operation: Operation, call: Call<'_>) -> Result<Value> {
+    async fn run(&self, operation: tools::CommerceOp, call: Call<'_>) -> Result<Value> {
         let (entitlements, subscriptions, adjustments) =
             (&self.entitlements, &self.subscriptions, &self.adjustments);
         let user = call.actor.id;
         let (write, target, args) = call.write();
         let resource = || required(target);
-        use Operation::*;
+        use tools::CommerceOp::*;
         match operation {
-            UserListSubscriptions => output(
+            MySubscriptions => output(
                 subscriptions::read(
                     entitlements,
                     Some(user.try_into()?),
@@ -368,7 +359,7 @@ where
                 )
                 .await?,
             ),
-            UserGetSubscriptionSummary => output(
+            MySummary => output(
                 entitlements
                     .subscription_summary(user.try_into()?)
                     .await?
@@ -376,21 +367,17 @@ where
                     .map(crate::http::mcp::views::subscription_summary)
                     .collect::<Vec<_>>(),
             ),
-            AdminUpdateUserBalance => output(
-                crate::http::control::adjustments::adjust(adjustments, write, input(args)?).await?,
-            ),
-            AdminListSubscriptions => {
-                output(subscriptions::admin_page(entitlements, input(args)?).await?)
-            }
-            AdminGetSubscription => Ok(crate::http::mcp::views::subscription_detail(
+            AdjustBalance => output(adjustments::adjust(adjustments, write, input(args)?).await?),
+            List => output(subscriptions::admin_page(entitlements, input(args)?).await?),
+            Read => Ok(crate::http::mcp::views::subscription_detail(
                 entitlements
                     .subscription_detail(resource()?.try_into()?)
                     .await?,
             )),
-            AdminAssignSubscription => output(
+            Assign => output(
                 subscriptions::assign_subscription(subscriptions, write, input(args)?).await?,
             ),
-            AdminExtendSubscription => {
+            Extend => {
                 let days = input(args["days"].clone())?;
                 let expected = write.revision()?;
                 let cmd = write.authenticated(target, &days)?;
@@ -399,7 +386,7 @@ where
                     .await?;
                 Ok(json!({}))
             }
-            AdminRevokeSubscription => {
+            Revoke => {
                 let expected = write.revision()?;
                 let cmd = write.authenticated(target, &true)?;
                 subscriptions
@@ -407,152 +394,39 @@ where
                     .await?;
                 Ok(json!({}))
             }
-            _ => Err(Error::InvalidInput),
         }
     }
 }
 
-pub fn dispatcher<M, C, K, CR, E, G, A, W, R, U, SR, SW, AD>(
-    member: MemberTools<M, C>,
-    keys: KeyTools<K>,
-    catalog: CatalogTools<CR, E, G, A, W>,
-    reports: ReportsTools<R, U>,
-    commerce: CommerceTools<SR, SW, AD>,
-) -> Dispatch
-where
-    M: Manage,
-    C: MemberChannels,
-    K: Keys,
-    CR: Read,
-    E: Edit,
-    G: Management,
-    A: Availability,
-    W: WakeAccount,
-    R: Reports + MemberReports + UsageReports,
-    U: application::usage::Read,
-    SR: SubscriptionRead,
-    SW: SubscriptionWrite,
-    AD: Adjustments,
-{
-    let member = Arc::new(member);
-    let keys = Arc::new(keys);
-    let catalog = Arc::new(catalog);
-    let reports = Arc::new(reports);
-    let commerce = Arc::new(commerce);
+pub fn dispatcher(
+    member: MemberTools<impl Manage, impl MemberChannels>,
+    keys: KeyTools<impl Keys>,
+    catalog: CatalogTools<impl Read, impl Edit, impl Management, impl Availability>,
+    reports: ReportsTools<
+        impl Reports + MemberReports + UsageReports,
+        impl application::usage::Read,
+    >,
+    commerce: CommerceTools<impl SubscriptionRead, impl SubscriptionWrite, impl Adjustments>,
+) -> Dispatch {
+    let operations = Arc::new((member, keys, catalog, reports, commerce));
     Arc::new(move |actor, binding, operation, args| {
-        use Operation::*;
-        let future: super::ToolResponse = match operation {
-            UserGetProfile => Box::pin(async move {
-                output(crate::http::control::sessions::me(actor)).map_err(|error| json!(error))
-            }),
-            UserListChannels | AdminUpdateUser => {
-                let operations = member.clone();
-                Box::pin(async move {
-                    operations
-                        .run(
-                            operation,
-                            Call {
-                                actor: &actor,
-                                binding,
-                                args,
-                            },
-                        )
-                        .await
-                        .map_err(|error| json!(error))
-                })
+        let operations = operations.clone();
+        Box::pin(async move {
+            let (member, keys, catalog, reports, commerce) = operations.as_ref();
+            let call = Call {
+                actor: &actor,
+                binding,
+                args,
+            };
+            match operation {
+                Operation::Profile => output(profile::me(actor)),
+                Operation::Members(op) => member.run(op, call).await,
+                Operation::Keys(op) => keys.run(op, call).await,
+                Operation::Catalog(op) => catalog.run(op, call).await,
+                Operation::Reports(op) => reports.run(op, call).await,
+                Operation::Commerce(op) => commerce.run(op, call).await,
             }
-            UserListApiKeys | UserGetApiKey | UserCreateApiKey | UserUpdateApiKey
-            | UserDeleteApiKey => {
-                let operations = keys.clone();
-                Box::pin(async move {
-                    operations
-                        .run(
-                            operation,
-                            Call {
-                                actor: &actor,
-                                binding,
-                                args,
-                            },
-                        )
-                        .await
-                        .map_err(|error| json!(error))
-                })
-            }
-            AdminListGroups
-            | AdminGetGroup
-            | AdminCreateGroup
-            | AdminUpdateGroup
-            | AdminDeleteGroup
-            | AdminListAccounts
-            | AdminGetAccount
-            | AdminUpdateAccount
-            | AdminSetAccountSchedulable
-            | AdminClearAccountError => {
-                let operations = catalog.clone();
-                Box::pin(async move {
-                    operations
-                        .run(
-                            operation,
-                            Call {
-                                actor: &actor,
-                                binding,
-                                args,
-                            },
-                        )
-                        .await
-                        .map_err(|error| json!(error))
-                })
-            }
-            UserGetPlatformQuotas
-            | UserListGroups
-            | UserListUsage
-            | UserGetUsageStats
-            | AdminGetUsageStats
-            | UserGetDashboard
-            | AdminGetDashboard
-            | AdminListUsers
-            | AdminGetUser
-            | AdminListUsage
-            | AdminGetOpsOverview => {
-                let operations = reports.clone();
-                Box::pin(async move {
-                    operations
-                        .run(
-                            operation,
-                            Call {
-                                actor: &actor,
-                                binding,
-                                args,
-                            },
-                        )
-                        .await
-                        .map_err(|error| json!(error))
-                })
-            }
-            UserListSubscriptions
-            | UserGetSubscriptionSummary
-            | AdminUpdateUserBalance
-            | AdminListSubscriptions
-            | AdminGetSubscription
-            | AdminAssignSubscription
-            | AdminExtendSubscription
-            | AdminRevokeSubscription => {
-                let operations = commerce.clone();
-                Box::pin(async move {
-                    operations
-                        .run(
-                            operation,
-                            Call {
-                                actor: &actor,
-                                binding,
-                                args,
-                            },
-                        )
-                        .await
-                        .map_err(|error| json!(error))
-                })
-            }
-        };
-        future
+            .map_err(|error| json!(error))
+        })
     })
 }

@@ -1,13 +1,12 @@
 use crate::http::{
-    control::usage::ListQuery,
-    dto::{Reference, Tender, parse_instant},
+    dto::{Reference, Tender, datetime as instant},
     error::{Error, ErrorEnvelope},
-    page::Page,
+    page::{ListQuery, Page},
     response::tagged,
-    session::{Admin, User, digest},
+    session::{Admin, User},
     write::{self, id},
 };
-use application::checkout::{ManageOrders, Order, Orders};
+use application::checkout::{ManageOrders, Orders};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -15,7 +14,10 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use commerce::{OrderState, order::NextAction};
+use commerce::{
+    OrderState,
+    order::{NextAction, Order},
+};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -180,8 +182,8 @@ pub async fn list_admin_orders<S: ManageOrders>(
     Query(mut q): Query<ListQuery>,
 ) -> Result<Json<Page<OrderView>>> {
     actor.require("read_orders").map_err(|_| Error::Forbidden)?;
-    let limit = q.limit.unwrap_or(50);
-    if !(1..=100).contains(&limit) || q.group_id.is_some() || q.model.is_some() {
+    let limit = crate::http::page::limit(q.limit)?;
+    if q.group_id.is_some() || q.model.is_some() {
         return Err(Error::InvalidInput);
     }
     let paid = match q.status.as_deref() {
@@ -190,24 +192,9 @@ pub async fn list_admin_orders<S: ManageOrders>(
         Some("pending") => Some(false),
         _ => return Err(Error::InvalidInput),
     };
-    let cursor = q.cursor.take();
-    let scope = hex::encode(digest(
-        serde_json::to_vec(&(actor.id, actor.revision, &q)).map_err(|_| Error::InvalidInput)?,
-    ));
-    let (at, before) = if let Some(cursor) = cursor {
-        let mut it = cursor.split('|');
-        if it.next() != Some(scope.as_str()) {
-            return Err(Error::InvalidInput);
-        }
-        let at = instant(it.next().ok_or(Error::InvalidInput)?)?;
-        let before = id(it.next().ok_or(Error::InvalidInput)?)?;
-        if it.next().is_some() {
-            return Err(Error::InvalidInput);
-        }
-        (at, Some(before))
-    } else {
-        (chrono::Utc::now(), None)
-    };
+    let snapshot = q.snapshot(actor.id, actor.revision)?;
+    let at = snapshot.at;
+    let before = snapshot.before.as_deref().map(id).transpose()?;
     let rows = orders
         .orders(
             &actor,
@@ -221,22 +208,12 @@ pub async fn list_admin_orders<S: ManageOrders>(
             },
         )
         .await?;
-    let mut page = Page::with_cursor(
-        rows.into_iter().map(|summary| {
-            let state = summary.state(at);
-            let next_action = (state == OrderState::Pending)
-                .then_some(NextAction::Checkout(commerce::CheckoutAction::Pending));
-            view(Order {
-                summary,
-                state,
-                next_action,
-            })
-        }),
-        limit as usize,
-        |row| format!("{scope}|{}|{}", at.to_rfc3339(), row.id),
-    );
-    page.as_of = at.to_rfc3339();
-    Ok(Json(page))
+    Ok(Json(snapshot.page(
+        rows.into_iter().map(|summary| view(summary.at(at))),
+        limit,
+        at.to_rfc3339(),
+        |row| row.id.clone(),
+    )))
 }
 
 #[utoipa::path(post,path="/api/v2/orders/{id}/cancel",operation_id="cancelOrder", tag = "commerce",params(("id"=String,Path)),
@@ -316,11 +293,6 @@ impl From<NextAction> for CheckoutAction {
             Action::Pending => Self::Pending,
         }
     }
-}
-
-fn instant(value: &str) -> Result<chrono::DateTime<chrono::Utc>> {
-    parse_instant(value)?;
-    value.parse().map_err(|_| Error::InvalidInput)
 }
 
 pub fn routes<C: Orders, M: ManageOrders>(checkout: C, order_admin: M) -> Router {

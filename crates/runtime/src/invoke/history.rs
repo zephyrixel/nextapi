@@ -18,12 +18,12 @@ impl Call {
                 request.upstream(),
             ),
             #[cfg(feature = "fixtures")]
-            Target::Fixture(_) => return Err(Error::Unsatisfied),
+            Target::Fixture(_) => return Err(Error::Denied),
         };
         let raw =
             wire::history::append(*format, chat.native.compact, items, body).map_err(|error| {
                 match error {
-                    wire::history::Error::Unsupported => Error::Unsatisfied,
+                    wire::history::Error::Unsupported => Error::Denied,
                     wire::history::Error::InvalidResponse => Error::Upstream,
                 }
             })?;
@@ -39,7 +39,7 @@ impl Call {
             .execution
             .deployment
             .sealer()
-            .ok_or(Error::Unsatisfied)?
+            .ok_or(Error::Denied)?
             .seal(&aad, raw)?;
         self.history.set(sealed).map_err(|_| Error::Conflict)
     }

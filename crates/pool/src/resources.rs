@@ -78,44 +78,6 @@ pub fn covers_groups(configured: &[i64], requested: &[i64]) -> bool {
     !requested.is_empty() && requested.iter().all(|group| configured.contains(group))
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum EgressError {
-    Denied,
-    Unavailable,
-}
-
-pub struct Egress<'a, P> {
-    pub transport: &'a P,
-    pub groups: &'a [i64],
-    pub active: bool,
-    pub fallback: Option<&'a str>,
-}
-
-/// The configured fallback applies only to configured routes. A stored
-/// route carries its own expiry and fallback.
-pub fn route_egress<'a, P>(
-    transport: &'a str,
-    stored_route: Option<(bool, Option<&'a str>)>,
-    groups: &[i64],
-    lookup: impl Fn(&str) -> Option<Egress<'a, P>>,
-) -> Result<(&'a str, &'a P), EgressError> {
-    let primary = lookup(transport).ok_or(EgressError::Denied)?;
-    if !covers_groups(primary.groups, groups) {
-        return Err(EgressError::Denied);
-    }
-    let (route_active, fallback) = stored_route.unwrap_or((true, primary.fallback));
-    if primary.active && route_active {
-        return Ok((transport, primary.transport));
-    }
-    let fallback = fallback.ok_or(EgressError::Unavailable)?;
-    let backup = lookup(fallback).ok_or(EgressError::Unavailable)?;
-    if backup.active && covers_groups(backup.groups, groups) {
-        Ok((fallback, backup.transport))
-    } else {
-        Err(EgressError::Unavailable)
-    }
-}
-
 /// A cohort is keyed by the physical authorization owner, including for shadows.
 pub fn bridge_transport<'a>(
     explicit: Option<&str>,
@@ -130,56 +92,6 @@ pub fn bridge_transport<'a>(
         && !direct
         && owner.rem_euclid(100) < i64::from(percent))
     .then_some(transport)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stored_egress_uses_its_own_fallback_and_checks_every_group() {
-        let proxy = |name: &str| match name {
-            "primary" => Some(Egress {
-                transport: &1,
-                groups: &[1, 2],
-                active: true,
-                fallback: Some("configured"),
-            }),
-            "configured" => Some(Egress {
-                transport: &2,
-                groups: &[1, 2],
-                active: true,
-                fallback: None,
-            }),
-            "stored" => Some(Egress {
-                transport: &3,
-                groups: &[1],
-                active: true,
-                fallback: None,
-            }),
-            _ => None,
-        };
-        assert_eq!(
-            route_egress("primary", None, &[1, 2], proxy),
-            Ok(("primary", &1))
-        );
-        assert_eq!(
-            route_egress("primary", Some((false, None)), &[1], proxy),
-            Err(EgressError::Unavailable)
-        );
-        assert_eq!(
-            route_egress("primary", Some((false, Some("stored"))), &[1], proxy),
-            Ok(("stored", &3))
-        );
-        assert_eq!(
-            route_egress("primary", Some((false, Some("stored"))), &[1, 2], proxy),
-            Err(EgressError::Unavailable)
-        );
-        assert_eq!(
-            route_egress("primary", None, &[3], proxy),
-            Err(EgressError::Denied)
-        );
-    }
 }
 
 pub fn valid_group_models(
@@ -201,4 +113,69 @@ pub fn valid_group_models(
                 )
                 && adapter_model(adapter, name)
         })
+}
+
+pub fn identifier(value: &str) -> bool {
+    (1..=80).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+pub fn valid_shadow(dimension: &str, groups: usize) -> bool {
+    identifier(dimension) && dimension != "primary" && valid_batch_size(groups)
+}
+
+pub fn valid_batch_size(size: usize) -> bool {
+    (1..=100).contains(&size)
+}
+
+pub fn local_platform(name: &str) -> bool {
+    matches!(name, "simulated" | "compatible")
+}
+
+pub fn access_mode(platform: &str, direct: bool) -> &'static str {
+    if local_platform(platform) {
+        "local"
+    } else if direct {
+        "direct"
+    } else {
+        "oauth"
+    }
+}
+
+#[derive(Default)]
+pub struct Platform {
+    pub local: bool,
+    pub oauth: bool,
+    pub direct: bool,
+}
+impl Platform {
+    pub fn account(
+        &self,
+        platform: &str,
+        mode: &str,
+        has_parent: bool,
+        has_proxy: bool,
+        groups: usize,
+    ) -> Option<bool> {
+        if has_parent || has_proxy || groups == 0 {
+            return None;
+        }
+        match mode {
+            "local" if self.local && local_platform(platform) => Some(false),
+            "oauth" if self.oauth => Some(false),
+            "direct" if self.direct => Some(true),
+            _ => None,
+        }
+    }
+    pub fn group(&self, name: Option<String>) -> Option<String> {
+        if self.local {
+            Some(name.unwrap_or_else(|| "simulated".into()))
+        } else if self.oauth || self.direct {
+            name
+        } else {
+            None
+        }
+    }
 }

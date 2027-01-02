@@ -1,3 +1,5 @@
+pub const MAILBOX_LIMIT: i64 = 5;
+pub const SMTP_PROBE_LIMIT: i64 = 3;
 pub const OPS_MAIL_LEASE_SECONDS: i32 = 120;
 pub const SUBSCRIPTION_NOTICE_DAYS: i32 = 3;
 pub const QUOTA_LOW_REMAINING: i32 = 10;
@@ -113,30 +115,77 @@ pub async fn template(
     Ok(store.template(event, locale).await?.unwrap_or(default))
 }
 
-pub enum ProbeFailure {
-    InvalidConfiguration,
-    MissingSubmission,
-    Upstream,
-    Operation(Failure),
+pub fn challenge_template(kind: access::registration::Challenge) -> &'static str {
+    use access::registration::Challenge;
+    match kind {
+        Challenge::Bind { .. } | Challenge::Notify { .. } => "register",
+        _ => kind.name(),
+    }
 }
 
-pub struct Notice {
+pub struct Mailbox {
     pub id: i64,
-    pub call_id: i64,
-    pub kind: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub address: String,
+    pub enabled: bool,
+    pub verified_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub unsubscribed: bool,
 }
-
-pub trait Notices: Clone + Send + Sync + 'static {
-    fn notices(
+pub struct Organization {
+    pub organization: String,
+    pub attributes: serde_json::Value,
+    pub synced_at: chrono::DateTime<chrono::Utc>,
+}
+pub trait Presence: Clone + Send + Sync + 'static {
+    fn organizations(
         &self,
-        owner: core_types::UserId,
-    ) -> impl Future<Output = Result<Vec<Notice>, Failure>> + Send;
+        user: i64,
+        session: Vec<u8>,
+    ) -> impl Future<Output = Result<(Vec<Organization>, bool), Failure>> + Send;
+    fn mailboxes(&self, user: i64) -> impl Future<Output = Result<Vec<Mailbox>, Failure>> + Send;
+    fn change_mailbox(
+        &self,
+        user: i64,
+        id: i64,
+        enabled: Option<bool>,
+    ) -> impl Future<Output = Result<(), Failure>> + Send;
+}
+pub enum Verification {
+    Confirm(String),
+    Request,
+}
+impl Verification {
+    pub fn prepare(
+        policy: &crate::registration::email::Policy,
+        raw: &str,
+        code: Option<String>,
+    ) -> Result<(String, Self), Failure> {
+        // Notification preferences treat excluded domains like malformed addresses.
+        let address = policy.binding(raw).map_err(|_| Failure::Invalid)?;
+        Ok((address, code.map(Self::Confirm).unwrap_or(Self::Request)))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mailbox_uses_binding_domains_with_the_notification_error_contract() {
+        let mut policy = crate::registration::email::Policy::default();
+        policy.domains.plus.insert("synthetic.invalid".into());
+        let raw = "Fixture+Test@Synthetic.Invalid";
+        let (address, action) = Verification::prepare(&policy, raw, None).unwrap();
+        assert_eq!(address, "fixture@synthetic.invalid");
+        assert!(matches!(action, Verification::Request));
+        let (_, action) = Verification::prepare(&policy, raw, Some("synthetic".into())).unwrap();
+        assert!(matches!(action, Verification::Confirm(_)));
+        policy.domains.blocked.insert("synthetic.invalid".into());
+        assert_eq!(policy.binding(raw), Err(Failure::Forbidden));
+        assert!(matches!(
+            Verification::prepare(&policy, raw, None),
+            Err(Failure::Invalid)
+        ));
+    }
+
     #[test]
     fn template_requires_one_known_challenge_slot() {
         for event in ["login", "register", "reset"] {

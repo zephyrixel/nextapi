@@ -1,15 +1,23 @@
 use crate::http::{
+    Operation,
     dto::Reference,
     error::{Error, ErrorEnvelope},
     session::Admin,
-    write::{authenticated, id, revision},
+    write::{authenticated, ids, revision},
 };
 use access::policy::Permissions;
-use application::login::Delegations;
-use axum::{Json, Router, extract::{Path, State}, http::HeaderMap, routing::put};
+use application::write::AuthenticatedWrite;
+
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::HeaderMap,
+    routing::put,
+};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+type Delegate = Operation<(AuthenticatedWrite, i64, i64, Permissions), i64>;
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -33,44 +41,41 @@ pub struct Delegation {
     pub setting_sections: Vec<String>,
 }
 
-fn ids(values: &[String]) -> Result<Vec<i64>> {
-    values.iter().map(|value| id(value)).collect()
-}
-
 #[utoipa::path(put,path="/api/v2/admin/users/{id}/permissions",tag="identity",operation_id="setPermissions",
  params(("id"=String,Path),("Idempotency-Key"=String,Header),("If-Match"=String,Header)),
  request_body=Delegation,responses((status=200,body=Reference),(status="default",body=ErrorEnvelope)))]
-pub async fn set_permissions<S: Delegations>(
-    State(delegations): State<S>,
+pub async fn set_permissions(
+    State(delegate): State<Delegate>,
     Admin(actor): Admin,
     Path(id): Path<i64>,
     headers: HeaderMap,
     Json(body): Json<Delegation>,
 ) -> Result<Json<Reference>> {
     let expected = revision(&headers)?;
-    let next = expected.checked_add(1).ok_or(Error::InvalidInput)?;
     let cmd = authenticated(&actor, &headers, Some(id), &(id, &body))?;
-    delegations
-        .delegate(
-            cmd,
-            id,
-            expected,
-            Permissions {
-                scopes: body.actions,
-                setting_sections: body.setting_sections,
-                batch_groups: ids(&body.batch_group_ids)?,
-                reconciliation_owners: ids(&body.reconciliation_owner_ids)?,
-                order_instances: ids(&body.order_instance_ids)?,
-                review_groups: ids(&body.review_group_ids)?,
-            },
-        )
-        .await?;
+    let next = delegate((
+        cmd,
+        id,
+        expected,
+        Permissions {
+            scopes: body.actions,
+            setting_sections: body.setting_sections,
+            batch_groups: ids(&body.batch_group_ids)?,
+            reconciliation_owners: ids(&body.reconciliation_owner_ids)?,
+            order_instances: ids(&body.order_instance_ids)?,
+            review_groups: ids(&body.review_group_ids)?,
+        },
+    ))
+    .await?;
     Ok(Json(Reference {
         id: id.to_string(),
         revision: next.to_string(),
     }))
 }
 
-pub fn routes<S: Delegations>(delegations: S) -> Router {
-    Router::new().route("/admin/users/{id}/permissions", put(set_permissions::<S>).with_state(delegations))
+pub fn routes(delegate: Delegate) -> Router {
+    Router::new().route(
+        "/admin/users/{id}/permissions",
+        put(set_permissions).with_state(delegate),
+    )
 }

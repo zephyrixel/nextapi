@@ -1,76 +1,27 @@
+use crate::http::shared::usage::*;
 use crate::http::{
     control::pricing::Exclusion,
-    dto::{MeterValue, Money, Reference, parse_instant},
+    dto::{Money, Reference, usd_money as money},
     error::{Error, ErrorEnvelope},
-    page::Page,
-    session::{User, digest},
-    write::{self, id},
+    page::{ListQuery, Page},
+    session::User,
+    write::{self},
 };
-use application::usage::{Read, Resolve};
+use application::{
+    catalog::WakeAccount,
+    usage::{Read, Resolution, Resolve},
+};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::HeaderMap,
     routing::{get, post},
 };
-use gateway::usage::{Call, Filter, Review as RowReview};
+use gateway::usage::{Filter, Review as RowReview};
 use serde::{Deserialize, Serialize};
-use std::future::Future;
 use utoipa::ToSchema;
 
 type Result<T> = std::result::Result<T, Error>;
-
-#[derive(serde::Deserialize, serde::Serialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
-pub struct ListQuery {
-    pub cursor: Option<String>,
-    pub limit: Option<u32>,
-    pub from: Option<String>,
-    pub to: Option<String>,
-    pub group_id: Option<String>,
-    pub model: Option<String>,
-    pub status: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Delivery {
-    Unsent,
-    HeadersOnly,
-    Bound,
-    Ended,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum BillingStatus {
-    Unreserved,
-    Held,
-    Settled,
-    Released,
-    Review,
-    HandedOff,
-    Unknown,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct CallView {
-    /// Included in input_tokens. Absent when the provider did not attest a cache read.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cached_input_tokens: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub service_tier: Option<String>,
-    pub id: String,
-    pub model: String,
-    pub delivery: Delivery,
-    pub billing_status: BillingStatus,
-    #[schema(required = true)]
-    pub units: Option<Vec<MeterValue>>,
-    #[schema(required = true)]
-    pub amount: Option<String>,
-    pub currency: String,
-    pub created_at: String,
-}
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct AttemptView {
@@ -140,66 +91,6 @@ pub async fn list_usage<S: Read>(
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Page<CallView>>> {
     Ok(Json(usage_page(&usage, &actor, q).await?))
-}
-
-pub async fn usage_page(
-    usage: &impl Read,
-    actor: &access::Actor,
-    mut q: ListQuery,
-) -> Result<Page<CallView>> {
-    let limit = q.limit.unwrap_or(50);
-    if !(1..=100).contains(&limit) {
-        return Err(Error::InvalidInput);
-    }
-    let cursor = q.cursor.take();
-    let fingerprint = hex::encode(digest(
-        serde_json::to_vec(&(actor.id, actor.revision, &q)).map_err(|_| Error::InvalidInput)?,
-    ));
-    let (as_of, before) = if let Some(value) = cursor {
-        let parts: Vec<_> = value.split('|').collect();
-        let [scope, watermark, time, row] = parts.as_slice() else {
-            return Err(Error::InvalidInput);
-        };
-        if *scope != fingerprint {
-            return Err(Error::InvalidInput);
-        }
-        (instant(watermark)?, Some((instant(time)?, id(row)?)))
-    } else {
-        (chrono::Utc::now(), None)
-    };
-    let filter = Filter {
-        from: q.from.as_deref().map(instant).transpose()?,
-        until: Some(
-            q.to.as_deref()
-                .map(instant)
-                .transpose()?
-                .unwrap_or(as_of)
-                .min(as_of),
-        ),
-        group: q.group_id.as_deref().map(id).transpose()?,
-        state: q.status,
-        model: q.model,
-        before,
-        limit: i64::from(limit) + 1,
-    };
-    let rows = usage.usage(actor.id, None, filter).await?;
-    let as_of = as_of.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-    let mut page = Page::with_cursor(rows.into_iter(), limit as usize, |row| {
-        format!(
-            "{fingerprint}|{as_of}|{}|{}",
-            row.created_at.to_rfc3339(),
-            row.id
-        )
-    });
-    let items = std::mem::take(&mut page.items)
-        .into_iter()
-        .map(view)
-        .collect();
-    Ok(Page {
-        items,
-        as_of,
-        next_cursor: page.next_cursor,
-    })
 }
 
 #[utoipa::path(
@@ -323,78 +214,30 @@ pub async fn list_reviews<S: Read>(
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn resolve_review<S: Resolve, F, Fut>(
-    State((review, waiting)): State<(S, F)>,
+pub async fn resolve_review<S: Resolve>(
+    State((review, waiting)): State<(S, WakeAccount)>,
     User(actor): User,
     Path(id): Path<i64>,
     headers: HeaderMap,
     Json(body): Json<ReviewDecision>,
-) -> Result<Json<Reference>>
-where
-    F: Fn(i64) -> Fut + Send + Sync,
-    Fut: Future<Output = ()> + Send,
-{
-    actor.require("review").map_err(|_| Error::Forbidden)?;
+) -> Result<Json<Reference>> {
+    actor.require("review")?;
     let meta = write::metadata(&headers, Some(id), &body)?;
-    if !gateway::usage::review_evidence(&body.evidence_ids, &body.reason) {
-        return Err(Error::InvalidInput);
-    }
-    let proof = gateway::usage::review_proof(&body.decision, body.units, body.input_units)
-        .ok_or(Error::InvalidInput)?;
-    let evidence = serde_json::to_string(&(body.evidence_ids, body.reason))
-        .map_err(|_| Error::InvalidInput)?;
-    if let Some(account) = review.resolve(&actor, meta, id, proof, evidence).await? {
-        waiting(account).await;
-    }
+    Resolution::checked(
+        &body.decision,
+        body.units,
+        body.input_units,
+        body.evidence_ids,
+        body.reason,
+    )?
+    .apply(&review, &waiting, &actor, meta, id)
+    .await?;
     Ok(Json(Reference {
         id: id.to_string(),
         revision: "2".into(),
     }))
 }
 
-fn view(row: Call) -> CallView {
-    let billing_status = match row.state.as_str() {
-        "settled" => BillingStatus::Settled,
-        "review" => BillingStatus::Review,
-        "released" => BillingStatus::Released,
-        _ => BillingStatus::Held,
-    };
-    let delivery = if row.ended {
-        Delivery::Ended
-    } else if row.bound {
-        Delivery::Bound
-    } else {
-        Delivery::Unsent
-    };
-    CallView {
-        service_tier: row.service_tier,
-        cached_input_tokens: row.cached_input,
-        id: row.id.to_string(),
-        model: row.model,
-        delivery,
-        billing_status,
-        units: row.units.map(|n| {
-            if let Some(input) = row.input_units {
-                return [("input_tokens", input), ("output_tokens", n - input)]
-                    .into_iter()
-                    .map(|(dimension, value)| MeterValue {
-                        unit: row.meter.unit().as_str().into(),
-                        dimension: dimension.into(),
-                        value: value.to_string(),
-                    })
-                    .collect();
-            }
-            vec![MeterValue {
-                unit: row.meter.unit().as_str().into(),
-                dimension: row.meter.name().into(),
-                value: n.to_string(),
-            }]
-        }),
-        amount: row.amount,
-        currency: "USD".into(),
-        created_at: row.created_at.to_rfc3339(),
-    }
-}
 fn review(row: RowReview) -> Review {
     Review {
         id: row.call_id.to_string(),
@@ -410,25 +253,7 @@ fn review(row: RowReview) -> Review {
     }
 }
 
-fn instant(value: &str) -> Result<chrono::DateTime<chrono::Utc>> {
-    parse_instant(value)?;
-    value.parse().map_err(|_| Error::InvalidInput)
-}
-
-fn money(amount: String) -> Money {
-    Money {
-        amount,
-        currency: "USD".into(),
-    }
-}
-
-pub fn routes<S, R, F, Fut>(usage: S, review: R, wake: F) -> Router
-where
-    S: Read,
-    R: Resolve,
-    F: Fn(i64) -> Fut + Clone + Send + Sync + 'static,
-    Fut: Future<Output = ()> + Send + 'static,
-{
+pub fn routes<S: Read, R: Resolve>(usage: S, review: R, wake: WakeAccount) -> Router {
     Router::new()
         .route("/usage", get(list_usage::<S>).with_state(usage.clone()))
         .route("/calls/{id}", get(get_call::<S>).with_state(usage.clone()))
@@ -439,6 +264,6 @@ where
         .route("/admin/reviews", get(list_reviews::<S>).with_state(usage))
         .route(
             "/admin/reviews/{id}/resolve",
-            post(resolve_review::<R, F, Fut>).with_state((review, wake)),
+            post(resolve_review::<R>).with_state((review, wake)),
         )
 }

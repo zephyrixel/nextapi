@@ -1,13 +1,12 @@
 use super::*;
 use crate::http::session::User;
+use access::delegation::{Consent as ToolConsent, Review};
 use application::mcp::{Approval, Exchange};
 use axum::{Form, extract::Path};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use url::Url;
 
-type Confirmation<'a> = Pin<Box<dyn Future<Output = Result<(), Response>> + Send + 'a>>;
-pub type Confirm =
-    Arc<dyn for<'a> Fn(&'a Actor, HeaderMap, String) -> Confirmation<'a> + Send + Sync>;
+type Confirm = crate::http::Operation<(i64, String, String, Option<String>), ()>;
 
 pub fn public_routes<S: Store>(origin: String, store: S) -> Router {
     Router::new()
@@ -159,53 +158,33 @@ async fn consent<S: Store>(
     {
         return Err(Error::InvalidInput.into_response());
     }
-    let scopes = if let Some(raw) = b.scope {
-        let list: Vec<String> = raw.split_ascii_whitespace().map(String::from).collect();
-        if list.is_empty()
-            || list.len() > 37
-            || list.iter().collect::<std::collections::BTreeSet<_>>().len() != list.len()
-            || list
-                .iter()
-                .any(|s| tools::lookup(s).is_none_or(|t| !actor.admin && t.admin()))
-        {
-            return Err(Error::Forbidden.into_response());
-        }
-        list
-    } else {
-        tools::names()
-            .into_iter()
-            .filter(|s| tools::lookup(s).is_some_and(|t| !t.admin() && !t.write))
-            .map(String::from)
-            .collect()
-    };
+    let requested = b
+        .scope
+        .as_deref()
+        .map(|raw| raw.split_ascii_whitespace().collect::<Vec<_>>());
+    let consent = ToolConsent::request(tools::scopes(), actor.admin, requested.as_deref())
+        .map_err(|error| Error::from(error).into_response())?;
     let Some(approved) = b.approved else {
         return Ok(Json(
-            json!({"client":client.name,"redirect_uri":b.redirect_uri,"tools":tools::list(actor.admin,&scopes)}),
+            json!({"client":client.name,"redirect_uri":b.redirect_uri,"tools":tools::list(|scope| consent.contains(scope))}),
         ));
     };
     if let Some(state) = b.state {
         url.query_pairs_mut().append_pair("state", &state);
     }
     url.query_pairs_mut().append_pair("iss", &site_origin);
-    if approved.is_empty() {
+    let review = consent
+        .review(&approved)
+        .map_err(|error| Error::from(error).into_response())?;
+    if review == Review::Declined {
         url.query_pairs_mut().append_pair("error", "access_denied");
     } else {
-        if approved.len() > 37
-            || approved
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                != approved.len()
-            || approved.iter().any(|s| !scopes.contains(s))
-        {
-            return Err(Error::Forbidden.into_response());
-        }
-        if approved
-            .iter()
-            .any(|s| tools::lookup(s).is_some_and(|t| t.write || t.admin()))
-        {
+        if review == Review::Confirm {
             let password = b.password.ok_or_else(|| Error::Forbidden.into_response())?;
-            confirm(&actor, h, password).await?;
+            let code = crate::http::session::authenticator_code(&h).map(str::to_owned);
+            confirm((actor.id, actor.name.clone(), password, code))
+                .await
+                .map_err(|err| Error::from(err).into_response())?;
         }
         let code = random_value();
         mcp.approve_mcp(
@@ -298,7 +277,7 @@ async fn connections<S: Store>(
     User(actor): User,
 ) -> Result<Json<Value>> {
     Ok(Json(
-        json!({"endpoint":format!("{}/api/v2/mcp",site_origin),"connections":mcp.connections(actor.id).await?,"scopes":tools::names().into_iter().filter(|s|actor.admin||!access::delegation::admin_tool(s)).collect::<Vec<_>>()}),
+        json!({"endpoint":format!("{}/api/v2/mcp",site_origin),"connections":mcp.connections(actor.id).await?,"scopes":tools::scopes().filter(|s|s.available(actor.admin)).map(|s|s.name).collect::<Vec<_>>()}),
     ))
 }
 async fn purge<S: Store>(State(mcp): State<S>, User(actor): User) -> Result<Json<Value>> {

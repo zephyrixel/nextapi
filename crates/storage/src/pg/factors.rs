@@ -37,10 +37,10 @@ impl PgFactors {
         flow: Option<&[u8]>,
         pending: bool,
     ) -> Result<Option<Factor>> {
-        let row = sqlx::query_as("SELECT user_id,generation,sealed,floor(extract(epoch FROM now())/30)::bigint step
+        let row = sqlx::query_as("SELECT user_id,generation,sealed,floor(extract(epoch FROM now())/$4::bigint)::bigint step
             FROM authenticators WHERE user_id=coalesce($1,(SELECT user_id FROM login_factors WHERE digest=$2 AND expires_at>now()))
               AND CASE WHEN $3 THEN pending_until>now() ELSE pending_until IS NULL END")
-            .bind(user).bind(flow).bind(pending).fetch_optional(&self.ordinary).await?;
+            .bind(user).bind(flow).bind(pending).bind(access::session::FACTOR_SECONDS).fetch_optional(&self.ordinary).await?;
         Ok(row.map(|(user_id, generation, sealed, step)| Factor {
             user_id,
             generation,
@@ -80,11 +80,12 @@ impl PgFactors {
             "SELECT pending_until IS NOT NULL FROM authenticators
             WHERE user_id=$1 AND generation=$2 AND (last_step IS NULL OR last_step<$3)
               AND (pending_until IS NULL OR pending_until>clock_timestamp())
-              AND $3=floor(extract(epoch FROM clock_timestamp())/30)::bigint FOR UPDATE",
+              AND $3=floor(extract(epoch FROM clock_timestamp())/$4::bigint)::bigint FOR UPDATE",
         )
         .bind(user)
         .bind(factor.generation)
         .bind(factor.step)
+        .bind(access::session::FACTOR_SECONDS)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(Error::Authentication)?;

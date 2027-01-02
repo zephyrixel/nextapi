@@ -2,7 +2,7 @@ use super::*;
 use ::ledger::{FundingMode, HoldChange, HoldPlan, MeterSpec};
 use core_types::{AccountId, CallId, GrantId, GroupId, UserId};
 use gateway::chat::{Admit, Invocation, Lease, Permit, Plan, Start};
-use sqlx::Connection;
+use sqlx::{Connection, Row};
 use tokio::time::Instant;
 
 /// Online admission issues a permit only after commit is acknowledged.
@@ -264,29 +264,36 @@ impl PgAdmission {
         source: std::net::IpAddr,
         dedicated: bool,
     ) -> Result<Invocation> {
-        let (id, user, grant, group, revision, supported): (i64, i64, i64, i64, i64, bool) =
-            sqlx::query_as(
-                "SELECT nextval('entity_id'),user_id,id,group_id,revision,channel_supported
-             FROM active_grant($1,$2::text::inet,$3)",
-            )
-            .bind(digest)
-            .bind(source.to_canonical().to_string())
-            .bind(dedicated)
-            .fetch_optional(&self.ordinary)
-            .await?
-            .ok_or(Error::Authentication)?;
-        if !supported {
+        let row = sqlx::query(
+            "SELECT nextval('entity_id') call_id,k.user_id,k.id,k.group_id,k.revision,
+                    k.channel_supported,c.platform
+             FROM active_grant($1,$2::text::inet,$3) k
+             LEFT JOIN channels c ON c.group_id=k.group_id",
+        )
+        .bind(digest)
+        .bind(source.to_canonical().to_string())
+        .bind(dedicated)
+        .fetch_optional(&self.ordinary)
+        .await?
+        .ok_or(Error::Authentication)?;
+        if !row.try_get::<bool, _>("channel_supported")? {
             return Err(Error::Denied);
         }
-        Ok(Invocation {
-            id: CallId::try_from(id)?,
-            user: UserId::try_from(user)?,
-            grant: GrantId::try_from(grant)?,
-            group: GroupId::try_from(group)?,
-            revision,
-            dedicated,
-        })
+        invocation(row, dedicated)
     }
+}
+
+pub(super) fn invocation(row: sqlx::postgres::PgRow, dedicated: bool) -> Result<Invocation> {
+    let platform: Option<&str> = row.try_get("platform")?;
+    Ok(Invocation {
+        id: CallId::try_from(row.try_get::<i64, _>("call_id")?)?,
+        user: UserId::try_from(row.try_get::<i64, _>("user_id")?)?,
+        grant: GrantId::try_from(row.try_get::<i64, _>("id")?)?,
+        group: GroupId::try_from(row.try_get::<i64, _>("group_id")?)?,
+        channel: platform.and_then(|name| name.parse().ok()),
+        revision: row.try_get("revision")?,
+        dedicated,
+    })
 }
 
 /// Online attempts and queued media share the same lock order.

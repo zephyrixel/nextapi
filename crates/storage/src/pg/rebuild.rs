@@ -1,29 +1,7 @@
 use super::*;
 use ::ledger::reconciliation::{BalanceCheck, WindowCheck};
-use application::{notifications::Notice, write::Failure};
-use core_types::UserId;
+use application::write::Failure;
 use sqlx::Row;
-
-impl application::notifications::Notices for PgUserSignals {
-    async fn notices(&self, owner: UserId) -> std::result::Result<Vec<Notice>, Failure> {
-        Ok(sqlx::query(
-            "SELECT id,call_id,kind,created_at FROM notices
-            WHERE owner_id=$1 ORDER BY id DESC LIMIT 100",
-        )
-        .bind(owner.get())
-        .try_map(|row| {
-            Ok(Notice {
-                id: row.try_get("id")?,
-                call_id: row.try_get("call_id")?,
-                kind: row.try_get("kind")?,
-                created_at: row.try_get("created_at")?,
-            })
-        })
-        .fetch_all(&self.ordinary)
-        .await
-        .map_err(Error::from)?)
-    }
-}
 
 impl application::finance::Reconciliation for PgReconciliation {
     async fn reconcile(

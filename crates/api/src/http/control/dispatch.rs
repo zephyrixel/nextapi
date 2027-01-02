@@ -1,12 +1,10 @@
 use crate::http::{
+    Operation,
     error::{Error, ErrorEnvelope},
     session::Admin,
     write::{authenticated, id, typed_ids},
 };
-use application::{
-    dispatch::{Edit, MemberFactors as SetFactors, Policy, Read},
-    write::Failure,
-};
+use application::dispatch::{Edit, MemberFactors as SetFactors, Policy, Read};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -15,7 +13,6 @@ use axum::{
 };
 use gateway::invoke::{PublicRule, valid_public_rules};
 use serde::{Deserialize, Serialize};
-use std::future::Future;
 use utoipa::ToSchema;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -123,7 +120,7 @@ pub async fn factors<S: SetFactors>(
     Json(body): Json<MemberFactors>,
 ) -> Result<StatusCode> {
     let cmd = authenticated(&actor, &headers, Some(group), &body)?;
-    if !(1..=100).contains(&body.user_ids.len()) {
+    if !pool::resources::valid_batch_size(body.user_ids.len()) {
         return Err(Error::InvalidInput);
     }
     let factor = body
@@ -140,28 +137,25 @@ pub async fn factors<S: SetFactors>(
 
 #[utoipa::path(post,path="/api/v2/admin/candidates/rebuild",tag="dispatch",operation_id="rebuildCandidates",
  responses((status=200,content_type="application/json",body=i64),(status="default",body=ErrorEnvelope)))]
-pub async fn rebuild<R, F>(State(rebuild): State<R>, Admin(_): Admin) -> Result<Json<i64>>
-where
-    R: Fn() -> F,
-    F: Future<Output = std::result::Result<i64, Failure>>,
-{
-    Ok(Json(rebuild().await?))
+pub async fn rebuild(
+    State(rebuild): State<Operation<(), i64>>,
+    Admin(_): Admin,
+) -> Result<Json<i64>> {
+    Ok(Json(rebuild(()).await?))
 }
 
-pub fn routes<R, E, M, A, B, F>(
+pub fn routes<R, E, M, A>(
     read: R,
     edit: E,
     factors_store: M,
     provider: A,
-    rebuild_port: B,
+    rebuild_port: Operation<(), i64>,
 ) -> Router
 where
     R: Read,
     E: Edit,
     M: SetFactors,
     A: Fn(&str) -> bool + Clone + Send + Sync + 'static,
-    B: Fn() -> F + Clone + Send + Sync + 'static,
-    F: Future<Output = std::result::Result<i64, Failure>> + Send + 'static,
 {
     Router::new()
         .route(
@@ -176,6 +170,6 @@ where
         )
         .route(
             "/admin/candidates/rebuild",
-            post(rebuild::<B, F>).with_state(rebuild_port),
+            post(rebuild).with_state(rebuild_port),
         )
 }

@@ -4,14 +4,15 @@ use crate::http::{
     session::Admin,
     write::{authenticated, id, revision, text},
 };
-use application::proxies::{Commands, Inventory, ModelLimits};
+use application::proxies::{Commands, Inventory};
+type Clear = crate::http::Operation<(application::write::AuthenticatedWrite, i64, String), ()>;
 use axum::{
     Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{delete, get, post, put},
 };
-use pool::resources::proxies::{self, Directory, Route};
+use pool::resources::proxies::{Directory, Route};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use utoipa::ToSchema;
@@ -66,7 +67,10 @@ pub async fn list<S: Inventory>(
                 name: r.name,
                 transport: r.transport,
                 fallback: r.fallback,
-                expires_at: r.expires_at.and_then(|t| chrono::DateTime::from_timestamp_micros(t.as_micros())).map(|t| t.to_rfc3339()),
+                expires_at: r
+                    .expires_at
+                    .and_then(|t| chrono::DateTime::from_timestamp_micros(t.as_micros()))
+                    .map(|t| t.to_rfc3339()),
             })
             .collect(),
         transports: quality
@@ -93,11 +97,6 @@ pub async fn save<S: Commands>(
     let directory = directory.as_ref().as_ref().ok_or(Error::Unsatisfied)?;
     let key = input.id.as_deref().map(id).transpose()?;
     let cmd = authenticated(&actor, &h, key, &input)?;
-    if key.is_some() != input.revision.is_some() || !proxies::valid_name(&input.name) {
-        return Err(Error::InvalidInput);
-    }
-    let groups = proxies::groups(&input.transport, input.fallback.as_deref(), |name| directory.get(name).map(Vec::as_slice))
-        .ok_or(Error::InvalidInput)?;
     let route = Route {
         id: key.unwrap_or_default(),
         revision: input
@@ -111,6 +110,7 @@ pub async fn save<S: Commands>(
         fallback: input.fallback,
         expires_at: input.expires_at.as_deref().map(parse_instant).transpose()?,
     };
+    let groups = route.allowed_groups(directory).ok_or(Error::InvalidInput)?;
     commands.save(cmd, route, groups).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -129,28 +129,38 @@ pub async fn remove<S: Commands>(
 }
 #[utoipa::path(post,path="/api/v2/admin/accounts/{id}/clear-limit",tag="proxies",operation_id="clearModelLimit",request_body=String,
  params(("id"=String,Path),("Idempotency-Key"=String,Header)),responses((status=204),(status="default",body=ErrorEnvelope)))]
-pub async fn clear<S: ModelLimits>(
-    State(commands): State<S>,
+pub async fn clear(
+    State(clear): State<Clear>,
     Admin(actor): Admin,
     h: HeaderMap,
     Path(key): Path<i64>,
     Json(model): Json<String>,
 ) -> Result<StatusCode> {
     let cmd = authenticated(&actor, &h, Some(key), &model)?;
-    commands.clear(cmd, key, text(model)?).await?;
+    clear((cmd, key, text(model)?)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub fn routes<I: Inventory, C: Commands, L: ModelLimits>(
+pub fn routes<I: Inventory, C: Commands>(
     inventory: I,
     commands: C,
-    limits: L,
+    limits: Clear,
     directory: Option<Directory>,
 ) -> Router {
     let directory = Arc::new(directory);
     Router::new()
-        .route("/admin/proxies", get(list::<I>).with_state((inventory, directory.clone()))
-            .merge(put(save::<C>).with_state((commands.clone(), directory))))
-        .route("/admin/proxies/{id}", delete(remove::<C>).with_state(commands))
-        .route("/admin/accounts/{id}/clear-limit", post(clear::<L>).with_state(limits))
+        .route(
+            "/admin/proxies",
+            get(list::<I>)
+                .with_state((inventory, directory.clone()))
+                .merge(put(save::<C>).with_state((commands.clone(), directory))),
+        )
+        .route(
+            "/admin/proxies/{id}",
+            delete(remove::<C>).with_state(commands),
+        )
+        .route(
+            "/admin/accounts/{id}/clear-limit",
+            post(clear).with_state(limits),
+        )
 }

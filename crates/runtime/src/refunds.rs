@@ -1,5 +1,4 @@
-use access::Actor;
-use application::write::WriteMeta;
+use application::write::AuthenticatedWrite;
 use commerce::{Approval, ProcessRefund};
 use core_types::RefundId;
 use std::sync::Arc;
@@ -47,20 +46,16 @@ impl Refunds {
             }
         }
     }
-}
 
-impl application::checkout::ApproveRefund for Refunds {
-    async fn approve(
-        &self,
-        actor: &Actor,
-        write: WriteMeta,
-        approval: Approval,
+    pub async fn approve(
+        self,
+        (write, approval): (AuthenticatedWrite, Approval),
     ) -> Result<RefundId, application::write::Failure> {
-        let (action, fresh) = self.store.approve(actor, write, approval).await?;
+        let (action, fresh) = self.store.approve(write, approval).await?;
         if fresh && self.rails.is_some() {
-            let driver = self.clone();
             self.tasks
-                .spawn(async move { driver.execute(action).await });
+                .clone()
+                .spawn(async move { self.execute(action).await });
         }
         Ok(action)
     }

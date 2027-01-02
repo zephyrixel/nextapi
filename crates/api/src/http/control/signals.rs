@@ -1,12 +1,13 @@
 use crate::http::{
     dto::datetime,
     error::{Error, ErrorEnvelope},
+    page::Page,
     session::{Admin, User},
-    write::{authenticated, id, revision, typed_id},
+    write::{authenticated, existing, id, revision, typed_id},
 };
 use application::{
     monitoring::Settings,
-    signals::{AlertAction as Change, AlertCommands, Monitoring, Rule, UserSignals},
+    signals::{AlertAction as Change, AlertCommands, Monitoring, RuleChange, UserSignals},
 };
 use axum::{
     Json, Router,
@@ -18,6 +19,35 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Serialize, ToSchema)]
+pub struct Notice {
+    pub id: String,
+    pub call_id: String,
+    pub kind: String,
+    pub created_at: String,
+}
+
+#[utoipa::path(get,path="/api/v2/notices",operation_id="listNotices", tag="finance",
+ responses((status=200,body=Page<Notice>),(status="default",body=ErrorEnvelope)))]
+pub async fn notices<S: UserSignals>(
+    State(signals): State<S>,
+    User(actor): User,
+) -> Result<Json<Page<Notice>>> {
+    Ok(Json(
+        signals
+            .notices(actor.id.try_into()?)
+            .await?
+            .into_iter()
+            .map(|n| Notice {
+                id: n.id.to_string(),
+                call_id: n.call_id.to_string(),
+                kind: n.kind,
+                created_at: n.created_at.to_rfc3339(),
+            })
+            .collect(),
+    ))
+}
 
 #[derive(Serialize, ToSchema)]
 pub struct InboxItem {
@@ -253,22 +283,13 @@ pub async fn set<S: AlertCommands>(
     headers: HeaderMap,
     Json(rule): Json<AlertRule>,
 ) -> Result<StatusCode> {
-    if rule.id.is_some() != rule.revision.is_some() {
-        return Err(Error::InvalidInput);
-    }
-    let target = rule.id.as_deref().map(id).transpose()?;
-    let cmd = authenticated(&actor, &headers, target, &rule)?;
+    let existing = existing(rule.id.as_deref(), rule.revision.as_deref())?;
+    let cmd = authenticated(&actor, &headers, existing.map(|(id, _)| id), &rule)?;
     signals
         .set_rule(
             cmd,
-            Rule {
-                id: target.unwrap_or_default(),
-                revision: rule
-                    .revision
-                    .as_deref()
-                    .map(id)
-                    .transpose()?
-                    .unwrap_or_default(),
+            RuleChange {
+                existing,
                 group_id: id(&rule.group_id)?,
                 threshold: rule.threshold,
                 muted_until: rule.muted_until.as_deref().map(datetime).transpose()?,
@@ -369,6 +390,7 @@ where
     P: Settings,
 {
     Router::new()
+        .route("/notices", get(notices::<U>).with_state(user.clone()))
         .route("/inbox", get(inbox::<U>).with_state(user.clone()))
         .route(
             "/availability",

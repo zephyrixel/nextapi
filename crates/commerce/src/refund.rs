@@ -16,6 +16,16 @@ pub struct RefundApplication {
     pub reason: String,
 }
 
+impl RefundApplication {
+    /// Refund requests are denominated in wallet cents, regardless of the original rail.
+    pub const CURRENCY: &'static str = "USD";
+    pub const SCALE: u8 = 2;
+
+    pub fn accepts(currency: &str, scale: u8) -> bool {
+        currency == Self::CURRENCY && scale == Self::SCALE
+    }
+}
+
 pub struct Approval {
     pub order: OrderId,
     pub request: RefundId,

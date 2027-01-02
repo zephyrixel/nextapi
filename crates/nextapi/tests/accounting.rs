@@ -294,7 +294,10 @@ async fn late_review(admin: &PgPool, funding: Funding) -> Result<()> {
         .await?;
     let digest = rand::random::<[u8; 32]>();
     let actor = identity
-        .issue(actor, 1, &rand::random::<[u8; 32]>(), None, None)
+        .issue_request(
+            &access::session::SessionRequest::authenticated(actor, 1, 1),
+            &rand::random::<[u8; 32]>(),
+        )
         .await?;
     let command = |operation: &str| WriteMeta::console(operation.into(), digest.to_vec());
     let proof = Proof::Complete(Usage {

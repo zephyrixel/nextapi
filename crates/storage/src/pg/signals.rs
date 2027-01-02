@@ -1,10 +1,11 @@
 use super::*;
 use core_types::{CallId, GrantId, GroupId, UserId};
+use sqlx::Row;
 
 use application::{
     signals::{
-        Alert, AlertAction, AlertCommands, AlertReport, Availability, Fault, Monitoring, Recent,
-        Rule, Signal, Traffic, TrafficReport, UserFailure, UserSignals,
+        Alert, AlertAction, AlertCommands, AlertReport, Availability, Fault, Monitoring, Notice,
+        Recent, Rule, RuleChange, Signal, Traffic, TrafficReport, UserFailure, UserSignals,
     },
     write::Failure,
 };
@@ -15,19 +16,30 @@ pub struct PgUserSignals {
 }
 
 impl UserSignals for PgUserSignals {
-    async fn signals(&self, user: UserId) -> std::result::Result<Vec<Signal>, Failure> {
-        let rows = sqlx::query_as("SELECT id,kind,resource_id,created_at FROM inbox WHERE owner_id=$1 ORDER BY id DESC LIMIT 100")
-            .bind(user.get()).fetch_all(&self.ordinary).await.map_err(Error::from)?;
-        Ok(rows
-            .into_iter()
-            .map(|(id, kind, resource_id, created_at)| Signal {
-                id,
-                kind,
-                resource_id,
-                created_at,
-            })
-            .collect())
+    async fn notices(&self, owner: UserId) -> std::result::Result<Vec<Notice>, Failure> {
+        Ok(sqlx::query("SELECT id,call_id,kind,created_at FROM notices WHERE owner_id=$1 ORDER BY id DESC LIMIT 100")
+            .bind(owner.get())
+            .try_map(|row| Ok(Notice {
+                id: row.try_get("id")?,
+                call_id: row.try_get("call_id")?,
+                kind: row.try_get("kind")?,
+                created_at: row.try_get("created_at")?,
+            }))
+            .fetch_all(&self.ordinary).await.map_err(Error::from)?)
     }
+
+    async fn signals(&self, user: UserId) -> std::result::Result<Vec<Signal>, Failure> {
+        Ok(sqlx::query("SELECT id,kind,resource_id,created_at FROM inbox WHERE owner_id=$1 ORDER BY id DESC LIMIT 100")
+            .bind(user.get())
+            .try_map(|row| Ok(Signal {
+                id: row.try_get("id")?,
+                kind: row.try_get("kind")?,
+                resource_id: row.try_get("resource_id")?,
+                created_at: row.try_get("created_at")?,
+            }))
+            .fetch_all(&self.ordinary).await.map_err(Error::from)?)
+    }
+
     async fn availability(
         &self,
         actor: &access::Actor,
@@ -274,13 +286,13 @@ impl AlertCommands for PgSignals {
     async fn set_rule(
         &self,
         write: AuthenticatedWrite,
-        rule: Rule,
+        rule: RuleChange,
     ) -> std::result::Result<(), Failure> {
-        let target = Some(rule.id).filter(|id| *id != 0);
+        let target = rule.existing.map(|(id, _)| id);
         let cmd = Command::authenticated(write, "alert_rule", target);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
-            if target.is_some() {
+            if let Some((_, revision)) = rule.existing {
                 sqlx::query(
                     "UPDATE alert_rules SET threshold=$3,muted_until=$4,revision=revision+1
                     WHERE id=$1 AND group_id=$2 AND revision=$5 AND enabled RETURNING id",
@@ -289,7 +301,7 @@ impl AlertCommands for PgSignals {
                 .bind(rule.group_id)
                 .bind(rule.threshold)
                 .bind(rule.muted_until)
-                .bind(rule.revision)
+                .bind(revision)
                 .fetch_optional(&mut *w.tx)
                 .await
                 .map_err(Error::from)?

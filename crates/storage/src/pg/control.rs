@@ -1,7 +1,7 @@
 use super::*;
 
 use application::catalog::{Batches, Snapshot};
-use application::site::{PublicSite, PublicSiteStore, Settings};
+use application::site::{PublicSite, Settings};
 use application::write::{Failure, WriteMeta};
 use core_types::AccountId;
 use pool::resources::Scheduling;
@@ -36,13 +36,18 @@ impl PgControl {
 
     async fn configure(&self, cmd: Command, section: &str, edit: Settings) -> Result<()> {
         let mut write = command::begin_admin(&self.ordinary, cmd).await?;
-        sqlx::query("SELECT 1 WHERE $1 IN (SELECT visible_setting_sections($2,$3))")
-            .bind(section)
-            .bind(write.command.actor)
-            .bind(write.command.revision)
-            .fetch_optional(&mut *write.tx)
-            .await?
-            .ok_or(Error::Forbidden)?;
+        let visible: bool =
+            sqlx::query_scalar("SELECT $1 IN (SELECT visible_setting_sections($2,$3))")
+                .bind(section)
+                .bind(write.command.actor)
+                .bind(write.command.revision)
+                .fetch_one(&mut *write.tx)
+                .await?;
+        if !visible {
+            // Distinguish a stale authority from a live grant for another section.
+            write.command.check(&mut write.tx, true).await?;
+            return Err(Error::Forbidden);
+        }
         if write.fresh {
             let changed = sqlx::query(
                 "WITH prior AS (
@@ -69,13 +74,11 @@ impl PgControl {
         write.commit().await?;
         Ok(())
     }
-}
 
-impl PublicSiteStore for PgControl {
-    async fn public_site(&self) -> std::result::Result<PublicSite, Failure> {
+    pub async fn public_site(&self) -> Result<PublicSite> {
         let site = self.settings("site", None).await?;
         Ok(PublicSite {
-            title: site.title.ok_or(Failure::Unavailable)?,
+            title: site.title.ok_or(Error::Unavailable)?,
             revision: site.revision,
         })
     }

@@ -35,14 +35,6 @@ impl PgPayments {
             .bind(state).bind(browser).bind(session).fetch_optional(&self.ordinary).await?.ok_or(Error::Authentication)
     }
 
-    pub async fn billing_enabled(&self) -> Result<bool> {
-        Ok(
-            sqlx::query_scalar("SELECT enabled FROM operator_settings WHERE section='billing'")
-                .fetch_one(&self.ordinary)
-                .await?,
-        )
-    }
-
     pub async fn checkout(&self, order: i64) -> Result<Option<Checkout>> {
         Ok(
             sqlx::query_as("SELECT * FROM external_checkouts WHERE order_id=$1")
@@ -57,9 +49,9 @@ impl PgPayments {
     pub(super) async fn confirm_external(&self, receipt: Receipt, revision: u64) -> Result<()> {
         let id = receipt.charge.order.get();
         let mut tx = self.callback.begin().await?;
-        let row: orders::Order = sqlx::query_as(
-            "SELECT id,owner_id,instance_id,product,minor_units,currency::text,
-            created_at,expires_at,paid_at,cancelled_at FROM orders WHERE id=$1 FOR UPDATE",
+        let row: orders::PaymentOrder = sqlx::query_as(
+            "SELECT id,owner_id,instance_id,product,minor_units,currency::text,paid_at
+            FROM orders WHERE id=$1 FOR UPDATE",
         )
         .bind(id)
         .fetch_one(&mut *tx)
@@ -119,6 +111,15 @@ pub(super) fn publication(row: PgRow) -> sqlx::Result<Publication> {
 }
 
 impl application::checkout::Products for PgPayments {
+    async fn billing_enabled(&self) -> std::result::Result<bool, application::write::Failure> {
+        Ok(
+            sqlx::query_scalar("SELECT enabled FROM operator_settings WHERE section='billing'")
+                .fetch_one(&self.ordinary)
+                .await
+                .map_err(Error::from)?,
+        )
+    }
+
     async fn publications(
         &self,
     ) -> std::result::Result<Vec<Publication>, application::write::Failure> {

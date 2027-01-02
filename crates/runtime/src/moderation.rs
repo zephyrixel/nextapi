@@ -25,41 +25,36 @@ pub struct Inspection {
 
 #[derive(Clone)]
 pub struct DetectorProbe {
+    pub results: storage::PgOperationResults,
     pub detectors: Detectors,
     pub waiting: Arc<storage::RedisWaitRoom>,
 }
 
 type Result<T, E = Error> = std::result::Result<T, E>;
 use gateway::chat::Invocation;
-use gateway::moderation::{
-    Assessment, Configuration, Event, Input, InvalidPolicy, ModerationDecision, Policy,
-    Sample, Screening, Subject, Unavailable,
-};
+use gateway::moderation::{Assessment, Event, Input, Sample, Screening, Subject, Unavailable};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Semaphore;
 
 use providers::moderation::DetectionError;
-pub use providers::moderation::{Detector, DetectorConfig};
+use providers::moderation::Detector;
 
-impl From<DetectionError> for Error {
-    fn from(error: DetectionError) -> Self {
-        match error {
-            DetectionError::Unsupported => Self::Unsatisfied,
-            DetectionError::Upstream => Self::Upstream,
-        }
+fn detection(error: DetectionError) -> Error {
+    match error {
+        DetectionError::Unsupported => Error::Denied,
+        DetectionError::Upstream => Error::Upstream,
     }
 }
-
-pub fn detector<'a>(integrations: &'a Configured, name: &str) -> Result<&'a Detector> {
+fn detector<'a>(integrations: &'a Configured, name: &str) -> Result<&'a Detector> {
     integrations
         .as_ref()
         .and_then(|c| c.detectors.get(name))
-        .ok_or(Error::Unsatisfied)
+        .ok_or(Error::Denied)
 }
-pub fn word_context(group: i64) -> String {
+fn word_context(group: i64) -> String {
     format!("moderation/{group}")
 }
-pub fn words(
+fn words(
     integrations: &Configured,
     group: i64,
     bytes: &mut Option<Vec<u8>>,
@@ -95,7 +90,7 @@ impl Scan {
     }
 }
 
-pub async fn provider_refusal(
+pub(crate) async fn provider_refusal(
     moderation_store: &storage::PgModeration,
     i: &Invocation,
     session: Option<&[u8]>,
@@ -120,7 +115,7 @@ pub async fn provider_refusal(
     Ok(())
 }
 
-pub async fn inspect(
+pub(crate) async fn inspect(
     inspection: &Inspection,
     i: &Invocation,
     session: Option<&[u8]>,
@@ -216,186 +211,21 @@ impl Scan {
         for event in result.events {
             self.record(moderation_store, event).await?;
         }
-        use ModerationDecision::*;
-        match result.decision {
-            Allow | Observe => Ok(()),
-            Block => Err(Error::Forbidden),
-            Review | Unknown(Unavailable::Unsupported) => Err(Error::Unsatisfied),
-            Unknown(Unavailable::Overload) => Err(Error::Capacity),
-            Unknown(Unavailable::Detector) => Err(Error::Upstream),
-        }
+        result.decision.admit().map_err(Into::into)
     }
 }
 
 pub fn queue() -> Arc<Semaphore> {
     Arc::new(Semaphore::new(16))
 }
-pub async fn check(probe: &DetectorProbe, actor: i64, name: &str, model: &str) -> Result<i32> {
-    probe
-        .waiting
-        .throttle_subject("moderation_test", actor, 5)
-        .await?;
-    let _permit = probe
-        .detectors
-        .moderation
-        .try_acquire()
-        .map_err(|_| Error::Capacity)?;
-    let target = detector(&probe.detectors.integrations, name)?;
-    let result = target
-        .detect(model, "Service availability check", None)
-        .await;
-    probe
-        .detectors
-        .moderation_store
-        .checked_detector(actor, name, result.is_ok())
-        .await?;
-    Ok(result?)
-}
-
-impl From<InvalidPolicy> for Error {
-    fn from(value: InvalidPolicy) -> Self {
-        match value {
-            InvalidPolicy::Invalid => Self::InvalidInput,
-            InvalidPolicy::MissingWord => Self::NotFound,
-            InvalidPolicy::Unsupported => Self::Unsatisfied,
-        }
-    }
-}
-
-pub async fn publish(
-    probe: &DetectorProbe,
-    actor: i64,
-    cmd: AuthenticatedWrite,
-    expected: Option<i64>,
-    mut p: Configuration,
-    replace: Option<Vec<String>>,
-    remove: Option<u32>,
-) -> Result<i64> {
-    let group = p.policy.group.get();
-    let mut current = probe
-        .detectors
-        .moderation_store
-        .guard(group, actor, None)
-        .await?;
-    let before = if remove.is_some() {
-        words(
-            &probe.detectors.integrations,
-            group,
-            &mut current.as_mut().ok_or(Error::NotFound)?.sealed,
-        )?
-    } else {
-        vec![]
-    };
-    let edit = Policy::edit_words(before, replace, remove)?;
-    p.keyword_count = edit.as_ref().map_or_else(
-        || current.map_or(0, |g| g.config.keyword_count),
-        |v| v.len() as i32,
-    );
-    let target = p.probe_target()?;
-    let images = target
-        .map(|(name, _)| detector(&probe.detectors.integrations, name).map(Detector::images))
-        .transpose()?;
-    p.policy.validate(p.keyword_count as usize, images)?;
-    if let Some((name, model)) = target {
-        check(probe, actor, name, model).await?;
-    }
-    let data = match edit {
-        None => None,
-        Some(list) if list.is_empty() => Some(vec![]),
-        Some(list) => {
-            let plain = serde_json::to_vec(&list).map_err(|_| Error::InvalidInput)?;
-            Some(
-                probe
-                    .detectors
-                    .integrations
-                    .as_ref()
-                    .ok_or(Error::Unavailable)?
-                    .sealing
-                    .seal(word_context(group).as_bytes(), plain)?,
-            )
-        }
-    };
-    Ok(probe
-        .detectors
-        .moderation_store
-        .publish_guard(cmd, expected, p, data)
-        .await?)
-}
-
-pub async fn preview(
-    moderation_store: &storage::PgModeration,
-    integrations: &Configured,
-    actor: i64,
-    group: i64,
-    sample: &str,
-) -> Result<Vec<u32>> {
-    let mut g = moderation_store
-        .guard(group, actor, None)
-        .await?
-        .ok_or(Error::NotFound)?;
-    let list = words(integrations, group, &mut g.sealed)?;
-    Ok(gateway::moderation::matches(sample, &list).collect())
-}
-
-pub enum Material<'a> {
+pub(crate) enum Material<'a> {
     Prompt(&'a wire::native::Input),
     Media(&'a str, Option<&'a [u8]>),
 }
 impl Material<'_> {
     fn extract(&self, recent: usize) -> (String, Option<String>) {
-        use wire::native::Input;
         match self {
-            Self::Prompt(Input::Conversation(c, _)) => {
-                let start = if recent == 0 {
-                    0
-                } else {
-                    c.messages
-                        .iter()
-                        .enumerate()
-                        .rev()
-                        .filter(|(_, m)| matches!(m, ::inference::chat::Message::User { .. }))
-                        .nth(recent - 1)
-                        .map_or(0, |(i, _)| i)
-                };
-                (
-                    c.messages[start..]
-                        .iter()
-                        .filter_map(|m| m.content())
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                    None,
-                )
-            }
-            Self::Prompt(Input::Action(action)) => {
-                let body = &action.body;
-                if action.kind == wire::native::action::Kind::SystemOne {
-                    return (body.to_string(), None);
-                }
-                let mut texts: Vec<_> = [
-                    "query",
-                    "input",
-                    "text",
-                    "prompt",
-                    "instructions",
-                    "system_instruction",
-                ]
-                .iter()
-                .filter_map(|key| body[*key].as_str())
-                .collect();
-                for content in body["contents"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .chain(body.get("systemInstruction"))
-                {
-                    if let Some(parts) = content["parts"].as_array() {
-                        texts.extend(parts.iter().filter_map(|p| p["text"].as_str()));
-                    }
-                }
-                (texts.join("\n"), None)
-            }
-            Self::Prompt(Input::Embeddings(e)) => (e.texts().join("\n"), None),
-            Self::Prompt(Input::Generate { body, .. }) => (body.prompt_text(recent), None),
+            Self::Prompt(input) => (input.moderation_text(recent), None),
             Self::Media(prompt, source) => {
                 use base64::{Engine, engine::general_purpose::STANDARD};
                 (
@@ -408,11 +238,15 @@ impl Material<'_> {
 }
 
 impl application::moderation::Inspection for Detectors {
-    async fn status(&self, actor: i64, group: i64) -> Result<application::moderation::Status, gateway::invoke::delivery::FailureCode> {
-        let policy = self.moderation_store.guard(group, actor, None).await
+    async fn status(&self, actor: i64, group: i64) -> Result<application::moderation::Status> {
+        let policy = self
+            .moderation_store
+            .guard(group, actor, None)
+            .await
             .map_err(Error::from)?
             .map(|guard| (guard.revision, guard.config));
-        let scanners = self.integrations
+        let scanners = self
+            .integrations
             .iter()
             .flat_map(|config| config.detectors.iter())
             .map(|(name, detector)| application::moderation::Scanner {
@@ -429,25 +263,101 @@ impl application::moderation::Inspection for Detectors {
         })
     }
 
-    async fn preview(&self, actor: i64, group: i64, sample: &str) -> Result<Vec<u32>, gateway::invoke::delivery::FailureCode> {
-        Ok(preview(&self.moderation_store, &self.integrations, actor, group, sample).await?)
+    async fn preview(&self, actor: i64, group: i64, sample: &str) -> Result<Vec<u32>> {
+        let mut g = self
+            .moderation_store
+            .guard(group, actor, None)
+            .await?
+            .ok_or(Error::Missing)?;
+        let list = words(&self.integrations, group, &mut g.sealed)?;
+        Ok(gateway::moderation::matches(sample, &list).collect())
     }
 }
 
 impl application::moderation::Detector for DetectorProbe {
-    async fn check(&self, actor: i64, name: &str, model: &str) -> Result<i32, gateway::invoke::delivery::FailureCode> {
-        Ok(check(self, actor, name, model).await?)
+    async fn check(&self, actor: i64, name: &str, model: &str) -> Result<i32> {
+        self.waiting
+            .throttle_subject("moderation_test", actor, gateway::moderation::PROBE_LIMIT)
+            .await?;
+        let _permit = self
+            .detectors
+            .moderation
+            .try_acquire()
+            .map_err(|_| Error::Capacity)?;
+        let target = detector(&self.detectors.integrations, name)?;
+        let result = target
+            .detect(model, "Service availability check", None)
+            .await;
+        self.detectors
+            .moderation_store
+            .checked_detector(actor, name, result.is_ok())
+            .await?;
+        result.map_err(detection)
     }
 
     async fn publish(
         &self,
-        actor: i64,
-        write: AuthenticatedWrite,
-        expected: Option<i64>,
-        config: Configuration,
-        replace: Option<Vec<String>>,
-        remove: Option<u32>,
-    ) -> Result<i64, gateway::invoke::delivery::FailureCode> {
-        Ok(publish(self, actor, write, expected, config, replace, remove).await?)
+        cmd: AuthenticatedWrite,
+        input: Result<application::moderation::Publication>,
+    ) -> Result<i64> {
+        if let Some(id) = self.results.replay_moderation(&cmd).await? {
+            return Ok(id);
+        }
+        let application::moderation::Publication {
+            expected,
+            config: mut p,
+            replace,
+            remove,
+        } = input?;
+        let actor = cmd.actor;
+        let group = p.policy.group.get();
+        let mut current = self
+            .detectors
+            .moderation_store
+            .guard(group, actor, None)
+            .await?;
+        let before = if remove.is_some() {
+            words(
+                &self.detectors.integrations,
+                group,
+                &mut current.as_mut().ok_or(Error::Missing)?.sealed,
+            )?
+        } else {
+            vec![]
+        };
+        let edit = p.update_words(
+            current.map_or(0, |g| g.config.keyword_count),
+            before,
+            replace,
+            remove,
+        )?;
+        let target = p.probe_target()?;
+        let images = target
+            .map(|(name, _)| detector(&self.detectors.integrations, name).map(Detector::images))
+            .transpose()?;
+        p.validate_detector(images)?;
+        if let Some((name, model)) = target {
+            self.check(actor, name, model).await?;
+        }
+        let data = match edit {
+            None => None,
+            Some(list) if list.is_empty() => Some(vec![]),
+            Some(list) => {
+                let plain = serde_json::to_vec(&list).map_err(|_| Error::Invalid)?;
+                Some(
+                    self.detectors
+                        .integrations
+                        .as_ref()
+                        .ok_or(Error::Unavailable)?
+                        .sealing
+                        .seal(word_context(group).as_bytes(), plain)?,
+                )
+            }
+        };
+        Ok(self
+            .detectors
+            .moderation_store
+            .publish_guard(cmd, expected, p, data)
+            .await?)
     }
 }

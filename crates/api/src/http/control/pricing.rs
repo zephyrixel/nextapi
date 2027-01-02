@@ -1,11 +1,11 @@
-use application::write::{AuthenticatedWrite, Failure};
+use crate::http::Operation;
+use application::write::AuthenticatedWrite;
 use axum::{
     Json, Router,
     extract::State,
     http::{HeaderMap, StatusCode},
     routing::post,
 };
-use chrono::{DateTime, Utc};
 use core_types::PriceId;
 use gateway::pricing as operation;
 use ledger::{MeterSpec, Rate};
@@ -13,9 +13,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::http::{
-    dto::{MeterValue, Money, Reference, parse_instant},
+    dto::{MeterValue, Money, Reference, datetime},
     error::{Error, ErrorEnvelope},
-    profiles,
     session::Admin,
     write,
 };
@@ -114,27 +113,18 @@ pub struct Preview {
     pub profit: Option<Money>,
 }
 
-pub fn routes<P, Publish, R, Read>(publish: P, read: R) -> Router
-where
-    P: Fn(AuthenticatedWrite, operation::Price) -> Publish + Clone + Send + Sync + 'static,
-    Publish: Future<Output = Result<PriceId, Failure>> + Send + 'static,
-    R: Fn(operation::PreviewRequest) -> Read + Clone + Send + Sync + 'static,
-    Read: Future<Output = Result<operation::Preview, Failure>> + Send + 'static,
-{
+type Publish = Operation<(AuthenticatedWrite, operation::Price), PriceId>;
+type Read = Operation<operation::PreviewRequest, operation::Preview>;
+pub fn routes(publish: Publish, read: Read) -> Router {
     Router::new()
         .merge(
             Router::new()
-                .route("/admin/prices", post(create_price::<P, Publish>))
+                .route("/admin/prices", post(create_price))
                 .with_state(publish),
         )
-        .route("/admin/routes/preview", post(preview_route::<R, Read>))
-        .route("/admin/prices/preview", post(preview_price::<R, Read>))
+        .route("/admin/routes/preview", post(preview_route))
+        .route("/admin/prices/preview", post(preview_price))
         .with_state(read)
-}
-
-fn instant(value: &str) -> Result<DateTime<Utc>, Error> {
-    let at = parse_instant(value)?;
-    DateTime::from_timestamp_micros(at.as_micros()).ok_or(Error::InvalidInput)
 }
 
 #[utoipa::path(
@@ -147,16 +137,12 @@ fn instant(value: &str) -> Result<DateTime<Utc>, Error> {
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn create_price<P, Publish>(
-    State(publish): State<P>,
+pub async fn create_price(
+    State(publish): State<Publish>,
     Admin(actor): Admin,
     headers: HeaderMap,
     Json(body): Json<PriceCreate>,
-) -> Result<(StatusCode, Json<Reference>), Error>
-where
-    P: Fn(AuthenticatedWrite, operation::Price) -> Publish,
-    Publish: Future<Output = Result<PriceId, Failure>>,
-{
+) -> Result<(StatusCode, Json<Reference>), Error> {
     let meter = MeterSpec::named(&body.dimension)
         .filter(|m| m.unit().as_str() == body.unit)
         .ok_or(Error::Unsatisfied)?;
@@ -167,9 +153,13 @@ where
         ModelBasis::Response => operation::Basis::Response,
         ModelBasis::Display => return Err(Error::Unsatisfied),
     };
-    if !matches!(
-        body.source.as_str(),
-        "explicit" | "channel" | "catalog" | "approved"
+    if !ledger::pricing::publication::supports_terms(
+        &body.source,
+        &body.price.currency,
+        &body.timezone,
+        body.tier.as_deref(),
+        &body.units_from,
+        body.units_to.as_deref(),
     ) || !ledger::pricing::publication::supports_rate(
         meter,
         body.output_unit_price.is_some(),
@@ -177,12 +167,7 @@ where
         body.flex_multiplier.is_some(),
         body.steps.len(),
         body.multipliers.len(),
-    ) || body.price.currency != "USD"
-        || body.timezone != "UTC"
-        || body.tier.is_some()
-        || body.units_from != "0"
-        || body.units_to.is_some()
-    {
+    ) {
         return Err(Error::Unsatisfied);
     }
     let meta = write::metadata(&headers, None, &body)?;
@@ -215,10 +200,10 @@ where
         rate,
         source: body.source,
         meter,
-        from: instant(&body.from)?,
-        to: instant(&body.to)?,
+        from: datetime(&body.from)?,
+        to: datetime(&body.to)?,
     };
-    let id = publish(AuthenticatedWrite::new(&actor, meta), price)
+    let id = publish((AuthenticatedWrite::new(&actor, meta), price))
         .await?
         .get()
         .to_string();
@@ -239,15 +224,11 @@ where
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn preview_route<R, Read>(
-    State(read): State<R>,
+pub async fn preview_route(
+    State(read): State<Read>,
     Admin(_): Admin,
     Json(body): Json<PreviewRequest>,
-) -> Result<Json<Preview>, Error>
-where
-    R: Fn(operation::PreviewRequest) -> Read,
-    Read: Future<Output = Result<operation::Preview, Failure>>,
-{
+) -> Result<Json<Preview>, Error> {
     preview(read, body).await
 }
 
@@ -259,47 +240,26 @@ where
         (status = "default", body = ErrorEnvelope),
     )
 )]
-pub async fn preview_price<R, Read>(
-    State(read): State<R>,
+pub async fn preview_price(
+    State(read): State<Read>,
     Admin(_): Admin,
     Json(body): Json<PreviewRequest>,
-) -> Result<Json<Preview>, Error>
-where
-    R: Fn(operation::PreviewRequest) -> Read,
-    Read: Future<Output = Result<operation::Preview, Failure>>,
-{
+) -> Result<Json<Preview>, Error> {
     preview(read, body).await
 }
 
-async fn preview<R, Read>(read: R, body: PreviewRequest) -> Result<Json<Preview>, Error>
-where
-    R: Fn(operation::PreviewRequest) -> Read,
-    Read: Future<Output = Result<operation::Preview, Failure>>,
-{
+async fn preview(read: Read, body: PreviewRequest) -> Result<Json<Preview>, Error> {
     let call_operation = *inference::CallOperation::NAMED
         .iter()
         .find(|(name, _)| *name == body.operation)
         .ok_or(Error::Unsatisfied)?;
-    let profile = profiles::profiles(&body.operation)
-        .and_then(|profiles| {
-            profiles
-                .iter()
-                .find(|p| p.transports.contains(&body.transport.as_str()))
-        })
-        .ok_or(Error::Unsatisfied)?;
-    if body.required_features.iter().any(|feature| {
-        feature != "tools"
-            || !profile
-                .optional
-                .iter()
-                .any(|path| path.rsplit('.').next() == Some("tools"))
-    }) {
+    if !wire::profiles::supports(&body.operation, &body.transport, &body.required_features) {
         return Err(Error::Unsatisfied);
     }
     let group = write::id(&body.group_id)?
         .try_into()
         .map_err(|_| Error::InvalidInput)?;
-    let at = body.at.as_deref().map(instant).transpose()?;
+    let at = body.at.as_deref().map(datetime).transpose()?;
     let usage = body.measurements(gateway::meter::spec(call_operation.1));
     let quote = read(operation::PreviewRequest {
         group,

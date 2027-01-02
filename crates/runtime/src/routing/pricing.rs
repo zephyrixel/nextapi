@@ -18,9 +18,8 @@ pub struct Publication {
 
 impl Publication {
     pub async fn publish(
-        &self,
-        write: AuthenticatedWrite,
-        price: Price,
+        self,
+        (write, price): (AuthenticatedWrite, Price),
     ) -> Result<PriceId, Failure> {
         let basis = if matches!(price.basis, Basis::Requested) {
             None
@@ -63,7 +62,7 @@ pub struct Previews {
 }
 
 impl Previews {
-    pub async fn preview(&self, request: PreviewRequest) -> Result<Preview, Failure> {
+    pub async fn preview(self, request: PreviewRequest) -> Result<Preview, Failure> {
         let meter = request.meter();
         let mut catalog = self
             .catalog
@@ -71,11 +70,7 @@ impl Previews {
             .await?;
         let (routes, rule) = self
             .models
-            .resolve(&mut catalog, request.operation(), false)
-            .map_err(|error| match error {
-                crate::Error::Conflict => Failure::Conflict,
-                _ => Failure::Denied,
-            })?;
+            .resolve(&mut catalog, request.operation(), false)?;
         let (time_factor, usage_only) = self.tariffs.time_price(request.group, request.at).await?;
         catalog
             .apply_margin(&time_factor)

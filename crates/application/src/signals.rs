@@ -4,6 +4,13 @@ use chrono::{DateTime, Duration, Utc};
 use core_types::{CallId, GrantId, GroupId, UserId};
 use std::future::Future;
 
+pub struct Notice {
+    pub id: i64,
+    pub call_id: i64,
+    pub kind: String,
+    pub created_at: DateTime<Utc>,
+}
+
 pub struct Signal {
     pub id: i64,
     pub kind: String,
@@ -27,6 +34,13 @@ pub struct Rule {
     pub muted_until: Option<DateTime<Utc>>,
     pub revision: i64,
 }
+pub struct RuleChange {
+    pub existing: Option<(i64, i64)>,
+    pub group_id: i64,
+    pub threshold: i32,
+    pub muted_until: Option<DateTime<Utc>>,
+}
+
 pub struct Alert {
     pub id: i64,
     pub rule_id: i64,
@@ -94,6 +108,7 @@ pub struct AlertReport {
 }
 
 pub trait UserSignals: Clone + Send + Sync + 'static {
+    fn notices(&self, owner: UserId) -> impl Future<Output = Result<Vec<Notice>, Failure>> + Send;
     fn signals(&self, user: UserId) -> impl Future<Output = Result<Vec<Signal>, Failure>> + Send;
     fn availability(
         &self,
@@ -120,7 +135,7 @@ pub trait AlertCommands: Clone + Send + Sync + 'static {
     fn set_rule(
         &self,
         write: AuthenticatedWrite,
-        rule: Rule,
+        rule: RuleChange,
     ) -> impl Future<Output = Result<(), Failure>> + Send;
     fn acknowledge(
         &self,

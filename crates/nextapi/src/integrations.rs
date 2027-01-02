@@ -16,7 +16,7 @@ struct File {
     openai_bridge: Option<runtime::upstream::Bridge>,
     protocol: Option<ProtocolPolicy>,
     #[serde(default)]
-    detectors: BTreeMap<String, crate::moderation::DetectorConfig>,
+    detectors: BTreeMap<String, providers::moderation::DetectorConfig>,
     #[serde(default)]
     publication: crate::config::publication::PublicationInput,
     origin: String,
@@ -27,7 +27,7 @@ struct File {
     #[serde(default)]
     proxies: BTreeMap<String, ProxyConfig>,
     sealing_key: String,
-    email: Option<crate::mail::Config>,
+    email: Option<crate::mail::config::Input>,
     #[serde(default)]
     oauth: BTreeMap<String, oauth::Config>,
     #[serde(default)]
@@ -43,21 +43,19 @@ struct ProxyConfig {
     fallback: Option<String>,
 }
 
-pub(crate) type Configured = Option<std::sync::Arc<Integrations>>;
-
 pub struct Integrations {
     pub connections: Arc<runtime::upstream::Connections>,
     pub sealing: Arc<runtime::sealing::Sealer>,
     pub inference_credentials: Arc<runtime::credentials::InferenceCredentials>,
     pub protocol: Option<ProtocolPolicy>,
     pub screening: Arc<runtime::moderation::Settings>,
-    pub publication: application::site::Publication,
+    pub publication: Arc<application::site::Publication>,
     pub external_groups: crate::config::publication::ExternalGroups,
     pub origin: String,
     pub compliance_notice: Option<String>,
     pub trusted_proxy: Option<std::net::IpAddr>,
     pub exempt_admin_control: bool,
-    pub email: Option<crate::mail::Mailer>,
+    pub email: Option<crate::mail::config::Configured>,
     pub rails: std::sync::Arc<[payments::Rail]>,
 }
 
@@ -91,11 +89,7 @@ impl Integrations {
         let mut proxies = BTreeMap::new();
         for (name, spec) in file.proxies {
             let url = oauth::endpoint(&spec.url, local).map_err(|_| "invalid proxy")?;
-            if name.is_empty()
-                || name.len() > 40
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            if !pool::resources::proxies::valid_transport(&name)
                 || spec.groups.is_empty()
                 || url.path() != "/"
                 || url.query().is_some()
@@ -113,9 +107,11 @@ impl Integrations {
                 runtime::upstream::Proxy::new(
                     profiles,
                     client,
-                    spec.groups,
-                    spec.expires_at,
-                    spec.fallback,
+                    pool::resources::proxies::Transport {
+                        groups: spec.groups,
+                        expires_at: spec.expires_at,
+                        fallback: spec.fallback,
+                    },
                 ),
             );
         }
@@ -127,14 +123,10 @@ impl Integrations {
             return Err("invalid OpenAI bridge");
         }
         for (name, proxy) in &proxies {
-            if let Some(other) = &proxy.fallback
-                && (other == name
-                    || !proxies
-                        .get(other)
-                        .is_some_and(|p| pool::resources::covers_groups(&p.groups, &proxy.groups)))
-            {
-                return Err("invalid proxy fallback");
-            }
+            pool::resources::proxies::groups(name, proxy.policy.fallback.as_deref(), |transport| {
+                proxies.get(transport).map(|p| p.policy.groups.as_slice())
+            })
+            .ok_or("invalid proxy fallback")?;
         }
         if let Some(p) = &file.protocol
             && (p.minimum.cmp_precedence(&p.recommended).is_gt()
@@ -205,21 +197,24 @@ impl Integrations {
             detectors: file
                 .detectors
                 .into_iter()
-                .map(|(name, config)| Ok((name, crate::moderation::Detector::new(config, local)?)))
+                .map(|(name, config)| {
+                    Ok((name, providers::moderation::Detector::new(config, local)?))
+                })
                 .collect::<Result<_, &str>>()?,
         });
+        let email = file
+            .email
+            .map(|input| input.load(local, file.origin.clone(), sealing.clone()))
+            .transpose()?;
         Ok(Self {
             connections,
             sealing,
             inference_credentials,
             screening,
             protocol: file.protocol,
-            publication,
+            publication: Arc::new(publication),
             external_groups,
-            email: file
-                .email
-                .map(|c| crate::mail::Mailer::new(c, local))
-                .transpose()?,
+            email,
             origin: file.origin,
             compliance_notice: file.compliance_notice,
             trusted_proxy: file.trusted_proxy.map(|ip| ip.to_canonical()),

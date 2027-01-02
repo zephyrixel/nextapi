@@ -1,56 +1,43 @@
 use super::*;
+use sqlx::{Row as _, postgres::PgRow};
 
-#[derive(sqlx::FromRow)]
-pub struct Egress {
-    pub proxy: Option<String>,
-    pub groups: Vec<i64>,
+use pool::resources::checks::{Monitor, Sample};
+use pool::resources::proxies::Egress;
+fn read_probe(row: PgRow) -> sqlx::Result<Sample> {
+    Ok(Sample {
+        at: row.try_get("at")?,
+        origin: row.try_get("origin")?,
+        status: row.try_get("status")?,
+        duration_ms: row.try_get("duration_ms")?,
+        proxy: row.try_get("proxy")?,
+        directory: row.try_get("directory")?,
+        source: row.try_get("source")?,
+        quota_unit: row.try_get("quota_unit")?,
+        quota_value: row.try_get("quota_value")?,
+        remaining: row.try_get("remaining")?,
+        resets_at: row.try_get("resets_at")?,
+        fresh: row.try_get("fresh")?,
+    })
 }
 
-pub struct Sample<'a> {
-    pub origin: &'static str,
-    pub status: &'static str,
-    pub duration_ms: i32,
-    pub proxy: Option<&'a str>,
-    pub directory: &'static str,
-    pub models: Option<&'a [String]>,
-    pub native: Option<(&'a str, &'a str)>,
-    pub quota_source: Option<&'static str>,
-    pub quota: Option<(i32, Option<Time>)>,
+fn read_monitor(row: PgRow) -> sqlx::Result<Monitor> {
+    Ok(Monitor {
+        candidate_revision: row.try_get("candidate_revision")?,
+        snapshot_revision: row.try_get("snapshot_revision")?,
+        rebuilt_at: row.try_get("rebuilt_at")?,
+        proxy: row.try_get("proxy")?,
+        seconds: row.try_get("seconds")?,
+        paused_until: row.try_get("paused_until")?,
+        next: row.try_get("next")?,
+        applied: row.try_get("applied")?,
+        proposed: row.try_get("proposed")?,
+        sampled: row.try_get("sampled")?,
+        revision: row.try_get("revision")?,
+        groups: row.try_get("groups")?,
+    })
 }
 
-#[derive(sqlx::FromRow)]
-pub struct Probe {
-    pub at: Time,
-    pub origin: String,
-    pub status: String,
-    pub duration_ms: i32,
-    pub proxy: Option<String>,
-    pub directory: String,
-    pub source: Option<String>,
-    pub quota_unit: Option<String>,
-    pub quota_value: Option<String>,
-    pub remaining: Option<i32>,
-    pub resets_at: Option<Time>,
-    pub fresh: bool,
-}
-
-#[derive(sqlx::FromRow)]
-pub struct Monitor {
-    pub candidate_revision: i64,
-    pub snapshot_revision: Option<i64>,
-    pub rebuilt_at: Option<Time>,
-    pub proxy: Option<String>,
-    pub seconds: Option<i32>,
-    pub paused_until: Option<Time>,
-    pub next: Option<Time>,
-    pub applied: Option<Vec<String>>,
-    pub proposed: Option<Vec<String>>,
-    pub sampled: Option<Time>,
-    pub revision: i64,
-    pub groups: Vec<i64>,
-}
-
-pub struct Policy<'a> {
+struct Policy<'a> {
     pub accounts: &'a control::AccountSelection,
     pub proxy: Option<&'a str>,
     pub allowed: &'a [i64],
@@ -65,36 +52,63 @@ pub struct PgAccountEgress {
 
 impl PgAccountEgress {
     pub async fn egress(&self, account: core_types::AccountId) -> Result<Egress> {
-        Ok(sqlx::query_as("SELECT proxy_name proxy,ARRAY(SELECT group_id FROM account_groups WHERE account_id=$1) groups FROM accounts WHERE id=$1 AND enabled")
-          .bind(account.get()).fetch_one(&self.ordinary).await?)
+        let (proxy, groups)=sqlx::query_as("SELECT proxy_name proxy,ARRAY(SELECT group_id FROM account_groups WHERE account_id=$1) groups FROM accounts WHERE id=$1 AND enabled")
+          .bind(account.get()).fetch_one(&self.ordinary).await?;
+        Ok(Egress { proxy, groups })
     }
 }
 
 impl PgAccountReports {
-    pub async fn monitor(&self, account: core_types::AccountId) -> Result<(Monitor, Vec<Probe>)> {
+    pub async fn monitor(&self, account: core_types::AccountId) -> Result<(Monitor, Vec<Sample>)> {
         let account = account.get();
-        let plan=sqlx::query_as("SELECT a.proxy_name proxy,a.revision,a.probe_seconds seconds,a.paused_until,
+        let plan = sqlx::query("SELECT a.proxy_name proxy,a.revision,a.probe_seconds seconds,a.paused_until,
             v.revision candidate_revision,s.revision snapshot_revision,s.rebuilt_at,
             CASE WHEN isfinite(next_check) THEN next_check END next,enabled_models applied,proposed_models proposed,sampled_models_at sampled,
             ARRAY(SELECT group_id FROM account_groups WHERE account_id=a.id) groups
             FROM accounts a JOIN candidate_versions v ON v.account_id=a.id
             LEFT JOIN candidate_snapshots s ON s.account_id=a.id
             LEFT JOIN account_authorizations h ON h.account_id=coalesce(a.parent_id,a.id) WHERE a.id=$1")
-            .bind(account).fetch_one(&self.ordinary).await?;
-        let samples=sqlx::query_as("SELECT sampled_at AS at,origin,status,duration_ms,proxy_name proxy,directory_status directory,
+            .bind(account)
+            .try_map(read_monitor)
+            .fetch_one(&self.ordinary).await?;
+        let samples = sqlx::query("SELECT sampled_at AS at,origin,status,duration_ms,proxy_name proxy,directory_status directory,
             quota_source source,quota_unit,quota_value,remaining,resets_at,(remaining IS NOT NULL OR quota_value IS NOT NULL) AND sampled_at>now()-interval '10 minutes'
             AND (resets_at IS NULL OR resets_at>now()) fresh FROM probe_samples WHERE account_id=$1 ORDER BY id DESC LIMIT 32")
-            .bind(account).fetch_all(&self.ordinary).await?;
+            .bind(account)
+            .try_map(read_probe)
+            .fetch_all(&self.ordinary).await?;
         Ok((plan, samples))
     }
 }
 
 impl PgGovernance {
-    pub async fn set_policy(&self, write: AuthenticatedWrite, policy: Policy<'_>) -> Result<()> {
+    pub async fn set_policy(
+        &self,
+        change: application::resources::PolicyChange,
+        allowed: &[i64],
+    ) -> Result<()> {
+        let application::resources::PolicyChange {
+            write,
+            accounts,
+            proxy,
+            seconds,
+            paused_until,
+        } = change;
+        let accounts = accounts.into_iter().collect();
+        let policy = Policy {
+            accounts: &accounts,
+            proxy: proxy.as_deref(),
+            allowed,
+            seconds,
+            paused_until,
+        };
         let cmd = Command::authenticated(write, command::ACCOUNT_POLICY, None);
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
-            if let Some(name) = policy.proxy.filter(|n| n.starts_with('@')) {
+            if let Some(name) = policy
+                .proxy
+                .filter(|n| pool::resources::proxies::is_route(n))
+            {
                 sqlx::query("SELECT id FROM proxy_routes WHERE name=$1 FOR SHARE")
                     .bind(name)
                     .fetch_optional(&mut *w.tx)

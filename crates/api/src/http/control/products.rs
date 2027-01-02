@@ -10,13 +10,13 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::get,
 };
-use commerce::products::{Edit, Product};
+use commerce::products::{Catalog, Edit};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use utoipa::ToSchema;
 
 type Result<T> = std::result::Result<T, Error>;
-type Configured = Option<Arc<[Product]>>;
+type Configured = Option<Arc<Catalog>>;
 
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -38,22 +38,10 @@ pub async fn publish<S: Products>(
     Json(body): Json<ProductChange>,
 ) -> Result<StatusCode> {
     let cmd = write::authenticated(&actor, &h, None, &body)?;
-    let product = configured
-        .as_ref()
-        .and_then(|products| {
-            products
-                .iter()
-                .find(|p| p.method == body.method && p.id == body.product_id)
-        })
-        .ok_or(Error::InvalidInput)?;
+    let catalog = configured.ok_or(Error::InvalidInput)?;
     let bonus_minor = body.bonus_minor.parse().map_err(|_| Error::InvalidInput)?;
-    let revision = body
-        .revision
-        .as_deref()
-        .map(write::id)
-        .transpose()?
-        .unwrap_or_default();
-    let publication = product
+    let revision = body.revision.as_deref().map(write::id).transpose()?;
+    let publication = catalog
         .publication(Edit {
             method: body.method,
             product: body.product_id,
@@ -75,22 +63,20 @@ pub async fn list<S: Products>(
 ) -> Result<Json<Vec<ProductChange>>> {
     let configured = configured.ok_or(Error::Unsatisfied)?;
     let publications = payments.publications().await?;
-    let mut products = std::collections::BTreeMap::new();
-    for product in configured.iter() {
-        let p = commerce::products::publication(&publications, &product.method, &product.id);
-        products.insert(
-            (&product.method, &product.id),
-            ProductChange {
-                method: product.method.clone(),
-                product_id: product.id.clone(),
-                revision: p.map(|o| o.revision.to_string()),
-                title: p.map_or_else(|| product.title.clone(), |o| o.title.clone()),
-                bonus_minor: p.map_or(product.bonus_minor, |o| o.bonus_minor).to_string(),
-                enabled: p.is_none_or(|o| o.applies_to(&product.base_revision)),
-            },
-        );
-    }
-    Ok(Json(products.into_values().collect()))
+    Ok(Json(
+        configured
+            .editable(&publications)
+            .into_iter()
+            .map(|product| ProductChange {
+                method: product.method,
+                product_id: product.product,
+                revision: product.revision.map(|rev| rev.to_string()),
+                title: product.title,
+                bonus_minor: product.bonus_minor.to_string(),
+                enabled: product.enabled,
+            })
+            .collect(),
+    ))
 }
 
 pub fn routes<S: Products>(configured: Configured, products: S) -> Router {

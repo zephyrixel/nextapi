@@ -1,4 +1,4 @@
-use crate::{integrations::Integrations, mail};
+use crate::mail;
 use runtime::checks::Checks;
 use runtime::maintenance;
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -16,7 +16,7 @@ pub(crate) struct External {
     pub refunds: runtime::refunds::Refunds,
     pub accounts: storage::PgAccounts,
     pub presence: storage::PgPresence,
-    pub config: Arc<Integrations>,
+    pub mailer: Option<Arc<mail::Mailer>>,
 }
 
 pub(crate) struct Server {
@@ -59,12 +59,14 @@ impl Server {
             external.media.start(&tasks);
             tasks.spawn(external.checks.maintain());
             tasks.spawn(external.refunds.maintain(cancel.clone()));
-            tasks.spawn(mail::deliver(
-                external.config,
-                external.accounts,
-                external.presence,
-                cancel.clone(),
-            ));
+            if let Some(mailer) = external.mailer {
+                tasks.spawn(mail::deliver(
+                    mailer,
+                    external.accounts,
+                    external.presence,
+                    cancel.clone(),
+                ));
+            }
             println!("integration ready");
         } else {
             println!("simulation ready");

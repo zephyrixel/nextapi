@@ -13,8 +13,8 @@ pub mod dispatch;
 pub mod entitlements;
 pub mod factors;
 mod finish;
-pub mod governance;
-pub mod grok;
+mod governance;
+mod grok;
 pub mod identity;
 pub mod installation;
 pub use installation::PgInstallation;
@@ -102,7 +102,7 @@ pub use refunds::PgRefunds;
 pub use reports::PgOverview;
 pub use resets::PgResets;
 pub use routing::{PgRouting, PgRoutingAdmin};
-pub use runs::{PgAdmission, PgOutputBinding};
+pub use runs::{AdmissionTiming, PgAdmission, PgOutputBinding};
 pub use search::PgSearch;
 pub use signals::{PgSignals, PgUserSignals};
 pub use slots::PgLeases;
@@ -174,7 +174,9 @@ impl From<application::write::Failure> for StorageError {
             Failure::Denied => Self::Denied,
             Failure::Rate => Self::Rate,
             Failure::CommitUnknown => Self::CommitUnknown,
-            Failure::Unavailable => Self::Unavailable,
+            Failure::Unavailable | Failure::Capacity | Failure::Upstream | Failure::Timeout => {
+                Self::Unavailable
+            }
         }
     }
 }

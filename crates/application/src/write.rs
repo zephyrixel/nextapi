@@ -57,7 +57,7 @@ impl AuthenticatedWrite {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Failure {
     Invalid,
     Authentication,
@@ -67,6 +67,9 @@ pub enum Failure {
     Stale,
     Denied,
     Rate,
+    Capacity,
+    Upstream,
+    Timeout,
     CommitUnknown,
     Unavailable,
 }
@@ -86,4 +89,57 @@ pub trait Adjustments: Clone + Send + Sync + 'static {
         write: WriteMeta,
         adjustment: ledger::Adjustment,
     ) -> impl std::future::Future<Output = Result<ledger::AdjustmentId, Failure>> + Send;
+}
+
+use gateway::{invoke::Rejection, moderation::InvalidPolicy};
+impl From<core_types::IdError> for Failure {
+    fn from(_: core_types::IdError) -> Self {
+        Self::Invalid
+    }
+}
+impl From<Rejection> for Failure {
+    fn from(reason: Rejection) -> Self {
+        match reason {
+            Rejection::InvalidInput => Self::Invalid,
+            Rejection::Forbidden => Self::Forbidden,
+            Rejection::Unsatisfied => Self::Denied,
+            Rejection::Capacity => Self::Capacity,
+            Rejection::Upstream => Self::Upstream,
+        }
+    }
+}
+
+impl From<InvalidPolicy> for Failure {
+    fn from(value: InvalidPolicy) -> Self {
+        match value {
+            InvalidPolicy::Invalid => Self::Invalid,
+            InvalidPolicy::MissingWord => Self::Missing,
+            InvalidPolicy::Unsupported => Self::Denied,
+        }
+    }
+}
+
+impl From<Failure> for gateway::invoke::delivery::FailureCode {
+    fn from(error: Failure) -> Self {
+        match error {
+            Failure::Invalid => Self::InvalidInput,
+            Failure::Authentication => Self::Unauthenticated,
+            Failure::Forbidden => Self::Forbidden,
+            Failure::Missing => Self::NotFound,
+            Failure::Conflict => Self::Conflict,
+            Failure::Stale => Self::RevisionMismatch,
+            Failure::Denied => Self::Unsatisfied,
+            Failure::Rate => Self::RateLimited,
+            Failure::Capacity => Self::Capacity,
+            Failure::Upstream => Self::Upstream,
+            Failure::Timeout => Self::Timeout,
+            Failure::CommitUnknown | Failure::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+impl From<Failure> for gateway::invoke::delivery::DeliveryError {
+    fn from(error: Failure) -> Self {
+        Self::from_code(error.into())
+    }
 }

@@ -1,6 +1,77 @@
-use chrono::Utc;
+use super::{dto::datetime, error::Error, session::digest};
+use chrono::{DateTime, SubsecRound, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+
+#[derive(Deserialize, Serialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListQuery {
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub group_id: Option<String>,
+    pub model: Option<String>,
+    pub status: Option<String>,
+}
+
+pub(crate) fn limit(value: Option<u32>) -> Result<u32, Error> {
+    let limit = value.unwrap_or(50);
+    (1..=100)
+        .contains(&limit)
+        .then_some(limit)
+        .ok_or(Error::InvalidInput)
+}
+
+pub(crate) struct Snapshot {
+    scope: String,
+    pub at: DateTime<Utc>,
+    pub before: Option<String>,
+}
+
+impl Snapshot {
+    /// Keep each endpoint's timestamp encoding identical in the response and the cursor.
+    pub(crate) fn page<T>(
+        self,
+        rows: impl Iterator<Item = T>,
+        limit: u32,
+        as_of: String,
+        key: impl FnOnce(&T) -> String,
+    ) -> Page<T> {
+        let mut page = Page::with_cursor(rows, limit as usize, |row| {
+            format!("{}|{as_of}|{}", self.scope, key(row))
+        });
+        page.as_of = as_of;
+        page
+    }
+}
+
+impl ListQuery {
+    /// Both cursors use the same query fingerprint and timestamp. The final
+    /// key is specific to the list ordering (order ID, or time and call ID).
+    pub(crate) fn snapshot(&mut self, user: i64, revision: i64) -> Result<Snapshot, Error> {
+        let cursor = self.cursor.take();
+        let scope = hex::encode(digest(
+            serde_json::to_vec(&(user, revision, &self)).map_err(|_| Error::InvalidInput)?,
+        ));
+        let (at, before) = if let Some(value) = cursor {
+            let mut parts = value.splitn(3, '|');
+            if parts.next() != Some(scope.as_str()) {
+                return Err(Error::InvalidInput);
+            }
+            let at = datetime(parts.next().ok_or(Error::InvalidInput)?)?;
+            let key = parts
+                .next()
+                .filter(|v| !v.is_empty())
+                .ok_or(Error::InvalidInput)?;
+            (at, Some(key.to_owned()))
+        } else {
+            // Continuation requests accept at most microsecond precision.
+            (Utc::now().trunc_subsecs(6), None)
+        };
+        Ok(Snapshot { scope, at, before })
+    }
+}
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct Page<T> {
@@ -37,6 +108,46 @@ impl<T> Page<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_round_trips_both_key_shapes_and_binds_the_query() {
+        let mut q: ListQuery = serde_json::from_str(r#"{"limit":1}"#).unwrap();
+        for key in ["42", "2026-01-01T00:00:00Z|42"] {
+            let snapshot = q.snapshot(7, 3).unwrap();
+            let at = snapshot.at;
+            let encoded = if key.contains('|') {
+                at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+            } else {
+                at.to_rfc3339()
+            };
+            let page = snapshot.page([key, "sentinel"].into_iter(), 1, encoded, |row| {
+                row.to_string()
+            });
+            let cursor = page.next_cursor.unwrap();
+            assert_eq!(cursor.split('|').nth(1), Some(page.as_of.as_str()));
+            q.cursor = Some(cursor.clone());
+            let next = q.snapshot(7, 3).unwrap();
+            assert_eq!(next.at, at);
+            assert_eq!(next.before.as_deref(), Some(key));
+            q.cursor = Some(cursor.clone());
+            assert!(q.snapshot(7, 4).is_err());
+            q.cursor = Some(cursor.clone());
+            assert!(q.snapshot(8, 3).is_err());
+            q.cursor = Some(cursor);
+            q.limit = Some(2);
+            assert!(q.snapshot(7, 3).is_err());
+            q.limit = Some(1);
+        }
+    }
+
+    #[test]
+    fn optional_limit_is_bounded() {
+        assert!(limit(Some(0)).is_err());
+        assert_eq!(limit(Some(1)).unwrap(), 1);
+        assert_eq!(limit(None).unwrap(), 50);
+        assert_eq!(limit(Some(100)).unwrap(), 100);
+        assert!(limit(Some(101)).is_err());
+    }
 
     #[test]
     fn sentinel_does_not_become_the_cursor() {

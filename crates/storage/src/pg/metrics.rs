@@ -129,7 +129,7 @@ impl Reports for PgMonitoring {
     }
     async fn system_events(
         &self,
-        source: Option<String>,
+        source: Option<&str>,
         before: Option<Time>,
     ) -> std::result::Result<Events, Failure> {
         let last_sample = sqlx::query_scalar("SELECT max(bucket) FROM capacity_samples")

@@ -1,8 +1,7 @@
 use crate::http::{
-    control::usage::ListQuery,
     dto::{Money, Reference, datetime, usd_amount},
     error::{Error, ErrorEnvelope},
-    page::Page,
+    page::{ListQuery, Page},
     session::{Admin, User, digest, random_value},
     write::{authenticated, id, typed_id},
 };
@@ -19,7 +18,7 @@ use utoipa::ToSchema;
 type Result<T> = std::result::Result<T, Error>;
 
 use application::vouchers::{List, Manage, Redeem as RedeemVoucher};
-use commerce::voucher::{VoucherOffer, valid_issue};
+use commerce::voucher::{self, VoucherOffer};
 
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -56,16 +55,14 @@ pub async fn issue<S: Manage>(
     Json(body): Json<VoucherIssue>,
 ) -> Result<(StatusCode, Json<Voucher>)> {
     let cmd = authenticated(&actor, &headers, None, &body)?;
-    if !valid_issue(
+    if !voucher::valid_issue(
         body.registration_only,
         body.beneficiary.is_some(),
         body.group_id.is_some(),
         body.days,
         body.concurrency,
-    ) || body
-        .concurrency
-        .is_some_and(|count| count.to_string() != body.amount.amount)
-    {
+        &body.amount.amount,
+    ) {
         return Err(Error::InvalidInput);
     }
     let delivery = random_value();
@@ -114,7 +111,7 @@ pub async fn redeem<S: RedeemVoucher>(
     headers: HeaderMap,
     Json(body): Json<Redeem>,
 ) -> Result<Json<Reference>> {
-    if body.code.len() != 64 {
+    if body.code.len() != voucher::CODE_LENGTH {
         return Err(Error::InvalidInput);
     }
     let hash = digest(body.code);
@@ -249,7 +246,7 @@ pub async fn batch<S: Manage>(
         VoucherBatch::Revoke { ids } => (ids, None),
         VoucherBatch::Expire { ids, expires_at } => (ids, Some(datetime(&expires_at)?)),
     };
-    if !(1..=100).contains(&keys.len()) {
+    if !voucher::BATCH_SIZE.contains(&keys.len()) {
         return Err(Error::InvalidInput);
     }
     vouchers

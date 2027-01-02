@@ -1,17 +1,16 @@
 //! Persistence adapters and scoped read models. Database row mappings stay private.
 pub mod migration;
 pub mod pg;
-pub mod read;
 mod redis;
 
 pub use pg::{
-    PgAccountBatches, PgAccountBindings, PgAccountChecks, PgAccountEgress, PgAccountReports,
-    PgAccounts, PgAdjustments, PgAdmission, PgAffiliateRules, PgAffiliates, PgAnnouncements,
-    PgAudit, PgCandidates, PgCatalog, PgCatalogAdmin, PgCommunity, PgControl, PgDelegations,
-    PgDispatch, PgEntitlements, PgFactors, PgGovernance, PgGrok, PgHardLimits, PgHealth,
-    PgHoldChanges, PgIdentity, PgImageStores, PgImport, PgInferenceAccess, PgInstallation, PgKeys,
-    PgLeases, PgLedger, PgMailTemplates, PgManagement, PgMcp, PgMediaJobs, PgMemberAdmin,
-    PgMembers, PgMetrics, PgModeration, PgMonitoring, PgOAuth, PgOperationCommands,
+    AdmissionTiming, PgAccountBatches, PgAccountBindings, PgAccountChecks, PgAccountEgress,
+    PgAccountReports, PgAccounts, PgAdjustments, PgAdmission, PgAffiliateRules, PgAffiliates,
+    PgAnnouncements, PgAudit, PgCandidates, PgCatalog, PgCatalogAdmin, PgCommunity, PgControl,
+    PgDelegations, PgDispatch, PgEntitlements, PgFactors, PgGovernance, PgGrok, PgHardLimits,
+    PgHealth, PgHoldChanges, PgIdentity, PgImageStores, PgImport, PgInferenceAccess,
+    PgInstallation, PgKeys, PgLeases, PgLedger, PgMailTemplates, PgManagement, PgMcp, PgMediaJobs,
+    PgMemberAdmin, PgMembers, PgMetrics, PgModeration, PgMonitoring, PgOAuth, PgOperationCommands,
     PgOperationResults, PgOperations, PgOrders, PgOutputBinding, PgOverview, PgPasskeys,
     PgPayments, PgPayouts, PgPersonalProfile, PgPools, PgPresence, PgPricing, PgProfileFields,
     PgPromotions, PgProviderObjects, PgProxies, PgRebuild, PgReconciliation, PgRecovery,

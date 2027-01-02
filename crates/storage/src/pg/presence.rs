@@ -15,11 +15,6 @@ pub struct Notice {
     pub verified: Time,
 }
 impl PgPresence {
-    pub async fn mailboxes(&self, user: i64) -> Result<Vec<Value>> {
-        Ok(sqlx::query_scalar("SELECT jsonb_build_object('id',id::text,'address',address,'enabled',enabled,
-       'verified_at',verified_at,'unsubscribed',unsubscribed_at IS NOT NULL) FROM notification_addresses WHERE user_id=$1 ORDER BY id")
-        .bind(user).fetch_all(&self.ordinary).await?)
-    }
     pub async fn verify_mailbox(&self, user: i64, address: &str, hash: &[u8]) -> Result<()> {
         let mut tx = self.ordinary.begin().await?;
         sqlx::query("SELECT id FROM users WHERE id=$1 AND enabled FOR UPDATE")
@@ -33,21 +28,6 @@ impl PgPresence {
         ON CONFLICT(user_id,address) DO UPDATE SET verified_at=now(),enabled=true,unsubscribed_at=NULL RETURNING id")
       .bind(user).bind(address).bind(hash).fetch_optional(&mut *tx).await?.ok_or(Error::Denied)?;
         tx.commit().await?;
-        Ok(())
-    }
-    pub async fn change_mailbox(&self, user: i64, id: i64, enabled: Option<bool>) -> Result<()> {
-        if let Some(enabled) = enabled {
-            sqlx::query("UPDATE notification_addresses SET enabled=$3 WHERE user_id=$1 AND id=$2 AND (NOT $3 OR unsubscribed_at IS NULL) RETURNING id")
-        .bind(user).bind(id).bind(enabled).fetch_optional(&self.ordinary).await?.ok_or(Error::Denied)?;
-        } else {
-            sqlx::query(
-                "DELETE FROM notification_addresses WHERE user_id=$1 AND id=$2 RETURNING id",
-            )
-            .bind(user)
-            .bind(id)
-            .fetch_one(&self.ordinary)
-            .await?;
-        }
         Ok(())
     }
     pub async fn unsubscribe(&self, id: i64, verified: Time) -> Result<()> {
@@ -84,9 +64,69 @@ impl PgPresence {
         AND s.authenticated_at>now()-interval '5 minutes' AND u.verifier='' AND u.verified_email IS NULL)")
       .bind(session).bind(user).fetch_one(&self.ordinary).await?)
     }
-    pub async fn organizations(&self, user: i64) -> Result<Vec<Value>> {
-        Ok(sqlx::query_scalar("SELECT jsonb_build_object('organization',o.organization,'attributes',o.attributes,
-        'synced_at',o.synced_at) FROM organization_identities o JOIN external_identities e USING(issuer,subject)
-        WHERE e.user_id=$1 ORDER BY o.organization").bind(user).fetch_all(&self.ordinary).await?)
+}
+
+use application::{
+    notifications::{Mailbox, Organization, Presence},
+    write::Failure,
+};
+
+impl Presence for PgPresence {
+    async fn mailboxes(&self, user: i64) -> std::result::Result<Vec<Mailbox>, Failure> {
+        let rows:Vec<(i64,String,bool,Option<Time>,bool)>=sqlx::query_as(
+            "SELECT id,address,enabled,verified_at,unsubscribed_at IS NOT NULL FROM notification_addresses WHERE user_id=$1 ORDER BY id")
+            .bind(user).fetch_all(&self.ordinary).await.map_err(Error::from)?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(id, address, enabled, verified_at, unsubscribed)| Mailbox {
+                    id,
+                    address,
+                    enabled,
+                    verified_at,
+                    unsubscribed,
+                },
+            )
+            .collect())
+    }
+    async fn organizations(
+        &self,
+        user: i64,
+        session: Vec<u8>,
+    ) -> std::result::Result<(Vec<Organization>, bool), Failure> {
+        let rows:Vec<(String,Value,Time)>=sqlx::query_as("SELECT o.organization,o.attributes,o.synced_at FROM organization_identities o JOIN external_identities e USING(issuer,subject)
+        WHERE e.user_id=$1 ORDER BY o.organization").bind(user).fetch_all(&self.ordinary).await.map_err(Error::from)?;
+        let complete = !rows.is_empty() && self.can_complete_email(&session, user).await?;
+        Ok((
+            rows.into_iter()
+                .map(|(organization, attributes, synced_at)| Organization {
+                    organization,
+                    attributes,
+                    synced_at,
+                })
+                .collect(),
+            complete,
+        ))
+    }
+    async fn change_mailbox(
+        &self,
+        user: i64,
+        id: i64,
+        enabled: Option<bool>,
+    ) -> std::result::Result<(), Failure> {
+        if let Some(enabled) = enabled {
+            sqlx::query("UPDATE notification_addresses SET enabled=$3 WHERE user_id=$1 AND id=$2 AND (NOT $3 OR unsubscribed_at IS NULL) RETURNING id")
+        .bind(user).bind(id).bind(enabled).fetch_optional(&self.ordinary).await.map_err(Error::from)?.ok_or(Error::Denied)?;
+        } else {
+            sqlx::query(
+                "DELETE FROM notification_addresses WHERE user_id=$1 AND id=$2 RETURNING id",
+            )
+            .bind(user)
+            .bind(id)
+            .fetch_one(&self.ordinary)
+            .await
+            .map_err(Error::from)?;
+        }
+        Ok(())
     }
 }

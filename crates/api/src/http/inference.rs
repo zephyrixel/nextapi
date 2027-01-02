@@ -1,4 +1,27 @@
+mod entry;
+mod history;
+mod models;
+mod objects;
+mod search;
 pub mod socket;
+use crate::http::{response::tagged, write::id};
+use ::inference::chat::Chat;
+use application::{
+    invocations::{self, Start},
+    write::Failure,
+};
+use axum::{
+    Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+};
+pub use entry::{Access, Calls};
+use gateway::{chat, invoke::entry::Scope};
+use wire::{
+    chat::{Format, MessagesRequest, ResponsesRequest},
+    native::Input,
+};
+type Result<T, E = Error> = std::result::Result<T, E>;
 
 use axum::{
     Json,
@@ -133,64 +156,95 @@ pub async fn deliver(
     response
 }
 
-/// Bound inference methods. Protocol prefixes and aliases are defined here.
-pub struct Endpoints {
-    pub alpha_search: axum::routing::MethodRouter,
-    pub compact: axum::routing::MethodRouter,
-    pub models: axum::routing::MethodRouter,
-    pub model: axum::routing::MethodRouter,
-    pub responses: axum::routing::MethodRouter,
-    pub search: axum::routing::MethodRouter,
-    pub chat: axum::routing::MethodRouter,
-    pub response_tokens: axum::routing::MethodRouter,
-    pub message_tokens: axum::routing::MethodRouter,
-    pub messages: axum::routing::MethodRouter,
-    pub embeddings: axum::routing::MethodRouter,
-    pub generate: axum::routing::MethodRouter,
-    pub usage: axum::routing::MethodRouter,
-    pub system_one: axum::routing::MethodRouter,
-    pub interactions: axum::routing::MethodRouter,
-    pub caches: axum::routing::MethodRouter,
-    pub cache: axum::routing::MethodRouter,
-}
+/// Protocol prefixes and aliases share a single set of bound operations.
+use super::Operation;
+use gateway::invoke::entry::Source;
+pub type Directory =
+    Operation<(chat::Invocation, gateway::discovery::Query), Vec<gateway::discovery::Entry>>;
+pub type GrantUsage = Operation<Source, invocations::Usage>;
+pub type Caches = Operation<(chat::Invocation, Option<i64>, i64), Vec<invocations::Cached>>;
 
-impl Endpoints {
-    pub fn routes(self) -> axum::Router {
-        use axum::Router;
-        let responses = Router::new()
-            .route("/alpha/search", self.alpha_search)
-            .route("/responses/compact", self.compact)
-            .route("/models", self.models.clone())
-            .route("/models/{model}", self.model)
-            .route("/responses", self.responses);
-        let openai = responses
-            .clone()
-            .route("/web_search", self.search.clone())
-            .route("/x_search", self.search)
-            .route("/chat/completions", self.chat);
-        Router::new()
-            .nest("/backend-api/codex", responses)
-            .nest("/v1", openai.clone())
-            .merge(openai)
-            .route("/v1/responses/input_tokens", self.response_tokens)
-            .route("/v1/messages/count_tokens", self.message_tokens.clone())
-            .route("/v1/messages", self.messages.clone())
-            .route("/v1/embeddings", self.embeddings)
-            .route("/v1beta/models", self.models.clone())
-            .route("/v1beta/models/{model}", self.generate.clone())
-            .route("/v1/usage", self.usage.clone())
-            .route("/antigravity/models", self.models.clone())
-            .route("/antigravity/v1/models", self.models.clone())
-            .route("/antigravity/v1/usage", self.usage)
-            .route("/antigravity/v1/messages", self.messages)
-            .route("/antigravity/v1/messages/count_tokens", self.message_tokens)
-            .route("/antigravity/v1beta/models", self.models)
-            .route("/antigravity/v1beta/models/{model}", self.generate)
-            .route("/v1/systemone", self.system_one)
-            .route("/v1beta/interactions", self.interactions)
-            .route("/v1beta/cachedContents", self.caches)
-            .route("/v1beta/cachedContents/{id}", self.cache)
-    }
+pub fn routes<I: application::images::Generate, V: application::video::Generate>(
+    calls: Calls,
+    directory: Directory,
+    usage_report: GrantUsage,
+    caches: Caches,
+    images: I,
+    video: V,
+) -> Router {
+    use axum::routing::{get, post};
+    let discovery = (calls.gate.clone(), directory);
+    let models = get(models::list).with_state(discovery.clone());
+    let model = get(models::get).with_state(discovery);
+    let generate = model
+        .clone()
+        .merge(post(models::generate).with_state(calls.clone()));
+    let search = post(search::search).with_state(calls.clone());
+    let message_tokens = post(models::count).with_state(calls.clone());
+    let messages = post(messages).with_state(calls.clone());
+    let usage = get(usage).with_state(usage_report);
+    let responses = Router::new()
+        .route(
+            "/alpha/search",
+            post(search::alpha).with_state(calls.clone()),
+        )
+        .route(
+            "/responses/compact",
+            post(history::compact).with_state(calls.clone()),
+        )
+        .route("/models", models.clone())
+        .route("/models/{model}", model)
+        .route(
+            "/responses",
+            post(responses::<I, V>).with_state((calls.clone(), images, video)),
+        );
+    let openai = responses
+        .clone()
+        .route("/web_search", search.clone())
+        .route("/x_search", search)
+        .route("/chat/completions", post(infer).with_state(calls.clone()));
+    Router::new()
+        .nest("/backend-api/codex", responses)
+        .nest("/v1", openai.clone())
+        .merge(openai)
+        .route(
+            "/v1/responses/input_tokens",
+            post(models::response_tokens).with_state(calls.clone()),
+        )
+        .route("/v1/messages/count_tokens", message_tokens.clone())
+        .route("/v1/messages", messages.clone())
+        .route(
+            "/v1/embeddings",
+            post(models::embed).with_state(calls.clone()),
+        )
+        .route("/v1beta/models", models.clone())
+        .route("/v1beta/models/{model}", generate.clone())
+        .route("/v1/usage", usage.clone())
+        .route("/antigravity/models", models.clone())
+        .route("/antigravity/v1/models", models.clone())
+        .route("/antigravity/v1/usage", usage)
+        .route("/antigravity/v1/messages", messages)
+        .route("/antigravity/v1/messages/count_tokens", message_tokens)
+        .route("/antigravity/v1beta/models", models)
+        .route("/antigravity/v1beta/models/{model}", generate)
+        .route("/v1/systemone", post(system_one).with_state(calls.clone()))
+        .route(
+            "/v1beta/interactions",
+            post(objects::interact).with_state(calls.clone()),
+        )
+        .route(
+            "/v1beta/cachedContents",
+            post(objects::create)
+                .with_state(calls.clone())
+                .merge(get(objects::list).with_state((calls.gate.clone(), caches))),
+        )
+        .route(
+            "/v1beta/cachedContents/{id}",
+            get(objects::read)
+                .patch(objects::update)
+                .delete(objects::read)
+                .with_state(calls),
+        )
 }
 
 /// Carries the verified transport source across upgrades. A socket stores
@@ -297,29 +351,8 @@ pub enum ResponseInput {
     Video(super::media::video::Read),
 }
 
-pub trait ResponseOperations: Clone + Send + Sync + 'static {
-    fn conversation(
-        &self,
-        headers: HeaderMap,
-        material: Credential,
-        input: wire::native::Input,
-    ) -> impl Future<Output = Response> + Send;
-    fn image(
-        &self,
-        headers: HeaderMap,
-        material: Credential,
-        input: super::media::images::ImageTool,
-    ) -> impl Future<Output = Response> + Send;
-    fn video(
-        &self,
-        headers: HeaderMap,
-        material: Credential,
-        input: super::media::video::Read,
-    ) -> impl Future<Output = Response> + Send;
-}
-
-pub async fn responses<S: ResponseOperations>(
-    axum::extract::State(operations): axum::extract::State<S>,
+async fn responses<I: application::images::Generate, V: application::video::Generate>(
+    State((calls, images, video)): State<(Calls, I, V)>,
     headers: HeaderMap,
     material: Credential,
     Json(input): Json<ResponseInput>,
@@ -331,10 +364,153 @@ pub async fn responses<S: ResponseOperations>(
             Format::Responses,
         ),
         ResponseInput::Search(search) => search.input().ok_or(Error::Unsatisfied)?,
-        ResponseInput::Image(image) => return Ok(operations.image(headers, material, image).await),
-        ResponseInput::Video(video) => return Ok(operations.video(headers, material, video).await),
+        ResponseInput::Image(image) => {
+            return super::media::images::generate(
+                &images,
+                &calls.gate,
+                headers,
+                material,
+                image.generation(),
+                true,
+            )
+            .await;
+        }
+        ResponseInput::Video(read) => {
+            return super::media::video::understand(&video, &calls.gate, &headers, material, read)
+                .await;
+        }
     };
-    Ok(operations.conversation(headers, material, input).await)
+    run(calls, headers, material, input).await
+}
+
+pub(super) async fn system_one(
+    State(calls): State<Calls>,
+    material: Credential,
+    headers: HeaderMap,
+    Json(request): Json<wire::native::system_one::Request>,
+) -> Result<Response> {
+    let input = request.input().ok_or(Error::InvalidInput)?;
+    run(calls, headers, material, input).await
+}
+
+pub(super) async fn infer(
+    State(calls): State<Calls>,
+    headers: HeaderMap,
+    material: Credential,
+    Json(input): Json<Chat>,
+) -> Result<Response> {
+    run(
+        calls,
+        headers,
+        material,
+        Input::Conversation(input, Format::Chat),
+    )
+    .await
+}
+
+pub(super) async fn messages(
+    State(calls): State<Calls>,
+    headers: HeaderMap,
+    material: Credential,
+    Json(input): Json<MessagesRequest>,
+) -> Result<Response> {
+    run(
+        calls,
+        headers,
+        material,
+        Input::Conversation(
+            input.into_chat().ok_or(Error::InvalidInput)?,
+            Format::Messages,
+        ),
+    )
+    .await
+}
+
+async fn run(
+    calls: Calls,
+    headers: HeaderMap,
+    material: Credential,
+    input: Input,
+) -> Result<Response> {
+    let invocation = material.authenticate(&calls.gate, Scope::Inference).await?;
+    let mut alternate = headers.get_all("x-nextapi-fallback-key").iter();
+    let fallback = if let Some(value) = alternate.next() {
+        if alternate.next().is_some() {
+            return Err(Error::InvalidInput);
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert("x-api-key", value.clone());
+        Some(
+            grant_digest(&headers)
+                .map(|digest| material.source(digest))
+                .map_err(|_| Failure::Authentication),
+        )
+    } else {
+        None
+    };
+    respond(calls, headers, material, invocation, input, fallback).await
+}
+
+pub(super) async fn respond(
+    calls: Calls,
+    headers: HeaderMap,
+    material: Credential,
+    invocation: chat::Invocation,
+    input: Input,
+    fallback: Option<std::result::Result<gateway::invoke::entry::Source, Failure>>,
+) -> Result<Response> {
+    let stream = input.stream();
+    let speech = matches!(&input,Input::Action(a) if a.kind==wire::native::action::Kind::Tts);
+    let start = Start {
+        command: material.command(invocation),
+        input,
+        fallback,
+        diagnostics: headers.contains_key("x-nextapi-timing"),
+    };
+    Ok(match (calls.start)(start, material.intent, None).await {
+        Ok((id, rx)) => deliver(id, rx, stream, speech).await,
+        Err(failure) => super::error::delivery_response(failure),
+    })
+}
+async fn usage(
+    State(report): State<GrantUsage>,
+    material: Credential,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Result<Json<serde_json::Value>> {
+    use serde_json::json;
+
+    if query.is_some() {
+        return Err(Error::InvalidInput);
+    }
+    let (usage, tariff, factor) = report(material.source(material.digest.clone())).await?;
+    let rates: Vec<_> = usage
+        .rates
+        .into_iter()
+        .map(
+            |(model, dimension, unit, denominator, output, cached, basis)| {
+                json!({
+                    "model":model,"dimension":dimension,"unit_price":unit,"denominator":denominator,
+                    "output_unit_price":output,"cached_input_unit_price":cached,"basis":basis
+                })
+            },
+        )
+        .collect();
+    let limits: Vec<_> = usage
+        .limits
+        .into_iter()
+        .map(|(period, ceiling, used, held, remaining, ends_at)| {
+            json!({
+                "period": period, "ceiling": ceiling, "used": used, "held": held,
+                "remaining": remaining, "ends_at": ends_at
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "as_of": usage.as_of, "since": usage.since, "currency": "USD",
+        "settled_calls": usage.calls, "amount": usage.amount, "limits": limits,
+        "rates": rates, "price_factor": usage.price_factor, "group_rpm": usage.rpm,
+        "timezone": "UTC", "tariff": crate::http::control::tariffs::UsageTariff::new(tariff, factor)
+    })))
 }
 
 #[cfg(test)]

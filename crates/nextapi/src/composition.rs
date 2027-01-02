@@ -1,4 +1,4 @@
-use crate::{config::Config, http, integrations, invoke, lifecycle, moderation, routing};
+use crate::{config::Config, integrations, invoke, lifecycle, moderation, routing};
 use api::cli::{Maintenance, MaintenanceAction, Process};
 use std::sync::Arc;
 use storage::{PgPools, RedisWaitRoom, pg::installation::Installation};
@@ -14,12 +14,13 @@ pub(crate) enum Deployment {
     },
 }
 
-#[derive(Clone)]
-pub(crate) struct Downloads(pub Arc<Semaphore>);
-#[derive(Clone)]
-pub(crate) struct AdmissionBudget(pub Arc<Semaphore>);
-#[derive(Clone)]
-pub(crate) struct LoginBudget(pub Arc<Semaphore>);
+mod commerce;
+mod identity;
+mod mcp;
+mod operations;
+mod resources;
+mod traffic;
+mod transport;
 
 pub(super) async fn run(command: Process) -> Result<(), &'static str> {
     let config = Config::load()?;
@@ -103,39 +104,6 @@ pub(super) async fn run(command: Process) -> Result<(), &'static str> {
     server.serve(listener, router).await
 }
 
-fn group_policy(
-    db: &PgPools,
-    session: api::http::session::Session,
-    routes: routing::ModelRoutes,
-) -> axum::Router {
-    let platform_routes = routes.clone();
-    let store = db.routing_admin();
-    let read = db.routing();
-    api::http::control::routing::routes(
-        session,
-        move |name| platform_routes.supports_platform(name),
-        move |platform, alias| routes.model(platform, alias).is_some(),
-        move |actor, write, group, revision, policy| {
-            let store = store.clone();
-            async move {
-                store
-                    .publish_routes(&actor, write, group, revision, policy)
-                    .await?;
-                Ok(())
-            }
-        },
-        move |group| {
-            let read = read.clone();
-            async move {
-                let group = group
-                    .try_into()
-                    .map_err(|_| application::write::Failure::Missing)?;
-                Ok(read.group_policy(group).await?)
-            }
-        },
-    )
-}
-
 pub(super) async fn maintenance(
     command: Maintenance,
     args: Vec<String>,
@@ -176,7 +144,7 @@ pub(crate) fn application(
 ) -> (axum::Router, lifecycle::Server) {
     let tasks = TaskTracker::new();
     let shutdown = CancellationToken::new();
-    let rejections = Arc::new(http::Rejections::default());
+    let rejections = Arc::new(api::http::boundary::Rejections::default());
     let downloads = Arc::new(Semaphore::new(4));
     let admission_budget = Arc::new(Semaphore::new(2048));
     let waiting = Arc::new(waiting);
@@ -272,14 +240,17 @@ pub(crate) fn application(
         shutdown: shutdown.clone(),
     };
     let report_store = storage.operations();
-    let reports = integrations.clone();
+    let reports = integrations
+        .as_ref()
+        .and_then(|cfg| cfg.email.as_ref())
+        .map(|email| email.delivery.clone());
     let rejection_counts = rejections.clone();
     let maintenance = Box::pin(runtime::maintenance::maintain(
         maintenance,
         move || rejection_counts.snapshot(),
         api::http::request_log::update,
         async move || {
-            if let Some(mailer) = reports.as_ref().and_then(|config| config.email.as_ref()) {
+            if let Some(mailer) = &reports {
                 report_store.schedule_reports().await.map_err(|_| ())?;
                 mailer
                     .deliver_notices(&report_store)
@@ -297,7 +268,7 @@ pub(crate) fn application(
     let checks = runtime::checks::Checks {
         clients: integrations
             .as_ref()
-            .map(|config| runtime::checks::Clients {
+            .map(|config| runtime::upstream::Transport {
                 connections: config.connections.clone(),
                 sealing: config.sealing.clone(),
             }),
@@ -307,73 +278,104 @@ pub(crate) fn application(
         shutdown: shutdown.clone(),
         tasks: tasks.clone(),
     };
-    let publication = routing::pricing::Publication {
-        catalog: storage.catalog(),
-        models: model_routes.clone(),
-        prices: storage.pricing(),
+
+    let config = integrations.as_deref();
+    let (boundary, readiness) =
+        transport::bind_boundary(storage, waiting.clone(), config, &origin, shutdown.clone());
+    let verification = runtime::identity::factors::Verification {
+        factors: storage.factors(),
+        sealing: config.map(|cfg| cfg.sealing.clone()),
+        waiting: waiting.clone(),
     };
-    let previews = routing::pricing::Previews {
-        catalog: storage.catalog(),
-        models: model_routes.clone(),
-        tariffs: storage.tariffs(),
+    let authorization = runtime::checks::Authorization {
+        bindings: storage.account_bindings(),
+        egress: storage.account_egress(),
+        proxies: storage.proxy_routes(),
     };
-    let bound_control = group_policy(storage, session.clone(), model_routes.clone())
-        .merge(api::http::control::pricing::routes(
-            move |write, price| {
-                let publication = publication.clone();
-                async move { publication.publish(write, price).await }
-            },
-            move |request| {
-                let previews = previews.clone();
-                async move { previews.preview(request).await }
-            },
-        ))
-        .merge(api::http::control::tariffs::routes(
-            {
-                let tariffs = storage.tariffs();
-                move |group| {
-                    let tariffs = tariffs.clone();
-                    async move { tariffs.tariff(group).await.map_err(Into::into) }
-                }
-            },
-            {
-                let pricing = storage.pricing();
-                move |write, group, revision, policy| {
-                    let pricing = pricing.clone();
-                    async move {
-                        pricing
-                            .save_tariff(write, group, revision, policy)
-                            .await
-                            .map_err(Into::into)
-                    }
-                }
-            },
-        ));
-    let router = http::routes(
-        storage,
-        http::Runtime {
-            integrations: integrations.clone(),
-            checks: checks.clone(),
-            refund_driver: refund_driver.clone(),
-            inference,
-            waiting: waiting.clone(),
-            model_routes,
-            origin,
-            shutdown: shutdown.clone(),
-            tasks: tasks.clone(),
-            rejections,
-            downloads: Downloads(downloads.clone()),
-            detector_probe: moderation::DetectorProbe {
-                detectors: inspection.detectors.clone(),
-                waiting,
-            },
-            inspection,
-            admission_budget: AdmissionBudget(admission_budget),
-            #[cfg(feature = "fixtures")]
-            simulator,
+    let discovery = routing::Discovery {
+        catalog: storage.catalog(),
+        routes: model_routes.clone(),
+    };
+    let launch = runtime::media::admission::MediaLaunch {
+        outbound: runtime::media::admission::MediaClient {
+            transport: checks.clients.clone(),
+            proxy_routes: storage.proxy_routes(),
         },
+        catalog: storage.catalog(),
+        admission_budget: admission_budget.clone(),
+        media_jobs: storage.media_jobs(),
+        screening: inspection.clone(),
+        downloads: downloads.clone(),
+    };
+    let (calls, images) = traffic::bind_calls(
+        storage,
+        waiting.clone(),
+        inference,
+        discovery.clone(),
+        launch,
+        boundary.inflating.clone(),
+        shutdown.clone(),
+    );
+    let (notices, orders) = commerce::bind_payments(
+        storage,
+        config,
+        &origin,
+        refund_driver.clone(),
+        #[cfg(feature = "fixtures")]
+        simulator,
+    );
+    let metrics = api::http::control::metrics::LiveMetrics {
+        origin: config.map(|cfg| cfg.origin.clone()),
+        budget: admission_budget,
+        shutdown: shutdown.clone(),
+    };
+    let control = identity::bind_identity(
+        storage,
+        config,
+        &origin,
+        waiting.clone(),
+        verification.clone(),
+        authorization.clone(),
+    )
+    .merge(resources::bind_resources(
+        storage,
+        checks.clone(),
+        authorization,
+        verification,
+        discovery,
+        waiting.clone(),
+    ))
+    .merge(resources::bind_pricing(storage, model_routes.clone()))
+    .merge(operations::bind_operations(
+        storage,
+        config,
+        &origin,
+        model_routes.clone(),
+        waiting.clone(),
+        inspection.detectors,
+        metrics,
+    ))
+    .merge(api::http::health::ingress_route(
+        readiness.clone(),
+        rejections.clone(),
+    ))
+    .merge(orders)
+    .merge(images);
+    let tools = mcp::bind_tools(
+        storage,
+        origin,
+        policy.admin_only,
+        shutdown.clone(),
+        model_routes,
+        waiting,
+    );
+    let router = api::http::router(
+        calls.merge(tools).merge(notices),
+        control,
         session,
-        bound_control,
+        boundary,
+        readiness,
+        rejections,
     );
     let external = integrations.map(|config| lifecycle::External {
         media: runtime::media::Runtime {
@@ -388,7 +390,7 @@ pub(crate) fn application(
         refunds: refund_driver,
         accounts: storage.accounts(),
         presence: storage.presence(),
-        config,
+        mailer: config.email.as_ref().map(|email| email.delivery.clone()),
     });
     let server = lifecycle::Server {
         tasks,
@@ -402,74 +404,12 @@ pub(crate) fn application(
     (router, server)
 }
 
-#[cfg(all(test, feature = "fixtures"))]
-mod tests {
-    use super::*;
-    use axum::{
-        body::Body,
-        extract::ConnectInfo,
-        http::{Request, StatusCode},
-    };
-    use std::net::SocketAddr;
-    use tower::ServiceExt;
-
-    #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL and Redis"]
-    async fn assembled_router_preserves_methods_and_boundaries()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let postgres = std::env::var("M0_PG_PORT")?;
-        let redis = std::env::var("M0_REDIS_PORT")?;
-        let db = PgPools::connect(&format!(
-            "postgresql://postgres@127.0.0.1:{postgres}/postgres"
-        ))
-        .await?;
-        let waiting = RedisWaitRoom::connect(&format!("redis://127.0.0.1:{redis}")).await?;
-        let deployment = Deployment::Fixtures {
-            models: providers::simulated::SimulatedConnector::local("127.0.0.1:0".parse()?)?,
-            rail: Arc::new(payments::simulated::Simulated::new(&[1; 32])),
-        };
-        let origin = "http://127.0.0.1:8080";
-        let (router, _) = application(&db, waiting, deployment, origin.into());
-        let peer: SocketAddr = "127.0.0.1:40000".parse()?;
-        use StatusCode as Status;
-        for (method, path, source, expected) in [
-            ("GET", "/health/ready", origin, Status::OK),
-            ("GET", "/api/v2/public/protocol", origin, Status::OK),
-            ("GET", "/api/v2/admin/users", origin, Status::UNAUTHORIZED),
-            ("POST", "/api/v2/admin/users", origin, Status::UNAUTHORIZED),
-            (
-                "POST",
-                "/api/v2/admin/users",
-                "https://other.invalid",
-                Status::FORBIDDEN,
-            ),
-            ("GET", "/v1beta/models/model", origin, Status::UNAUTHORIZED),
-            ("POST", "/v1beta/models/model", origin, Status::UNAUTHORIZED),
-            (
-                "POST",
-                "/antigravity/v1beta/models/model",
-                origin,
-                Status::UNAUTHORIZED,
-            ),
-            (
-                "POST",
-                "/backend-api/codex/responses",
-                origin,
-                Status::UNAUTHORIZED,
-            ),
-            ("GET", "/v1/files/1", origin, Status::UNAUTHORIZED),
-            ("DELETE", "/v1/files/1", origin, Status::UNAUTHORIZED),
-        ] {
-            let request = Request::builder()
-                .method(method)
-                .uri(path)
-                .header("origin", source)
-                .extension(ConnectInfo(peer))
-                .body(Body::empty())?;
-            let response = router.clone().oneshot(request).await?;
-            assert_eq!(response.status(), expected, "{method} {path}");
-            assert!(response.headers().contains_key("x-request-id"));
-        }
-        Ok(())
-    }
+fn wake_account(waiting: Arc<storage::RedisWaitRoom>) -> application::catalog::WakeAccount {
+    Arc::new(move |account| {
+        let waiting = waiting.clone();
+        Box::pin(async move { waiting.wake(account).await })
+    })
 }
+
+#[cfg(all(test, feature = "fixtures"))]
+mod tests;

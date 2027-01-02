@@ -5,7 +5,6 @@ pub mod error;
 pub mod federation;
 pub mod inference;
 pub mod payment;
-pub mod profiles;
 pub mod session;
 pub mod write;
 
@@ -17,6 +16,7 @@ pub mod request_log;
 pub mod mcp;
 pub mod member_write;
 pub mod response;
+mod shared;
 
 pub mod health;
 pub mod media;
@@ -63,4 +63,26 @@ async fn protocol(
     axum::extract::State(policy): axum::extract::State<Option<boundary::ProtocolPolicy>>,
 ) -> axum::Json<serde_json::Value> {
     axum::Json(serde_json::json!({"versions": policy}))
+}
+
+/// A single owned operation can be bound without a service trait or a generic handler.
+pub type Operation<I, O> = Arc<
+    dyn Fn(I) -> futures_util::future::BoxFuture<'static, Result<O, application::write::Failure>>
+        + Send
+        + Sync,
+>;
+
+pub fn bind<S, I, O, F, E>(
+    state: S,
+    operation: impl Fn(S, I) -> F + Send + Sync + 'static,
+) -> Operation<I, O>
+where
+    S: Clone + Send + Sync + 'static,
+    F: Future<Output = Result<O, E>> + Send + 'static,
+    E: Into<application::write::Failure>,
+{
+    Arc::new(move |input| {
+        let result = operation(state.clone(), input);
+        Box::pin(async move { result.await.map_err(Into::into) })
+    })
 }

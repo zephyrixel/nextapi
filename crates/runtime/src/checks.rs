@@ -2,10 +2,11 @@ use crate::{Error, sealing::Sealer, upstream::Connections};
 use providers::oauth::Provider;
 use storage::{PgAccountBindings, PgAccountEgress, ProxyRoutes};
 
-pub struct Authorization<'a> {
-    pub bindings: &'a PgAccountBindings,
-    pub egress: &'a PgAccountEgress,
-    pub proxies: &'a ProxyRoutes,
+#[derive(Clone)]
+pub struct Authorization {
+    pub bindings: PgAccountBindings,
+    pub egress: PgAccountEgress,
+    pub proxies: ProxyRoutes,
 }
 
 pub(crate) struct AccountCallback<'a> {
@@ -17,7 +18,7 @@ pub(crate) struct AccountCallback<'a> {
     pub verifier: &'a str,
 }
 
-impl Authorization<'_> {
+impl Authorization {
     pub(crate) async fn finish(
         &self,
         connections: &Connections,
@@ -35,18 +36,18 @@ impl Authorization<'_> {
         } = callback;
         let (provider, _) = connections
             .routed(
-                self.proxies,
+                &self.proxies,
                 provider,
                 &self.egress.egress(account.try_into()?).await?,
             )
-            .await?;
+            .await
+            .map_err(crate::error::oauth)?;
         let platform = provider.upstream().ok_or(Error::Forbidden)?;
-        let tokens = provider.exchange(code, state, verifier).await?;
-        let context = format!("{account}/{}", provider.namespace());
-        let sealed = sealing.seal(
-            context.as_bytes(),
-            serde_json::to_vec(&tokens).map_err(|_| Error::Unavailable)?,
-        )?;
+        let tokens = provider
+            .exchange(code, state, verifier)
+            .await
+            .map_err(crate::error::oauth)?;
+        let sealed = seal_account(sealing, account, &provider, &tokens)?;
         self.bindings
             .authorize_account(
                 session,
@@ -54,33 +55,26 @@ impl Authorization<'_> {
                 account.try_into()?,
                 name,
                 &sealed,
-                tokens.expires_at.ok_or(Error::InvalidInput)?,
+                tokens.expires_at.ok_or(Error::Invalid)?,
             )
             .await?;
         Ok(())
     }
 }
 
+use application::resources::checks::{Credential, Observation};
 use chrono::Utc;
 use core_types::AccountId;
-use pool::resources::checks::{self as policy, Health, Probe};
+use pool::resources::checks::{self as policy, Health, Probe, Status};
 use providers::oauth::Error as OAuthError;
-use std::sync::Arc;
-use storage::{
-    PgAccountChecks,
-    pg::oauth::{Authorization as Credential, Status},
-};
+use storage::PgAccountChecks;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-#[derive(Clone)]
-pub struct Clients {
-    pub connections: Arc<Connections>,
-    pub sealing: Arc<Sealer>,
-}
+use crate::upstream::Transport;
 
 #[derive(Clone)]
 pub struct Checks {
-    pub clients: Option<Clients>,
+    pub clients: Option<Transport>,
     pub egress: PgAccountEgress,
     pub routes: ProxyRoutes,
     pub checks: PgAccountChecks,
@@ -127,7 +121,7 @@ async fn probe(
 }
 
 impl Checks {
-    pub fn spawn(
+    fn spawn(
         &self,
         account: AccountId,
         mode: Check,
@@ -137,14 +131,14 @@ impl Checks {
             .spawn(async move { runner.inspect(account, mode).await })
     }
 
-    pub async fn supervise(&self, id: i64, mode: Check) -> Result<Status, Error> {
+    pub async fn supervise(self, (id, mode): (i64, Check)) -> Result<Status, Error> {
         self.spawn(id.try_into().map_err(|_| Error::Conflict)?, mode)
             .await
             .map_err(|_| Error::Unavailable)?
     }
 
     async fn inspect(&self, account: AccountId, mode: Check) -> Result<Status, Error> {
-        let config = self.clients.as_ref().ok_or(Error::NotFound)?;
+        let config = self.clients.as_ref().ok_or(Error::Missing)?;
         if self.shutdown.is_cancelled() {
             return Err(Error::Unavailable);
         }
@@ -204,7 +198,7 @@ impl Checks {
             .complete_check(
                 &auth,
                 health,
-                storage::pg::monitor::Sample {
+                Observation {
                     origin: mode.origin(),
                     status: health.name(),
                     duration_ms: started.elapsed().as_millis().min(i32::MAX as u128) as i32,
@@ -252,3 +246,97 @@ impl Checks {
 }
 
 pub mod resets;
+
+use application::resources::{BatchResults, Direct};
+impl Checks {
+    pub async fn refresh(self, ids: Vec<AccountId>) -> Result<BatchResults, Error> {
+        if !policy::valid_batch(&ids) {
+            return Err(Error::Invalid);
+        }
+        let mut results = Vec::with_capacity(ids.len());
+        for group in ids.chunks(4) {
+            let checks: Vec<_> = group
+                .iter()
+                .map(|&account| (account, self.spawn(account, Check::Refresh)))
+                .collect();
+            for (account, check) in checks {
+                results.push((account, check.await.map_err(|_| Error::Unavailable)?));
+            }
+        }
+        Ok(results)
+    }
+}
+
+#[derive(Clone)]
+pub struct DirectBinding {
+    pub clients: Option<Transport>,
+    pub authorization: Authorization,
+    pub catalog: storage::PgCatalog,
+}
+impl DirectBinding {
+    pub async fn bind(self, binding: Direct) -> Result<(), Error> {
+        use application::catalog::Read as _;
+        let id = binding.id;
+        let config = self.clients.as_ref().ok_or(Error::Missing)?;
+        let provider = config
+            .connections
+            .oauth
+            .get(&binding.provider)
+            .ok_or(Error::Missing)?;
+        let platform = provider.upstream().ok_or(Error::Denied)?;
+        let account = id.try_into().map_err(|_| Error::Denied)?;
+        if !self
+            .catalog
+            .accounts(Some(account))
+            .await?
+            .iter()
+            .any(|a| policy::can_bind_direct(a.enabled, a.direct, a.platform == platform))
+        {
+            return Err(Error::Denied);
+        }
+        let session = binding.session;
+        let tokens = provider
+            .material(serde_json::from_value(binding.material).map_err(|_| Error::Invalid)?)
+            .map_err(crate::error::oauth)?;
+        let policy = self.authorization.egress.egress(account).await?;
+        config
+            .connections
+            .routed(&self.authorization.proxies, provider, &policy)
+            .await
+            .map_err(crate::error::oauth)?
+            .0
+            .check(&tokens)
+            .await
+            .map_err(crate::error::oauth)?;
+        let sealed = seal_account(&config.sealing, id, provider, &tokens)?;
+        self.authorization
+            .bindings
+            .authorize_account(
+                &session,
+                platform,
+                account,
+                &binding.provider,
+                &sealed,
+                tokens.expires_at.ok_or(Error::Invalid)?,
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+pub mod connectors;
+pub mod monitor;
+pub mod transfer;
+
+fn seal_account(
+    sealing: &Sealer,
+    account: i64,
+    provider: &Provider,
+    material: &providers::oauth::Tokens,
+) -> Result<Vec<u8>, Error> {
+    let context = format!("{account}/{}", provider.namespace());
+    Ok(sealing.seal(
+        context.as_bytes(),
+        serde_json::to_vec(material).map_err(|_| Error::Unavailable)?,
+    )?)
+}

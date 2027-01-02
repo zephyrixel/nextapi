@@ -3,7 +3,7 @@ use crate::http::{
     session::Admin,
     write,
 };
-use application::resets::Credits;
+use application::resets::{CreditOffer, Credits};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -57,9 +57,7 @@ pub async fn redeem<S: Credits>(
     headers: HeaderMap,
     Json(body): Json<ResetConfirmation>,
 ) -> Result<Json<ResetResult>> {
-    if !body.confirm || body.ticket.len() != 64 {
-        return Err(Error::InvalidInput);
-    }
+    CreditOffer::confirmation(&body.ticket, body.confirm)?;
     let cmd = write::authenticated(&actor, &headers, None, &(account, &body))?;
     Ok(Json(ResetResult {
         outcome: offers.redeem(cmd, account, body.ticket).await?,

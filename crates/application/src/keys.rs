@@ -55,3 +55,53 @@ pub trait Keys: Clone + Send + Sync + 'static {
         change: GrantChange,
     ) -> impl Future<Output = Result<(), Failure>> + Send;
 }
+
+pub fn member(actor: &access::Actor, groups: &[i64]) -> Result<i64, Failure> {
+    let [group] = groups else {
+        return Err(Failure::Denied);
+    };
+    actor.require_group(*group).map_err(|_| Failure::Forbidden)
+}
+
+impl GrantChange {
+    pub fn revoke() -> Self {
+        Self {
+            address_policy: None,
+            label: None,
+            active: Some(false),
+            group: None,
+            expiry: None,
+            quota: None,
+            revoke: true,
+        }
+    }
+}
+
+pub async fn issue(
+    keys: &impl Keys,
+    write: AuthenticatedWrite,
+    grant: NewGrant,
+    digest: &[u8],
+    delivery: String,
+) -> Result<(Grant, Option<String>), Failure> {
+    let user = write.actor;
+    let (id, fresh) = keys.create_key(write, grant, digest).await?;
+    let grant = keys
+        .keys(user, Some(id))
+        .await?
+        .pop()
+        .ok_or(Failure::Missing)?;
+    Ok((grant, fresh.then_some(delivery)))
+}
+
+pub async fn initial_group(
+    keys: &impl Keys,
+    actor: &access::Actor,
+    groups: &[i64],
+) -> Result<i64, Failure> {
+    if groups.is_empty() {
+        keys.default_group(actor.id).await
+    } else {
+        member(actor, groups)
+    }
+}

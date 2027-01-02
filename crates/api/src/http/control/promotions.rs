@@ -1,10 +1,9 @@
 use crate::http::{
-    control::usage::ListQuery,
     dto::{Money, datetime, usd_amount},
     error::{Error, ErrorEnvelope},
-    page::Page,
+    page::{ListQuery, Page},
     session::{Admin, digest, random_value},
-    write::{authenticated, id, revision, text},
+    write::{authenticated, id, revision},
 };
 use axum::{
     Json, Router,
@@ -32,27 +31,15 @@ pub struct PromotionInput {
     use_limit: i32,
 }
 impl PromotionInput {
-    fn validate(self) -> Result<Offer> {
-        let domain = self.domain.map(|d| d.to_ascii_lowercase());
-        let start = datetime(&self.starts_at)?;
-        let end = datetime(&self.ends_at)?;
-        let reward = usd_amount(self.reward)?;
-        if domain
-            .as_deref()
-            .is_some_and(|d| !access::registration::domain_ok(d))
-            || self.label.chars().any(char::is_control)
-            || !commerce::promotion::valid_terms(start, end, self.use_limit, &reward)
-        {
-            return Err(Error::InvalidInput);
-        }
-        Ok(Offer {
-            label: text(self.label.trim().into())?,
-            domain,
-            reward,
-            starts_at: start,
-            ends_at: end,
+    fn decode(self) -> Result<Offer> {
+        Ok(application::promotions::prepare(Offer {
+            label: self.label,
+            domain: self.domain,
+            starts_at: datetime(&self.starts_at)?,
+            ends_at: datetime(&self.ends_at)?,
+            reward: usd_amount(self.reward)?,
             use_limit: self.use_limit,
-        })
+        })?)
     }
 }
 
@@ -168,7 +155,7 @@ pub async fn create<S: Promotions>(
     let cmd = authenticated(&actor, &h, None, &input)?;
     let code = random_value();
     let (key, fresh) = promotions
-        .save_promotion(cmd, input.validate()?, None, &digest(&code))
+        .save_promotion(cmd, input.decode()?, None, &digest(&code))
         .await?;
     Ok((
         StatusCode::CREATED,
@@ -190,7 +177,7 @@ pub async fn edit<S: Promotions>(
 ) -> Result<StatusCode> {
     let cmd = authenticated(&actor, &h, Some(key), &input)?;
     promotions
-        .save_promotion(cmd, input.validate()?, Some((key, revision(&h)?)), &[])
+        .save_promotion(cmd, input.decode()?, Some((key, revision(&h)?)), &[])
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

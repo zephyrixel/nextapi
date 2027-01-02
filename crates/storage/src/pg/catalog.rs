@@ -57,7 +57,7 @@ impl From<RateRow> for ::ledger::Rate {
 }
 
 #[derive(sqlx::FromRow)]
-pub struct Model {
+struct ModelRow {
     pub group_id: i64,
     pub is_fallback: bool,
     pub composite: bool,
@@ -126,7 +126,7 @@ impl Edit for PgCatalogAdmin {
                 .await
                 .map_err(Error::from)?;
         }
-        Ok(w.commit().await?.try_into().map_err(|_| Failure::Invalid)?)
+        w.commit().await?.try_into().map_err(|_| Failure::Invalid)
     }
 
     async fn save_account(
@@ -206,7 +206,7 @@ impl Edit for PgCatalogAdmin {
                     .await.map_err(Error::from)?;
             }
         }
-        Ok(w.commit().await?.try_into().map_err(|_| Failure::Invalid)?)
+        w.commit().await?.try_into().map_err(|_| Failure::Invalid)
     }
 }
 
@@ -321,11 +321,16 @@ impl Read for PgCatalog {
 }
 
 impl PgCatalog {
-    pub async fn models(&self, user: i64, groups: &[i64], meter: MeterSpec) -> Result<Vec<Model>> {
+    pub async fn models(
+        &self,
+        user: i64,
+        groups: &[i64],
+        meter: MeterSpec,
+    ) -> Result<Vec<gateway::discovery::Model>> {
         #[derive(sqlx::FromRow)]
         struct Row {
             #[sqlx(flatten)]
-            model: Model,
+            model: ModelRow,
             sources: Vec<(Option<String>, String)>,
             membership_factor: String,
             #[sqlx(flatten)]
@@ -371,7 +376,22 @@ impl PgCatalog {
                     .into_iter()
                     .map(|(provider, cost)| (provider, ::ledger::charge::usd(&cost).ok()))
                     .collect();
-                Ok(row.model)
+                let row = row.model;
+                Ok(gateway::discovery::Model {
+                    group_id: row.group_id,
+                    is_fallback: row.is_fallback,
+                    composite: row.composite,
+                    rules: row.rules.0,
+                    platforms: row.platforms,
+                    revision: row.revision,
+                    model: row.model,
+                    billable: row.billable,
+                    basis_name: row.basis_name,
+                    platform: row.platform,
+                    sources: row.sources,
+                    factor: row.factor,
+                    margin: row.margin,
+                })
             })
             .collect()
     }

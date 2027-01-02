@@ -74,7 +74,7 @@ impl Command {
         }
     }
 
-    async fn check(&self, tx: &mut Tx<'_>, admin: bool) -> Result<()> {
+    pub(super) async fn check(&self, tx: &mut Tx<'_>, admin: bool) -> Result<()> {
         match &self.source {
             Source::Invocation {
                 grant,
@@ -155,37 +155,36 @@ impl PgOperationResults {
         self.replay_admin(write, REDEEM_RESET).await
     }
 
-    pub async fn replay_test_report(
-        &self,
-        actor: &access::Actor,
-        meta: WriteMeta,
-    ) -> Result<Option<i64>> {
-        self.replay(Command::by(meta, actor, OPERATIONS, None))
-            .await
-    }
-
     async fn replay_admin(
         &self,
         write: &AuthenticatedWrite,
         action: &'static str,
     ) -> Result<Option<i64>> {
-        self.replay(Command::new(
-            write.meta.clone(),
-            write.actor,
-            write.revision,
-            action,
-            None,
-        ))
+        replay_admin(
+            &self.ordinary,
+            Command::new(
+                write.meta.clone(),
+                write.actor,
+                write.revision,
+                action,
+                None,
+            ),
+        )
         .await
     }
 
+    #[cfg(test)]
     pub(super) async fn replay(&self, command: Command) -> Result<Option<i64>> {
-        let mut tx = self.ordinary.begin().await?;
-        command.check(&mut tx, true).await?;
-        let result = command.result(&mut *tx).await?;
-        tx.commit().await?;
-        Ok(result)
+        replay_admin(&self.ordinary, command).await
     }
+}
+
+pub(super) async fn replay_admin(pool: &PgPool, command: Command) -> Result<Option<i64>> {
+    let mut tx = pool.begin().await?;
+    command.check(&mut tx, true).await?;
+    let result = command.result(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 pub(super) async fn begin_admin(pool: &PgPool, command: Command) -> Result<Write<'static>> {

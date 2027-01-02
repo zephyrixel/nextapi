@@ -12,7 +12,8 @@ pub mod media;
 pub use media::{AcceptedJob, MediaJobs};
 
 pub mod moderation;
-pub use moderation::ModerationDecision;
 
 pub mod pricing;
 pub mod usage;
+
+pub mod discovery;

@@ -125,3 +125,23 @@ impl TryFrom<ObjectRow> for Stored {
         })
     }
 }
+
+impl PgProviderObjects {
+    pub async fn list_caches(
+        self,
+        (invocation, before, limit): (Invocation, Option<i64>, i64),
+    ) -> std::result::Result<Vec<application::invocations::Cached>, application::write::Failure>
+    {
+        Ok(self
+            .objects(&invocation, "cache", None, before, limit)
+            .await?
+            .into_iter()
+            .map(|row| application::invocations::Cached {
+                call: row.binding.call,
+                model: row.model,
+                expires_at: row.expires_at,
+                tokens: row.tokens,
+            })
+            .collect())
+    }
+}

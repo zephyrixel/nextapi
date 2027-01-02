@@ -8,49 +8,36 @@ use gateway::{
 };
 use runs::{Staged, stage};
 
-#[derive(sqlx::FromRow)]
-pub struct Access {
-    pub owner_id: i64,
-    pub provider: String,
-    pub sealed: Vec<u8>,
-    #[sqlx(flatten)]
-    pub egress: monitor::Egress,
+use gateway::media::{
+    jobs::{Access, Artifact, Job},
+    video::Status,
+};
+use pool::resources::proxies::Egress;
+use sqlx::{Row, postgres::PgRow};
+
+/// Serialize the per-owner limits checked by video staging and voice creation.
+pub(super) async fn lock_media_owner(tx: &mut Tx<'_>, user: core_types::UserId) -> Result<()> {
+    sqlx::query("SELECT 1 FROM users WHERE id=$1 AND enabled FOR NO KEY UPDATE")
+        .bind(user.get())
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(())
 }
 
-#[derive(sqlx::FromRow)]
-pub struct Job {
-    pub id: i64,
-    pub operation: String,
-    pub model: String,
-    pub upstream: String,
-    pub remote_id: Option<String>,
-    #[sqlx(rename = "dimension", try_from = "String")]
-    pub meter: ::ledger::MeterSpec,
-    pub ceiling: i32,
-    pub claim: i64,
-    #[sqlx(flatten)]
-    pub access: Access,
+pub(super) fn access(row: &PgRow) -> sqlx::Result<Access> {
+    Ok(Access {
+        owner_id: row.try_get("owner_id")?,
+        provider: row.try_get("provider")?,
+        sealed: row.try_get("sealed")?,
+        egress: Egress {
+            proxy: row.try_get("proxy")?,
+            groups: row.try_get("groups")?,
+        },
+    })
 }
 
-#[derive(sqlx::FromRow)]
-pub struct Artifact {
-    pub state: String,
-    pub operation: String,
-    pub model: String,
-    pub mime: Option<String>,
-    pub sealed: Option<Vec<u8>>,
-    pub units: Option<i64>,
-    #[sqlx(rename = "dimension", try_from = "String")]
-    pub meter: ::ledger::MeterSpec,
-}
-
-impl Job {
-    pub fn poll_claim(&self) -> Result<PollClaim> {
-        Ok(PollClaim {
-            call: self.id.try_into()?,
-            generation: self.claim,
-        })
-    }
+fn meter(row: &PgRow) -> Result<::ledger::MeterSpec> {
+    ::ledger::MeterSpec::named(row.try_get("dimension")?).ok_or(Error::Invalid)
 }
 
 #[derive(Clone)]
@@ -69,10 +56,7 @@ impl PgMediaJobs {
         let cmd = Command::invocation(meta, i, "stage_video", Some(i.id.get()));
         let mut w = command::begin(&self.ordinary, cmd).await?;
         if w.fresh {
-            sqlx::query("SELECT 1 FROM users WHERE id=$1 AND enabled FOR NO KEY UPDATE")
-                .bind(i.user.get())
-                .fetch_one(&mut *w.tx)
-                .await?;
+            lock_media_owner(&mut w.tx, i.user).await?;
             sqlx::query("INSERT INTO video_files(id,owner_id,grant_id,group_id,sealed)
                 SELECT $1,$2,$3,$4,$5 WHERE (SELECT count(*) FROM video_files WHERE owner_id=$2 AND expires_at>now())<8 RETURNING id")
                 .bind(w.id).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(sealed)
@@ -166,7 +150,7 @@ impl PgMediaJobs {
     }
 
     pub async fn media_job(&self, id: i64) -> Result<Job> {
-        Ok(sqlx::query_as("SELECT c.id,j.operation,c.model,j.upstream,j.remote_id,c.dimension,j.ceiling,j.claim,
+        let row=sqlx::query("SELECT c.id,j.operation,c.model,j.upstream,j.remote_id,c.dimension,j.ceiling,j.claim,
             r.owner_id,r.provider,r.sealed,r.proxy_name proxy,r.groups
             FROM media_jobs j JOIN calls c ON c.id=j.call_id JOIN attempts a ON a.call_id=c.id AND a.ordinal=c.generation
             JOIN quotes q ON q.id=c.id JOIN users u ON u.id=c.user_id AND u.enabled
@@ -176,7 +160,18 @@ impl PgMediaJobs {
                 AND r.binding_id=j.binding_id AND r.provider=j.provider
             WHERE j.call_id=$1 AND c.state='running' AND c.expires_at>clock_timestamp()
              AND k.revision=q.grant_revision AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp())")
-            .bind(id).fetch_one(&self.ordinary).await?)
+            .bind(id).fetch_one(&self.ordinary).await?;
+        Ok(Job {
+            id: row.try_get("id")?,
+            operation: row.try_get("operation")?,
+            model: row.try_get("model")?,
+            upstream: row.try_get("upstream")?,
+            remote_id: row.try_get("remote_id")?,
+            meter: meter(&row)?,
+            ceiling: row.try_get("ceiling")?,
+            claim: row.try_get("claim")?,
+            access: access(&row)?,
+        })
     }
 
     pub(super) async fn reserve_poll(&self) -> Result<Option<(i64, i64)>> {
@@ -274,10 +269,21 @@ impl VideoQueue for PgMediaJobs {
 
 impl PgMediaJobs {
     pub async fn artifact(&self, i: &Invocation, id: i64, content: bool) -> Result<Artifact> {
-        Ok(sqlx::query_as("SELECT c.state,c.model,j.operation,c.dimension,c.units,j.mime,
+        let row=sqlx::query("SELECT c.state,c.model,j.operation,c.dimension,c.units,j.mime,
             CASE WHEN $5 AND j.retain_until>now() THEN j.sealed END sealed
             FROM calls c JOIN media_jobs j ON j.call_id=c.id WHERE c.id=$1 AND c.user_id=$2 AND c.grant_id=$3 AND c.group_id=$4")
-            .bind(id).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(content).fetch_one(&self.ordinary).await?)
+            .bind(id).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(content).fetch_one(&self.ordinary).await?;
+        Ok(Artifact {
+            status: Status {
+                state: row.try_get("state")?,
+                operation: row.try_get("operation")?,
+                model: row.try_get("model")?,
+                meter: meter(&row)?,
+                units: row.try_get("units")?,
+            },
+            mime: row.try_get("mime")?,
+            sealed: row.try_get("sealed")?,
+        })
     }
 
     pub async fn prune_media(&self) -> Result<()> {

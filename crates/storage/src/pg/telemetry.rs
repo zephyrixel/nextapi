@@ -1,120 +1,111 @@
 use super::*;
 use access::Actor;
+use application::operations::{
+    BackupStatus, Cleanup, CleanupChange, CleanupPreview, LogLevel, OpsPolicy, TrafficBucket,
+    TrafficFilter,
+};
 use application::write::Failure;
-use application::operations::{BackupStatus, LogLevel, Cleanup, CleanupChange, CleanupPreview, OpsPolicy, TrafficBucket, TrafficFilter};
 use core_types::{GrantId, GroupId, UserId};
+use sqlx::{Row as _, postgres::PgRow};
 
-#[derive(sqlx::FromRow)]
-struct OpsPolicyRow {
-    revision: i64,
-    passive: bool,
-    active: bool,
-    retention_days: i32,
-    slow_ms: i32,
-    hidden_models: Vec<String>,
+fn read_ops_policy(row: PgRow) -> sqlx::Result<OpsPolicy> {
+    Ok(OpsPolicy {
+        revision: row.try_get("revision")?,
+        passive: row.try_get("passive")?,
+        active: row.try_get("active")?,
+        retention_days: row.try_get("retention_days")?,
+        slow_ms: row.try_get("slow_ms")?,
+        hidden_models: row.try_get("hidden_models")?,
+    })
 }
 
-impl From<OpsPolicyRow> for OpsPolicy {
-    fn from(row: OpsPolicyRow) -> Self {
-        Self {
+fn read_traffic_bucket(row: PgRow) -> sqlx::Result<TrafficBucket> {
+    Ok(TrafficBucket {
+        bucket: row.try_get("bucket")?,
+        dimension: row.try_get("dimension")?,
+        requests: row.try_get("requests")?,
+        errors: row.try_get("errors")?,
+        units: row.try_get("units")?,
+        billed: row.try_get("billed")?,
+        max_ms: row.try_get("max_ms")?,
+    })
+}
 
-            revision: row.revision,
-            passive: row.passive,
-            active: row.active,
-            retention_days: row.retention_days,
-            slow_ms: row.slow_ms,
-            hidden_models: row.hidden_models,
+fn read_cleanup(row: PgRow) -> sqlx::Result<Cleanup> {
+    Ok(Cleanup {
+        id: row.try_get("id")?,
+        cutoff: row.try_get("cutoff")?,
+        status: row.try_get("status")?,
+        removed: row.try_get("removed")?,
+        created_at: row.try_get("created_at")?,
+    })
+}
 
-        }
+fn read_cleanup_preview(row: PgRow) -> sqlx::Result<CleanupPreview> {
+    Ok(CleanupPreview {
+        buckets: row.try_get("buckets")?,
+        probes: row.try_get("probes")?,
+        errors: row.try_get("errors")?,
+    })
+}
+
+fn read_backup_status(row: PgRow) -> sqlx::Result<BackupStatus> {
+    Ok(BackupStatus {
+        online: row.try_get("online")?,
+        checked_at: row.try_get("checked_at")?,
+        request_id: row.try_get("request_id")?,
+        requested_at: row.try_get("requested_at")?,
+        phase: row.try_get("phase")?,
+        finished_at: row.try_get("finished_at")?,
+    })
+}
+
+impl application::operations::Settings for PgOperations {
+    async fn backup_status(&self) -> std::result::Result<BackupStatus, Failure> {
+        Ok(sqlx::query(
+            "SELECT coalesce(online,false) online,checked_at::text,request_id,
+            requested_at::text,coalesce(phase,'idle') phase,finished_at::text
+            FROM installation LEFT JOIN backup_status USING(singleton)",
+        )
+        .try_map(read_backup_status)
+        .fetch_one(&self.ordinary)
+        .await
+        .map_err(Error::from)?)
     }
-}
 
-#[derive(sqlx::FromRow)]
-struct TrafficBucketRow {
-    bucket: String,
-    dimension: String,
-    requests: i64,
-    errors: i64,
-    units: String,
-    billed: String,
-    max_ms: i64,
-}
-
-impl From<TrafficBucketRow> for TrafficBucket {
-    fn from(row: TrafficBucketRow) -> Self {
-        Self {
-
-            bucket: row.bucket,
-            dimension: row.dimension,
-            requests: row.requests,
-            errors: row.errors,
-            units: row.units,
-            billed: row.billed,
-            max_ms: row.max_ms,
-
-        }
+    async fn log_level(&self) -> std::result::Result<LogLevel, Failure> {
+        let (level, seconds) = sqlx::query_as(
+            "SELECT CASE WHEN log_until>clock_timestamp() THEN log_level ELSE 'warn' END,
+          greatest(0,ceil(extract(epoch FROM log_until-clock_timestamp())))::int FROM ops_policy",
+        )
+        .fetch_one(&self.ordinary)
+        .await
+        .map_err(Error::from)?;
+        Ok(LogLevel { level, seconds })
     }
-}
 
-#[derive(sqlx::FromRow)]
-struct CleanupRow {
-    id: i64,
-    cutoff: String,
-    status: String,
-    removed: i64,
-    created_at: String,
-}
-
-impl From<CleanupRow> for Cleanup {
-    fn from(row: CleanupRow) -> Self {
-        Self {
-
-            id: row.id,
-            cutoff: row.cutoff,
-            status: row.status,
-            removed: row.removed,
-            created_at: row.created_at,
-
-        }
-    }
-}
-
-#[derive(sqlx::FromRow)]
-struct CleanupPreviewRow {
-    buckets: i64,
-    probes: i64,
-    errors: i64,
-}
-
-impl From<CleanupPreviewRow> for CleanupPreview {
-    fn from(row: CleanupPreviewRow) -> Self {
-        Self {
-
-            buckets: row.buckets,
-            probes: row.probes,
-            errors: row.errors,
-
-        }
-    }
-}
-
-impl PgOperations {
-    pub async fn cleanup_preview(&self, cutoff: Time) -> Result<CleanupPreview> {
-        sqlx::query_as::<_, CleanupPreviewRow>("SELECT (SELECT count(*) FROM traffic_minutes WHERE bucket<$1) buckets,
+    async fn cleanup_preview(&self, cutoff: Time) -> std::result::Result<CleanupPreview, Failure> {
+        sqlx::query("SELECT (SELECT count(*) FROM traffic_minutes WHERE bucket<$1) buckets,
            (SELECT count(*) FROM probe_samples WHERE sampled_at<$1) probes,
            (SELECT count(*) FROM gateway_errors WHERE observed_at<$1 AND resolved_at IS NOT NULL) errors
            FROM ops_policy WHERE $1<=now()-make_interval(days=>retention_days)")
-           .bind(cutoff).fetch_optional(&self.ordinary).await?.map(Into::into).ok_or(Error::Denied)
+           .bind(cutoff)
+            .try_map(read_cleanup_preview)
+            .fetch_optional(&self.ordinary).await.map_err(Error::from)?.ok_or(Failure::Denied)
     }
-
-    pub async fn cleanup_tasks(&self) -> Result<Vec<Cleanup>> {
-        Ok(sqlx::query_as::<_, CleanupRow>("SELECT id,cutoff::text,status,removed,created_at::text FROM cleanup_tasks t ORDER BY t.id DESC LIMIT 50")
-         .fetch_all(&self.ordinary).await?.into_iter().map(Into::into).collect())
+    async fn cleanup_tasks(&self) -> std::result::Result<Vec<Cleanup>, Failure> {
+        Ok(sqlx::query("SELECT id,cutoff::text,status,removed,created_at::text FROM cleanup_tasks t ORDER BY t.id DESC LIMIT 50")
+            .try_map(read_cleanup)
+            .fetch_all(&self.ordinary).await.map_err(Error::from)?)
     }
-
-    pub async fn ops_policy(&self) -> Result<OpsPolicy> {
-        Ok(sqlx::query_as::<_, OpsPolicyRow>("SELECT revision,active,passive,retention_days,slow_ms,hidden_models FROM ops_policy")
-          .fetch_one(&self.ordinary).await?.into())
+    async fn ops_policy(&self) -> std::result::Result<OpsPolicy, Failure> {
+        Ok(sqlx::query(
+            "SELECT revision,active,passive,retention_days,slow_ms,hidden_models FROM ops_policy",
+        )
+        .try_map(read_ops_policy)
+        .fetch_one(&self.ordinary)
+        .await
+        .map_err(Error::from)?)
     }
 }
 
@@ -125,12 +116,11 @@ pub struct PgTrafficReports {
 
 impl PgTrafficReports {
     pub async fn traffic_buckets(
-        &self,
-        actor: &Actor,
-        q: TrafficFilter<'_>,
+        self,
+        (actor, q): (Actor, TrafficFilter),
     ) -> Result<Vec<TrafficBucket>> {
-        let (global, scoped) = q.access(actor)?;
-        Ok(sqlx::query_as::<_, TrafficBucketRow>("WITH selected AS (
+        let (global, scoped) = q.access(&actor)?;
+        Ok(sqlx::query("WITH selected AS (
           SELECT CASE WHEN $3='total' THEN '' ELSE date_trunc($3,t.bucket,'UTC')::text END b,
             CASE $4 WHEN 'user' THEN user_id::text WHEN 'grant' THEN grant_id::text WHEN 'account' THEN account_id::text
               WHEN 'group' THEN group_id::text WHEN 'model' THEN model WHEN 'error' THEN outcome
@@ -148,7 +138,8 @@ impl PgTrafficReports {
           .bind(q.start).bind(q.end).bind(q.interval).bind(q.dimension).bind(q.source).bind(q.group.map(GroupId::get)).bind(q.raw)
           .bind(actor.id).bind(actor.revision).bind(global).bind(scoped).bind(q.users.into_iter().map(UserId::get).collect::<Vec<_>>())
           .bind(q.grants.into_iter().map(GrantId::get).collect::<Vec<_>>())
-          .fetch_all(&self.ordinary).await?.into_iter().map(Into::into).collect())
+            .try_map(read_traffic_bucket)
+            .fetch_all(&self.ordinary).await?)
     }
 }
 
@@ -220,48 +211,49 @@ pub struct PgTelemetry {
     pub(super) ordinary: PgPool,
 }
 
-impl PgTelemetry {
-    pub async fn save_ops(&self, write: AuthenticatedWrite, expected: Option<i64>, policy: OpsPolicy) -> Result<i64> {
+impl application::operations::Telemetry for PgTelemetry {
+    async fn save_ops(
+        &self,
+        write: AuthenticatedWrite,
+        expected: Option<i64>,
+        policy: OpsPolicy,
+    ) -> std::result::Result<i64, Failure> {
         let cmd = Command::authenticated(write, command::OPERATIONS, None);
         if !policy.valid() {
-            return Err(Error::Invalid);
+            return Err(Failure::Invalid);
         }
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("UPDATE ops_policy SET active=$1,passive=$2,retention_days=$3,slow_ms=$4,hidden_models=$5,revision=revision+1
               WHERE revision=$6 RETURNING revision")
               .bind(policy.active).bind(policy.passive).bind(policy.retention_days).bind(policy.slow_ms)
-              .bind(policy.hidden_models).bind(expected).fetch_optional(&mut *w.tx).await?.ok_or(Error::Stale)?;
+              .bind(policy.hidden_models).bind(expected).fetch_optional(&mut *w.tx).await.map_err(Error::from)?.ok_or(Error::Stale)?;
         }
-        w.commit().await
+        w.commit().await.map_err(Into::into)
     }
-
-    pub async fn rebuild_minutes(
+    async fn rebuild_minutes(
         &self,
         write: AuthenticatedWrite,
         from: Time,
         to: Time,
-    ) -> Result<i64> {
+    ) -> std::result::Result<i64, Failure> {
         let cmd = Command::authenticated(write, "analytics", None);
-        if from >= to || to - from > chrono::Duration::days(1) {
-            return Err(Error::Invalid);
-        }
+        application::operations::validate_rebuild(from, to)?;
         let mut w = command::begin_admin(&self.ordinary, cmd).await?;
         if w.fresh {
             sqlx::query("SELECT 1 FROM ops_policy WHERE $1::timestamptz>=now()-make_interval(days=>retention_days)
              AND $2::timestamptz<=date_trunc('minute',now()) AND $1=date_trunc('minute',$1) AND $2=date_trunc('minute',$2) FOR SHARE")
-              .bind(from).bind(to).fetch_optional(&mut *w.tx).await?.ok_or(Error::Denied)?;
+              .bind(from).bind(to).fetch_optional(&mut *w.tx).await.map_err(Error::from)?.ok_or(Error::Denied)?;
             sqlx::query("INSERT INTO dirty_minutes SELECT generate_series($1::timestamptz,$2::timestamptz-interval '1 minute',interval '1 minute') ON CONFLICT DO NOTHING")
-             .bind(from).bind(to).execute(&mut *w.tx).await?;
+             .bind(from).bind(to).execute(&mut *w.tx).await.map_err(Error::from)?;
         }
-        w.commit().await
+        w.commit().await.map_err(Into::into)
     }
-
-    pub async fn clean_usage(
+    async fn clean_usage(
         &self,
         write: AuthenticatedWrite,
         cleanup: CleanupChange,
-    ) -> Result<i64> {
+    ) -> std::result::Result<i64, Failure> {
         let job = match cleanup {
             CleanupChange::Schedule(_) => None,
             CleanupChange::Cancel(job) => Some(job),
@@ -278,56 +270,14 @@ impl PgTelemetry {
                 .bind(w.command.actor)
                 .bind(edge)
                 .fetch_optional(&mut *w.tx)
-                .await?
+                .await
+                .map_err(Error::from)?
                 .ok_or(Error::Denied)?;
             } else {
                 sqlx::query("UPDATE cleanup_tasks SET status='cancelled' WHERE id=$1 AND status IN ('pending','running') RETURNING id")
-                 .bind(w.id).fetch_optional(&mut *w.tx).await?.ok_or(Error::Conflict)?;
+                 .bind(w.id).fetch_optional(&mut *w.tx).await.map_err(Error::from)?.ok_or(Error::Conflict)?;
             }
         }
-        w.commit().await
-    }
-}
-
-
-impl application::operations::Traffic for PgTrafficReports {
-    async fn traffic_buckets(&self, actor: &Actor, filter: TrafficFilter<'_>) -> std::result::Result<Vec<TrafficBucket>, Failure> {
-        Ok(PgTrafficReports::traffic_buckets(self, actor, filter).await?)
-    }
-}
-
-impl application::operations::Settings for PgOperations {
-    async fn log_level(&self) -> std::result::Result<LogLevel, Failure> {
-        Ok(PgOperations::log_level(self).await?)
-    }
-
-    async fn backup_status(&self) -> std::result::Result<BackupStatus, Failure> {
-        Ok(PgOperations::backup_status(self).await?)
-    }
-
-    async fn ops_policy(&self) -> std::result::Result<OpsPolicy, Failure> {
-        Ok(PgOperations::ops_policy(self).await?)
-    }
-
-    async fn cleanup_preview(&self, cutoff: Time) -> std::result::Result<CleanupPreview, Failure> {
-        Ok(PgOperations::cleanup_preview(self, cutoff).await?)
-    }
-
-    async fn cleanup_tasks(&self) -> std::result::Result<Vec<Cleanup>, Failure> {
-        Ok(PgOperations::cleanup_tasks(self).await?)
-    }
-}
-
-impl application::operations::Telemetry for PgTelemetry {
-    async fn save_ops(&self, write: AuthenticatedWrite, expected: Option<i64>, policy: OpsPolicy) -> std::result::Result<i64, Failure> {
-        Ok(PgTelemetry::save_ops(self, write, expected, policy).await?)
-    }
-
-    async fn rebuild_minutes(&self, write: AuthenticatedWrite, from: Time, to: Time) -> std::result::Result<i64, Failure> {
-        Ok(PgTelemetry::rebuild_minutes(self, write, from, to).await?)
-    }
-
-    async fn clean_usage(&self, write: AuthenticatedWrite, change: CleanupChange) -> std::result::Result<i64, Failure> {
-        Ok(PgTelemetry::clean_usage(self, write, change).await?)
+        w.commit().await.map_err(Into::into)
     }
 }

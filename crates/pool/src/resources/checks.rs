@@ -116,3 +116,67 @@ pub fn after_failure(evidence: inference::failure::Evidence, search: bool) -> Fa
         _ => FailureAction::Keep,
     }
 }
+
+pub struct ModelPause {
+    pub model: String,
+    pub reason: String,
+    pub retry_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+pub struct Status {
+    pub health: String,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub checked_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+pub fn valid_batch(ids: &[core_types::AccountId]) -> bool {
+    (1..=16).contains(&ids.len())
+        && ids.iter().collect::<std::collections::BTreeSet<_>>().len() == ids.len()
+}
+pub fn can_bind_direct(enabled: bool, direct: bool, same_platform: bool) -> bool {
+    enabled && direct && same_platform
+}
+
+pub struct Sample {
+    pub at: chrono::DateTime<chrono::Utc>,
+    pub origin: String,
+    pub status: String,
+    pub duration_ms: i32,
+    pub proxy: Option<String>,
+    pub directory: String,
+    pub source: Option<String>,
+    pub quota_unit: Option<String>,
+    pub quota_value: Option<String>,
+    pub remaining: Option<i32>,
+    pub resets_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub fresh: bool,
+}
+
+pub struct Monitor {
+    pub candidate_revision: i64,
+    pub snapshot_revision: Option<i64>,
+    pub rebuilt_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub proxy: Option<String>,
+    pub seconds: Option<i32>,
+    pub paused_until: Option<chrono::DateTime<chrono::Utc>>,
+    pub next: Option<chrono::DateTime<chrono::Utc>>,
+    pub applied: Option<Vec<String>>,
+    pub proposed: Option<Vec<String>>,
+    pub sampled: Option<chrono::DateTime<chrono::Utc>>,
+    pub revision: i64,
+    pub groups: Vec<i64>,
+}
+
+pub struct ProxyOption {
+    pub name: String,
+    pub active: String,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+pub struct Report {
+    pub plan: Monitor,
+    pub samples: Vec<Sample>,
+    pub proxies: Vec<ProxyOption>,
+}
+pub fn valid_policy(accounts: usize, seconds: Option<i32>) -> bool {
+    (1..=100).contains(&accounts) && seconds.is_none_or(|s| (60..=600).contains(&s))
+}

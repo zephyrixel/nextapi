@@ -34,3 +34,6 @@ pub fn download(mime: String, data: Vec<u8>) -> axum::response::Response {
     )
         .into_response()
 }
+
+pub mod voices;
+type Slots = std::sync::Arc<tokio::sync::Semaphore>;

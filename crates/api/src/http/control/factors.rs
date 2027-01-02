@@ -10,7 +10,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
-use std::future::Future;
+pub type Confirm = crate::http::Operation<(i64, String, String), ()>;
 use utoipa::ToSchema;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -43,20 +43,15 @@ pub async fn status<A: Authenticator>(
 
 #[utoipa::path(post,path="/api/v2/me/authenticator",tag="factors",operation_id="configureAuthenticator",request_body=FactorAction,
  responses((status=200,body=Enrollment),(status="default",body=ErrorEnvelope)))]
-pub async fn configure<A, P, F>(
-    State((authenticator, confirm)): State<(A, P)>,
+pub async fn configure<A: Authenticator>(
+    State((authenticator, confirm)): State<(A, Confirm)>,
     User(actor): User,
     Json(action): Json<FactorAction>,
-) -> Result<Response>
-where
-    A: Authenticator,
-    P: Fn(i64, String, String) -> F,
-    F: Future<Output = Result<()>>,
-{
+) -> Result<Response> {
     let enabled = matches!(action, FactorAction::Enable { .. });
     let setup = match action {
         FactorAction::Enroll { password } => {
-            confirm(actor.id, actor.name.clone(), password).await?;
+            confirm((actor.id, actor.name.clone(), password)).await?;
             Some(authenticator.enroll(&actor).await?)
         }
         FactorAction::Enable { code } | FactorAction::Disable { code } => {
@@ -71,16 +66,11 @@ where
         .into_response())
 }
 
-pub fn routes<A, P, F>(authenticator: A, confirm: P) -> Router
-where
-    A: Authenticator,
-    P: Fn(i64, String, String) -> F + Clone + Send + Sync + 'static,
-    F: Future<Output = Result<()>> + Send + 'static,
-{
+pub fn routes<A: Authenticator>(authenticator: A, confirm: Confirm) -> Router {
     Router::new().route(
         "/me/authenticator",
         get(status::<A>)
             .with_state(authenticator.clone())
-            .merge(post(configure::<A, P, F>).with_state((authenticator, confirm))),
+            .merge(post(configure::<A>).with_state((authenticator, confirm))),
     )
 }

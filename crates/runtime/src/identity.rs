@@ -1,104 +1,92 @@
+use crate::{Error, checks::Authorization, error::oauth, sealing::Sealer, upstream::Connections};
 use application::{
     catalog::Read as _,
-    registration::{ExternalPolicy, FlowStart, Purpose, ReturnedFlow},
+    registration::{
+        Association, BrowserProvider, ExternalBegin, ExternalPolicy, ExternalReturn, FlowEnd,
+        FlowStart, PendingFlow, ReturnedFlow, StartAction,
+    },
 };
 use providers::oauth::Provider;
 use rand::{Rng, rngs::OsRng};
 use sha2::{Digest, Sha256};
-use storage::{PgCatalog, PgIdentity, PgMembers, PgOAuth, pg::oauth::Flow};
+use std::sync::Arc;
+use storage::{PgCatalog, PgIdentity, PgOAuth};
 
-use crate::{Error, checks::Authorization, sealing::Sealer, upstream::Connections};
-
-pub struct Start<'a> {
-    pub identity: &'a PgIdentity,
-    pub catalog: &'a PgCatalog,
-    pub oauth: &'a PgOAuth,
-    pub connections: &'a Connections,
-    pub sealing: &'a Sealer,
-    pub policy: &'a ExternalPolicy,
+pub struct Federation {
+    pub connections: Arc<Connections>,
+    pub sealing: Arc<Sealer>,
+    pub policy: ExternalPolicy,
+    pub origin: String,
+}
+impl Federation {
+    pub fn issuers(&self) -> application::registration::Issuers {
+        self.connections
+            .oauth
+            .iter()
+            .filter(|(_, provider)| provider.upstream().is_none())
+            .map(|(name, provider)| (name.clone(), provider.namespace()))
+            .collect()
+    }
 }
 
-pub struct Callback<'a> {
-    pub identity: &'a PgIdentity,
-    pub oauth: &'a PgOAuth,
-    pub members: &'a PgMembers,
-    pub connections: &'a Connections,
-    pub sealing: &'a Sealer,
-    pub authorization: Authorization<'a>,
-    pub policy: &'a ExternalPolicy,
+#[derive(Clone)]
+pub struct Start {
+    pub identity: PgIdentity,
+    pub catalog: PgCatalog,
+    pub oauth: PgOAuth,
+    pub federation: Option<Arc<Federation>>,
 }
 
-pub enum SessionEffect {
-    Unchanged,
-    Issue {
-        user: i64,
-        revision: i64,
-        generation: i64,
-    },
+#[derive(Clone)]
+pub struct Callback {
+    pub issuer: sessions::Issuer,
+    pub oauth: PgOAuth,
+    pub federation: Option<Arc<Federation>>,
+    pub authorization: Authorization,
 }
 
-pub struct FlowEnd {
-    pub effect: SessionEffect,
-    pub redirect: String,
-}
-
-impl Start<'_> {
-    pub async fn run(
-        &self,
-        name: &str,
-        purpose: Purpose,
-        return_path: Result<Option<String>, application::write::Failure>,
-        session_digest: impl FnOnce() -> Result<Vec<u8>, Error>,
-    ) -> Result<FlowStart, Error> {
-        let provider = self.connections.oauth.get(name).ok_or(Error::NotFound)?;
-        if provider.direct() {
-            return Err(Error::Unsatisfied);
-        }
+impl Start {
+    pub async fn run(self, input: ExternalBegin) -> Result<FlowStart, Error> {
+        let config = self.federation.as_deref().ok_or(Error::Missing)?;
+        let ExternalBegin {
+            name,
+            purpose,
+            return_path,
+            session,
+        } = input;
+        let provider = config.connections.oauth.get(&name).ok_or(Error::Missing)?;
+        let kind = BrowserProvider::select(provider.direct(), provider.upstream().is_some())?;
         let return_path = return_path?;
-        if return_path.is_some() && provider.upstream().is_some() {
-            return Err(Error::InvalidInput);
-        }
-        let register = matches!(purpose, Purpose::Register { .. });
-        let (session, account) = match (purpose, provider.upstream()) {
-            (Purpose::Login { terms_revision } | Purpose::Register { terms_revision }, None) => {
-                self.policy
-                    .start(terms_revision.as_deref(), register, provider.registration())?;
-                (None, None)
-            }
-            (Purpose::Bind, None) => {
-                let session = session_digest()?;
+        let action = config.policy.purpose(
+            purpose,
+            kind,
+            return_path.is_some(),
+            provider.registration(),
+        )?;
+        let (session, account, register) = match action {
+            StartAction::Anonymous { register } => (None, None, register),
+            StartAction::Bind => {
+                let session = session?;
                 self.identity.load(&session).await?;
-                (Some(session), None)
+                (Some(session), None, false)
             }
-            (Purpose::Account { account_id }, Some(platform)) => {
-                let session = session_digest()?;
-                if !self.identity.load(&session).await?.admin {
-                    return Err(Error::Forbidden);
+            StartAction::Account(id) => {
+                let session = session?;
+                let actor = self.identity.load(&session).await?;
+                access::session::ConsolePolicy::admin(&actor).map_err(|_| Error::Forbidden)?;
+                let accounts = self.catalog.accounts(Some(id.try_into()?)).await?;
+                if !accounts.iter().any(|a| {
+                    pool::resources::can_authorize(
+                        a.enabled,
+                        a.direct,
+                        a.parent_id.is_some(),
+                        provider.upstream() == Some(a.platform.as_str()),
+                    )
+                }) {
+                    return Err(Error::Denied);
                 }
-                let account: i64 = account_id
-                    .parse()
-                    .ok()
-                    .filter(|id| *id > 0)
-                    .ok_or(Error::InvalidInput)?;
-                if !self
-                    .catalog
-                    .accounts(Some(account.try_into()?))
-                    .await?
-                    .iter()
-                    .any(|row| {
-                        pool::resources::can_authorize(
-                            row.enabled,
-                            row.direct,
-                            row.parent_id.is_some(),
-                            row.platform == platform,
-                        )
-                    })
-                {
-                    return Err(Error::Unsatisfied);
-                }
-                (Some(session), Some(account))
+                (Some(session), Some(id), false)
             }
-            _ => return Err(Error::InvalidInput),
         };
         let [state, browser, verifier] =
             std::array::from_fn(|_| hex::encode(OsRng.r#gen::<[u8; 32]>()));
@@ -107,9 +95,11 @@ impl Start<'_> {
             .start_flow(
                 &Sha256::digest(state.as_bytes()),
                 &Sha256::digest(browser.as_bytes()),
-                Flow {
-                    provider: flow_namespace(name, provider, self.policy),
-                    verifier: self.sealing.seal(state.as_bytes(), verifier.into_bytes())?,
+                PendingFlow {
+                    provider: flow_namespace(&name, provider, &config.policy),
+                    verifier: config
+                        .sealing
+                        .seal(state.as_bytes(), verifier.into_bytes())?,
                     session_digest: session,
                     account_id: account,
                     register,
@@ -125,13 +115,18 @@ impl Start<'_> {
     }
 }
 
-impl Callback<'_> {
-    pub async fn run(
-        &self,
-        provider: &Provider,
-        returned: &ReturnedFlow,
-        current_session: impl FnOnce() -> Result<Option<Vec<u8>>, Error>,
-    ) -> Result<FlowEnd, Error> {
+impl Callback {
+    pub async fn run(self, input: ExternalReturn) -> Result<FlowEnd, Error> {
+        let config = self.federation.as_deref().ok_or(Error::Missing)?;
+        let provider = config
+            .connections
+            .oauth
+            .get(&input.flow.name)
+            .ok_or(Error::Missing)?;
+        if provider.callback().strip_prefix(&config.origin) != Some(input.path.as_str()) {
+            return Err(Error::Missing);
+        }
+        let returned = &input.flow;
         let ReturnedFlow {
             name,
             state,
@@ -139,22 +134,19 @@ impl Callback<'_> {
             code,
             denied,
         } = returned;
-        let browser = browser.as_ref().map_err(|_| Error::Unauthenticated)?;
+        let browser = browser.as_ref().map_err(|_| Error::Authentication)?;
         let mut flow = self
             .oauth
             .take_flow(
                 &Sha256::digest(state.as_bytes()),
                 &Sha256::digest(browser.as_bytes()),
-                &flow_namespace(name, provider, self.policy),
+                &flow_namespace(name, provider, &config.policy),
             )
             .await?;
-        if let Some(session) = &flow.session_digest {
-            if current_session()?.is_some_and(|current| current != *session) {
-                return Err(Error::Unauthenticated);
-            }
-            let actor = self.identity.load(session).await?;
-            if flow.account_id.is_some() && !actor.admin {
-                return Err(Error::Forbidden);
+        if let Some(session) = flow.bound_session(input.session)? {
+            let actor = self.issuer.identity.load(session).await?;
+            if flow.account_id.is_some() {
+                access::session::ConsolePolicy::admin(&actor).map_err(|_| Error::Forbidden)?;
             }
         }
         if *denied {
@@ -165,15 +157,15 @@ impl Callback<'_> {
             .filter(|value| !value.is_empty())
             .ok_or(Error::Forbidden)?;
         let verifier =
-            std::str::from_utf8(self.sealing.open(state.as_bytes(), &mut flow.verifier)?)
+            std::str::from_utf8(config.sealing.open(state.as_bytes(), &mut flow.verifier)?)
                 .map_err(|_| Error::Unavailable)?;
         if provider.upstream().is_some() {
             let account = flow.account_id.ok_or(Error::Forbidden)?;
-            let session = flow.session_digest.ok_or(Error::Unauthenticated)?;
+            let session = flow.session_digest.ok_or(Error::Authentication)?;
             self.authorization
                 .finish(
-                    self.connections,
-                    self.sealing,
+                    &config.connections,
+                    &config.sealing,
                     provider,
                     crate::checks::AccountCallback {
                         name,
@@ -185,51 +177,59 @@ impl Callback<'_> {
                     },
                 )
                 .await?;
-            return Ok(FlowEnd {
-                effect: SessionEffect::Unchanged,
-                redirect: "/admin/accounts".into(),
-            });
+            return Ok(FlowEnd::AccountAuthorized);
         }
-        let external = provider.identity(code, state, verifier).await?;
+        let external = provider
+            .identity(code, state, verifier)
+            .await
+            .map_err(oauth)?;
         let namespace = provider.namespace();
-        let effect = if let Some(session) = flow.session_digest {
-            self.oauth
-                .bind_identity(
-                    &session,
-                    &namespace,
-                    &external.subject,
-                    self.policy.first_binding_group,
-                    external.organization,
-                )
-                .await?;
-            SessionEffect::Unchanged
-        } else {
-            self.policy
-                .finish(flow.register, provider.registration(), provider.social())?;
-            let (user, revision, generation) = self
-                .oauth
-                .external_login(
-                    &namespace,
-                    &external.subject,
-                    flow.register,
-                    external.display,
-                    self.policy.external_group,
-                    external.organization,
-                )
-                .await?;
-            if let Some(revision) = &self.policy.terms_revision {
-                self.members.login_consent(user, revision).await?;
+        let association = config.policy.association(
+            flow.session_digest,
+            flow.register,
+            provider.registration(),
+            provider.social(),
+        )?;
+        let return_path = flow.return_path;
+        match association {
+            Association::Bind { session, group } => {
+                self.oauth
+                    .bind_identity(
+                        &session,
+                        &namespace,
+                        &external.subject,
+                        group,
+                        external.organization,
+                    )
+                    .await?;
+                Ok(FlowEnd::Bound { return_path })
             }
-            SessionEffect::Issue {
-                user,
-                revision,
-                generation,
+            Association::Login(action) => {
+                let (user, revision, generation) = self
+                    .oauth
+                    .external_login(
+                        &namespace,
+                        &external.subject,
+                        action,
+                        external.display,
+                        external.organization,
+                    )
+                    .await?;
+                let outcome = self
+                    .issuer
+                    .finish(
+                        access::session::SessionRequest::authenticated(user, revision, generation),
+                        config.policy.terms_revision.as_deref(),
+                        None,
+                        None,
+                    )
+                    .await?;
+                Ok(FlowEnd::Login {
+                    outcome,
+                    return_path,
+                })
             }
-        };
-        Ok(FlowEnd {
-            effect,
-            redirect: flow.return_path.unwrap_or_else(|| "/auth/callback".into()),
-        })
+        }
     }
 }
 
@@ -243,4 +243,7 @@ fn flow_namespace(name: &str, provider: &Provider, policy: &ExternalPolicy) -> S
 
 pub mod factors;
 pub mod passkeys;
-pub mod password;
+pub mod sessions;
+
+pub mod accounts;
+pub mod registration;

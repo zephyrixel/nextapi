@@ -48,3 +48,12 @@ impl Sealer {
             .map_err(|_| Error::Invalid)
     }
 }
+
+impl From<Error> for application::write::Failure {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Invalid => Self::Invalid,
+            Error::Unavailable => Self::Unavailable,
+        }
+    }
+}

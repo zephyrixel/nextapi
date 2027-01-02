@@ -48,6 +48,29 @@ impl ModelRoutes {
         }
     }
 
+    pub fn realtime_models(&self) -> Vec<(String, String)> {
+        let mut models = Vec::new();
+        if let Some(directory) = self.providers() {
+            for (name, client) in directory.iter() {
+                models.extend(
+                    client
+                        .models()
+                        .keys()
+                        .filter(|model| client.route(model, "realtime").is_some())
+                        .map(|model| (name.clone(), model.clone())),
+                );
+            }
+        }
+        models
+    }
+
+    pub fn has_provider(&self, name: &str) -> bool {
+        self.providers()
+            .and_then(|providers| providers.get(name))
+            .and_then(|provider| provider.upstream())
+            .is_some()
+    }
+
     pub fn supports_platform(&self, name: &str) -> bool {
         Self::supports_in(self.providers(), name)
     }
@@ -57,7 +80,7 @@ impl ModelRoutes {
             Some(providers) => providers
                 .values()
                 .any(|client| client.upstream() == Some(name)),
-            None => matches!(name, "simulated" | "compatible"),
+            None => pool::resources::local_platform(name),
         }
     }
 
@@ -82,7 +105,7 @@ impl ModelRoutes {
                     model,
                 }),
             #[cfg(feature = "fixtures")]
-            Self::Fixtures => (matches!(platform, "simulated" | "compatible")
+            Self::Fixtures => (pool::resources::local_platform(platform)
                 && matches!(
                     operation,
                     "chat" | "messages" | "responses" | "images" | "live"
@@ -124,16 +147,14 @@ impl<'a> Route<'a> {
                         intent,
                         Purpose::Generate,
                     )
-                    .map_err(Error::from)?;
+                    .map_err(crate::error::adaptation)?;
                 Ok((
                     Target::Remote {
                         provider: (*provider).to_owned(),
                         request,
                     },
                     match input {
-                        Input::Action(a) => {
-                            a.bound(model.context_tokens).ok_or(Error::InvalidInput)?
-                        }
+                        Input::Action(a) => a.bound(model.context_tokens).ok_or(Error::Invalid)?,
                         _ => model.context_tokens,
                     },
                 ))
@@ -141,12 +162,12 @@ impl<'a> Route<'a> {
             #[cfg(feature = "fixtures")]
             Self::Fixture => {
                 let Input::Conversation(input, format) = input else {
-                    return Err(Error::Unsatisfied);
+                    return Err(Error::Denied);
                 };
                 if !providers::simulated::SimulatedConnector::supports_history(
                     _platform, *format, input,
                 ) {
-                    return Err(Error::Unsatisfied);
+                    return Err(Error::Denied);
                 }
                 Ok((
                     Target::Fixture(*format),
@@ -172,13 +193,13 @@ impl ModelRoutes {
         matched
             .resolve(|platform, alias| self.route(group, platform, alias, operation))
             .map_err(|error| match error {
-                RouteLookupError::Unavailable => Error::Unsatisfied,
+                RouteLookupError::Unavailable => Error::Denied,
                 RouteLookupError::Ambiguous => Error::Conflict,
             })
     }
     pub fn discover(
         &self,
-        row: &storage::pg::catalog::Model,
+        row: &gateway::discovery::Model,
         operation: &str,
         dedicated: bool,
     ) -> Option<Route<'_>> {
@@ -226,7 +247,7 @@ impl ModelRoutes {
                 && gateway::pricing::matches_basis(c.basis_name.as_deref(), r.model(&c.route.model))
         });
         if routes.is_empty() {
-            return Err(Error::Unsatisfied);
+            return Err(Error::Denied);
         }
         Ok((
             c.rank_routes(routes, |provider, route| route.accepts(provider)),
@@ -264,56 +285,40 @@ impl gateway::invoke::Route for Route<'_> {
 pub mod pricing;
 
 pub async fn public_prices(
-    members: &storage::PgMembers,
-    model_routes: &ModelRoutes,
-    groups: &[core_types::GroupId],
-) -> std::result::Result<Vec<application::site::PublicPrice>, application::write::Failure> {
-    use application::write::Failure;
+    (members, model_routes): (storage::PgMembers, ModelRoutes),
+    groups: Vec<core_types::GroupId>,
+) -> Result<Vec<application::site::PublicPrice>, application::write::Failure> {
     if groups.is_empty() {
         return Ok(Vec::new());
     }
-    let mut prices = Vec::new();
-    for row in members.public_prices(groups).await? {
-        let meter = ledger::MeterSpec::named(&row.dimension).ok_or(Failure::Invalid)?;
-        if inference::CallOperation::NAMED
-            .iter()
-            .any(|&(op, operation)| {
-                op != "live"
-                    && gateway::meter::spec(operation) == meter
-                    && model_routes
-                        .route(row.group_id.get(), &row.platform, &row.model, op)
-                        .is_some()
-            })
-        {
-            prices.push(row);
-        }
-    }
-    Ok(prices)
+    let rows = members.public_prices(&groups).await?;
+    application::site::visible_prices(rows, |row, op| {
+        model_routes
+            .route(row.group_id.get(), &row.platform, &row.model, op)
+            .is_some()
+    })
 }
 
 impl application::catalog::Availability for ModelRoutes {
-    fn group_platform(&self, platform: Option<&str>) -> bool {
-        self.providers().is_none_or(|providers| {
-            providers
+    fn platform(&self, platform: Option<&str>) -> pool::resources::Platform {
+        use pool::resources::Platform;
+        let mut modes = Platform::default();
+        if let Some(directory) = self.providers() {
+            for provider in directory
                 .values()
-                .any(|provider| provider.upstream().is_some() && provider.upstream() == platform)
-        })
+                .filter(|p| p.upstream().is_some() && p.upstream() == platform)
+            {
+                modes.direct |= provider.direct();
+                modes.oauth |= !provider.direct();
+            }
+        } else {
+            modes.local = true;
+        }
+        modes
     }
 
     fn adapter_model(&self, adapter: &str, model: &str) -> bool {
         self.model(adapter, model).is_some()
-    }
-
-    fn account_mode(&self, platform: &str, mode: &str) -> bool {
-        match mode {
-            "local" => self.providers().is_none() && matches!(platform, "simulated" | "compatible"),
-            "oauth" | "direct" => self.providers().is_some_and(|providers| {
-                providers.values().any(|provider| {
-                    provider.upstream() == Some(platform) && provider.direct() == (mode == "direct")
-                })
-            }),
-            _ => false,
-        }
     }
 }
 
@@ -323,42 +328,44 @@ pub struct Discovery {
     pub routes: ModelRoutes,
 }
 
-impl application::catalog::Capabilities for Discovery {
-    async fn capabilities(
-        &self,
-        user: i64,
-        groups: &[i64],
-        operation: &str,
-        meter: ledger::MeterSpec,
-    ) -> Result<Vec<application::catalog::Capability>, application::write::Failure> {
-        let models = self.catalog.models(user, groups, meter).await?;
+impl Discovery {
+    pub async fn capabilities(
+        self,
+        (user, groups, operation, meter): (i64, Vec<i64>, String, ledger::MeterSpec),
+    ) -> Result<Vec<gateway::discovery::Capability>, Error> {
+        let models = self.catalog.models(user, &groups, meter).await?;
+        let directory = self
+            .routes
+            .providers()
+            .map(providers::models::Directory::new);
         Ok(models
             .into_iter()
             .filter_map(|row| {
-                let route = self.routes.discover(&row, operation, false)?;
-                let access_mode = match self.routes.providers() {
-                    Some(config)
-                        if config.values().any(|provider| {
-                            provider.upstream() == Some(&row.platform)
-                                && provider.direct()
-                                && provider.models().contains_key(&row.model)
-                        }) =>
-                    {
-                        "direct"
-                    }
-                    Some(_) => "oauth",
-                    None => "local",
-                };
-                let limit = route.limit();
-                Some(application::catalog::Capability {
-                    platform: row.platform,
-                    model: row.model,
-                    access_mode,
-                    limit,
-                    fallback: row.is_fallback,
-                    billable: row.billable,
-                })
+                let route = self.routes.discover(&row, &operation, false)?;
+                let direct = directory
+                    .as_ref()
+                    .is_some_and(|d| d.direct(&row.platform, &row.model));
+                Some(row.capability(route.limit(), direct))
             })
             .collect())
+    }
+
+    pub async fn discover(
+        self,
+        (invocation, query): (gateway::chat::Invocation, gateway::discovery::Query),
+    ) -> Result<Vec<gateway::discovery::Entry>, Error> {
+        let models = self
+            .catalog
+            .models(
+                invocation.user.get(),
+                &[invocation.group.get()],
+                gateway::meter::spec(inference::CallOperation::Generate),
+            )
+            .await?;
+        Ok(query.select(models, |row, op| {
+            self.routes
+                .discover(row, op, query.dedicated)
+                .map(|route| matches!(route,Route::Remote{model,..} if model.pinned))
+        }))
     }
 }

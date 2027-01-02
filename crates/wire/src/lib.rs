@@ -5,6 +5,7 @@ mod decode;
 pub mod gemini;
 pub mod messages;
 pub mod native;
+pub mod profiles;
 pub mod responses;
 pub mod search;
 pub mod sse;

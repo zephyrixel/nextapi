@@ -1,136 +1,27 @@
 //! Resend's transactional email API. Store only the sealed envelope until
 //! acknowledged. Reuse the challenge id for provider-side deduplication.
-use access::registration::domain_ok;
-use runtime::mail::challenge;
+pub mod config;
 
-use crate::integrations::Integrations;
-use serde::Deserialize;
-use std::sync::Arc;
-use std::{collections::BTreeSet, time::Duration};
+use std::{sync::Arc, time::Duration};
 use storage::pg::accounts::Mail;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Config {
-    pub smtp: Option<runtime::mail::Submission>,
-    pub registration_terms: Option<String>,
-    #[serde(default)]
-    pub require_invitation: bool,
-    pub turnstile: Option<challenge::Turnstile>,
-    captcha: Option<challenge::Cloud>,
+pub struct Mailer {
+    origin: String,
+    sealing: Arc<runtime::sealing::Sealer>,
+    pub sender: String,
     endpoint: String,
     api_key: String,
-    pub sender: String,
-    #[serde(default)]
-    pub registration_open: bool,
-    #[serde(default)]
-    pub confirm_login: bool,
-    #[serde(default)]
-    allowed_domains: BTreeSet<String>,
-    #[serde(default)]
-    blocked_domains: BTreeSet<String>,
-    #[serde(default)]
-    plus_domains: BTreeSet<String>,
-    pub domain_limit: Option<u32>,
-    pub default_group_id: Option<i64>,
-}
-
-pub struct Mailer {
-    pub config: Config,
-    pub captcha: Option<challenge::Verifier>,
     client: reqwest::Client,
 }
-
 impl Mailer {
-    pub fn new(mut config: Config, local: bool) -> Result<Self, &'static str> {
-        if config
-            .registration_terms
-            .as_ref()
-            .is_some_and(|text| text.trim().is_empty() || text.len() > 32768)
-            || (config.captcha.is_some() && (local || config.turnstile.is_some()))
-            || config.turnstile.as_ref().is_some_and(|t| !t.valid(local))
-            || outbound::endpoint(&config.endpoint, local).is_none_or(|u| u.query().is_some())
-            || config.sender.trim().is_empty()
-            || config.sender.chars().any(char::is_control)
-            || config.api_key.trim().is_empty()
-            || config.domain_limit == Some(0)
-            || config.default_group_id.is_some_and(|id| id < 1)
-            || !config
-                .allowed_domains
-                .iter()
-                .chain(&config.blocked_domains)
-                .chain(&config.plus_domains)
-                .all(|d| domain_ok(d))
-        {
-            return Err("invalid mail configuration");
-        }
-        let client =
-            outbound::client(Duration::from_secs(8)).map_err(|_| "mail client unavailable")?;
-        let captcha = config
-            .captcha
-            .take()
-            .map(|c| c.configure(&client))
-            .transpose()?;
-        Ok(Self {
-            config,
-            captcha,
-            client,
-        })
-    }
-
-    pub fn challenge_required(&self) -> bool {
-        self.config.turnstile.is_some() || self.captcha.is_some()
-    }
-
-    pub fn terms_revision(&self) -> Option<String> {
-        use sha2::{Digest, Sha256};
-        self.config
-            .registration_terms
-            .as_deref()
-            .map(|text| hex::encode(Sha256::digest(text)))
-    }
-
-    pub async fn verify_signup(
-        &self,
-        origin: &str,
-        ip: std::net::IpAddr,
-        response: Option<&str>,
-    ) -> bool {
-        if let Some(captcha) = &self.captcha {
-            captcha.verify_signup(response, ip).await
-        } else if let Some(turnstile) = &self.config.turnstile {
-            turnstile
-                .verify_signup(&self.client, origin, response)
-                .await
-        } else {
-            true
-        }
-    }
-
-    pub fn address(&self, raw: &str) -> Option<String> {
-        access::registration::address(raw, &self.config.plus_domains)
-    }
-
-    pub fn allowed(&self, address: &str) -> bool {
-        self.config.registration_open && self.accepts_domain(address)
-    }
-
-    pub fn accepts_domain(&self, address: &str) -> bool {
-        access::registration::accepts_domain(
-            address,
-            &self.config.allowed_domains,
-            &self.config.blocked_domains,
-        )
-    }
-
-    async fn send(&self, config: &Integrations, accounts: &storage::PgAccounts, mut mail: Mail) {
-        let Ok(body) = config.sealing.open(&mail.digest, &mut mail.sealed) else {
+    async fn send(&self, accounts: &storage::PgAccounts, mut mail: Mail) {
+        let Ok(body) = self.sealing.open(&mail.digest, &mut mail.sealed) else {
             return;
         };
         let sent = self
             .client
-            .post(&self.config.endpoint)
-            .bearer_auth(&self.config.api_key)
+            .post(&self.endpoint)
+            .bearer_auth(&self.api_key)
             .header("Idempotency-Key", format!("verification/{}", mail.id))
             .header("Content-Type", "application/json")
             .body(body.to_vec())
@@ -141,12 +32,7 @@ impl Mailer {
         }
     }
 
-    async fn notify(
-        &self,
-        cfg: &Integrations,
-        presence: &storage::PgPresence,
-        n: storage::pg::presence::Notice,
-    ) {
+    async fn notify(&self, presence: &storage::PgPresence, n: storage::pg::presence::Notice) {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
         let title = match n.kind.as_str() {
             "low_balance" => "余额不足",
@@ -157,24 +43,24 @@ impl Mailer {
         let Ok(proof) = serde_json::to_vec(&(n.destination, n.verified)) else {
             return;
         };
-        let Ok(bytes) = cfg.sealing.seal(b"unsubscribe", proof) else {
+        let Ok(bytes) = self.sealing.seal(b"unsubscribe", proof) else {
             return;
         };
         let url = format!(
             "{}/api/v2/notifications/unsubscribe?proof={}",
-            cfg.origin,
+            self.origin,
             URL_SAFE_NO_PAD.encode(bytes)
         );
         let sent = self
             .client
-            .post(&self.config.endpoint)
-            .bearer_auth(&self.config.api_key)
+            .post(&self.endpoint)
+            .bearer_auth(&self.api_key)
             .header(
                 "Idempotency-Key",
                 format!("notice/{}/{}", n.inbox_id, n.destination),
             )
             .json(
-                &serde_json::json!({"from":self.config.sender,"to":[n.address],"subject":title,
+                &serde_json::json!({"from":self.sender,"to":[n.address],"subject":title,
          "text":format!("{title}。请登录查看详情。\n退订此邮箱的通知：{url}")}),
             )
             .send()
@@ -186,30 +72,20 @@ impl Mailer {
 }
 
 pub async fn deliver(
-    config: Arc<Integrations>,
+    mailer: Arc<Mailer>,
     accounts: storage::PgAccounts,
     presence: storage::PgPresence,
     shutdown: tokio_util::sync::CancellationToken,
 ) {
     use futures_util::future::join_all;
-    let Some(mailer) = config.email.as_ref() else {
-        return;
-    };
     let mut poll = tokio::time::interval(Duration::from_secs(2));
     loop {
         tokio::select! { _ = shutdown.cancelled() => break, _ = poll.tick() => {} }
         if let Ok(jobs) = accounts.due_mail().await {
-            let deliveries = jobs
-                .into_iter()
-                .map(|job| mailer.send(&config, &accounts, job));
+            let deliveries = jobs.into_iter().map(|job| mailer.send(&accounts, job));
             let notices = async {
                 if let Ok(notices) = presence.due_notifications().await {
-                    join_all(
-                        notices
-                            .into_iter()
-                            .map(|n| mailer.notify(&config, &presence, n)),
-                    )
-                    .await;
+                    join_all(notices.into_iter().map(|n| mailer.notify(&presence, n))).await;
                 }
             };
             tokio::join!(join_all(deliveries), notices);
@@ -228,13 +104,11 @@ impl Mailer {
             };
             let ok = self
                 .client
-                .post(&self.config.endpoint)
-                .bearer_auth(&self.config.api_key)
+                .post(&self.endpoint)
+                .bearer_auth(&self.api_key)
                 .header("Idempotency-Key", format!("notice/{}", job.id))
-                .json(
-                    &serde_json::json!({"from":self.config.sender,"to":[job.recipient],
-                    "subject":format!("NextAPI · {}",job.kind),"text":job.detail}),
-                )
+                .json(&serde_json::json!({"from":self.sender,"to":[job.recipient],
+                    "subject":format!("NextAPI · {}",job.kind),"text":job.detail}))
                 .send()
                 .await
                 .is_ok_and(|reply| reply.status().is_success());

@@ -1,6 +1,7 @@
 //! Durable media decisions. A committed send is never a retryable poll.
 pub mod admission;
 pub mod images;
+pub mod jobs;
 pub mod realtime;
 pub mod video;
 pub mod voices;

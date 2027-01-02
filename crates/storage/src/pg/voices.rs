@@ -1,7 +1,8 @@
 use super::*;
 use gateway::chat::Invocation;
-use production::Access;
-use serde::Serialize;
+use gateway::media::jobs::Access;
+use gateway::media::voices::Voice;
+use sqlx::{Row as _, postgres::PgRow};
 
 #[derive(Clone)]
 pub struct PgVoices {
@@ -9,27 +10,27 @@ pub struct PgVoices {
     pub(super) settlement: PgPool,
 }
 
-#[derive(sqlx::FromRow, Serialize)]
-pub struct Voice {
-    pub id: String,
-    pub model: String,
-    pub name: String,
-    pub state: String,
-    pub revision: String,
-    #[serde(skip)]
-    pub remote_id: Option<String>,
-    #[serde(skip)]
-    pub account_id: i64,
-    #[serde(skip)]
-    pub binding_id: i64,
+fn read_voice(row: PgRow) -> sqlx::Result<Voice> {
+    Ok(Voice {
+        id: row.try_get("id")?,
+        model: row.try_get("model")?,
+        name: row.try_get("name")?,
+        state: row.try_get("state")?,
+        revision: row.try_get("revision")?,
+        remote_id: row.try_get("remote_id")?,
+        account_id: row.try_get("account_id")?,
+        binding_id: row.try_get("binding_id")?,
+    })
 }
 
 impl PgVoices {
     pub async fn voices(&self, i: &Invocation, id: Option<i64>) -> Result<Vec<Voice>> {
-        Ok(sqlx::query_as("SELECT id::text,model,name,state,revision::text,remote_id,account_id,binding_id FROM voice_profiles
+        Ok(sqlx::query("SELECT id,model,name,state,revision,remote_id,account_id,binding_id FROM voice_profiles
             WHERE owner_id=$1 AND grant_id=$2 AND group_id=$3 AND ($4::bigint IS NULL OR id=$4)
               AND state NOT IN ('deleted','failed') ORDER BY updated_at DESC LIMIT 100")
-            .bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(id).fetch_all(&self.ordinary).await?)
+            .bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).bind(id)
+            .try_map(read_voice)
+            .fetch_all(&self.ordinary).await?)
     }
 
     pub async fn create_voice(
@@ -44,10 +45,7 @@ impl PgVoices {
         let mut w = command::begin(&self.ordinary, cmd).await?;
         let fresh = w.fresh;
         if fresh {
-            sqlx::query("SELECT 1 FROM users WHERE id=$1 AND enabled FOR NO KEY UPDATE")
-                .bind(i.user.get())
-                .fetch_one(&mut *w.tx)
-                .await?;
+            production::lock_media_owner(&mut w.tx, i.user).await?;
             sqlx::query("INSERT INTO voice_profiles(id,owner_id,grant_id,group_id,account_id,binding_id,provider,model,name,state)
                 SELECT $1,$2,$3,$4,r.account_id,r.binding_id,r.provider,$5,$6,'creating'
                 FROM media_routes r WHERE r.group_id=$4 AND r.model=$5 AND r.provider=$7
@@ -59,11 +57,11 @@ impl PgVoices {
         Ok((w.commit().await?, fresh))
     }
     pub async fn voice_access(&self, i: &Invocation, id: i64) -> Result<Access> {
-        Ok(sqlx::query_as("SELECT r.owner_id,r.provider,r.sealed,r.proxy_name proxy,r.groups
+        Ok(sqlx::query("SELECT r.owner_id,r.provider,r.sealed,r.proxy_name proxy,r.groups
             FROM voice_profiles v JOIN media_routes r USING(account_id,provider,group_id,model,binding_id)
             WHERE v.id=$1 AND v.owner_id=$2 AND v.grant_id=$3 AND v.group_id=$4
             AND v.state IN ('creating','ready','deleting','updating')")
-            .bind(id).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).fetch_one(&self.ordinary).await?)
+            .bind(id).bind(i.user.get()).bind(i.grant.get()).bind(i.group.get()).try_map(|row| production::access(&row)).fetch_one(&self.ordinary).await?)
     }
 
     pub async fn change_voice(

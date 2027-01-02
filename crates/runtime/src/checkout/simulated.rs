@@ -11,20 +11,18 @@ pub struct Checkout {
 }
 
 impl Checkout {
-    pub async fn issue(&self, user: i64, order: i64) -> Result<(Payment, String), Failure> {
+    pub async fn issue(self, (user, order): (i64, i64)) -> Result<(Payment, String), Failure> {
         let simulator = self.simulator.as_ref().ok_or(Failure::Missing)?;
         let payment = self.payments.simulate_capture(user, order).await?;
         Ok((payment, simulator.issue_notice(payment)))
     }
 
     pub async fn receive(
-        &self,
-        payment: Payment,
-        proof: String,
-        currency: String,
+        self,
+        (payment, proof, currency): (Payment, String, String),
     ) -> Result<(), Failure> {
         let simulator = self.simulator.as_ref().ok_or(Failure::Missing)?;
-        if currency != "USD" || !simulator.verify_notice(payment, &proof) {
+        if !simulator.verify_notice(payment, &currency, &proof) {
             return Err(Failure::Forbidden);
         }
         ConfirmPayment::capture(&self.payments, payment).await?;

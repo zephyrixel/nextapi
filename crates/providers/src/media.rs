@@ -6,8 +6,7 @@ use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde_json::Value;
 use std::time::Duration;
 
-pub const VIDEO_LIMIT: usize = 32 * 1024 * 1024;
-pub const AUDIO_LIMIT: usize = 16 * 1024 * 1024;
+pub use inference::media::{AUDIO_LIMIT, VIDEO_LIMIT};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -206,6 +205,11 @@ pub fn video_duration(bytes: &[u8]) -> Option<MediaMeasurement> {
     })
 }
 
+pub mod audio;
+pub mod realtime;
+pub mod video;
+pub mod voices;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,8 +220,3 @@ mod tests {
         assert!(handle(&Value::from("../example")).is_err());
     }
 }
-
-pub mod audio;
-pub mod realtime;
-pub mod video;
-pub mod voices;

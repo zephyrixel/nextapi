@@ -1,4 +1,5 @@
 use super::*;
+use application::write::AuthenticatedWrite;
 use commerce::{
     Approval, ProcessRefund, RefundApplication, RefundDispatch, RefundWriter, Resolution,
 };
@@ -37,11 +38,10 @@ impl application::checkout::RefundRequests for PgRefunds {
 
     async fn request(
         &self,
-        actor: &access::Actor,
-        meta: application::write::WriteMeta,
+        write: AuthenticatedWrite,
         request: RefundApplication,
     ) -> std::result::Result<RefundId, application::write::Failure> {
-        let cmd = Command::by(meta, actor, "refund_request", None);
+        let cmd = Command::authenticated(write, "refund_request", None);
         let RefundApplication {
             order,
             minor,
@@ -93,11 +93,10 @@ impl PgRefunds {
     /// Replaying the approval returns its action id, even after resolution.
     pub async fn approve(
         &self,
-        actor: &access::Actor,
-        meta: application::write::WriteMeta,
+        write: AuthenticatedWrite,
         approval: Approval,
     ) -> Result<(RefundId, bool)> {
-        let cmd = Command::by(meta, actor, "approve_refund", None);
+        let cmd = Command::authenticated(write, "approve_refund", None);
         let order = approval.order.get();
         let request = approval.request.get();
         let reason = approval.reason;

@@ -4,6 +4,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use gateway::invoke::delivery::{DeliveryError, FailureCode};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -36,17 +37,8 @@ impl From<access::Denial> for Error {
 
 impl From<Failure> for Error {
     fn from(failure: Failure) -> Self {
-        match failure {
-            Failure::Invalid => Self::InvalidInput,
-            Failure::Authentication => Self::Unauthenticated,
-            Failure::Forbidden => Self::Forbidden,
-            Failure::Missing => Self::NotFound,
-            Failure::Conflict => Self::Conflict,
-            Failure::Stale => Self::RevisionMismatch,
-            Failure::Denied => Self::Unsatisfied,
-            Failure::Rate => Self::RateLimited,
-            Failure::CommitUnknown | Failure::Unavailable => Self::Unavailable,
-        }
+        // Only the response boundary may collapse an unknown commit into unavailability.
+        Self::from(FailureCode::from(failure))
     }
 }
 
@@ -69,9 +61,8 @@ impl Error {
     }
 }
 
-impl From<gateway::invoke::delivery::FailureCode> for Error {
-    fn from(code: gateway::invoke::delivery::FailureCode) -> Self {
-        use gateway::invoke::delivery::FailureCode;
+impl From<FailureCode> for Error {
+    fn from(code: FailureCode) -> Self {
         match code {
             FailureCode::InvalidInput => Self::InvalidInput,
             FailureCode::Unauthenticated => Self::Unauthenticated,
@@ -89,17 +80,14 @@ impl From<gateway::invoke::delivery::FailureCode> for Error {
     }
 }
 
-pub fn delivery_response(failure: gateway::invoke::delivery::DeliveryError) -> Response {
-    let code = Error::from(failure.code);
-    let status = code.status();
-    response(code, status, failure.retry_after)
+pub fn delivery_response(failure: DeliveryError) -> Response {
+    response(failure.code.into(), failure.retry_after)
 }
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        let status = self.status();
         let retry_after = matches!(self, Self::RateLimited).then_some(60);
-        response(self, status, retry_after)
+        response(self, retry_after)
     }
 }
 
@@ -125,28 +113,19 @@ pub struct ErrorEnvelope {
     pub error: ApiError,
 }
 
-pub fn response(code: impl Serialize, status: StatusCode, retry_after: Option<u32>) -> Response {
-    #[derive(Serialize)]
-    struct Envelope<C> {
-        error: Body<C>,
-    }
-    #[derive(Serialize)]
-    struct Body<C> {
-        code: C,
-        message: &'static str,
-        request_id: String,
-        field_errors: Option<()>,
-        retry_after_ms: Option<u32>,
-    }
-
+fn response(code: Error, retry_after: Option<u32>) -> Response {
+    let status = code.status();
     let request_id = REQUEST_ID.try_with(Clone::clone).unwrap_or_default();
     let mut response = (
         status,
         [("x-request-id", request_id.clone())],
-        Json(Envelope {
-            error: Body {
+        Json(ErrorEnvelope {
+            error: ApiError {
                 code,
-                message: status.canonical_reason().unwrap_or("Request failed"),
+                message: status
+                    .canonical_reason()
+                    .unwrap_or("Request failed")
+                    .to_owned(),
                 request_id,
                 field_errors: None,
                 retry_after_ms: retry_after.map(|seconds| seconds.saturating_mul(1000)),

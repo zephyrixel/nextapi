@@ -55,6 +55,13 @@ pub struct Events {
 }
 
 impl Events {
+    pub fn source(value: &str) -> Result<&str, Failure> {
+        match value {
+            "gateway" | "probe" | "maintenance" => Ok(value),
+            _ => Err(Failure::Invalid),
+        }
+    }
+
     pub fn writer_fresh(&self, at: DateTime<Utc>) -> Option<bool> {
         self.last_sample
             .map(|sample| sample > at - chrono::Duration::minutes(6))
@@ -82,7 +89,7 @@ pub trait Reports: Capacity {
 
     fn system_events(
         &self,
-        source: Option<String>,
+        source: Option<&str>,
         before: Option<DateTime<Utc>>,
     ) -> impl Future<Output = Result<Events, Failure>> + Send;
 }
